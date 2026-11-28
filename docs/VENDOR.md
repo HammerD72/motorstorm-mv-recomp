@@ -2309,6 +2309,39 @@ These checks need no private input and do not cover SPU FPSCR status flags.
 
 Measured result: none. No run yet.
 
+## Whole-vector vperm, vmaxfp and vminfp in the curated lifter
+
+Game source commit: this branch. `vperm` was emitted as a 16-iteration byte
+loop, and `vmaxfp`/`vminfp` as four byte-swapped scalar lanes with explicit NaN
+and signed-zero rules. They now call `ppu_vx_perm`, `ppu_vx_max` and
+`ppu_vx_min` from the source preamble, with the same results:
+
+- `vperm` selects `(vA||vB)[vC[i] & 31]` on the raw big-endian bytes. With SSE2
+  a selector that is one run s, s+1, ..., s+15 (an `lvsl`/`lvsr` result, or
+  the identity) is a single 16-byte load from `vA||vB` at s; other selectors
+  use a branch-free byte table. SSSE3 builds shuffle every selector with
+  `pshufb`. The lift builds without SSSE3 today, so it uses the SSE2 path.
+- `vmaxfp`/`vminfp`: a NaN in vA, else in vB, gives that NaN quieted;
+  otherwise the larger (smaller) operand; for operands that compare equal, max
+  keeps vA unless its sign is set and min keeps vA only if its sign is set.
+  The compares are the same ordered compares under the same MXCSR, so DAZ
+  treats denormals as zero in both forms.
+
+Without SSE2, or with `PPU_VX_SCALAR`, the helpers are the old loops. A lift
+has to be regenerated to use them. `lvsl` and `lvsr` are unchanged.
+
+`scripts/check_ppu_vmx_perm.py` compiles the lifter's output for
+hand-assembled instructions next to the previous output and compares every
+vector register in every lane: random, special, denormal, signalling-NaN,
+equal and sign-only-different operands, run, high-bit, splat and random
+selectors, all four rounding modes with and without FTZ/DAZ, and aliased
+registers, for SSE2 at `-O1` and `-O2`, SSSE3 and the per-lane fallback. Eight
+mutants must differ: the run offset, a table that ignores vB, swapped shuffle
+sources, the max tie rule, the NaN order, NaN quieting, and the emission's
+operand order and helper.
+
+Measured result: none yet.
+
 ## Whole-vector VMX float arithmetic in the curated lifter
 
 Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp`
