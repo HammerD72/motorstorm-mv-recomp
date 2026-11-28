@@ -2340,7 +2340,16 @@ mutants must differ: the run offset, a table that ignores vB, swapped shuffle
 sources, the max tie rule, the NaN order, NaN quieting, and the emission's
 operand order and helper.
 
-Measured result: none yet.
+Measured result (28 Nov, i7-12700K + RTX 4070 SUPER, race scene, vehicle
+idle, 30 s windows from t=120 s, ABBA order, 16 runs each): a lift with this
+branch's helpers spliced into the working lift for these three instructions
+(4,744 sites), against the same lift without them, both built from the same
+local test tree with `PORT_OPTIMIZE_NATIVE`. Frame rate was 39.90 against
+38.90 fps (+1.00 +/- 0.43 fps, one-sided permutation p = 0.007; sd 0.68 and
+1.59 fps). One run without the helpers was slow (34.0 fps); without it the gain
+is +0.68 +/- 0.30 fps (p = 0.015). The unnamed PPU thread used 11.58 ms of CPU
+per presented frame against 11.84 ms (-0.26 ms) and the SPU job threads 66.4
+against 69.2 ms. No launch exited early (32 of 32).
 
 ## Whole-vector VMX float arithmetic in the curated lifter
 
