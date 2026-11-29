@@ -40,6 +40,7 @@
 #include "thread_name.h"   /* ps3_thread_setname */
 #include "ps3emu/loadtime_trace.h"   /* #11 load-stage timing (observer) */
 #include "vm_watch.h"               /* opt-in guest write watch (PS3RECOMP_VM_WRITE_WATCH=1) */
+#include "diagnostics/warp_pose.h"   /* opt-in vehicle pose recorder (PORT_WARP_POSE_TRACE) */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -182,7 +183,8 @@ static void present_guest_frame(void)
     rsx_backend_present();
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
-    InterlockedIncrement(&g_frames_presented);
+    const auto presented=InterlockedIncrement(&g_frames_presented);
+    motorstorm_warp_pose_present(static_cast<std::uint32_t>(presented));
 }
 
 /* One fast-cadence iteration of the frame loop: pump window messages, drain
@@ -391,6 +393,10 @@ int main(int argc, char** argv)
     setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
 #endif
 
+    if (!motorstorm_warp_pose_init(argv[1])) {
+        fprintf(stderr,"[WARP_POSE] binding/setup failed; no guest execution\n");
+        return 2;
+    }
     printf("=== ps3recomp game runner ===\n");
 
     if (!alloc_guest_vm()) {

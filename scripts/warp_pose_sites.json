@@ -1,0 +1,44 @@
+{
+  "elf_sha256": "3e68c72f8fbd6a30ef30d4535462cf70f1cc86d111f56574adb7dd2c255e0706",
+  "sites": {
+    "004F05D0": {
+      "site": "PhysicsStep",
+      "id": 1,
+      "body_sha256": [
+        "a267037780e5cbd100a716e3714f91188cffd244ae403d6d9b1203276fd890a5",
+        "d13328c37cd01841d2c0313dfe9b7d94078914bac4f8350a9bdb1a159f452f53"
+      ]
+    },
+    "0064F3B4": {
+      "site": "VisualUpdate",
+      "id": 2,
+      "body_sha256": [
+        "8fcf1b0b60c094cc0d30c2306da79dfd005268766597c515b6fa0331bfa7bf7a"
+      ]
+    },
+    "0089C88C": {
+      "site": "ChassisCopy",
+      "id": 3,
+      "body_sha256": [
+        "3c673d728828186b35b10f468c5e32b13d1d8ba57e8c4057f6f7fe78df80d88e",
+        "8ebc0993222121a4b8e567783b2ed5a6c34cbe5e67da73c3c458dd80eed7d56b"
+      ]
+    },
+    "00652154": {
+      "site": "TransformRead",
+      "id": 4,
+      "body_sha256": [
+        "887c8658b43bec48a9722fa5ab53fe2f93cb3f8350c46c198bda8110aff828aa"
+      ]
+    },
+    "0085CB10": {
+      "site": "HierarchyWrite",
+      "id": 5,
+      "body_sha256": [
+        "599e48a0cf0ab808197530f3a234892a58bd74e49a1f30b740c3ad14fb5806ca",
+        "ccaea6526416231fdb72c5941a7328d368ac73a6466f3e61d2e9cf80e6bbe087",
+        "8d1400e2adc66e4b60d3a7d74ee4a3ea0bbb3cb2f91c708de0f9e4fa6b010eaf"
+      ]
+    }
+  }
+}

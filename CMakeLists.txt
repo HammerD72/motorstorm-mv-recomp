@@ -212,6 +212,9 @@ endif()
 # Bind only after both generated source lists exist. Each binding replaces
 # its selected TU; the SPU compile properties below apply to that replacement.
 motorstorm_bind_world_transforms()
+# Diagnostic pose scopes go into the TUs as the native bindings left them.
+include("${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/warp_pose.cmake")
+motorstorm_bind_warp_pose()
 add_executable(${PROJECT_NAME}
     src/main.cpp
     src/stubs.cpp
@@ -223,6 +226,7 @@ add_executable(${PROJECT_NAME}
 )
 
 motorstorm_configure_world_transforms(${PROJECT_NAME})
+motorstorm_configure_warp_pose(${PROJECT_NAME})
 
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
