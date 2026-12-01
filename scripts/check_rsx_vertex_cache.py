@@ -1,6 +1,10 @@
 """Check the RSX_VC_CACHE vertex cache: compile the production vc_upload and
 vc_frame with the real attribute prepare and an authored guest memory, write
-watch, uploaders and arenas; reject source mutants that drop a guard."""
+watch, uploaders and arenas; reject source mutants that drop a guard.
+Three probes (fixtures/rsx_vertex_cache_probe.c.in, from the #363 review)
+cover a restart-valued vertex in TRIANGLES, a MAIN window remap with
+unchanged LOCAL indices, and a noncontiguous interior MAIN page: each must
+miss with fresh bytes, and each fails when its guard is removed."""
 import argparse
 import datetime
 import hashlib
@@ -29,6 +33,20 @@ MUTANTS = [
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
 ]
 
+# Probe case -> (name, mutant anchor, replacement). The probe must exit 0 on
+# the source and 1 (reuses outdated data) on its mutant.
+PROBES = {
+    1: ('restart-skipped-in-triangles',
+        'if (kind && state->restart_index_enable && v == state->restart_index) continue;',
+        'if (state->restart_index_enable && v == state->restart_index) continue;'),
+    2: ('main-remap-unchecked',
+        '        for (u32 i = 0; clean && i < e->nspan; i++) { u32 lo; clean = vc_slot_span(&b.slots[i], e->mn, e->len[i] - 16u, &lo) && lo == e->ea[i]; }\n',
+        ''),
+    3: ('interior-pages-unchecked',
+        'for (u64 p = off & ~0xFFFFFu; p < (u64)off + span + 16u; p += 0x100000u)',
+        'for (u64 p = ((u64)off + span + 15u) & ~0xFFFFFu; p < (u64)off + span + 16u; p += 0x100000u)'),
+}
+
 
 def function(text, signature, after=0):
     start = text.index(signature, after)
@@ -51,11 +69,13 @@ def source_checks(text):
     assert text.index('vc_frame();', present) - present < 64, 'arena switch at the counted present'
 
 
-def build_run(out, name, text, env):
+def build_run(out, name, text, env, fixture='rsx_vertex_cache.c.in', case=0):
     t = text.replace('\r\n', '\n')
     first = t.index('enum { VC_N')
     decls = t[first:t.index('static void vc_arena_view(', first)]
-    template = (ROOT / 'scripts/fixtures/rsx_vertex_cache.c.in').read_text(encoding='utf-8')
+    template = (ROOT / 'scripts/fixtures' / fixture).read_text(encoding='utf-8')
+    if case:
+        template = f'#define VC_PROBE_CASE {case}\n' + template
     c = template.replace('@VC_DECLS@', decls).replace('@VC_FRAME@', function(t, 'static void vc_frame(void)\n{', first)) \
         .replace('@VC_RING@', function(t, 'static u32 vc_ring(', first)).replace('@VC_UPLOAD@', function(t, 'static u32 vc_upload(', first))
     d = out / name
@@ -103,14 +123,28 @@ def main():
         caught = r.get('build') == 0 and r.get('run') != 0
         print(f"{'mutant' if caught else 'FAIL mutant'} {name} {'caught' if caught else 'NOT caught'}: {r.get('out', r.get('log', ''))[-160:]}")
         ok = ok and caught
-    inputs = [args.source.resolve(), ROOT / 'scripts/fixtures/rsx_vertex_cache.c.in', VIDEO / 'rsx_vertex_fetch.c',
+    for case, (name, old, new) in PROBES.items():
+        r = build_run(out, f'probe{case}', t, env, 'rsx_vertex_cache_probe.c.in', case)
+        results.append(r)
+        good = r.get('build') == 0 and r.get('run') == 0
+        print(f"{'PASS' if good else 'FAIL'} probe {case}: {r.get('out', r.get('log', ''))[-200:]}")
+        ok = ok and good
+        if t.count(old) != 1:
+            print(f'FAIL probe mutant {name}: anchor found {t.count(old)} times'); ok = False; continue
+        r = build_run(out, f'probe{case}-{name}', t.replace(old, new), env, 'rsx_vertex_cache_probe.c.in', case)
+        results.append(r)
+        caught = r.get('build') == 0 and r.get('run') == 1
+        print(f"{'probe mutant' if caught else 'FAIL probe mutant'} {name} {'caught' if caught else 'NOT caught'}: {r.get('out', r.get('log', ''))[-160:]}")
+        ok = ok and caught
+    inputs = [args.source.resolve(), ROOT / 'scripts/fixtures/rsx_vertex_cache.c.in',
+              ROOT / 'scripts/fixtures/rsx_vertex_cache_probe.c.in', VIDEO / 'rsx_vertex_fetch.c',
               VIDEO / 'rsx_vertex_fetch.h', VIDEO / 'rsx_index_strip.h', VIDEO / 'rsx_vp_layout.h', Path(__file__)]
     (out / 'result.json').write_text(json.dumps(dict(ok=ok, game_inputs=False, results=results,
         source_hashes={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}), indent=2), encoding='utf-8')
     print('Evidence:', out)
     if not ok:
         sys.exit(1)
-    print('PASS: production vertex cache contract and', len(MUTANTS), 'mutants rejected')
+    print('PASS: production vertex cache contract,', len(PROBES), 'probes and', len(MUTANTS) + len(PROBES), 'mutants rejected')
 
 
 if __name__ == '__main__':

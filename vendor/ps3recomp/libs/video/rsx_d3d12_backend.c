@@ -9426,7 +9426,7 @@ enum { VC_N = 1u << 18, VC_PROBE = 16, VC_SWITCH_GAP = 120, VC_VERIFY_EVERY = 51
 typedef struct {
     u64 key, ep_idx, ep[8];
     u32 idx_ea, idx_len, ea[8], len[8];
-    u32 off, out, stride, gen, last_frame;
+    u32 off, out, stride, gen, last_frame, mn;
     rsx_index_strip cur_in, cur_out;
     u8 used, arena, nspan, valid;
 } vc_ent;
@@ -9438,6 +9438,21 @@ static int s_vc_on = -1, s_vc_verify, s_vc_stats;
 static u32 s_vc_run_first, s_vc_run_draw = 0xFFFFFFFFu, s_vc_run_epoch;
 static struct { u64 calls, hit, hit_v, fill, fill_v, dirty, bypass, full, unwatched, noncontig, reemit, reemit_v, switches,
                 verified, bad, t_hit, t_fill; } s_vcs;
+/* The EA of vertex mn of slot sl (*lo) when every 1 MiB page of the window
+ * from that element to the end of the range (span bytes; the last element
+ * reads 16 more) resolves in sequence. cellGcmResolveOffset maps MAIN per
+ * 1 MiB page (sys_rsx_context_iomap), so two endpoints in sequence do not
+ * say what the pages between them show. 0 when a page resolves elsewhere. */
+static int vc_slot_span(const rsx_vertex_fetch_slot* sl, u32 mn, u64 span, u32* lo)
+{
+    extern u32 cellGcmResolveLocated(int local, u32 offset);
+    const u32 off = sl->offset + mn * sl->stride;
+    *lo = cellGcmResolveLocated(sl->location, off);
+    for (u64 p = off & ~0xFFFFFu; p < (u64)off + span + 16u; p += 0x100000u)
+        if (cellGcmResolveLocated(sl->location, (u32)p) != (u64)(*lo & ~0xFFFFFu) + (p - (off & ~0xFFFFFu))) return 0;
+    return 1;
+}
+
 static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
 {
     *loc = s_vca[arena & 1].gpu;
@@ -9554,6 +9569,10 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
         (!kind || !memcmp(&e->cur_in, &s_vc_io.cursor, sizeof s_vc_io.cursor))) {
         int clean = vm_clean_since(e->idx_ea, e->idx_len, e->ep_idx);
         for (u32 i = 0; clean && i < e->nspan; i++) clean = vm_clean_since(e->ea[i], e->len[i], e->ep[i]);
+        /* The MAIN window can be remapped (sys_rsx_context_iomap): the key
+         * holds the raw offsets and the recorded EAs stay clean while the
+         * offsets now show other data. */
+        for (u32 i = 0; clean && i < e->nspan; i++) { u32 lo; clean = vc_slot_span(&b.slots[i], e->mn, e->len[i] - 16u, &lo) && lo == e->ea[i]; }
         if (clean) {
             e->last_frame = s_vc_frame;
             if (s_vc_verify && ++s_vcs.verified % VC_VERIFY_EVERY == 0) {
@@ -9602,7 +9621,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
     u32 mn = 0xFFFFFFFFu, mx = 0;
     for (u32 k = 0; k < count; k++) {
         u32 v = isz == 2 ? ((u32)ip[2*k] << 8 | ip[2*k+1]) : ((u32)ip[4*k] << 24 | (u32)ip[4*k+1] << 16 | (u32)ip[4*k+2] << 8 | ip[4*k+3]);
-        if (state->restart_index_enable && v == state->restart_index) continue;
+        if (kind && state->restart_index_enable && v == state->restart_index) continue;   /* a TRIANGLES list fetches it */
         if (v < mn) mn = v;
         if (v > mx) mx = v;
     }
@@ -9610,12 +9629,12 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
         if (s_vc_io.cursor.held >= 1) { if (s_vc_io.cursor.first < mn) mn = s_vc_io.cursor.first; if (s_vc_io.cursor.first > mx) mx = s_vc_io.cursor.first; }
         if (s_vc_io.cursor.held >= 2) { if (s_vc_io.cursor.previous < mn) mn = s_vc_io.cursor.previous; if (s_vc_io.cursor.previous > mx) mx = s_vc_io.cursor.previous; }
     }
+    e->mn = mn;
     if (mn <= mx) for (u32 i = 0; i < b.count; i++) {
         const rsx_vertex_fetch_slot* sl = &b.slots[i];
         const u64 span = (u64)(mx - mn) * sl->stride;
-        const u32 lo = cellGcmResolveLocated(sl->location, sl->offset + mn * sl->stride);
-        const u32 hi = cellGcmResolveLocated(sl->location, sl->offset + mx * sl->stride);
-        if ((u64)(u32)(hi - lo) != span || span > (64u << 20)) { s_vcs.noncontig++; e->valid = 0; break; }
+        u32 lo;
+        if (span > (64u << 20) || !vc_slot_span(sl, mn, span, &lo)) { s_vcs.noncontig++; e->valid = 0; break; }
         e->ea[i] = lo; e->len[i] = (u32)span + 16u; e->nspan = (u8)(i + 1);
         e->ep[i] = vm_watch(lo, e->len[i]);
         if (!e->ep[i]) e->valid = 0;
