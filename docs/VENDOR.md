@@ -125,6 +125,12 @@ Those results do not measure the reviewed version.
 
 ## Indexed vertex upload cache
 
+Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp` has
+no converted-vertex cache. Validity comes from the guest write watch of #332
+(above). sp00nznet/ps3recomp#718 keys a cross-frame vertex cache by a content
+hash; hashing the vertex ranges cost 9.3 ms per frame in a MotorStorm
+diagnostic, so this cache uses the watch instead of a hash.
+
 `RSX_VC_CACHE=1` (with `PS3RECOMP_VM_WRITE_WATCH=1`) in
 `libs/video/rsx_d3d12_backend.c` keeps converted indexed VP uploads
 (triangles, strips and fans; not quads). The key hashes the draw kind, index
@@ -133,7 +139,13 @@ slot's address, format and stride, and the constant attributes. Strips and
 fans also key the cursor they continue from. An entry is reused only if the
 watch reports its index span and each slot's referenced vertex span clean
 since the epoch armed before conversion. A strip entry's span also covers the
-held first and previous vertices. Conversion writes straight into one of two
+held first and previous vertices. A TRIANGLES list fetches a restart-valued
+index, so only strips and fans leave the restart index out of the span. The
+key holds raw slot offsets, so a hit resolves each range again and requires
+the recorded address: a remapped MAIN window misses. A fill requires every
+1 MiB MAIN page of a range to resolve in sequence; a range that does not is
+converted into the ring at each call. These three rules come from the #363
+review. Conversion writes straight into one of two
 persistent upload-heap arenas. Arenas are bump-allocated and never rewritten
 in place. At a present with no recorded draws, when the active arena is over
 3/4 full, the renderer waits for the GPU and switches to the other arena,
@@ -151,7 +163,25 @@ the production cache with the real attribute prepare and authored memory,
 watch and uploaders. It covers reuse, element, index, local-array and
 constant changes, strip cursor and held vertices, arena switch draining and
 invalidation, ring fallback and verify mode. It also rejects twelve source mutants that
-drop a guard. It uses no game data.
+drop a guard. Three probes from the #363 review
+([fixtures/rsx_vertex_cache_probe.c.in](../scripts/fixtures/rsx_vertex_cache_probe.c.in))
+write a restart-valued vertex of a TRIANGLES list, remap the MAIN window under
+unchanged LOCAL indices, and write through a noncontiguous interior MAIN
+page. Each must miss with fresh bytes, and each reuses outdated data when its
+rule is removed (three more mutants). It uses no game data.
+
+Measured result (one machine, i7-12700K + RTX 4070 SUPER; exe
+`708ed319182811a3`, built from this branch at `db2746bb` plus two local input
+aids that are not in the branch; idle-vehicle race, window 120 to 150 s, the
+same exe with the cache on and off, 8 alternating races per arm): 938.1
+presents per 30 s with the cache against 870.4 without (+2.26 fps, standard
+error 0.54, Mann-Whitney U 62/64, one-sided permutation p = 0.0001; ranges
+908-968 and 796-917). Frame_clock CPU per present falls from 27.3 to 17.2 ms;
+the main thread, which limits the frame rate, moves from 16.6 to 16.1 ms. In
+the cache races: about 1.11 M hits per 600 presents, hit path 0.54 ms per
+present, 0-2 arena switches, `full=0`, `noncontig=0`. A verify-mode race on
+the same exe: `BAD=0` over 1.1 M hits per 600 presents (1 in 512 compared).
+Run-to-run variation on this machine is up to about 0.8 fps between sessions.
 
 ## Coherent surface prefetch (#322)
 
