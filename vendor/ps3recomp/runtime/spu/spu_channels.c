@@ -816,6 +816,12 @@ void spu_pm_fill_note(spu_context* ctx, uint32_t lsa, const void* bytes16, const
  * are the FINAL memory bytes exactly as the following memcpy will land
  * them (raw BE). First healthy-phase baseline of who advances the gate.
  * SPU_WP=0 disables both sides; default ON. */
+/* SPU_INPLACE_MERGE (spu_dma.h): learned in-place ranges, (ea << 32 | size)
+ * in an open-addressed table, and counters: merged PUTs, chunks skipped,
+ * chunks that kept a newer value, learned ranges; PUTs that kept one. */
+uint64_t g_spu_ipm_keys[4096];
+long long g_spu_ipm_stat[4];
+long long g_spu_ipm_kept_puts;
 void spu_wp_note(const spu_context* ctx, uint32_t ea, uint32_t size,
                  const void* new_bytes, const char* by)
 {

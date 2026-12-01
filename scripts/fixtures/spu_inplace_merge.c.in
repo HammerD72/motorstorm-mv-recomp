@@ -1,0 +1,144 @@
+/* Game-free fixture for SPU_INPLACE_MERGE (spu_dma.h). The merge functions
+ * are pasted in from the runtime source by check_spu_inplace_merge.py; this
+ * file supplies a minimal context, a guest buffer and the DMA order a job
+ * produces: GET into local store, PPU store to guest memory, SPU change in
+ * local store, PUT back. Exit 0 = every case holds; 1 = a case failed. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SPU_LS_SIZE 0x40000u
+#define SPU_LS_MASK (SPU_LS_SIZE - 1u)
+
+typedef struct spu_context {
+    uint64_t pc;
+    struct { uint32_t lsa, size, source_ea; int image_id; uint32_t rel; } resident_code[4];
+    struct { uint32_t ea, lsa, size, cap; uint8_t* snap; int has; } ipm[64];
+    uint32_t ipm_next;
+} spu_context;
+
+uint64_t g_spu_ipm_keys[4096];
+long long g_spu_ipm_stat[4];
+long long g_spu_ipm_kept_puts;
+
+@IPM_BLOCK@
+
+#define EA 0x53AB5980u
+#define LSA 0x6400u
+#define SIZE 6464u
+static uint8_t guest[0x10000];      /* guest bytes at EA .. EA + SIZE */
+static uint8_t ls[SPU_LS_SIZE];
+static int failures;
+
+static void check(int ok, const char* what)
+{
+    if (!ok) { failures++; fprintf(stderr, "FAIL %s\n", what); }
+    else printf("ok %s\n", what);
+}
+/* The DMA paths in mfc_do_transfer, reduced to the merge calls. */
+static void get(spu_context* c, uint32_t lsa, uint32_t ea, uint32_t size)
+{
+    memcpy(&ls[lsa], &guest[ea - EA], size);
+    spu_ipm_note_get(c, lsa, ea, size, &ls[lsa]);
+}
+static void put(spu_context* c, uint32_t lsa, uint32_t ea, uint32_t size)
+{
+    const uint8_t* snap = spu_ipm_put_snap(c, lsa, ea, size);
+    spu_ipm_copy(&guest[ea - EA], &ls[lsa], size, snap);
+}
+static void fill(uint8_t* p, uint32_t n, uint8_t v) { memset(p, v, n); }
+static int all(const uint8_t* p, uint32_t n, uint8_t v)
+{
+    for (uint32_t i = 0; i < n; i++) if (p[i] != v) return 0;
+    return 1;
+}
+/* A context running staged image `image` at its link base. */
+static spu_context* job(int image)
+{
+    spu_context* c = (spu_context*)calloc(1, sizeof *c);
+    c->resident_code[0].lsa = 0x4000; c->resident_code[0].size = 0x2400;
+    c->resident_code[0].image_id = image; c->pc = 0x5A84;
+    return c;
+}
+
+int main(void)
+{
+#ifdef _WIN32
+    _putenv("SPU_INPLACE_MERGE=1");
+    _putenv("SPU_INPLACE_MERGE_IMAGES=211");
+#else
+    setenv("SPU_INPLACE_MERGE", "1", 1);
+    setenv("SPU_INPLACE_MERGE_IMAGES", "211", 1);
+#endif
+    spu_context* c = job(211);
+    check(spu_ipm_on(), "switch read");
+
+    /* 1. First write-back: nothing learned yet, every byte is stored, and
+     * the range is learned from it. */
+    fill(guest, SIZE, 0x11); get(c, LSA, EA, SIZE);
+    fill(guest, 64, 0xAA);                       /* PPU node-0 store mid-job */
+    put(c, LSA, EA, SIZE);
+    check(all(guest, 64, 0x11), "unlearned range: plain copy restores the GET bytes");
+    check(spu_ipm_learned(((uint64_t)EA << 32) | SIZE), "write-back teaches the range");
+
+    /* 2. The race: the PPU stores node 0 between GET and PUT, the job
+     * changes node 5. Node 0 keeps the PPU value, node 5 takes the job's. */
+    fill(guest, SIZE, 0x22); get(c, LSA, EA, SIZE);
+    fill(guest, 64, 0xAA);
+    fill(&ls[LSA + 5 * 64], 64, 0x55);
+    put(c, LSA, EA, SIZE);
+    check(all(guest, 64, 0xAA), "PPU store made while the job ran survives");
+    check(all(guest + 5 * 64, 64, 0x55), "chunk the job changed is written");
+    check(all(guest + 64, 4 * 64, 0x22) && all(guest + 6 * 64, SIZE - 6 * 64, 0x22), "untouched chunks unchanged");
+
+    /* 3. Both changed the same chunk: the job's bytes win (it wrote them). */
+    fill(guest, SIZE, 0x33); get(c, LSA, EA, SIZE);
+    fill(guest + 7 * 64, 16, 0xAA);
+    fill(&ls[LSA + 7 * 64], 16, 0x66);
+    put(c, LSA, EA, SIZE);
+    check(all(guest + 7 * 64, 16, 0x66), "chunk changed by both takes the job's bytes");
+
+    /* 4. Partial write-back of nodes 2..3 lines up with the snapshot
+     * (every node holds different bytes, so a misaligned compare shows). */
+    for (uint32_t i = 0; i < SIZE; i++) guest[i] = (uint8_t)(0x40 + i / 64);
+    get(c, LSA, EA, SIZE);
+    fill(guest + 2 * 64, 64, 0xAA);
+    fill(&ls[LSA + 3 * 64], 64, 0x77);
+    put(c, LSA + 2 * 64, EA + 2 * 64, 128);
+    check(all(guest + 2 * 64, 64, 0xAA) && all(guest + 3 * 64, 64, 0x77), "partial PUT merges at its offset");
+
+    /* 5. Another GET over the local copy ends the record: the PUT that
+     * follows writes what is now in local store, every byte. */
+    fill(guest, SIZE, 0x55); get(c, LSA, EA, SIZE);
+    memcpy(&ls[LSA], &guest[SIZE], 32); spu_ipm_note_get(c, LSA, EA + SIZE, 32, &ls[LSA]);
+    fill(&ls[LSA], 32, 0x99);
+    fill(guest, 64, 0xAA);
+    put(c, LSA, EA, SIZE);
+    check(all(guest, 32, 0x99) && all(guest + 32, 32, 0x55), "overwritten local copy is not merged");
+
+    /* 6. Local bytes PUT to another address are not that buffer's write-back. */
+    fill(guest, 2 * SIZE, 0x66); get(c, LSA, EA, SIZE);
+    fill(guest + SIZE, 64, 0xAA);
+    put(c, LSA, EA + SIZE, 64);
+    check(all(guest + SIZE, 64, 0x66), "PUT to a different address copies every byte");
+
+    /* 7. Image filter: a write-back by image 214 does not teach its range. */
+    spu_context* x = job(214);
+    uint32_t ea2 = EA + 0x4000;
+    fill(guest + 0x4000, 512, 0x10); get(x, LSA, ea2, 512); put(x, LSA, ea2, 512);
+    check(!spu_ipm_learned(((uint64_t)ea2 << 32) | 512), "image 214 write-back not learned");
+    get(x, LSA, ea2, 512); fill(guest + 0x4000, 16, 0xAA); put(x, LSA, ea2, 512);
+    check(all(guest + 0x4000, 16, 0x10), "unlearned image keeps the plain copy");
+
+    /* 8. Another context of the same job reuses the learned range. */
+    spu_context* d = job(211);
+    fill(guest, SIZE, 0x77); get(d, LSA, EA, SIZE);
+    fill(guest, 64, 0xAA);
+    put(d, LSA, EA, SIZE);
+    check(all(guest, 64, 0xAA), "learned range merges on another context");
+
+    check(g_spu_ipm_stat[0] >= 4 && g_spu_ipm_kept_puts >= 3, "counters");
+    printf(failures ? "FAILED %d\n" : "PASS\n", failures);
+    return failures ? 1 : 0;
+}

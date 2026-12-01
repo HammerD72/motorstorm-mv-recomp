@@ -1,5 +1,43 @@
 # Vendor provenance and upstream
 
+## In-place job write-back merge (#365)
+
+Game source commit: this branch. Not in the fork: the change is in
+`runtime/spu/spu_dma.h` (merge functions and the GET and PUT call sites),
+`spu_context.h` (64 GET records per context), `spu_channels.c` (key table
+and counters) and `spu_mfc_registry.h` (`spu_mfc_release` frees the
+snapshots). Default off.
+
+With `SPU_INPLACE_MERGE=1`, each SPU context records its last 64 GETs
+(EA, local-store address, size). A later GET that lands on a recorded
+local-store range ends that record. A PUT whose source lies inside a
+recorded range at the same EA offset is a write-back. The first write-back
+of an (EA, size) range teaches the range; `SPU_INPLACE_MERGE_IMAGES` limits
+learning to PUTs issued from the listed staged job images. A GET of a
+learned range keeps a copy of the bytes it fetched, and the PUT that writes
+it back stores only the 16-byte chunks whose local-store bytes differ from
+that copy. Chunks the job changed are written even if the PPU changed them
+too. Ranges are learned from 16 bytes to 64 KiB; the table holds 4096.
+
+MotorStorm evidence (local diagnostic builds, not in this PR): per frame,
+the job kernel GETs the player hierarchy's 101 x 64-byte local array and
+spuconstraints PUTs it back about 0.1 ms later, carrying the fetched node-0
+bytes unchanged. In an unattended drive without the merge, 156 of 1120
+scene evaluates read a node 0 that the PUT had put back after the PPU's
+SetLocalToWorld, and every one matched that PUT. With the merge, 0 of 1001,
+although 67 of those frames still had the GET before and the PUT after the
+store. Learning from every image found more than 4096 in-place ranges
+(particle and vertex jobs) and cost frame time, hence the image list.
+
+[check_spu_inplace_merge.py](../scripts/check_spu_inplace_merge.py) pastes
+the merge functions into a fixture that replays GET, PPU store, SPU change
+and PUT: a PPU store survives, a changed chunk is written, a partial PUT
+merges at its offset, an overwritten local copy and a PUT to another EA
+copy every byte, a write-back from an unlisted image is not learned, and
+another context reuses a learned range. Seven mutants, each removing one
+guard, must fail. The check also pins the call sites, the record count
+and the snapshot release. It uses no game data.
+
 ## SPURS lane count override (#327)
 
 Fork branch `codex/spurs-lane-count` on `combined` `79e7bb4c`: `d3067667`

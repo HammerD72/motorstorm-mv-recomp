@@ -167,6 +167,158 @@ static inline int mfc_is_fence(uint32_t cmd)
  * Execute a single DMA transfer between local store and main memory.
  * Returns 0 on success, -1 on error.
  */
+/* SPU_INPLACE_MERGE=1: a job that GETs a buffer, changes part of it and
+ * PUTs the whole buffer back also writes back every byte it did not change.
+ * If the PPU stored into that buffer between the GET and the PUT, the PUT
+ * puts the GET-time bytes back over the PPU's store. On hardware the job
+ * normally finishes long before the PPU gets there; here it can start late
+ * and straddle the store (MotorStorm: spuconstraints rewrites a vehicle
+ * hierarchy's local array across the PPU's node-0 SetLocalToWorld, and the
+ * vehicle is drawn a frame behind).
+ *
+ * With the flag, a PUT of a range this context fetched stores only the
+ * 16-byte chunks that differ from the GET-time bytes: the memory the job
+ * would leave had it run entirely before the PPU store. Chunks the job did
+ * change are written as before.
+ *
+ * GET-time bytes are kept only for learned ranges, (ea, size) pairs this
+ * context or another already fetched and wrote back at the same offset, so
+ * other buffers cost a scan of the context's last SPU_IPM_RING GETs.
+ * SPU_INPLACE_MERGE_IMAGES=<id>[,<id>...] learns only from PUTs issued by
+ * those staged job images (MotorStorm: 211 = spuconstraints); unset learns
+ * from every image, which in MotorStorm fills the table with particle and
+ * vertex buffers and costs frame time. */
+#define SPU_IPM_KEYS 4096u   /* power of two, open addressing */
+#define SPU_IPM_RING 64u     /* per-context GET records, power of two */
+static inline int spu_ipm_on(void)
+{
+    static int s = -1;
+    if (s < 0) { const char* e = getenv("SPU_INPLACE_MERGE"); s = (e && *e == '1') ? 1 : 0; }
+    return s;
+}
+/* The PUT comes from a staged image SPU_INPLACE_MERGE_IMAGES names. */
+static inline int spu_ipm_image_ok(const spu_context* spu)
+{
+    static int s_n = -1; static int s_ids[8];
+    if (s_n < 0) {
+        int n = 0; const char* e = getenv("SPU_INPLACE_MERGE_IMAGES");
+        while (e && *e && n < 8) {
+            char* end; long v = strtol(e, &end, 10);
+            if (end == e) break;
+            s_ids[n++] = (int)v; e = end;
+            while (*e == ',' || *e == ' ') e++;
+        }
+        s_n = n;
+    }
+    if (!s_n) return 1;
+    uint32_t pc = (uint32_t)spu->pc & SPU_LS_MASK;
+    for (int r = 0; r < 4; r++)
+        if (spu->resident_code[r].size && pc >= spu->resident_code[r].lsa
+            && pc < spu->resident_code[r].lsa + spu->resident_code[r].size)
+            for (int i = 0; i < s_n; i++)
+                if (spu->resident_code[r].image_id == s_ids[i]) return 1;
+    return 0;
+}
+static inline uint32_t spu_ipm_slot(uint64_t key)
+{
+    return (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 52) & (SPU_IPM_KEYS - 1u);
+}
+static inline int spu_ipm_learned(uint64_t key)
+{
+    extern uint64_t g_spu_ipm_keys[SPU_IPM_KEYS];
+    for (uint32_t n = 0, i = spu_ipm_slot(key); n < SPU_IPM_KEYS; n++, i = (i + 1u) & (SPU_IPM_KEYS - 1u)) {
+        uint64_t k = __atomic_load_n(&g_spu_ipm_keys[i], __ATOMIC_RELAXED);
+        if (k == key) return 1;
+        if (!k) return 0;
+    }
+    return 0;
+}
+static inline void spu_ipm_learn(uint64_t key)
+{
+    extern uint64_t g_spu_ipm_keys[SPU_IPM_KEYS];
+    extern long long g_spu_ipm_stat[4];
+    for (uint32_t n = 0, i = spu_ipm_slot(key); n < SPU_IPM_KEYS; n++, i = (i + 1u) & (SPU_IPM_KEYS - 1u)) {
+        uint64_t k = __atomic_load_n(&g_spu_ipm_keys[i], __ATOMIC_RELAXED);
+        if (k == key) return;
+        if (k) continue;
+        uint64_t z = 0;
+        if (__atomic_compare_exchange_n(&g_spu_ipm_keys[i], &z, key, 0,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            long long c = __atomic_add_fetch(&g_spu_ipm_stat[3], 1, __ATOMIC_RELAXED);
+            if (c <= 16 || (c & 255) == 0)
+                fprintf(stderr, "[ipm] learned in-place range #%lld ea=0x%08X size=%u\n",
+                        c, (uint32_t)(key >> 32), (uint32_t)key);
+            return;
+        }
+        if (z == key) return;
+    }
+    { static int _n = 0; if (_n++ < 4) fprintf(stderr, "[ipm] key table full\n"); }
+}
+/* After a GET landed: end the records it overwrote, record it, and keep
+ * its bytes when the range is learned. */
+static inline void spu_ipm_note_get(spu_context* spu, uint32_t lsa, uint32_t ea,
+                                    uint32_t size, const uint8_t* ls)
+{
+    for (uint32_t i = 0; i < SPU_IPM_RING; i++)
+        if (spu->ipm[i].has && lsa < spu->ipm[i].lsa + spu->ipm[i].size
+            && spu->ipm[i].lsa < lsa + size)
+            spu->ipm[i].has = 0;
+    if (size < 16 || size > 0x10000u) return;
+    uint32_t s = spu->ipm_next++ & (SPU_IPM_RING - 1u);
+    spu->ipm[s].ea = ea; spu->ipm[s].lsa = lsa; spu->ipm[s].size = size; spu->ipm[s].has = 1;
+    if (spu_ipm_learned(((uint64_t)ea << 32) | size)) {
+        if (spu->ipm[s].cap < size) {
+            free(spu->ipm[s].snap);
+            uint32_t c = (size + 0xFFFu) & ~0xFFFu;
+            spu->ipm[s].snap = (uint8_t*)malloc(c);
+            spu->ipm[s].cap = spu->ipm[s].snap ? c : 0;
+        }
+        if (spu->ipm[s].snap) { memcpy(spu->ipm[s].snap, ls, size); spu->ipm[s].has = 2; }
+    }
+}
+/* The GET-time bytes for this PUT's range, or NULL (plain copy). A PUT
+ * that writes a recorded, not yet learned range back at the same offset
+ * teaches the key for the next GET. */
+static inline const uint8_t* spu_ipm_put_snap(spu_context* spu, uint32_t lsa, uint32_t ea,
+                                              uint32_t size)
+{
+    for (uint32_t k = 0; k < SPU_IPM_RING; k++) {
+        uint32_t i = (spu->ipm_next - 1u - k) & (SPU_IPM_RING - 1u);
+        if (!spu->ipm[i].has) continue;
+        uint32_t gl = spu->ipm[i].lsa, ge = spu->ipm[i].ea, gs = spu->ipm[i].size;
+        if (lsa < gl || lsa + size > gl + gs || ea - ge != lsa - gl) continue;
+        if (spu->ipm[i].has == 2) return spu->ipm[i].snap + (lsa - gl);
+        if (spu_ipm_image_ok(spu)) spu_ipm_learn(((uint64_t)ge << 32) | gs);
+        return NULL;
+    }
+    return NULL;
+}
+/* The PUT copy: every byte without a snapshot, else only the chunks the
+ * SPU changed since the GET. */
+static inline void spu_ipm_copy(uint8_t* dst, const uint8_t* ls, uint32_t size,
+                                const uint8_t* snap)
+{
+    if (!snap) { memcpy(dst, ls, size); return; }
+    extern long long g_spu_ipm_stat[4];
+    extern long long g_spu_ipm_kept_puts;
+    long long skipped = 0, kept = 0;
+    uint32_t o = 0;
+    for (; o + 16 <= size; o += 16) {
+        if (memcmp(ls + o, snap + o, 16)) memcpy(dst + o, ls + o, 16);
+        else { skipped++; if (memcmp(dst + o, ls + o, 16)) kept++; }
+    }
+    for (; o < size; o++) if (ls[o] != snap[o]) dst[o] = ls[o];
+    long long n = __atomic_add_fetch(&g_spu_ipm_stat[0], 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_spu_ipm_stat[1], skipped, __ATOMIC_RELAXED);
+    long long k = __atomic_add_fetch(&g_spu_ipm_stat[2], kept, __ATOMIC_RELAXED);
+    if (kept) {
+        long long e = __atomic_add_fetch(&g_spu_ipm_kept_puts, 1, __ATOMIC_RELAXED);
+        if (e <= 16 || (e & 1023) == 0)
+            fprintf(stderr, "[ipm] merged PUT #%lld size=%u kept %lld newer chunk(s) (merged puts=%lld, chunks kept=%lld)\n",
+                    e, size, kept, n, k);
+    }
+}
+
 static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                                    uint32_t size, uint32_t cmd, uint32_t tag)
 {
@@ -719,6 +871,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                       fflush(stderr);
           } }
         memcpy(ls_ptr, ea_ptr, size);
+        if (spu_ipm_on()) spu_ipm_note_get(spu, lsa, (uint32_t)ea, size, (const uint8_t*)ls_ptr);
         /* Round 17: policy GETs landing in the PM launch window log the
          * payload bytes -- the healthy fillers of 0xEB0/0x11B0 stop firing
          * at the wedge; their absence names the dead producer. */
@@ -816,6 +969,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
             extern void spu_lockline_unlock(void);
             extern void spu_lockguard_check(spu_context*, uint32_t, const uint8_t*, uint32_t, const char*);
             spu_lockguard_check(spu, (uint32_t)ea, (const uint8_t*)ls_ptr, size, "PUT");
+            const uint8_t* ipm = spu_ipm_on() ? spu_ipm_put_snap(spu, lsa, (uint32_t)ea, size) : NULL;
             uint32_t a0 = (uint32_t)ea & ~127u;
             uint32_t a1 = ((uint32_t)ea + size - 1u) & ~127u;
             int span_reserved = 0;
@@ -825,14 +979,14 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
             }
             if (span_reserved) {
                 spu_lockline_lock();
-                memcpy(ea_ptr, ls_ptr, size);
+                spu_ipm_copy((uint8_t*)ea_ptr, (const uint8_t*)ls_ptr, size, ipm);
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) spu_coh_notify_write_except(a, spu);
                     if (a == a1) break;
                 }
                 spu_lockline_unlock();
             } else {
-                memcpy(ea_ptr, ls_ptr, size);
+                spu_ipm_copy((uint8_t*)ea_ptr, (const uint8_t*)ls_ptr, size, ipm);
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) {
                         spu_lockline_lock();

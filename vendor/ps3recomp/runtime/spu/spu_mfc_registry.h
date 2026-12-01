@@ -94,6 +94,12 @@ static mfc_engine* mfc_for(spu_context* ctx)
 void spu_mfc_release(spu_context* ctx)
 {
     if (!ctx) return;
+    /* SPU_INPLACE_MERGE GET-time snapshots (spu_dma.h): owned by the
+     * context, which may be wiped and reused after this. */
+    for (unsigned i = 0; i < sizeof ctx->ipm / sizeof ctx->ipm[0]; i++) {
+        free(ctx->ipm[i].snap);
+        ctx->ipm[i].snap = NULL; ctx->ipm[i].cap = 0; ctx->ipm[i].has = 0;
+    }
     AcquireSRWLockExclusive(&s_mfc_claim_lock);
     InterlockedIncrement64(&s_mfc_generation);
     for (int i = 0; i < SPU_MAX_CONTEXTS; i++) {
