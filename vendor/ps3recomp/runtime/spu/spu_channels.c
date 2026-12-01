@@ -740,6 +740,16 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
 }
 
 /* Private ownership and generation-validated warm engine lookup. */
+/* SPU_INPLACE_MERGE (spu_dma.h): the GET-time copies belong to the context
+ * and go with its MFC state. */
+static void spu_ipm_release(spu_context* ctx)
+{
+    for (unsigned i = 0; i < sizeof ctx->ipm / sizeof ctx->ipm[0]; i++) {
+        free(ctx->ipm[i].snap);
+        ctx->ipm[i].snap = NULL; ctx->ipm[i].cap = 0; ctx->ipm[i].has = 0;
+    }
+}
+#define SPU_MFC_RELEASE_EXTRA(ctx) spu_ipm_release(ctx)
 #include "spu_mfc_registry.h"
 
 /* ===========================================================================

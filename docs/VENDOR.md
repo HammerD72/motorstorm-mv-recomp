@@ -5,8 +5,9 @@
 Game source commit: this branch. Not in the fork: the change is in
 `runtime/spu/spu_dma.h` (merge functions and the GET and PUT call sites),
 `spu_context.h` (64 GET records per context), `spu_channels.c` (key table
-and counters) and `spu_mfc_registry.h` (`spu_mfc_release` frees the
-snapshots). Default off.
+and counters; it frees the snapshots through `spu_mfc_release`, which
+`spu_mfc_registry.h` gives a default-empty `SPU_MFC_RELEASE_EXTRA` hook).
+Default off.
 
 With `SPU_INPLACE_MERGE=1`, each SPU context records its last 64 GETs
 (EA, local-store address, size). A later GET that lands on a recorded

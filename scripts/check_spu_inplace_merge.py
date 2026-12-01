@@ -52,7 +52,9 @@ def source_checks(dma, ctx, reg, chan):
     require('struct { uint32_t ea, lsa, size, cap; uint8_t* snap; int has; } ipm[64];' in ctx
             and 'uint32_t ipm_next;' in ctx, 'context holds SPU_IPM_RING records')
     require('#define SPU_IPM_RING 64u' in dma, 'ring size matches the context')
-    require('free(ctx->ipm[i].snap);' in reg, 'spu_mfc_release frees the snapshots')
+    require('free(ctx->ipm[i].snap);' in chan and 'SPU_MFC_RELEASE_EXTRA(ctx);' in reg
+            and chan.index('#define SPU_MFC_RELEASE_EXTRA(ctx) spu_ipm_release(ctx)') < chan.index('#include "spu_mfc_registry.h"'),
+            'spu_mfc_release frees the snapshots')
     for decl in ('uint64_t g_spu_ipm_keys[4096];', 'long long g_spu_ipm_stat[4];', 'long long g_spu_ipm_kept_puts;'):
         require(decl in chan, 'spu_channels.c defines ' + decl)
     require('#define SPU_IPM_KEYS 4096u' in dma, 'key table size matches its definition')

@@ -91,15 +91,15 @@ static mfc_engine* mfc_for(spu_context* ctx)
  * Release is allowed only after its SPU has stopped, so the engine is idle.
  * The next claimant re-initializes it. A context that never issued a
  * DMA holds no slot and this is a scan that finds nothing. */
+#ifndef SPU_MFC_RELEASE_EXTRA
+#define SPU_MFC_RELEASE_EXTRA(ctx) ((void)0)
+#endif
 void spu_mfc_release(spu_context* ctx)
 {
     if (!ctx) return;
-    /* SPU_INPLACE_MERGE GET-time snapshots (spu_dma.h): owned by the
-     * context, which may be wiped and reused after this. */
-    for (unsigned i = 0; i < sizeof ctx->ipm / sizeof ctx->ipm[0]; i++) {
-        free(ctx->ipm[i].snap);
-        ctx->ipm[i].snap = NULL; ctx->ipm[i].cap = 0; ctx->ipm[i].has = 0;
-    }
+    /* Per-context state the includer owns (spu_channels.c: the
+     * SPU_INPLACE_MERGE snapshots); the context may be wiped after this. */
+    SPU_MFC_RELEASE_EXTRA(ctx);
     AcquireSRWLockExclusive(&s_mfc_claim_lock);
     InterlockedIncrement64(&s_mfc_generation);
     for (int i = 0; i < SPU_MAX_CONTEXTS; i++) {
