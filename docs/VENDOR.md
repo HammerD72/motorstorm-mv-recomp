@@ -1,5 +1,27 @@
 # Vendor provenance and upstream
 
+## SPURS lane count override (#327)
+
+Fork branch `codex/spurs-lane-count` on `combined` `79e7bb4c`: `d3067667`
+(code), `e8dcbfda` (check), open as robbe1912/ps3recomp#13. Here: the code and
+the check carried from `9c978b40` and `91ed55ec`, plus one change: a SPURS
+instance that requests one lane keeps it, because a race creates a one-lane
+instance beside the five-lane job instance and the override raised both.
+Default off.
+
+`SPURS_LANES=N` with `N` in 1..6 replaces the lane count that the game
+requests for an instance that requests more than one lane.
+`spurs_initialize_common` applies it after its validity check and writes the
+effective count to the instance. The log line of the initialization shows
+`nSpus=<effective> requested=<game>`.
+
+Checks: `python scripts/check_spurs_lane_count.py` rejects 6 header, 8 source
+and 5 launcher mutants (the source mutants include a one-lane instance that
+takes the override), and compiles `cellSpurs.c` syntax-only.
+
+Measured result: see `--spurs-lanes` in [OPERATIONS.md](OPERATIONS.md):
++1.56 fps +/- 0.40 SE at the start of a race, 8 races per arm.
+
 ## Compact VP vertex layout (#339)
 
 Local to this vendor copy; there is no `combined` counterpart. The D3D12 VP
@@ -2340,6 +2362,22 @@ checks the runtime hook, wait behavior, and launcher. The author
 reported timings for the original path in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327).
 Those timings do not measure the reviewed version.
 
+## Async SPU task thread pool
+
+`runtime/spu/spu_task_pool.h` carries the POSIX pool from
+sp00nznet/ps3recomp#733 (`6f88eec1`, MIT) and adds a Windows half with an
+SRW lock, a condition variable and `CreateThread` (stack reserved, not
+committed). `spu_workload.c` uses it on both platforms when
+`PS3RECOMP_SPU_TASK_POOL=1`; otherwise each async task keeps its own new
+thread. The no-queue rule is #733's: a task is handed to the pool only when
+more pool threads are idle than tasks are queued, so a task that waits for
+another can never be queued behind it. Pool threads carry thread-local state
+from one task into the next, which is why the pool is opt-in.
+
+`python scripts/check_spu_task_pool.py` audits the wiring and the launcher,
+then compiles and runs #733's reuse, no-queue, stress and retirement cases on
+the host platform, with header mutants that must fail.
+
 ## Held SPU float controls (#338)
 
 Fork branch: `review/spu-float-held`,
@@ -2368,6 +2406,48 @@ scope mutants. Its existing exact-rational oracle passes 36,816 helper lanes.
 These checks need no private input and do not cover SPU FPSCR status flags.
 
 Measured result: none. No run yet.
+
+## Whole-vector vperm, vmaxfp and vminfp in the curated lifter
+
+Game source commit: this branch. `vperm` was emitted as a 16-iteration byte
+loop, and `vmaxfp`/`vminfp` as four byte-swapped scalar lanes with explicit NaN
+and signed-zero rules. They now call `ppu_vx_perm`, `ppu_vx_max` and
+`ppu_vx_min` from the source preamble, with the same results:
+
+- `vperm` selects `(vA||vB)[vC[i] & 31]` on the raw big-endian bytes. With SSE2
+  a selector that is one run s, s+1, ..., s+15 (an `lvsl`/`lvsr` result, or
+  the identity) is a single 16-byte load from `vA||vB` at s; other selectors
+  use a branch-free byte table. SSSE3 builds shuffle every selector with
+  `pshufb`. The lift builds without SSSE3 today, so it uses the SSE2 path.
+- `vmaxfp`/`vminfp`: a NaN in vA, else in vB, gives that NaN quieted;
+  otherwise the larger (smaller) operand; for operands that compare equal, max
+  keeps vA unless its sign is set and min keeps vA only if its sign is set.
+  The compares are the same ordered compares under the same MXCSR, so DAZ
+  treats denormals as zero in both forms.
+
+Without SSE2, or with `PPU_VX_SCALAR`, the helpers are the old loops. A lift
+has to be regenerated to use them. `lvsl` and `lvsr` are unchanged.
+
+`scripts/check_ppu_vmx_perm.py` compiles the lifter's output for
+hand-assembled instructions next to the previous output and compares every
+vector register in every lane: random, special, denormal, signalling-NaN,
+equal and sign-only-different operands, run, high-bit, splat and random
+selectors, all four rounding modes with and without FTZ/DAZ, and aliased
+registers, for SSE2 at `-O1` and `-O2`, SSSE3 and the per-lane fallback. Eight
+mutants must differ: the run offset, a table that ignores vB, swapped shuffle
+sources, the max tie rule, the NaN order, NaN quieting, and the emission's
+operand order and helper.
+
+Measured result (28 Nov, i7-12700K + RTX 4070 SUPER, race scene, vehicle
+idle, 30 s windows from t=120 s, ABBA order, 16 runs each): a lift with this
+branch's helpers spliced into the working lift for these three instructions
+(4,744 sites), against the same lift without them, both built from the same
+local test tree with `PORT_OPTIMIZE_NATIVE`. Frame rate was 39.90 against
+38.90 fps (+1.00 +/- 0.43 fps, one-sided permutation p = 0.007; sd 0.68 and
+1.59 fps). One run without the helpers was slow (34.0 fps); without it the gain
+is +0.68 +/- 0.30 fps (p = 0.015). The unnamed PPU thread used 11.58 ms of CPU
+per presented frame against 11.84 ms (-0.26 ms) and the SPU job threads 66.4
+against 69.2 ms. No launch exited early (32 of 32).
 
 ## Whole-vector VMX float arithmetic in the curated lifter
 
