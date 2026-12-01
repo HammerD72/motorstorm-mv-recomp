@@ -30,6 +30,15 @@ although 67 of those frames still had the GET before and the PUT after the
 store. Learning from every image found more than 4096 in-place ranges
 (particle and vertex jobs) and cost frame time, hence the image list.
 
+Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe
+`98731577410eea096e3d59123ca987f4b16eb4c5d3a0bed895b0e7314476c29f` built
+from `c4c197df` plus two local input aids; idle-vehicle race, window 120 to
+150 s, the same exe with the switch on and off, 8 alternating races per
+arm): 884.3 presents per 30 s with the merge against 878.1 without
+(+0.20 fps, standard error 0.38, two-sided permutation p = 0.64), so no
+measurable cost. Each merge race learned 16 or more ranges and none filled
+the table.
+
 [check_spu_inplace_merge.py](../scripts/check_spu_inplace_merge.py) pastes
 the merge functions into a fixture that replays GET, PPU store, SPU change
 and PUT: a PPU store survives, a changed chunk is written, a partial PUT
