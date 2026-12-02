@@ -500,7 +500,9 @@ class ExecutionProfileTests(unittest.TestCase):
         self.rejected('does not support.*toolkit-default')
         record, env = self.launch('--execution-profile', 'toolkit-default')
         self.assertEqual(record['build_identity'], self.record)
-        self.assertFalse(any(k.startswith('SPU_') for k in env))
+        # The in-place merge is a launcher default, not a curated probe.
+        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')},
+                         {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'})
 
 
     def test_menu_build_rejects_original_replay_before_launch(self):
