@@ -7,7 +7,8 @@ Game source commit: this branch. Not in the fork: the change is in
 `spu_context.h` (64 GET records per context), `spu_channels.c` (key table
 and counters; it frees the snapshots through `spu_mfc_release`, which
 `spu_mfc_registry.h` gives a default-empty `SPU_MFC_RELEASE_EXTRA` hook).
-Default off.
+Off unless `SPU_INPLACE_MERGE=1`; `scripts/run.py` sets it by default
+(`--spu-inplace-merge 0` turns it off).
 
 With `SPU_INPLACE_MERGE=1`, each SPU context records its last 64 GETs
 (EA, local-store address, size). A later GET that lands on a recorded

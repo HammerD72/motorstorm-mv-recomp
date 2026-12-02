@@ -115,7 +115,8 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_default_baseline_exact_environment_and_record(self):
         record, env = self.launch()
         expected = {'SPU_PM_INTERP': '1', 'SPU_PROBE_INTERP': '0', **{k: '0' for k in profile.DISABLED_PROBES}}
-        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')}, expected)
+        merge = {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'}
+        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')}, {**expected, **merge})
         self.assertNotIn('FLOW_FSDBG', env)
         self.assertEqual(record['execution_profile'], 'baseline-interpreter')
         self.assertEqual(record['execution_environment'], expected)
@@ -282,8 +283,11 @@ class ExecutionProfileTests(unittest.TestCase):
             self.assertEqual(env.get(key), expected.get(key), key)
             self.assertEqual(record['environment'].get(key), expected.get(key), key)
 
-    def test_spu_inplace_merge_default_clears_inherited_selection(self):
-        self.check_spu_inplace_merge((), {})
+    def test_spu_inplace_merge_off_clears_inherited_selection(self):
+        self.check_spu_inplace_merge(('--spu-inplace-merge', '0'), {})
+
+    def test_spu_inplace_merge_default_learns_from_spuconstraints(self):
+        self.check_spu_inplace_merge((), {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'})
 
     def test_spu_inplace_merge_learns_from_spuconstraints(self):
         self.check_spu_inplace_merge(('--spu-inplace-merge', '1'),
@@ -327,8 +331,10 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(record['execution_profile'], 'toolkit-default')
         self.assertEqual(record['execution_environment'], {})
         self.assertEqual(record['build_identity'], self.record)
-        self.assertFalse(any(k.startswith('SPU_') for k in env))
-        self.assertFalse(any(k.startswith('SPU_') for k in record['environment']))
+        # The in-place merge is a launcher default, not a curated probe.
+        merge = {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'}
+        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')}, merge)
+        self.assertEqual({k: v for k, v in record['environment'].items() if k.startswith('SPU_')}, merge)
 
     def test_explicit_selection_and_adjacent_identity_for_alternate_executable(self):
         other = self.root / 'separate build/ms1_recomp.exe'
