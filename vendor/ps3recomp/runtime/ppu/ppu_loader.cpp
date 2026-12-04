@@ -1668,10 +1668,6 @@ static void pt_record(uint32_t addr) {
 }
 static void pt_restore(uint32_t addr) { for (int i=0;i<g_pt_n;i++) if (g_pt_addr[i]==addr) g_pt_live[i]=0; }
 #endif
-/* Stack of currently-executing indirect-call (vtable) targets on this thread, so a
- * write hook can name the virtual method that is running when it writes a value. */
-static PPU_THREAD_LOCAL uint32_t g_vcall_stk[128];
-static PPU_THREAD_LOCAL int      g_vcall_sp = 0;
 
 /* Every guest store commits through this: on a line no SPU has reserved (all of
  * them, until SPU code runs) it is the plain memcpy it replaced. */
@@ -1849,9 +1845,19 @@ static void ppu_fm_count_emit(const char* line)
 extern "C" volatile uint32_t ppu_fm_slow = PPU_FM_S_ALL;
 
 /* Page table of the fast paths: one byte per 4 KB guest page. ppu_fm_arm
- * sets the pages that hold an address with a slow-path reason. The header
- * declares it with C linkage. */
+ * sets the pages that hold an address with a slow-path reason, and the
+ * route bits of the flag word. The header declares it with C linkage. */
 unsigned char ppu_fm_kind[PPU_FM_PAGES];
+#if PPU_FM4
+/* Before ppu_fm_arm each page sends reads and writes to the out-of-line
+ * function: the lean gate reads the page byte only. The object fills the
+ * table before main. ppu_fm_arm sets the two bits again on each page. */
+namespace {
+struct PpuFmUnarmed {
+    PpuFmUnarmed() { memset(ppu_fm_kind, PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W, sizeof ppu_fm_kind); }
+} ppu_fm_unarmed;
+}
+#endif
 
 /* Hot-spin detector switch of the inline fast paths: 1 = the detector runs.
  * Only the exact value PPU_FM_SPINDET=0 turns it off. */
@@ -2055,7 +2061,7 @@ static void ppu_fm_mark_coh(uint32_t page)
  * function. That function reads the page answer itself. So no access
  * runs on the page byte of an old answer after the new answer is stored.
  * The bits of the read sync stay: PPU_FM_K_SYNC names that writer, and
- * the page stays out of line. */
+ * the page stays out of line. The route bits of ppu_fm_arm stay too. */
 extern "C" void ppu_fm_window_begin(unsigned page)
 {
     ppu_fm_page_or(page, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));
@@ -2072,6 +2078,8 @@ extern "C" void ppu_fm_window_end(unsigned page, int state)
         next = (old & PPU_FM_K_SYNC) ? (unsigned char)(old & sync) : 0;
         if (old & PPU_FM_K_COH)
             next |= (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH);
+        /* The route bits of the flag word and of the detector (ppu_fm_arm). */
+        next |= (unsigned char)(old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W));
         if (state == PPU_FM_ALIAS_MIXED)
             next |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
         else if (state == PPU_FM_ALIAS_ALIAS)
@@ -2091,6 +2099,14 @@ extern "C" void ppu_fm_window_end(unsigned page, int state) { (void)page; (void)
  * word ppu_fm_slow and fills the page table ppu_fm_kind. A second call
  * computes the same state.
  *
+ * PPU_FM4: the lean gate of the header reads the page byte only. So the arm
+ * sets the route bits of the flag word on each page: PPU_FM_K_SLOW_R for a
+ * read flag bit, PPU_FM_K_SLOW_W for a write flag bit. It sets
+ * PPU_FM_K_SLOW_R while the hot-spin detector is on: each read then takes
+ * the out-of-line function, and the detector runs in its fast body. The
+ * out-of-line function reads the flag word itself, so each switch keeps
+ * its behavior.
+ *
  * Any of these in the environment routes every memory access through the
  * out-of-line family, exactly as before the fast paths existed. PPU_FM=0 is
  * the runtime kill switch: same routing, no rebuild -- the one-binary A/B
@@ -2108,6 +2124,9 @@ extern "C" void ppu_fm_arm(void)
     const char* count;
     const char* atom;
 #if PPU_FM4
+    unsigned char word;          /* the route bits of the flag word, each page */
+#endif
+#if PPU_FM4
     vm_read_sync_set_mark_hook(ppu_fm_mark_sync);
     vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);
 #endif
@@ -2115,20 +2134,6 @@ extern "C" void ppu_fm_arm(void)
     spu_coh_set_mark_hook(ppu_fm_mark_coh);
 #endif
     ppu_fm_refpoll_page = refpoll;
-    for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
-        uint32_t e = p << PPU_FM_PAGE_SHIFT;
-        unsigned char kind = ppu_fm_page_kind(e);
-#if !PPU_FM4
-        if (ppu_fm_in_alias(e))
-            kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
-#else
-        /* A page with the alias bit keeps that form: its access runs on the
-         * primary address, and the page byte of that address has the bounds
-         * rule. */
-        if (ppu_fm_kind[p] & PPU_FM_K_ALIAS) kind = 0;
-#endif
-        ppu_fm_kind[p] |= kind;
-    }
     spindet = getenv("PPU_FM_SPINDET");
     if (spindet && spindet[0] == '0' && !spindet[1]) ppu_fm_spin_det = 0;
     /* PPU_FM_COUNT counts the calls of the accessors (ppu_fm_count_hit). The
@@ -2161,6 +2166,30 @@ extern "C" void ppu_fm_arm(void)
     atom = getenv("SPU_ATOM_EA");
     if (atom && ((uint32_t)strtoul(atom, 0, 16) & ~127u)) slow |= PPU_FM_S_WATCH;
     ppu_fm_slow = slow;
+#if PPU_FM4
+    word = (unsigned char)(((slow & PPU_FM_S_READ) ? PPU_FM_K_SLOW_R : 0u)
+                           | ((slow & PPU_FM_S_WRITE) ? PPU_FM_K_SLOW_W : 0u)
+                           | (ppu_fm_spin_det ? PPU_FM_K_SLOW_R : 0u));
+#endif
+    for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
+        uint32_t e = p << PPU_FM_PAGE_SHIFT;
+        unsigned char kind = ppu_fm_page_kind(e);
+#if !PPU_FM4
+        if (ppu_fm_in_alias(e))
+            kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+        ppu_fm_kind[p] |= kind;
+#else
+        /* A page with the alias bit keeps that form: its access runs on the
+         * primary address, and the page byte of that address has the bounds
+         * rule. */
+        if (ppu_fm_kind[p] & PPU_FM_K_ALIAS) kind = 0;
+        /* The arm sets its two route bits again. The bits of the writers at
+         * run time stay: the read sync, the coherency and the alias answer. */
+        ppu_fm_kind[p] = (unsigned char)((ppu_fm_kind[p]
+                                          & ~(PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W))
+                                         | kind | word);
+#endif
+    }
 }
 
 /* GCM_REFPOLL fire (read32 of VM_HLE_INJECT_BASE+0x2008). Env-gated,
@@ -2774,7 +2803,10 @@ static ppu_fn ppu_lookup(uint32_t a)
 
 /* Ported from sp00nznet/ps3recomp master e85647a3: per-thread 512-slot
  * indirect-call cache tagged with g_fn_gen so late registrations invalidate. */
-static ppu_fn ppu_lookup_icall(uint32_t a)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+static inline ppu_fn ppu_lookup_icall(uint32_t a)
 {
     struct IcSlot { uint32_t addr, gen; ppu_fn fn; };
     static thread_local IcSlot t_ic[512];
@@ -3197,10 +3229,363 @@ void ppu_veneer_probe(ppu_context* ctx)
                     (uint32_t)ctx->gpr[2] + 0xFFD0);
     }
 }
+/* Cold target-0 handler: runs out of line so ps3_indirect_call_impl<false>
+ * keeps its frame small. Returns the recovered address or 0 to return. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static uint32_t ppu_icall_null_target(ppu_context* ctx)
+{
+    uint32_t addr = 0;
+    if (addr == 0) {
+        /* Say so. A bctrl to 0 is nearly always a function-pointer table slot
+         * that was never populated, and returning quietly turns it into an
+         * infinite loop when the caller retries -- which is what it does. This
+         * had no report of any kind, so the failure presented as "a thread is
+         * busy in guest code" with nothing to grep for; Guitar Hero III spends
+         * its whole boot doing it. Same standing as [null-read]: on by default
+         * because a null call is always a bug, capped so it cannot flood, and
+         * PS3_NULL_CALL=0 turns it off.
+         *
+         * lr is the last DIRECT call site, not this one (bctrl does not write
+         * lr), so it names the neighbourhood rather than the instruction --
+         * still the fastest way to the right function. */
+        { static int s_nc = -1;
+          if (s_nc < 0) { const char* e = getenv("PS3_NULL_CALL");
+                          s_nc = (e && *e == '0') ? 0 : 1; }
+          /* Cap PER THREAD. A global cap lets one noisy thread exhaust it and
+           * silently hide every other thread's null calls -- the same trap the
+           * BRANCH-TO-0 log already fixed per image. Guitar Hero III's FMOD
+           * stream thread burned all 8 slots and hid the MAIN thread's, which
+           * is the one that matters. */
+          if (s_nc) { enum { NC_T = 64, NC_PER = 4 };
+              static long s_nt[NC_T];
+              unsigned ti = (unsigned)ctx->thread_id < NC_T
+                            ? (unsigned)ctx->thread_id : 0;
+              long s_n = s_nt[ti];
+              s_nt[ti] = s_n + 1;
+              if (s_n < NC_PER)
+                  /* r12 is NOT reliable here: a vtable bctrl loads ctr from
+                   * the OPD directly and never writes r12, so it prints stale
+                   * garbage. Dump the scratch registers the call sequence
+                   * actually used -- for a C++ virtual call r11/r9/r10 still
+                   * hold object/vtable/OPD, which is enough to see WHICH link
+                   * of the chain read as zero. */
+                  fprintf(stderr, "[null-call] guest called a NULL function pointer"
+                                  " (near lr=0x%08X, tid=%u)"
+                                  " r3=%08X r9=%08X r10=%08X r11=%08X r12=%08X\n",
+                          (uint32_t)ctx->lr, (unsigned)ctx->thread_id,
+                          (uint32_t)ctx->gpr[3],  (uint32_t)ctx->gpr[9],
+                          (uint32_t)ctx->gpr[10], (uint32_t)ctx->gpr[11],
+                          (uint32_t)ctx->gpr[12]);
+              /* ...and who made it, once per thread: lr only names the last
+               * direct call, which is usually the lwmutex around the real one. */
+              if (s_n == 0) ppu_dump_guest_stack(ctx, "nc");
+              else if (s_n == NC_PER)
+                  fprintf(stderr, "[null-call] tid=%u: further null calls not shown\n",
+                          (unsigned)ctx->thread_id);
+              if (s_n <= NC_PER) fflush(stderr); } }
+        /* PPU_OPD_RECOVER=1: ctr==0 while r12 still points at a VALID OPD means
+         * the lifted thunk failed to load the code word -- not that the function
+         * pointer is genuinely null. We already read opd[0] for the diagnostic
+         * below, so when it names a plausible code address, dispatch through it
+         * instead of returning. flOw dies exactly here during render init
+         * (func_0014F88C, opd[0]=0x10100148), and swallowing the call is why its
+         * engine never establishes a screen render-target config.
+         *
+         * Off by default: a genuinely-null pointer must still return quietly. */
+        {   static int _rec = -1;
+            if (_rec < 0) { const char* e = getenv("PPU_OPD_RECOVER"); _rec = e ? 1 : 0; }
+            uint32_t _opd = (uint32_t)ctx->gpr[12];
+            if (_rec && _opd && vm_base) {
+                uint32_t _c = __builtin_bswap32(*(volatile uint32_t*)(vm_base + _opd));
+                if (_c && (_c & 3) == 0) {
+                    static int _n2 = 0;
+                    if (_n2++ < 8)
+                        fprintf(stderr, "[ppu] OPD-RECOVER: ctr=0 -> dispatching opd[0]=0x%08X\n", _c);
+                    addr = _c;
+                }
+            }
+        }
+        if (addr == 0) {
+        /* Returning silently leaves r3 HOLDING THE FIRST ARGUMENT, so the guest
+         * reads its own input back as the return value and reports a nonsense
+         * error code. Tokyo Jungle: cellAudioSetNotifyEventQueue(key=0x23A0)
+         * "failed" with status 0x23A0 -- the key itself. Say so."*/
+        static int n = 0;
+        if (n++ < 400)
+        { char who[64]; ppu_guest_caller(who, sizeof who);
+          if (n <= 400) {
+            /* The lifted import thunk leaves the OPD address it loaded in r12,
+             * so we can tell a zero SLOT from a zeroed OPD -- i.e. whether the
+             * import was never resolved or was resolved and later clobbered. */
+            uint32_t opd = (uint32_t)ctx->gpr[12];
+            uint32_t o0 = (opd && vm_base) ? __builtin_bswap32(*(volatile uint32_t*)(vm_base+opd)) : 0;
+            fprintf(stderr, "[ppu] bctr to NULL from %s r12(opd)=0x%08X opd[0]=0x%08X "
+                    "(r3=0x%08X r4=0x%08X "
+                    "tid=%llu) -- returning with r3 untouched\n", who, opd, o0,
+                    (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4],
+                    (unsigned long long)ctx->thread_id); } }
+        return 0;
+        }
+    }
+    return addr;
+}
+
+/* Cold unresolved-target handler: keeps the backtrace and stack-dump buffers
+ * out of the ps3_indirect_call_impl<false> stack frame. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static void ppu_icall_unresolved(ppu_context* ctx, void* ra)
+{
+    /* Garbage virtual-call guard: a call target that resolves to no registered
+     * function AND lands in the data/string-pool range (0x10000000..0x30000000 is
+     * mapped data/SPURS/heap, never valid PPU code -- game .text is <0x10000000,
+     * libsre is >=0x30000000) means the `this` object was uninitialised/stale and
+     * its vtable slot held string/data bytes. Calling it is meaningless; the
+     * correct C++ semantics for "method on an empty/invalid object" is a no-op
+     * returning null. Treat it as such (r3=0) so the caller's loop makes progress
+     * instead of spinning forever on the same bogus pointer. */
+    {
+        uint32_t tgt = (uint32_t)ctx->ctr;
+        /* A valid PPU function entry is 4-byte aligned and lies in game .text
+         * (0x10000..0xFFFFFFF) or the loaded-PRX region (0x30000000..0x3FFFFFFF).
+         * Anything else — the mapped data/heap range, a MISALIGNED address (never
+         * a real entry), a too-low or above-PRX address — means the vtable slot
+         * held non-code (NULL/string/stale). Calling it is meaningless; C++ "method
+         * on an absent/optional slot" is a no-op returning null. */
+        bool _invalid = (tgt >= 0x10000000u && tgt < 0x30000000u);
+        /* Opt-in (PPU_NOOP_BAD_VCALL): also no-op MISALIGNED / out-of-code-range targets.
+         * A valid entry is 4-aligned in game .text (0x10000..0xFFFFFFF) or PRX
+         * (0x30000000..0x3FFFFFFF). This lets the boot proceed PAST bad vcalls
+         * (diagnostic band-aid — skipped methods leave state incomplete). Default
+         * OFF so the boot takes a clean crash-with-backtrace instead. */
+        { static int _nv=-1; if(_nv<0){ const char* e=getenv("PPU_NOOP_BAD_VCALL"); _nv=e?1:0; }
+          if(_nv && ((tgt & 3u)!=0u || tgt < 0x10000u || tgt >= 0x40000000u)) _invalid = true; }
+        if (_invalid) {
+            static int _gn = 0;
+            if (_gn++ < 12) fprintf(stderr, "[ppu] garbage vcall -> 0x%08X this=0x%08X (uninit/stale object) -- no-op, r3=0\n", tgt, (uint32_t)ctx->gpr[3]);
+#ifdef _WIN32
+            if (getenv("PPU_VCALL_BT")) { static int _b=0; if(_b++<4){
+                char* mb=(char*)GetModuleHandleA(0); void* bt[26]; unsigned short fr=RtlCaptureStackBackTrace(0,26,bt,0);
+                char ln[820]; int p=snprintf(ln,sizeof ln,"      GVBT this=0x%08X r2=0x%08X lr=0x%08X rva:",(uint32_t)ctx->gpr[3],(uint32_t)ctx->gpr[2],(uint32_t)ctx->lr);
+                for(int i=0;i<fr;i++) p+=snprintf(ln+p,sizeof(ln)-p," %llX",(unsigned long long)((char*)bt[i]-mb));
+                fprintf(stderr,"%s\n",ln); } }
+#endif
+            ctx->gpr[3] = 0;
+            return;
+        }
+    }
+    /* Stuck-loop guard: a divergence (e.g. an object with a null function
+     * pointer) can make the game spin on the same unresolved target forever.
+     * Detect a long run of identical unresolved targets and bail so the run
+     * stays fast and the log readable. */
+    static uint32_t last = 0xFFFFFFFFu; static uint32_t streak = 0;
+    static uint32_t stuckmax = 0; if (!stuckmax) { const char* e=getenv("PPU_STUCKMAX"); stuckmax = e?(uint32_t)strtoul(e,0,0):2000u; }
+    uint32_t cur = (uint32_t)ctx->ctr;
+    if (cur == last) {
+        if (++streak == stuckmax) {
+            fprintf(stderr, "[ppu] FATAL: stuck calling 0x%08X (%u times) -- aborting run\n", cur, streak);
+            /* The target alone rarely says why. Dump the descriptor the guest
+             * dereferenced (r9/r11/r12 are where the ELFv1 idiom keeps it) and
+             * the words at the target, so a garbage OPD is distinguishable from
+             * a real one pointing at an unlifted address. */
+            for (int _r = 9; _r <= 12; _r++) {
+                uint32_t a_ = (uint32_t)ctx->gpr[_r];
+                if (!a_ || (ppu_vm_size && a_ + 16 > ppu_vm_size)) continue;
+                fprintf(stderr, "[ppu]   r%d=0x%08X -> %08X %08X %08X %08X\n", _r, a_,
+                        vm_read32(a_), vm_read32(a_+4), vm_read32(a_+8), vm_read32(a_+12));
+            }
+            if (!ppu_vm_size || cur + 16 <= ppu_vm_size)
+                fprintf(stderr, "[ppu]   [target]=0x%08X -> %08X %08X %08X %08X\n", cur,
+                        vm_read32(cur), vm_read32(cur+4), vm_read32(cur+8), vm_read32(cur+12));
+            fprintf(stderr, "[ppu]   tid=%llu lr=0x%08X r2=0x%08X r3=0x%08X r31=0x%08X\n",
+                    (unsigned long long)ctx->thread_id, (uint32_t)ctx->lr, (uint32_t)ctx->gpr[2],
+                    (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[31]);
+            ppu_log_host_chain("stuck-caller");
+            ppu_dump_guest_stack(ctx, "stuck-caller");
+            fflush(stderr); exit(3);
+        }
+        return;   /* don't spam the log on a tight retry loop */
+    }
+    last = cur; streak = 0;
+    fprintf(stderr, "[ppu] unresolved indirect call -> 0x%08X (tid=%llu lr=0x%08X)\n",
+            (uint32_t)ctx->ctr, (unsigned long long)ctx->thread_id, (uint32_t)ctx->lr);
+    /* With no NID table the very first one of these is the expected outcome
+     * rather than a mystery, so name the cause instead of the symptom. */
+    { extern uint32_t ps3_hle_count(void);
+      static int said = 0;
+      if (!said && ps3_hle_count() == 0) {
+          said = 1;
+          fprintf(stderr,
+              "       ^ no HLE handlers are registered, so this is almost certainly\n"
+              "         a firmware import rather than guest code. Run\n"
+              "         tools/gen_hle_nids.py and build its output into the port.\n");
+      }
+      /* The other half of the same mistake, and it survives a correct NID
+       * table: a lift done without --hle-stubs keeps every import trampoline as
+       * literal code, so `bl <stub>` runs `li r12,0; oris r12,r12,hi;
+       * lwz r12,lo(r12)` against an import table no host loader ever patched,
+       * and branches to the word it read -- the next trampoline's own first
+       * instruction, 0x39800000 (`li r12,0`). An instruction word as a call
+       * target is the signature, and registered handlers do not make it go away. */
+      else if (!said && (uint32_t)ctx->ctr == 0x39800000u) {
+          said = 1;
+          fprintf(stderr,
+              "       ^ 0x39800000 is the instruction `li r12,0`, not an address: this call\n"
+              "         went through a firmware import trampoline that was lifted literally.\n"
+              "         Re-lift with --hle-stubs so import stubs dispatch to HLE:\n"
+              "           python tools/ppu_loader.py EBOOT.elf -o out/\n"
+              "           python tools/ppu_lifter.py EBOOT.elf --functions out/EBOOT.functions.json \\\n"
+              "                  --hle-stubs out/EBOOT.imports.json -o src/recomp/\n");
+      } }
+    static int dumped = 0;
+    if (dumped < 3) {
+        dumped++;
+        { HMODULE m=NULL;
+          GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)ra,&m);
+          fprintf(stderr, "      host_ra=%p rva=0x%llX (llvm-symbolizer --obj=ydkj_boot.exe)\n",
+                ra, (unsigned long long)((uintptr_t)ra-(uintptr_t)m)); }
+        { void* bt[32]; unsigned short fr=RtlCaptureStackBackTrace(0,32,bt,0);
+          char* mb=(char*)GetModuleHandleA(0); char line[900]; int p=snprintf(line,sizeof line,"      UNRES-bt rva:");
+          for(int i=0;i<fr;i++) p+=snprintf(line+p,sizeof(line)-p," %llX",(unsigned long long)((char*)bt[i]-mb));
+          fprintf(stderr,"%s\n",line);
+          /* Resolve each backtrace host address to the guest func_00XXXXXX that
+           * contains it: find the function_table entry whose host pointer is the
+           * largest one <= the frame address. No debug symbols needed. */
+          char gl[900]; int gp=snprintf(gl,sizeof gl,"      UNRES-guest:");
+          for(int i=0;i<fr && i<8;i++){
+              uintptr_t tgt=(uintptr_t)bt[i]; uint32_t bestGuest=0; uintptr_t bestHost=0;
+              for(uint64_t k=0;k<function_table_count;k++){
+                  uintptr_t h=(uintptr_t)function_table[k].func;
+                  if(h<=tgt && h>bestHost){ bestHost=h; bestGuest=function_table[k].addr; }
+              }
+              /* Same bound as the watchdog: an offset larger than any real lifted
+               * function means the address is not in lifted code at all, and the
+               * "nearest symbol below" answer is worse than admitting ignorance.
+               * Unbounded, this printed confident wrong frames (func_0070A69C+0x86C
+               * for a host CRT address) that cost real debugging time. */
+              if(bestGuest && tgt-bestHost > 0x10000u) bestGuest=0;
+              if(bestGuest) gp+=snprintf(gl+gp,sizeof(gl)-gp," func_%08X+0x%llX",bestGuest,(unsigned long long)(tgt-bestHost));
+              else gp+=snprintf(gl+gp,sizeof(gl)-gp," ?");
+          }
+          fprintf(stderr,"%s\n",gl); }
+        fprintf(stderr, "      cia=0x%08X lr=0x%08X r2=0x%08X r3=0x%08X r11=0x%08X r12=0x%08X\n",
+                (uint32_t)ctx->cia, (uint32_t)ctx->lr, (uint32_t)ctx->gpr[2], (uint32_t)ctx->gpr[3],
+                (uint32_t)ctx->gpr[11], (uint32_t)ctx->gpr[12]);
+        for (int r = 0; r < 32; r += 8)
+            fprintf(stderr, "      r%-2d: %08X %08X %08X %08X %08X %08X %08X %08X\n", r,
+                (uint32_t)ctx->gpr[r+0],(uint32_t)ctx->gpr[r+1],(uint32_t)ctx->gpr[r+2],(uint32_t)ctx->gpr[r+3],
+                (uint32_t)ctx->gpr[r+4],(uint32_t)ctx->gpr[r+5],(uint32_t)ctx->gpr[r+6],(uint32_t)ctx->gpr[r+7]);
+        /* Walk the C++ vtable->OPD chain from the `this` pointer (r3) so we can
+         * see where each link points (heap object vs game image vs garbage) and
+         * pinpoint how the garbage code field (e.g. 0xC708C708) got there. */
+        if (vm_base) {
+            auto g32 = [](uint32_t ea)->uint32_t {
+                return __builtin_bswap32(*(volatile uint32_t*)(vm_base + ea));
+            };
+            uint32_t obj = (uint32_t)ctx->gpr[3];
+            uint32_t vt  = g32(obj);
+            uint32_t opd = g32(vt);
+            fprintf(stderr, "      CHAIN obj=%08X  *(obj)=vtable=%08X  *(vtable)[0]=opd=%08X  *(opd)=code=%08X  *(opd+4)=toc=%08X\n",
+                    obj, vt, opd, g32(opd), g32(opd + 4));
+            fprintf(stderr, "      obj[0..7]: %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                    g32(obj+0),g32(obj+4),g32(obj+8),g32(obj+12),g32(obj+16),g32(obj+20),g32(obj+24),g32(obj+28));
+            fprintf(stderr, "      vtable[0..7]: %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                    g32(vt+0),g32(vt+4),g32(vt+8),g32(vt+12),g32(vt+16),g32(vt+20),g32(vt+24),g32(vt+28));
+            /* Root-cause probe for the mis-constructed MI object: the singleton
+             * @0x542E60 and the .bss pool @0x587AC8 (func_00182DD8's allocator).
+             * If the pool is 0 the sub-object allocs fail -> base vtable -> this
+             * crash. Also show whether obj matches the singleton. */
+            fprintf(stderr, "      PROBE singleton[0x542E60]=%08X  pool[0x587AC8]=%08X  poolstruct[0x587A00..]=%08X %08X %08X\n",
+                    g32(0x542E60), g32(0x587AC8), g32(0x587A00), g32(0x587AC0), g32(0x587AC4));
+            /* Guest-stack backtrace: the host RtlCaptureStackBackTrace mis-resolves
+             * lifted frames (small helpers alias earlier symbols). Walk the PPC
+             * back-chain (sp=[sp]) and resolve each saved LR ([frame+0x10]) against
+             * the guest function_table -- guest addresses are reliable. This pins
+             * the real caller that made the 0xC708C708 virtual call. */
+            {
+                uint32_t sp = (uint32_t)ctx->gpr[1];
+                /* Raw stack dump (16 words) so we can see the frame layout. */
+                { char rd[500]; int rp = snprintf(rd, sizeof rd, "      STACK@%08X:", sp);
+                  for (int i = 0; i < 16 && sp + i*4 < 0x10000000u; i++)
+                      rp += snprintf(rd+rp, sizeof(rd)-rp, " %08X", g32(sp + i*4));
+                  fprintf(stderr, "%s\n", rd); }
+                /* Scan the stack for saved return addresses: any word that lands
+                 * INSIDE a lifted function (addr > func start, i.e. a call site,
+                 * not a data/vtable pointer to a func start). Reliable w/o a valid
+                 * back-chain -- finds the real caller chain to the 0xC708C708 vcall. */
+                char gb[1400]; int gp = snprintf(gb, sizeof gb, "      GUEST-STACK(scan):");
+                uint32_t last = 0;
+                for (int i = 0; i < 700 && gp < 1300; i++) {
+                    uint32_t w = g32(sp + i*4);
+                    if (w < 0x10000 || w >= ppu_code_hi()) continue;
+                    uint32_t bg = 0;
+                    for (uint64_t k = 0; k < function_table_count; k++) {
+                        uint32_t a = function_table[k].addr;
+                        if (a <= w && a > bg) bg = a;
+                    }
+                    /* offset>0 (interior = return addr) and modest (<0x4000) */
+                    if (bg && (w - bg) > 0 && (w - bg) < 0x4000 && w != last) {
+                        gp += snprintf(gb+gp, sizeof(gb)-gp, " %08X:func_%08X+0x%X", sp+i*4, bg, w - bg);
+                        last = w;
+                    }
+                }
+                fprintf(stderr, "%s\n", gb);
+                /* Find which GPR held the OPD pointer: the crashing vcall did
+                 * r0=[rN]; ctr=r0, so some gpr[k] satisfies [gpr[k]]==ctr. That
+                 * pins the exact garbage descriptor address + lets us see the
+                 * structure it lives in (heap object? vtable slot? which one). */
+                uint32_t bad = (uint32_t)ctx->ctr;
+                for (int k = 0; k < 32; k++) {
+                    uint32_t rk = (uint32_t)ctx->gpr[k];
+                    if (rk < 0x8000 || rk >= 0x10000000u) continue;
+                    /* scan a window around the register for the garbage word:
+                     * catches r0=[rX+imm] loads (the vcall's OPD-ptr source). */
+                    for (int off = -0x40; off < 0x200; off += 4) {
+                        uint32_t a = rk + off;
+                        if (a < 0x8000 || a >= 0x10000000u) continue;
+                        if (g32(a) == bad) {
+                            fprintf(stderr, "      BADWORD @0x%08X = 0x%08X  (r%d=0x%08X %+d)\n",
+                                    a, bad, k, rk, off);
+                            char sd[520]; int sp2=snprintf(sd,sizeof sd,"      CTX@%08X-0x20:",a);
+                            for (int i=-8;i<16;i++) sp2+=snprintf(sd+sp2,sizeof(sd)-sp2," %08X",g32(a+i*4));
+                            fprintf(stderr,"%s\n",sd);
+                            off = 0x200;  /* one hit per register is enough */
+                        }
+                    }
+                }
+                /* One-shot full-RAM scan: find EVERY guest address holding the
+                 * garbage value -> pinpoints where the leaked (truncated host)
+                 * pointer is stored, so we can identify the struct + leaky HLE. */
+                { static int once = 0; if (!once) { once = 1;
+                    /* scan main RAM + the 0x40000000 object-heap region (where the
+                     * crash 'this'=0x400240A8 lives) + the 0x30000000 libsre region. */
+                    const uint32_t ranges[][2] = {
+                        {0x00010000u, 0x0FF00000u}, {0x30000000u, 0x30200000u},
+                        {0x40000000u, 0x40400000u}, {0x0F800000u, 0x10000000u} };
+                    char ram[1400]; int rp = snprintf(ram, sizeof ram, "      RAMSCAN 0x%08X at:", bad);
+                    int hits = 0;
+                    for (int R = 0; R < 4 && rp < 1300; R++)
+                        for (uint32_t a = ranges[R][0]; a < ranges[R][1] && rp < 1300; a += 4) {
+                            if (g32(a) == bad) {
+                                rp += snprintf(ram+rp, sizeof(ram)-rp, " %08X", a);
+                                if (++hits >= 60) { R = 4; break; }
+                            }
+                        }
+                    rp += snprintf(ram+rp, sizeof(ram)-rp, "  (total=%d)", hits);
+                    fprintf(stderr, "%s\n", ram);
+                } }
+            }
+        }
+    }
+}
+
 template<bool Diagnose>
 static void ps3_indirect_call_impl(ppu_context* ctx)
 {
-    g_active_ctx = ctx;
+    if (g_active_ctx != ctx) g_active_ctx = ctx;
     /* PPU_R2GUARD=1: learn the guest TOC (r2) from the first dispatch and log
      * the first few dispatches that run with a DIFFERENT r2, with a host
      * backtrace resolved to guest functions. A lifted restore of [r1+0x28]
@@ -3358,96 +3743,8 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
      * unwound to the initial frame (or a not-yet-populated function pointer).
      * Don't treat it as an unresolved call -- just return to the caller. */
     if (addr == 0) {
-        /* Say so. A bctrl to 0 is nearly always a function-pointer table slot
-         * that was never populated, and returning quietly turns it into an
-         * infinite loop when the caller retries -- which is what it does. This
-         * had no report of any kind, so the failure presented as "a thread is
-         * busy in guest code" with nothing to grep for; Guitar Hero III spends
-         * its whole boot doing it. Same standing as [null-read]: on by default
-         * because a null call is always a bug, capped so it cannot flood, and
-         * PS3_NULL_CALL=0 turns it off.
-         *
-         * lr is the last DIRECT call site, not this one (bctrl does not write
-         * lr), so it names the neighbourhood rather than the instruction --
-         * still the fastest way to the right function. */
-        { static int s_nc = -1;
-          if (s_nc < 0) { const char* e = getenv("PS3_NULL_CALL");
-                          s_nc = (e && *e == '0') ? 0 : 1; }
-          /* Cap PER THREAD. A global cap lets one noisy thread exhaust it and
-           * silently hide every other thread's null calls -- the same trap the
-           * BRANCH-TO-0 log already fixed per image. Guitar Hero III's FMOD
-           * stream thread burned all 8 slots and hid the MAIN thread's, which
-           * is the one that matters. */
-          if (s_nc) { enum { NC_T = 64, NC_PER = 4 };
-              static long s_nt[NC_T];
-              unsigned ti = (unsigned)ctx->thread_id < NC_T
-                            ? (unsigned)ctx->thread_id : 0;
-              long s_n = s_nt[ti];
-              s_nt[ti] = s_n + 1;
-              if (s_n < NC_PER)
-                  /* r12 is NOT reliable here: a vtable bctrl loads ctr from
-                   * the OPD directly and never writes r12, so it prints stale
-                   * garbage. Dump the scratch registers the call sequence
-                   * actually used -- for a C++ virtual call r11/r9/r10 still
-                   * hold object/vtable/OPD, which is enough to see WHICH link
-                   * of the chain read as zero. */
-                  fprintf(stderr, "[null-call] guest called a NULL function pointer"
-                                  " (near lr=0x%08X, tid=%u)"
-                                  " r3=%08X r9=%08X r10=%08X r11=%08X r12=%08X\n",
-                          (uint32_t)ctx->lr, (unsigned)ctx->thread_id,
-                          (uint32_t)ctx->gpr[3],  (uint32_t)ctx->gpr[9],
-                          (uint32_t)ctx->gpr[10], (uint32_t)ctx->gpr[11],
-                          (uint32_t)ctx->gpr[12]);
-              /* ...and who made it, once per thread: lr only names the last
-               * direct call, which is usually the lwmutex around the real one. */
-              if (s_n == 0) ppu_dump_guest_stack(ctx, "nc");
-              else if (s_n == NC_PER)
-                  fprintf(stderr, "[null-call] tid=%u: further null calls not shown\n",
-                          (unsigned)ctx->thread_id);
-              if (s_n <= NC_PER) fflush(stderr); } }
-        /* PPU_OPD_RECOVER=1: ctr==0 while r12 still points at a VALID OPD means
-         * the lifted thunk failed to load the code word -- not that the function
-         * pointer is genuinely null. We already read opd[0] for the diagnostic
-         * below, so when it names a plausible code address, dispatch through it
-         * instead of returning. flOw dies exactly here during render init
-         * (func_0014F88C, opd[0]=0x10100148), and swallowing the call is why its
-         * engine never establishes a screen render-target config.
-         *
-         * Off by default: a genuinely-null pointer must still return quietly. */
-        {   static int _rec = -1;
-            if (_rec < 0) { const char* e = getenv("PPU_OPD_RECOVER"); _rec = e ? 1 : 0; }
-            uint32_t _opd = (uint32_t)ctx->gpr[12];
-            if (_rec && _opd && vm_base) {
-                uint32_t _c = __builtin_bswap32(*(volatile uint32_t*)(vm_base + _opd));
-                if (_c && (_c & 3) == 0) {
-                    static int _n2 = 0;
-                    if (_n2++ < 8)
-                        fprintf(stderr, "[ppu] OPD-RECOVER: ctr=0 -> dispatching opd[0]=0x%08X\n", _c);
-                    addr = _c;
-                }
-            }
-        }
-        if (addr == 0) {
-        /* Returning silently leaves r3 HOLDING THE FIRST ARGUMENT, so the guest
-         * reads its own input back as the return value and reports a nonsense
-         * error code. Tokyo Jungle: cellAudioSetNotifyEventQueue(key=0x23A0)
-         * "failed" with status 0x23A0 -- the key itself. Say so."*/
-        static int n = 0;
-        if (n++ < 400)
-        { char who[64]; ppu_guest_caller(who, sizeof who);
-          if (n <= 400) {
-            /* The lifted import thunk leaves the OPD address it loaded in r12,
-             * so we can tell a zero SLOT from a zeroed OPD -- i.e. whether the
-             * import was never resolved or was resolved and later clobbered. */
-            uint32_t opd = (uint32_t)ctx->gpr[12];
-            uint32_t o0 = (opd && vm_base) ? __builtin_bswap32(*(volatile uint32_t*)(vm_base+opd)) : 0;
-            fprintf(stderr, "[ppu] bctr to NULL from %s r12(opd)=0x%08X opd[0]=0x%08X "
-                    "(r3=0x%08X r4=0x%08X "
-                    "tid=%llu) -- returning with r3 untouched\n", who, opd, o0,
-                    (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4],
-                    (unsigned long long)ctx->thread_id); } }
-        return;
-        }
+        addr = ppu_icall_null_target(ctx);
+        if (addr == 0) return;
     }
 
     /* SPURS trace: log calls into libsre's cellSpurs export range so we can
@@ -3518,8 +3815,6 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
          * to the dispatched toc before each link so the chain stays consistent. */
         uint32_t _toc0 = (uint32_t)ctx->gpr[2];
         const bool tocfix = Diagnose ? (getenv("PPU_TOCFIX") != nullptr) : g_icall.tocfix;
-        if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
-        g_vcall_sp++;
         fn(ctx);
         while (g_trampoline_fn) {
             void (*tf)(void*) = g_trampoline_fn;
@@ -3527,7 +3822,6 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
             if (tocfix) ctx->gpr[2] = _toc0;
             tf(ctx);
         }
-        if (g_vcall_sp > 0) g_vcall_sp--;
         /* PPU_RETWATCH=<hex>: catch the first vcall(s) whose RETURN value (r3)
          * equals this, pinning the exact virtual method that produces the poison. */
         if constexpr (Diagnose) {
@@ -3547,247 +3841,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
         g_icall_depth--;
         return;
     }
-    /* Garbage virtual-call guard: a call target that resolves to no registered
-     * function AND lands in the data/string-pool range (0x10000000..0x30000000 is
-     * mapped data/SPURS/heap, never valid PPU code -- game .text is <0x10000000,
-     * libsre is >=0x30000000) means the `this` object was uninitialised/stale and
-     * its vtable slot held string/data bytes. Calling it is meaningless; the
-     * correct C++ semantics for "method on an empty/invalid object" is a no-op
-     * returning null. Treat it as such (r3=0) so the caller's loop makes progress
-     * instead of spinning forever on the same bogus pointer. */
-    {
-        uint32_t tgt = (uint32_t)ctx->ctr;
-        /* A valid PPU function entry is 4-byte aligned and lies in game .text
-         * (0x10000..0xFFFFFFF) or the loaded-PRX region (0x30000000..0x3FFFFFFF).
-         * Anything else — the mapped data/heap range, a MISALIGNED address (never
-         * a real entry), a too-low or above-PRX address — means the vtable slot
-         * held non-code (NULL/string/stale). Calling it is meaningless; C++ "method
-         * on an absent/optional slot" is a no-op returning null. */
-        bool _invalid = (tgt >= 0x10000000u && tgt < 0x30000000u);
-        /* Opt-in (PPU_NOOP_BAD_VCALL): also no-op MISALIGNED / out-of-code-range targets.
-         * A valid entry is 4-aligned in game .text (0x10000..0xFFFFFFF) or PRX
-         * (0x30000000..0x3FFFFFFF). This lets the boot proceed PAST bad vcalls
-         * (diagnostic band-aid — skipped methods leave state incomplete). Default
-         * OFF so the boot takes a clean crash-with-backtrace instead. */
-        { static int _nv=-1; if(_nv<0){ const char* e=getenv("PPU_NOOP_BAD_VCALL"); _nv=e?1:0; }
-          if(_nv && ((tgt & 3u)!=0u || tgt < 0x10000u || tgt >= 0x40000000u)) _invalid = true; }
-        if (_invalid) {
-            static int _gn = 0;
-            if (_gn++ < 12) fprintf(stderr, "[ppu] garbage vcall -> 0x%08X this=0x%08X (uninit/stale object) -- no-op, r3=0\n", tgt, (uint32_t)ctx->gpr[3]);
-#ifdef _WIN32
-            if (getenv("PPU_VCALL_BT")) { static int _b=0; if(_b++<4){
-                char* mb=(char*)GetModuleHandleA(0); void* bt[26]; unsigned short fr=RtlCaptureStackBackTrace(0,26,bt,0);
-                char ln[820]; int p=snprintf(ln,sizeof ln,"      GVBT this=0x%08X r2=0x%08X lr=0x%08X rva:",(uint32_t)ctx->gpr[3],(uint32_t)ctx->gpr[2],(uint32_t)ctx->lr);
-                for(int i=0;i<fr;i++) p+=snprintf(ln+p,sizeof(ln)-p," %llX",(unsigned long long)((char*)bt[i]-mb));
-                fprintf(stderr,"%s\n",ln); } }
-#endif
-            ctx->gpr[3] = 0;
-            return;
-        }
-    }
-    /* Stuck-loop guard: a divergence (e.g. an object with a null function
-     * pointer) can make the game spin on the same unresolved target forever.
-     * Detect a long run of identical unresolved targets and bail so the run
-     * stays fast and the log readable. */
-    static uint32_t last = 0xFFFFFFFFu; static uint32_t streak = 0;
-    static uint32_t stuckmax = 0; if (!stuckmax) { const char* e=getenv("PPU_STUCKMAX"); stuckmax = e?(uint32_t)strtoul(e,0,0):2000u; }
-    uint32_t cur = (uint32_t)ctx->ctr;
-    if (cur == last) {
-        if (++streak == stuckmax) {
-            fprintf(stderr, "[ppu] FATAL: stuck calling 0x%08X (%u times) -- aborting run\n", cur, streak);
-            /* The target alone rarely says why. Dump the descriptor the guest
-             * dereferenced (r9/r11/r12 are where the ELFv1 idiom keeps it) and
-             * the words at the target, so a garbage OPD is distinguishable from
-             * a real one pointing at an unlifted address. */
-            for (int _r = 9; _r <= 12; _r++) {
-                uint32_t a_ = (uint32_t)ctx->gpr[_r];
-                if (!a_ || (ppu_vm_size && a_ + 16 > ppu_vm_size)) continue;
-                fprintf(stderr, "[ppu]   r%d=0x%08X -> %08X %08X %08X %08X\n", _r, a_,
-                        vm_read32(a_), vm_read32(a_+4), vm_read32(a_+8), vm_read32(a_+12));
-            }
-            if (!ppu_vm_size || cur + 16 <= ppu_vm_size)
-                fprintf(stderr, "[ppu]   [target]=0x%08X -> %08X %08X %08X %08X\n", cur,
-                        vm_read32(cur), vm_read32(cur+4), vm_read32(cur+8), vm_read32(cur+12));
-            fprintf(stderr, "[ppu]   tid=%llu lr=0x%08X r2=0x%08X r3=0x%08X r31=0x%08X\n",
-                    (unsigned long long)ctx->thread_id, (uint32_t)ctx->lr, (uint32_t)ctx->gpr[2],
-                    (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[31]);
-            ppu_log_host_chain("stuck-caller");
-            ppu_dump_guest_stack(ctx, "stuck-caller");
-            fflush(stderr); exit(3);
-        }
-        return;   /* don't spam the log on a tight retry loop */
-    }
-    last = cur; streak = 0;
-    fprintf(stderr, "[ppu] unresolved indirect call -> 0x%08X (tid=%llu lr=0x%08X)\n",
-            (uint32_t)ctx->ctr, (unsigned long long)ctx->thread_id, (uint32_t)ctx->lr);
-    /* With no NID table the very first one of these is the expected outcome
-     * rather than a mystery, so name the cause instead of the symptom. */
-    { extern uint32_t ps3_hle_count(void);
-      static int said = 0;
-      if (!said && ps3_hle_count() == 0) {
-          said = 1;
-          fprintf(stderr,
-              "       ^ no HLE handlers are registered, so this is almost certainly\n"
-              "         a firmware import rather than guest code. Run\n"
-              "         tools/gen_hle_nids.py and build its output into the port.\n");
-      }
-      /* The other half of the same mistake, and it survives a correct NID
-       * table: a lift done without --hle-stubs keeps every import trampoline as
-       * literal code, so `bl <stub>` runs `li r12,0; oris r12,r12,hi;
-       * lwz r12,lo(r12)` against an import table no host loader ever patched,
-       * and branches to the word it read -- the next trampoline's own first
-       * instruction, 0x39800000 (`li r12,0`). An instruction word as a call
-       * target is the signature, and registered handlers do not make it go away. */
-      else if (!said && (uint32_t)ctx->ctr == 0x39800000u) {
-          said = 1;
-          fprintf(stderr,
-              "       ^ 0x39800000 is the instruction `li r12,0`, not an address: this call\n"
-              "         went through a firmware import trampoline that was lifted literally.\n"
-              "         Re-lift with --hle-stubs so import stubs dispatch to HLE:\n"
-              "           python tools/ppu_loader.py EBOOT.elf -o out/\n"
-              "           python tools/ppu_lifter.py EBOOT.elf --functions out/EBOOT.functions.json \\\n"
-              "                  --hle-stubs out/EBOOT.imports.json -o src/recomp/\n");
-      } }
-    static int dumped = 0;
-    if (dumped < 3) {
-        dumped++;
-        { void* ra = __builtin_return_address(0); HMODULE m=NULL;
-          GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)ra,&m);
-          fprintf(stderr, "      host_ra=%p rva=0x%llX (llvm-symbolizer --obj=ydkj_boot.exe)\n",
-                ra, (unsigned long long)((uintptr_t)ra-(uintptr_t)m)); }
-        { void* bt[32]; unsigned short fr=RtlCaptureStackBackTrace(0,32,bt,0);
-          char* mb=(char*)GetModuleHandleA(0); char line[900]; int p=snprintf(line,sizeof line,"      UNRES-bt rva:");
-          for(int i=0;i<fr;i++) p+=snprintf(line+p,sizeof(line)-p," %llX",(unsigned long long)((char*)bt[i]-mb));
-          fprintf(stderr,"%s\n",line);
-          /* Resolve each backtrace host address to the guest func_00XXXXXX that
-           * contains it: find the function_table entry whose host pointer is the
-           * largest one <= the frame address. No debug symbols needed. */
-          char gl[900]; int gp=snprintf(gl,sizeof gl,"      UNRES-guest:");
-          for(int i=0;i<fr && i<8;i++){
-              uintptr_t tgt=(uintptr_t)bt[i]; uint32_t bestGuest=0; uintptr_t bestHost=0;
-              for(uint64_t k=0;k<function_table_count;k++){
-                  uintptr_t h=(uintptr_t)function_table[k].func;
-                  if(h<=tgt && h>bestHost){ bestHost=h; bestGuest=function_table[k].addr; }
-              }
-              /* Same bound as the watchdog: an offset larger than any real lifted
-               * function means the address is not in lifted code at all, and the
-               * "nearest symbol below" answer is worse than admitting ignorance.
-               * Unbounded, this printed confident wrong frames (func_0070A69C+0x86C
-               * for a host CRT address) that cost real debugging time. */
-              if(bestGuest && tgt-bestHost > 0x10000u) bestGuest=0;
-              if(bestGuest) gp+=snprintf(gl+gp,sizeof(gl)-gp," func_%08X+0x%llX",bestGuest,(unsigned long long)(tgt-bestHost));
-              else gp+=snprintf(gl+gp,sizeof(gl)-gp," ?");
-          }
-          fprintf(stderr,"%s\n",gl); }
-        fprintf(stderr, "      cia=0x%08X lr=0x%08X r2=0x%08X r3=0x%08X r11=0x%08X r12=0x%08X\n",
-                (uint32_t)ctx->cia, (uint32_t)ctx->lr, (uint32_t)ctx->gpr[2], (uint32_t)ctx->gpr[3],
-                (uint32_t)ctx->gpr[11], (uint32_t)ctx->gpr[12]);
-        for (int r = 0; r < 32; r += 8)
-            fprintf(stderr, "      r%-2d: %08X %08X %08X %08X %08X %08X %08X %08X\n", r,
-                (uint32_t)ctx->gpr[r+0],(uint32_t)ctx->gpr[r+1],(uint32_t)ctx->gpr[r+2],(uint32_t)ctx->gpr[r+3],
-                (uint32_t)ctx->gpr[r+4],(uint32_t)ctx->gpr[r+5],(uint32_t)ctx->gpr[r+6],(uint32_t)ctx->gpr[r+7]);
-        /* Walk the C++ vtable->OPD chain from the `this` pointer (r3) so we can
-         * see where each link points (heap object vs game image vs garbage) and
-         * pinpoint how the garbage code field (e.g. 0xC708C708) got there. */
-        if (vm_base) {
-            auto g32 = [](uint32_t ea)->uint32_t {
-                return __builtin_bswap32(*(volatile uint32_t*)(vm_base + ea));
-            };
-            uint32_t obj = (uint32_t)ctx->gpr[3];
-            uint32_t vt  = g32(obj);
-            uint32_t opd = g32(vt);
-            fprintf(stderr, "      CHAIN obj=%08X  *(obj)=vtable=%08X  *(vtable)[0]=opd=%08X  *(opd)=code=%08X  *(opd+4)=toc=%08X\n",
-                    obj, vt, opd, g32(opd), g32(opd + 4));
-            fprintf(stderr, "      obj[0..7]: %08X %08X %08X %08X %08X %08X %08X %08X\n",
-                    g32(obj+0),g32(obj+4),g32(obj+8),g32(obj+12),g32(obj+16),g32(obj+20),g32(obj+24),g32(obj+28));
-            fprintf(stderr, "      vtable[0..7]: %08X %08X %08X %08X %08X %08X %08X %08X\n",
-                    g32(vt+0),g32(vt+4),g32(vt+8),g32(vt+12),g32(vt+16),g32(vt+20),g32(vt+24),g32(vt+28));
-            /* Root-cause probe for the mis-constructed MI object: the singleton
-             * @0x542E60 and the .bss pool @0x587AC8 (func_00182DD8's allocator).
-             * If the pool is 0 the sub-object allocs fail -> base vtable -> this
-             * crash. Also show whether obj matches the singleton. */
-            fprintf(stderr, "      PROBE singleton[0x542E60]=%08X  pool[0x587AC8]=%08X  poolstruct[0x587A00..]=%08X %08X %08X\n",
-                    g32(0x542E60), g32(0x587AC8), g32(0x587A00), g32(0x587AC0), g32(0x587AC4));
-            /* Guest-stack backtrace: the host RtlCaptureStackBackTrace mis-resolves
-             * lifted frames (small helpers alias earlier symbols). Walk the PPC
-             * back-chain (sp=[sp]) and resolve each saved LR ([frame+0x10]) against
-             * the guest function_table -- guest addresses are reliable. This pins
-             * the real caller that made the 0xC708C708 virtual call. */
-            {
-                uint32_t sp = (uint32_t)ctx->gpr[1];
-                /* Raw stack dump (16 words) so we can see the frame layout. */
-                { char rd[500]; int rp = snprintf(rd, sizeof rd, "      STACK@%08X:", sp);
-                  for (int i = 0; i < 16 && sp + i*4 < 0x10000000u; i++)
-                      rp += snprintf(rd+rp, sizeof(rd)-rp, " %08X", g32(sp + i*4));
-                  fprintf(stderr, "%s\n", rd); }
-                /* Scan the stack for saved return addresses: any word that lands
-                 * INSIDE a lifted function (addr > func start, i.e. a call site,
-                 * not a data/vtable pointer to a func start). Reliable w/o a valid
-                 * back-chain -- finds the real caller chain to the 0xC708C708 vcall. */
-                char gb[1400]; int gp = snprintf(gb, sizeof gb, "      GUEST-STACK(scan):");
-                uint32_t last = 0;
-                for (int i = 0; i < 700 && gp < 1300; i++) {
-                    uint32_t w = g32(sp + i*4);
-                    if (w < 0x10000 || w >= ppu_code_hi()) continue;
-                    uint32_t bg = 0;
-                    for (uint64_t k = 0; k < function_table_count; k++) {
-                        uint32_t a = function_table[k].addr;
-                        if (a <= w && a > bg) bg = a;
-                    }
-                    /* offset>0 (interior = return addr) and modest (<0x4000) */
-                    if (bg && (w - bg) > 0 && (w - bg) < 0x4000 && w != last) {
-                        gp += snprintf(gb+gp, sizeof(gb)-gp, " %08X:func_%08X+0x%X", sp+i*4, bg, w - bg);
-                        last = w;
-                    }
-                }
-                fprintf(stderr, "%s\n", gb);
-                /* Find which GPR held the OPD pointer: the crashing vcall did
-                 * r0=[rN]; ctr=r0, so some gpr[k] satisfies [gpr[k]]==ctr. That
-                 * pins the exact garbage descriptor address + lets us see the
-                 * structure it lives in (heap object? vtable slot? which one). */
-                uint32_t bad = (uint32_t)ctx->ctr;
-                for (int k = 0; k < 32; k++) {
-                    uint32_t rk = (uint32_t)ctx->gpr[k];
-                    if (rk < 0x8000 || rk >= 0x10000000u) continue;
-                    /* scan a window around the register for the garbage word:
-                     * catches r0=[rX+imm] loads (the vcall's OPD-ptr source). */
-                    for (int off = -0x40; off < 0x200; off += 4) {
-                        uint32_t a = rk + off;
-                        if (a < 0x8000 || a >= 0x10000000u) continue;
-                        if (g32(a) == bad) {
-                            fprintf(stderr, "      BADWORD @0x%08X = 0x%08X  (r%d=0x%08X %+d)\n",
-                                    a, bad, k, rk, off);
-                            char sd[520]; int sp2=snprintf(sd,sizeof sd,"      CTX@%08X-0x20:",a);
-                            for (int i=-8;i<16;i++) sp2+=snprintf(sd+sp2,sizeof(sd)-sp2," %08X",g32(a+i*4));
-                            fprintf(stderr,"%s\n",sd);
-                            off = 0x200;  /* one hit per register is enough */
-                        }
-                    }
-                }
-                /* One-shot full-RAM scan: find EVERY guest address holding the
-                 * garbage value -> pinpoints where the leaked (truncated host)
-                 * pointer is stored, so we can identify the struct + leaky HLE. */
-                { static int once = 0; if (!once) { once = 1;
-                    /* scan main RAM + the 0x40000000 object-heap region (where the
-                     * crash 'this'=0x400240A8 lives) + the 0x30000000 libsre region. */
-                    const uint32_t ranges[][2] = {
-                        {0x00010000u, 0x0FF00000u}, {0x30000000u, 0x30200000u},
-                        {0x40000000u, 0x40400000u}, {0x0F800000u, 0x10000000u} };
-                    char ram[1400]; int rp = snprintf(ram, sizeof ram, "      RAMSCAN 0x%08X at:", bad);
-                    int hits = 0;
-                    for (int R = 0; R < 4 && rp < 1300; R++)
-                        for (uint32_t a = ranges[R][0]; a < ranges[R][1] && rp < 1300; a += 4) {
-                            if (g32(a) == bad) {
-                                rp += snprintf(ram+rp, sizeof(ram)-rp, " %08X", a);
-                                if (++hits >= 60) { R = 4; break; }
-                            }
-                        }
-                    rp += snprintf(ram+rp, sizeof(ram)-rp, "  (total=%d)", hits);
-                    fprintf(stderr, "%s\n", ram);
-                } }
-            }
-        }
-    }
+    ppu_icall_unresolved(ctx, __builtin_return_address(0));
 }
 
 /* Called when lifted code branches to a function that wasn't in this lift
@@ -3811,6 +3865,7 @@ extern "C" int lv2_try_syscall(ppu_context* ctx);
  * rest are dispatched to the real lv2 table, and only genuinely-unregistered
  * numbers fall through to the return-CELL_OK stub. */
 extern "C" void ppu_prof_stamp(void* ctx, unsigned lr);
+extern "C" int g_ppu_thread_probe;
 /* In-flight lv2 syscall per guest thread; 0 = not in a syscall. See the guard
  * in lv2_syscall() below. */
 #define PS3_SC_INFLIGHT_MAX 64
@@ -3840,119 +3895,11 @@ void ppu_guest_throttle(void)
 #endif
 }
 
-
-extern "C" void lv2_syscall(ppu_context* ctx)
+__attribute__((noinline, cold))
+static void lv2_syscall_tty_write(ppu_context* ctx)
 {
-    /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
-     * waiting for a store watch to fire. Armed here because lv2_syscall runs
-     * early and unconditionally; used to measure how far a guest block clear
-     * actually runs by guarding the page past its expected end. */
-    { static int _ge = 0;
-      if (!_ge) { _ge = 1;
-          const char* e = getenv("PPU_GUARD_EA");
-          if (e && *e) ppu_guard_page((uint32_t)strtoul(e, 0, 16)); } }
-    uint64_t num = ctx->gpr[11];
-    /* Milestone: which lv2 calls this title makes, in first-occurrence order.
-     * Formatting the key each time is noise next to the profiler stamp below,
-     * which resolves a host return address to a guest function. */
-    ps3_msf("sys:%u", (unsigned)num);
-
-    /* Which lv2 syscall each guest thread is currently INSIDE, by thread_id.
-     * A thread blocked in a syscall shows no in-flight HLE (syscalls do not go
-     * through ps3_hle_call) and a stale CTR, so without this a wedged thread is
-     * just "somewhere in ntdll". Cleared on every exit path by the guard. */
-    struct _ScGuard {
-        ppu_context* c;
-        ~_ScGuard() { unsigned t = (unsigned)c->thread_id;
-                      if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = 0; }
-    } _sg{ ctx };
-    { unsigned t = (unsigned)ctx->thread_id;
-      if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = (uint32_t)num; }
-    /* Guest-PC breadcrumb for the sampling profiler: record the syscall
-     * callsite (lr) in the runtime-side thread info. cia itself is the thread
-     * entry OPD (load-bearing for the entry trampoline) -- do not touch it. */
-    ppu_prof_stamp(ctx, ppu_prof_resolve_host(__builtin_return_address(0)));
-    ppu_guest_throttle();
-    /* PS3_SCTRACE_TID: trace every lv2 syscall made by the loader/worker thread
-     * (tid=1) so we can see what it does AFTER receiving its q=1 event and why
-     * it never registers handlers / loads assets. */
-    { static int64_t ws_tid=-2; if(ws_tid==-2){ const char* _e=getenv("PS3_SCTRACE_TID");
-        ws_tid=_e?(int64_t)strtol(_e,0,10):0; if(_e&&ws_tid<=0) ws_tid=1; } /* set-but-unparsable -> 1 */
-      if(ws_tid && (int64_t)ctx->thread_id==ws_tid){ static int _n=0; if(_n++<4096)
-        fprintf(stderr,"[WORKERSC tid%llu #%d] syscall %llu r3=%08X r4=%08X r5=%08X r6=%08X\n",
-          (unsigned long long)ctx->thread_id,_n,(unsigned long long)num,(uint32_t)ctx->gpr[3],(uint32_t)ctx->gpr[4],(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[6]); } }
-    /* One-shot: resolve the guest function that makes the flag=100 spin syscall
-     * (num=141 r3=0x64), so we can inspect its lifted arg setup (is mode=garbage a
-     * lift bug or a real uninit-object field?). */
-    if (num==141 && (uint32_t)ctx->gpr[3]==0x64) { static int _s=0; if(_s++<3){
-        void* ra=__builtin_return_address(0); char* mb=(char*)GetModuleHandleA(0);
-        uintptr_t tgt=(uintptr_t)ra; uint32_t bg=0; uintptr_t bh=0;
-        for(uint64_t k=0;k<function_table_count;k++){ uintptr_t h=(uintptr_t)function_table[k].func; if(h<=tgt&&h>bh){bh=h;bg=function_table[k].addr;} }
-        fprintf(stderr,"[sc-caller] flag=100 syscall from func_%08X+0x%llX (r5/mode=0x%08X r7/timeout=0x%08X lr=0x%08X)\n",
-                bg,(unsigned long long)(tgt-bh),(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[7],(uint32_t)ctx->lr); } }
-    /* Trace the port_send(port=1) sender (the cri kick): who sends it + the data
-     * (data=0 seen -> is the decode-job payload null? a real uninit field?). */
-    if (num==138 && (uint32_t)ctx->gpr[3]==1) { static int _s=0; if(_s++<4){
-        void* ra=__builtin_return_address(0); char* mb=(char*)GetModuleHandleA(0);
-        uintptr_t tgt=(uintptr_t)ra; uint32_t bg=0; uintptr_t bh=0;
-        for(uint64_t k=0;k<function_table_count;k++){ uintptr_t h=(uintptr_t)function_table[k].func; if(h<=tgt&&h>bh){bh=h;bg=function_table[k].addr;} }
-        fprintf(stderr,"[sc-caller] port_send(port=1) from func_%08X+0x%llX data=0x%08X/0x%08X/0x%08X\n",
-                bg,(unsigned long long)(tgt-bh),(uint32_t)ctx->gpr[4],(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[6]); } }
-    switch (num) {
-    case 352: {   /* sys_memory_get_user_memory_size(sys_memory_info_t* info)
-                   * info = { u32 total_user_memory; u32 available_user_memory } */
-        uint32_t info = (uint32_t)ctx->gpr[3];
-        if (info) { vm_write32(info + 0, 0x10000000u);   /* 256 MB total */
-                    vm_write32(info + 4, 0x0C000000u); } /* 192 MB available */
-        ctx->gpr[3] = 0;
-        return;
-    }
-    case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
-                   * u64 alignment, u32* alloc_addr) -> reserve guest VA range */
-        static uint32_t s_next_va = 0x11000000u;   /* just past the loaded image */
-        uint32_t size  = (uint32_t)ctx->gpr[3];
-        uint32_t align = (uint32_t)ctx->gpr[5];
-        uint32_t out   = (uint32_t)ctx->gpr[6];
-        if (align < 0x100000u) align = 0x100000u;   /* 1 MB min */
-        s_next_va = (s_next_va + align - 1) & ~(align - 1);
-        uint32_t va = s_next_va;
-        s_next_va += (size + 0xFFFFFu) & ~0xFFFFFu;
-        if (out) vm_write32(out, va);
-        ctx->gpr[3] = 0;
-        return;
-    }
-    case 337: {   /* sys_mmapper_search_and_map(u32 start_addr, u32 mem_id,
-                   * u64 flags, u32* alloc_addr). Flat VM: just hand out
-                   * non-overlapping VAs inside the reserved region, sized from
-                   * the allocate_memory bookkeeping (PSL1GHT maps its heap
-                   * blocks this way; the old stub returned OK without writing
-                   * alloc_addr -> the guest used a garbage pointer). */
-        extern uint32_t ps3_mmapper_block_size(uint32_t mem_id);
-        uint32_t start  = (uint32_t)ctx->gpr[3];
-        uint32_t mem_id = (uint32_t)ctx->gpr[4];
-        uint32_t outp   = (uint32_t)ctx->gpr[6];
-        static uint32_t s_map_next = 0;
-        if (!s_map_next) s_map_next = start ? start : 0x11000000u;
-        uint32_t size = ps3_mmapper_block_size(mem_id);
-        if (!size) size = 0x100000u;
-        uint32_t va = s_map_next;
-        s_map_next = (s_map_next + size + 0xFFFFFu) & ~0xFFFFFu;
-        /* MAP the block, don't just name it. This handed back an address into
-         * MEM_RESERVE, so the page only ever came into existence if the PPU
-         * happened to touch it first (the boot harness commits on fault; a
-         * port with its own main() does not even do that). An SPU-written
-         * output buffer is the case that breaks: the SPU is the FIRST writer,
-         * its DMA guard sees an uncommitted EA and skips the transfer, and the
-         * job's results are silently dropped. */
-        vm_commit(va, size);
-        if (outp) vm_write32(outp, va);
-        ctx->gpr[3] = 0;
-        return;
-    }
-    case 988:     /* sys_tty_write — canonical LV2 number (psdevwiki); some CRTs
-                   * use this instead of 403. Same ABI. */
-    case 403: {   /* sys_tty_write(s32 ch, cptr buf, u32 len, ptr pwritelen) */
         uint32_t ch   = (uint32_t)ctx->gpr[3];
+        (void)ch;
         uint32_t buf  = (uint32_t)ctx->gpr[4];
         uint32_t len  = (uint32_t)ctx->gpr[5];
         uint32_t pwl  = (uint32_t)ctx->gpr[6];
@@ -4074,7 +4021,122 @@ extern "C" void lv2_syscall(ppu_context* ctx)
         if (pwl) vm_write32(pwl, len);
         ctx->gpr[3] = 0;
         return;
+}
+
+
+extern "C" void lv2_syscall(ppu_context* ctx)
+{
+    /* One-shot: PPU_GUARD_EA=<hex> arms the page guard on that address without
+     * waiting for a store watch to fire. Armed here because lv2_syscall runs
+     * early and unconditionally; used to measure how far a guest block clear
+     * actually runs by guarding the page past its expected end. */
+    { static int _ge = 0;
+      if (!_ge) { _ge = 1;
+          const char* e = getenv("PPU_GUARD_EA");
+          if (e && *e) ppu_guard_page((uint32_t)strtoul(e, 0, 16)); } }
+    uint64_t num = ctx->gpr[11];
+    /* Milestone: which lv2 calls this title makes, in first-occurrence order.
+     * Formatting the key each time is noise next to the profiler stamp below,
+     * which resolves a host return address to a guest function. */
+    ps3_msf("sys:%u", (unsigned)num);
+
+    /* Which lv2 syscall each guest thread is currently INSIDE, by thread_id.
+     * A thread blocked in a syscall shows no in-flight HLE (syscalls do not go
+     * through ps3_hle_call) and a stale CTR, so without this a wedged thread is
+     * just "somewhere in ntdll". Cleared on every exit path by the guard. */
+    struct _ScGuard {
+        ppu_context* c;
+        ~_ScGuard() { unsigned t = (unsigned)c->thread_id;
+                      if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = 0; }
+    } _sg{ ctx };
+    { unsigned t = (unsigned)ctx->thread_id;
+      if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = (uint32_t)num; }
+    /* Guest-PC breadcrumb for the sampling profiler: record the syscall
+     * callsite (lr) in the runtime-side thread info. cia itself is the thread
+     * entry OPD (load-bearing for the entry trampoline) -- do not touch it. */
+    if (g_ppu_thread_probe) ppu_prof_stamp(ctx, ppu_prof_resolve_host(__builtin_return_address(0)));
+    ppu_guest_throttle();
+    /* PS3_SCTRACE_TID: trace every lv2 syscall made by the loader/worker thread
+     * (tid=1) so we can see what it does AFTER receiving its q=1 event and why
+     * it never registers handlers / loads assets. */
+    { static int64_t ws_tid=-2; if(ws_tid==-2){ const char* _e=getenv("PS3_SCTRACE_TID");
+        ws_tid=_e?(int64_t)strtol(_e,0,10):0; if(_e&&ws_tid<=0) ws_tid=1; } /* set-but-unparsable -> 1 */
+      if(ws_tid && (int64_t)ctx->thread_id==ws_tid){ static int _n=0; if(_n++<4096)
+        fprintf(stderr,"[WORKERSC tid%llu #%d] syscall %llu r3=%08X r4=%08X r5=%08X r6=%08X\n",
+          (unsigned long long)ctx->thread_id,_n,(unsigned long long)num,(uint32_t)ctx->gpr[3],(uint32_t)ctx->gpr[4],(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[6]); } }
+    /* One-shot: resolve the guest function that makes the flag=100 spin syscall
+     * (num=141 r3=0x64), so we can inspect its lifted arg setup (is mode=garbage a
+     * lift bug or a real uninit-object field?). */
+    if (num==141 && (uint32_t)ctx->gpr[3]==0x64) { static int _s=0; if(_s++<3){
+        void* ra=__builtin_return_address(0); char* mb=(char*)GetModuleHandleA(0);
+        uintptr_t tgt=(uintptr_t)ra; uint32_t bg=0; uintptr_t bh=0;
+        for(uint64_t k=0;k<function_table_count;k++){ uintptr_t h=(uintptr_t)function_table[k].func; if(h<=tgt&&h>bh){bh=h;bg=function_table[k].addr;} }
+        fprintf(stderr,"[sc-caller] flag=100 syscall from func_%08X+0x%llX (r5/mode=0x%08X r7/timeout=0x%08X lr=0x%08X)\n",
+                bg,(unsigned long long)(tgt-bh),(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[7],(uint32_t)ctx->lr); } }
+    /* Trace the port_send(port=1) sender (the cri kick): who sends it + the data
+     * (data=0 seen -> is the decode-job payload null? a real uninit field?). */
+    if (num==138 && (uint32_t)ctx->gpr[3]==1) { static int _s=0; if(_s++<4){
+        void* ra=__builtin_return_address(0); char* mb=(char*)GetModuleHandleA(0);
+        uintptr_t tgt=(uintptr_t)ra; uint32_t bg=0; uintptr_t bh=0;
+        for(uint64_t k=0;k<function_table_count;k++){ uintptr_t h=(uintptr_t)function_table[k].func; if(h<=tgt&&h>bh){bh=h;bg=function_table[k].addr;} }
+        fprintf(stderr,"[sc-caller] port_send(port=1) from func_%08X+0x%llX data=0x%08X/0x%08X/0x%08X\n",
+                bg,(unsigned long long)(tgt-bh),(uint32_t)ctx->gpr[4],(uint32_t)ctx->gpr[5],(uint32_t)ctx->gpr[6]); } }
+    switch (num) {
+    case 352: {   /* sys_memory_get_user_memory_size(sys_memory_info_t* info)
+                   * info = { u32 total_user_memory; u32 available_user_memory } */
+        uint32_t info = (uint32_t)ctx->gpr[3];
+        if (info) { vm_write32(info + 0, 0x10000000u);   /* 256 MB total */
+                    vm_write32(info + 4, 0x0C000000u); } /* 192 MB available */
+        ctx->gpr[3] = 0;
+        return;
     }
+    case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
+                   * u64 alignment, u32* alloc_addr) -> reserve guest VA range */
+        static uint32_t s_next_va = 0x11000000u;   /* just past the loaded image */
+        uint32_t size  = (uint32_t)ctx->gpr[3];
+        uint32_t align = (uint32_t)ctx->gpr[5];
+        uint32_t out   = (uint32_t)ctx->gpr[6];
+        if (align < 0x100000u) align = 0x100000u;   /* 1 MB min */
+        s_next_va = (s_next_va + align - 1) & ~(align - 1);
+        uint32_t va = s_next_va;
+        s_next_va += (size + 0xFFFFFu) & ~0xFFFFFu;
+        if (out) vm_write32(out, va);
+        ctx->gpr[3] = 0;
+        return;
+    }
+    case 337: {   /* sys_mmapper_search_and_map(u32 start_addr, u32 mem_id,
+                   * u64 flags, u32* alloc_addr). Flat VM: just hand out
+                   * non-overlapping VAs inside the reserved region, sized from
+                   * the allocate_memory bookkeeping (PSL1GHT maps its heap
+                   * blocks this way; the old stub returned OK without writing
+                   * alloc_addr -> the guest used a garbage pointer). */
+        extern uint32_t ps3_mmapper_block_size(uint32_t mem_id);
+        uint32_t start  = (uint32_t)ctx->gpr[3];
+        uint32_t mem_id = (uint32_t)ctx->gpr[4];
+        uint32_t outp   = (uint32_t)ctx->gpr[6];
+        static uint32_t s_map_next = 0;
+        if (!s_map_next) s_map_next = start ? start : 0x11000000u;
+        uint32_t size = ps3_mmapper_block_size(mem_id);
+        if (!size) size = 0x100000u;
+        uint32_t va = s_map_next;
+        s_map_next = (s_map_next + size + 0xFFFFFu) & ~0xFFFFFu;
+        /* MAP the block, don't just name it. This handed back an address into
+         * MEM_RESERVE, so the page only ever came into existence if the PPU
+         * happened to touch it first (the boot harness commits on fault; a
+         * port with its own main() does not even do that). An SPU-written
+         * output buffer is the case that breaks: the SPU is the FIRST writer,
+         * its DMA guard sees an uncommitted EA and skips the transfer, and the
+         * job's results are silently dropped. */
+        vm_commit(va, size);
+        if (outp) vm_write32(outp, va);
+        ctx->gpr[3] = 0;
+        return;
+    }
+    case 988:     /* sys_tty_write — canonical LV2 number (psdevwiki); some CRTs
+                   * use this instead of 403. Same ABI. */
+    case 403:     /* sys_tty_write(s32 ch, cptr buf, u32 len, ptr pwritelen) */
+        lv2_syscall_tty_write(ctx);
+        return;
     default: {
         /* Consult the real lv2 syscall table (semaphore / mutex / cond /
          * rwlock / event / timer / memory / vm / fs / spu). Initialised by

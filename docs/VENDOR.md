@@ -163,6 +163,134 @@ Open: moves 3 and 4 (sampled spin detector, reserved-line test of a
 store), the microbenchmark of the lean gate, and the run of the oracle in
 one piece.
 
+## PPU syscall/HLE cold outlining and cached wait switches (#348)
+
+Branch `perf/issue348-ppu-hotpath` outlines cold diagnostic stack buffers out
+of `lv2_syscall` and `ps3_hle_call`, caches `getenv` wait switches, and gates
+the thread-state probe stamps on one cached flag:
+
+- `vendor/ps3recomp/runtime/ppu/ppu_loader.cpp`: `lv2_syscall` moves
+  `case 988` / `case 403` (`sys_tty_write`, including `char tty[0x4001]`) into
+  `noinline, cold` `lv2_syscall_tty_write`.
+- `vendor/ps3recomp/runtime/ppu/ppu_hle.cpp`: `ps3_hle_call` moves the
+  `HLE_BT_EVERY` dump, the `sys_process_exit` exit-chain dump, the PRX export
+  bridge, and the unresolved-NID path into `noinline, cold` helpers
+  (`ps3_hle_bt_every_dump`, `ps3_hle_exit_chain`, `ps3_hle_prx_call`,
+  `ps3_hle_handle_unresolved`). The early TOC spill (`FLOW_NOSPILL`) is
+  removed so only `_TocGuard` writes `vm_write64(sp + 0x28, toc)` on exit.
+  The unused `g_last_hle_name` and `g_hle_inflight` globals and writes are
+  removed after a repository search found no reader.
+- `vendor/ps3recomp/runtime/syscalls/sys_cond.c` and `sys_semaphore.c`:
+  `sys_cond_wait_impl` caches `PS3_COND_PEEK` and `PS3_COND_SPURIOUS_MS` once
+  per process. `sys_semaphore_wait_impl` caches `SEMTID` and `SEMCHAIN` once
+  per process. Waiter-list and mutex order, error diagnostics, and
+  `ppu_gcm_pump()` keep their behavior.
+- `vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c` and `sys_ppu_thread.h`:
+  adds cached `g_ppu_thread_probe`, initialized once by
+  `ppu_thread_probe_init()` when `RD_PROBE_THREADSTATES` or
+  `PS3_LWMUTEX_TRACE` is set. `ppu_prof_stamp`, `ppu_thread_wait_begin`,
+  `ppu_thread_wait_end`, and the call sites in `lv2_syscall` and
+  `ps3_hle_call` skip work when `g_ppu_thread_probe` is 0.
+
+Switches: `PS3_COND_PEEK`, `PS3_COND_SPURIOUS_MS`, `SEMTID`, `SEMCHAIN`,
+`RD_PROBE_THREADSTATES`, `PS3_LWMUTEX_TRACE`. The early `FLOW_NOSPILL` switch
+is removed because the early TOC spill is gone.
+
+Checks:
+
+- Single-TU compiles of `ppu_loader.cpp` and `ppu_hle.cpp` with production
+  flags: `lv2_syscall` frame drops from `0x4258` (16984 bytes with `__chkstk`)
+  to `0x98` (152 bytes, no `__chkstk`); `ps3_hle_call` frame drops from
+  `0x8d8` (2264 bytes) to `0xd8` (216 bytes).
+- `scripts/check_ppu_fastmem3.py`, `scripts/check_ppu_fastmem_diet.py`,
+  `scripts/check_runtime_profile.py`, `scripts/check_spu_lane_trace.py`,
+  `scripts/check_ppu_wait_profile.py`, `scripts/check_spurs_attribute_hle.py`,
+  `scripts/check_job_capture.py`, `scripts/check_native_atomic_observer.py`,
+  `scripts/check_rsx_texture_watch.py`, `scripts/check_rsx_cpu_surface.py`,
+  `scripts/check_rsx_read_sync_edge.py`.
+
+No measured result yet.
+
+Limits: the one-shot `[prof-stamp]` diagnostic lines on boot print only when
+`RD_PROBE_THREADSTATES` or `PS3_LWMUTEX_TRACE` is set. A nested guest callback
+during an HLE call sees the caller TOC slot `[r1+0x28]` updated on HLE exit
+rather than before dispatch.
+
+## PPU indirect call dispatcher diet (#348)
+
+Branch `perf/issue348-ppu-hotpath` slims `ps3_indirect_call_impl<false>` in
+`vendor/ps3recomp/runtime/ppu/ppu_loader.cpp`. The `addr == 0` path and the
+unresolved-target path move into two `noinline, cold` helpers
+(`ppu_icall_null_target` and `ppu_icall_unresolved`), which removes their
+cold error and backtrace buffers from the hot stack frame. `ppu_lookup_icall`
+is marked `always_inline`. The dead thread-local `g_vcall_stk` and
+`g_vcall_sp` writes are removed after a repository search found no reader.
+`g_active_ctx` is written only when its value changes.
+
+The acquire load of `g_fn_gen`, the `g_icall_depth` recursion cap, the
+`g_trampoline_fn` tail-call loop, the OPD-swap fixup, and the
+`ps3_indirect_call_impl<true>` diagnostic output keep their behavior.
+
+Switches: all existing `PPU_*` and `PS3_*` indirect-call switches keep their
+behavior.
+
+Checks:
+
+- Single-TU compile of `ppu_loader.cpp` with the production flags: frame
+  allocation of `ps3_indirect_call_impl<false>` drops from `subq $0xc78, %rsp`
+  (3192 bytes) to `subq $0x28, %rsp` (40 bytes).
+- `scripts/check_ppu_fastmem3.py` (batch/full), `scripts/check_ppu_fastmem_diet.py`,
+  `scripts/check_runtime_profile.py`, `scripts/check_job_capture.py`,
+  `scripts/check_native_atomic_observer.py`, `scripts/check_rsx_texture_watch.py`,
+  `scripts/check_rsx_cpu_surface.py`, `scripts/check_rsx_read_sync_edge.py`.
+
+No measured result yet.
+
+Limits: the `addr == 0` and unresolved helpers share their function-local
+reporting caps between the diagnostic and non-diagnostic instantiations. Only
+one instantiation runs per process.
+
+## PPU fast memory step 4: fold slow pages and drop inline spin detector (#348)
+
+Branch `perf/issue348-ppu-hotpath` folds `ppu_fm_slow` and the hot-spin
+detector into the `ppu_fm_kind` page table on the `PPU_FM4` lean path.
+`ppu_fastmem.h` adds the `PPU_FM_K_SLOW_R` and `PPU_FM_K_SLOW_W` route bits
+and removes the `ppu_fm_slow` read from `PPU_FM_LEAN`. Before `ppu_fm_arm()`
+runs, a static initializer fills `ppu_fm_kind` with both route bits so every
+early access takes the out-of-line path. `ppu_fm_arm()` computes `ppu_fm_slow`
+and `ppu_fm_spin_det` before its page loop and writes the route bits on each
+page. `ppu_fm_window_end()` preserves `PPU_FM_K_SLOW_R` and `PPU_FM_K_SLOW_W`
+together with `PPU_FM_K_SYNC` and `PPU_FM_K_COH`.
+
+The inline `_lean` read bodies drop the `PPU_FM_SPIN_DET` thread-local state
+and perform only the byte-swapped guest load. When `PPU_FM_SPINDET` is on
+(`1` or unset), `ppu_fm_arm()` sets `PPU_FM_K_SLOW_R` on every page so reads
+route through `ppu_fm_readN_out` and `ppu_fm_readN_body`, which keep the
+detector bookkeeping. When `PPU_FM_SPINDET=0` (`--fastmem-spin-detector 0`),
+plain reads stay inline with no thread-local read and no flag-word load. The
+atomic acquire load in `ppu_fm_page`, the `PPU_FM3=0` `_body` anchors, and
+every existing `PPU_FM_*` switch keep their behavior.
+
+Switches: `PPU_FM`, `PPU_FM_SPINDET`, `PPU_FM_COUNT`, `PPU_FM3`, `PPU_FM4`,
+`PPU_FM_INLINE_FAST`, and the diagnostic switches read by `ppu_fm_arm()`.
+
+Checks:
+
+- `scripts/check_ppu_fastmem3.py`: PASS (3 paths x 2 layouts, 78 mutants
+  rejected, including detector-off modes and `ARM_WORD_MUTANTS`).
+- `scripts/check_ppu_fastmem_diet.py`: PASS unchanged (55 header mutants and
+  27 loader mutants rejected).
+- `scripts/check_rsx_read_sync_edge.py`: PASS (preserves `PPU_FM_K_SLOW_R` and
+  `PPU_FM_K_SLOW_W` across `ppu_fm_window_end`).
+- `scripts/check_rsx_cpu_surface.py`: PASS.
+- `scripts/check_runtime_profile.py`: PASS.
+
+No measured result yet.
+
+Limits: with `--fastmem-spin-detector 1` (default of `scripts/run.py`), every
+PPU read takes the out-of-line `ppu_fm_readN_out` path. The inline gain
+applies only with `PPU_FM_SPINDET=0` (`--fastmem-spin-detector 0`).
+
 ## Fast memory gate and call counter (#348)
 
 Fork branch `codex/frame60-fastmem-v2`, based on the tip of
