@@ -4300,3 +4300,97 @@ Four changes reduce CPU work on `frame_clock`:
   and Linux.
 
 Measured result: none. No run yet.
+
+## SPU interpreter decode table, LS probe gate, drain fast return, and flat dispatch (#373)
+
+Game source commit: this branch. Upstream `ps3recomp` references: commit
+`f5f7842f`, PR #841, PR #888, and PR #891.
+
+1. `vendor/ps3recomp/runtime/spu/spu_interp_tables.inc` and `spu_interp.c`
+   replace the eight decode switch helpers with one 2048-entry table
+   `spu_decode_tab[2048]` indexed by `insn >> 21`. `spu_decode1` reads one
+   `{op, form}` entry and fills immediate and branch fields in one switch on
+   `spu_decode_form`. Native leaf dispatch, thread-local reporting, and
+   execution observer hooks remain unchanged.
+2. `vendor/ps3recomp/runtime/spu/spu_context.h` adds the `SPU_LS_PROBES`
+   compile-time guard (default `1`). When `SPU_LS_PROBES=0`, `spu_ls_read128`
+   and `spu_ls_write128` omit the `g_spu_ls_gate` probe check and helper
+   functions while keeping the policy-module store-commit bridge intact. Root
+   `CMakeLists.txt` adds `SPU_LS_PROBES=0` only to lifted `spu_recomp.c`
+   sources, and only when `PORT_ENABLE_JOB_CAPTURE`,
+   `PS3RECOMP_EXECUTION_OBSERVATION`, `PS3RECOMP_ATOMIC_OBSERVATION`, and
+   `PS3RECOMP_SPURS_SCHEDULER_OBSERVATION` are all OFF.
+3. `vendor/ps3recomp/runtime/spu/spu_drain.c` adds an early fast return at the
+   top of `spu_drain_call` when `ctx->host_depth` is below half the cached
+   `SPU_HOST_DEPTH_MAX` limit, `(ctx->pc & SPU_LS_MASK) == (return_pc &
+   SPU_LS_MASK)`, `g_spu_trampoline_fn` is null or `spu_indirect_branch`, and
+   lane timing is off. The fast return clears `g_spu_trampoline_fn`, clears
+   `ctx->drain_ret_pc`, calls `spu_pm_svc_drain_done` when `g_spu_pm_svc_on`
+   is active, and skips `spu_sf_simd_enter`/`spu_sf_simd_leave`.
+4. `vendor/ps3recomp/runtime/spu/spu_channels.c` adds a per-image flat lookup
+   array `s_flat_exact[512]` (65536 slots per image, allocated lazily on first
+   registration) for `spu_lookup` and `spu_lifted_lookup`. `spu_register_function`
+   keeps first-registered-wins order via atomic compare-exchange and marks
+   `s_flat_blocked` when an image-0 wildcard or null registration precedes a
+   slot so lookups fall back to `spu_lookup_hash`. `spu_lifted_lookup` keeps
+   `resident_code[0..3]` ownership, `rel` relocation, and `policy_mode` retry.
+   `SPU_DISPATCH_CACHE=0|off|shadow` disables or shadow-verifies the flat table.
+
+`python scripts/check_spu_interp_dispatch.py` compiles four standalone suites
+on Windows and Linux: exhaustive 2048-entry decode and execution checks,
+`SPU_LS_PROBES=0` versus `1` and the `CMakeLists.txt` guard, `spu_drain_call`
+fast-return and bypass cases, and `s_flat_exact` modes (`1`, `0`, `shadow`),
+collisions, wildcards, and `resident_code` ownership. Eleven runtime mutants
+must fail.
+
+Measured result: none. No run yet.
+
+## SPU float per-lane fixup, SSE2 compares, and quadword shifts (#378)
+
+Game source commit: this branch. Not in the fork; incorporates concepts from
+upstream `sp00nznet/ps3recomp` (`11690a51` 32-bit `spu_fi`, `refs/pr/632`
+SSE2 quadword bit shifts) while keeping the repository's held-MXCSR and IEEE
+float-compare contracts.
+
+Four changes reduce SPU float and helper overhead in
+`vendor/ps3recomp/runtime/spu/spu_float.h`,
+`vendor/ps3recomp/runtime/spu/spu_float_simd.h`, and
+`vendor/ps3recomp/runtime/spu/spu_helpers.h`:
+
+1. `spu_sf_fast_binary` and `spu_sf_fast_fused` return `-bad_mask` (`-1..-15`)
+   when only a subset of the four lanes need exact software evaluation, keeping
+   the exact SIMD lanes in place and invoking cold `__m128i`-returning
+   per-lane fixup helpers (`spu__fa_fix`, `spu__fs_fix`, `spu__fm_fix`,
+   `spu__fma_fix`, `spu__fms_fix`, `spu__fnms_fix`) instead of recomputing all
+   four lanes. Cold slow helpers also pass and return `__m128i` to eliminate
+   Win64 `sret` stack spills in hot callers. `SPU_SF_TLS` uses `_Thread_local`
+   / `__thread` on Clang and GCC to avoid `__dyn_tls_on_demand_init` guards in
+   C translation units, and `spu_sf_top` uses `__builtin_clzll` /
+   `_BitScanReverse64`.
+2. `spu_fi` uses a 4-lane SSE2 32-bit `pmaddwd` path under `SPU_SIMD_X86`
+   matching `spu_sf_interpolate` bit-for-bit. `spu_cflts`, `spu_cfltu`, and
+   `spu_cuflt` add zero-MXCSR SSE2 fast paths inside held SPU scopes that honor
+   the recorded caller `g_spu_sf_host_csr` rounding and DAZ/FTZ controls
+   without calling `exp2` or toggling MXCSR.
+3. `spu_fceq`, `spu_fcgt`, `spu_fcmeq`, and `spu_fcmgt` add 4-lane SSE2 paths
+   under `SPU_SIMD_X86`. They preserve the repository's current IEEE unordered
+   NaN and non-flushed denormal compare semantics (bit-exact to scalar
+   `SPU_SIMD=0` and `scripts/fixtures/robbe_float_simd.c`), deferring upstream
+   `ef060b37` Cell SPU ISA v1.2 extended-range compare semantics as a separate
+   semantic change.
+4. `spu_shlqbii`, `spu_rotqbii`, `spu_shlqbi`, `spu_rotqbi`, `spu_rotqmbi`,
+   and `spu_rotqmbii` add branchless SSE2 forms under `SPU_SIMD_X86`.
+   `spu_shlqbyi`, `spu_shlqby`, `spu_shlqbybi`, `spu_rotqbybi`, `spu_rotqmby`,
+   `spu_rotqmbybi`, and `spu_rotqmbyi` add `pshufb` table forms under
+   `SPU_SIMD_SSSE3`.
+
+`python scripts/check_spu_simd_helpers.py` compiles
+`scripts/fixtures/spu_simd_helpers_driver.c` in four configurations
+(`simd-ssse3`, `simd-sse41`, `simd-sse2`, `scalar`), verifies 1,071,346 cases
+across all 27 helpers (all 16 bad-lane masks, subnormals, signed zeros,
+max-norm, extended-range exponent 255, NaNs, all caller MXCSR modes, and all
+shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
+`scripts/check_spu_float.py`, `scripts/check_spu_csflt.py --quick --width 26`,
+`scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
+
+Measured result: none. No game run yet.
