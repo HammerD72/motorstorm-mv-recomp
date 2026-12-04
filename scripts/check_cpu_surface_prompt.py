@@ -31,6 +31,9 @@ def main():
             "static void cpu_surface_fence_wait"
         )
     ]
+    # The helper slice also declares switches that only functions outside the
+    # slice read. Reference them: their value is not under test here.
+    helper += "\nstatic void cpu_surface_slice_switches_used(void){(void)s_cpu_surface_snapshot_fast;}\n"
     assert source.count(MARK) == 1
     prompt = source[source.index(MARK) : source.index("static void cpu_surface_init")]
     capture = source[source.index("static void cpu_surface_capture") :]
@@ -74,7 +77,7 @@ def main():
     pump = backend[backend.index("int rsx_d3d12_backend_pump_messages(void)") :]
     pump = pump[: pump.index("\n}")]
     assert pump.index("cpu_surface_flush_recorded(1);") < pump.index(
-        "cpu_surface_service();"
+        "cpu_surface_service(0);"
     ), "idle pump submits before it serves"
 
     def compose(block, template, flush_block):
@@ -165,22 +168,22 @@ def main():
     mutants = [
         (
             "adjacent-below-overlaps",
-            "(u64)address+bytes>s_cpu_surface_pending[i].begin",
-            "(u64)address+bytes>=s_cpu_surface_pending[i].begin",
+            "(u64)address+bytes>cpu_surface_view_load(&s_cpu_surface_pending[i].begin)",
+            "(u64)address+bytes>=cpu_surface_view_load(&s_cpu_surface_pending[i].begin)",
         ),
         (
             "adjacent-above-overlaps",
-            "if((u64)address<s_cpu_surface_pending[i].end",
-            "if((u64)address<=s_cpu_surface_pending[i].end",
+            "if((u64)address<cpu_surface_view_load(&s_cpu_surface_pending[i].end)",
+            "if((u64)address<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)",
         ),
         (
             "no-submit-reset",
-            "    s_cpu_surface_pending_count=0;s_cpu_surface_pending_overflow=0;\n",
+            "    cpu_surface_view_store(&s_cpu_surface_pending_count,0);cpu_surface_view_store(&s_cpu_surface_pending_overflow,0);\n",
             "    (void)0;\n",
         ),
         ("stale-tail", "    s_cpu_surface_tail=kept;\n", "    (void)kept;\n"),
         ("serves-during-replay", "    if(s_cpu_surface_recording)return;", ""),
-        ("ignores-overflow", "    if(s_cpu_surface_pending_overflow)return 1;\n", ""),
+        ("ignores-overflow", "    if(cpu_surface_view_load(&s_cpu_surface_pending_overflow))return 1;\n", ""),
         (
             "flush-ignores-overlap",
             "wanted=cpu_surface_pending_overlaps(request->address,request->bytes);",
@@ -239,17 +242,29 @@ def main():
         print(
             "PASS mutant " + name + " rejected: " + bad.stderr.strip().splitlines()[-1]
         )
-    decision = "(cpu_surface_flush_wanted(at_pump) || cpu_surface_eager_wanted(at_pump))"
+    # RSX_RETIRE_STATS=1 attributes a submission to one reason: the owner-only
+    # checks run first, in the production order, before any GPU state is read.
+    decision = (
+        "    int reason = 0;\n"
+        "    if (cpu_surface_flush_wanted(at_pump)) reason = RSX_RETIRE_READ;\n"
+        "    else if (cpu_surface_eager_wanted(at_pump)) reason = RSX_RETIRE_EAGER;\n"
+        "    if (reason && s_d3d.initialized && s_d3d.draw_count) {\n"
+    )
     assert flush.count(decision) == 1
     bad_flush = flush.replace(
-        decision + " &&\n        s_d3d.initialized && s_d3d.draw_count",
-        "s_d3d.initialized && s_d3d.draw_count &&\n        " + decision,
+        decision,
+        "    int reason = s_d3d.initialized && s_d3d.draw_count;\n"
+        "    if (reason && cpu_surface_flush_wanted(at_pump)) reason = RSX_RETIRE_READ;\n"
+        "    else if (reason && cpu_surface_eager_wanted(at_pump)) reason = RSX_RETIRE_EAGER;\n"
+        "    if (reason) {\n",
     )
     assert bad_flush != flush
     bad = build("flush-state-before-owner", prompt, flush_block=bad_flush)
     assert bad.returncode != 0 and "GPU state read by another thread" in bad.stderr
     print("PASS mutant flush-state-before-owner rejected")
-    bad = build("flush-ignores-eager", prompt, flush_block=flush.replace(decision, "cpu_surface_flush_wanted(at_pump)"))
+    eager_check = "    else if (cpu_surface_eager_wanted(at_pump)) reason = RSX_RETIRE_EAGER;\n"
+    assert flush.count(eager_check) == 1
+    bad = build("flush-ignores-eager", prompt, flush_block=flush.replace(eager_check, ""))
     assert bad.returncode != 0 and "eager request submits" in bad.stderr
     print("PASS mutant flush-ignores-eager rejected")
     assert "atomic_load_explicit(&s_cpu_surface_head,memory_order_acquire)" in prompt

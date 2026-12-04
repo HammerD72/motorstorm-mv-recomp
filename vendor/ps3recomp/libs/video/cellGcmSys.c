@@ -11,6 +11,7 @@
 #include "rsx_live_draw.h"
 #include "rsx_draw_engine.h"
 #include "cellGcmSys.h"
+#include "rsx_fifo_boundary.h"
 #include "../../runtime/platform/win32_compat.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
@@ -466,6 +467,7 @@ static volatile LONG s_user_command = 0;
 static volatile LONG64 s_user_pending = 0;
 #define GCM_USER_PENDING_STORE(value) InterlockedExchange64(&s_user_pending, (LONG64)(value))
 #define GCM_USER_PENDING_TAKE() ((u64)InterlockedExchange64(&s_user_pending, 0))
+#define GCM_USER_PENDING_PEEK() ((u64)ReadAcquire64(&s_user_pending))
 #else
 #include <stdatomic.h>
 static atomic_uint s_user_command = 0;
@@ -473,6 +475,7 @@ static atomic_uint s_user_command = 0;
 static _Atomic(u64) s_user_pending = 0;
 #define GCM_USER_PENDING_STORE(value) atomic_store(&s_user_pending, (value))
 #define GCM_USER_PENDING_TAKE() atomic_exchange(&s_user_pending, 0)
+#define GCM_USER_PENDING_PEEK() atomic_load_explicit(&s_user_pending, memory_order_acquire)
 #endif
 
 /* Tile configuration (up to 15 tiles, 8 commonly used) */
@@ -874,6 +877,7 @@ u32 cellGcmGetFlipStatus(void)
 static volatile LONG s_gcm_pending = 0;    /* bit0 = vblank, bit1 = flip */
 #define GCM_PENDING_SET(bits)  InterlockedOr(&s_gcm_pending, (bits))
 #define GCM_PENDING_TAKE()     InterlockedExchange(&s_gcm_pending, 0)
+#define GCM_PENDING_PEEK()     ReadAcquire(&s_gcm_pending)
 static volatile LONG s_gcm_pumping = 0;
 #define GCM_PUMP_TRY_ENTER() (InterlockedCompareExchange(&s_gcm_pumping, 1, 0) == 0)
 #define GCM_PUMP_LEAVE()     InterlockedExchange(&s_gcm_pumping, 0)
@@ -882,6 +886,7 @@ static volatile LONG s_gcm_pumping = 0;
 static atomic_int s_gcm_pending = 0;
 #define GCM_PENDING_SET(bits)  atomic_fetch_or(&s_gcm_pending, (bits))
 #define GCM_PENDING_TAKE()     atomic_exchange(&s_gcm_pending, 0)
+#define GCM_PENDING_PEEK()     atomic_load_explicit(&s_gcm_pending, memory_order_acquire)
 static atomic_flag s_gcm_pumping = ATOMIC_FLAG_INIT;
 #define GCM_PUMP_TRY_ENTER() (!atomic_flag_test_and_set_explicit(&s_gcm_pumping, memory_order_acquire))
 #define GCM_PUMP_LEAVE()     atomic_flag_clear_explicit(&s_gcm_pumping, memory_order_release)
@@ -947,6 +952,7 @@ void cellGcm_request_tick(void)
  * pending notifications untouched when another pump is active. */
 void ppu_gcm_pump(void)
 {
+    if (!GCM_PENDING_PEEK() && !GCM_USER_PENDING_PEEK()) return;
     if (!GCM_PUMP_TRY_ENTER()) return;
     long p = (long)GCM_PENDING_TAKE();
     u64 user = GCM_USER_PENDING_TAKE();
@@ -1761,6 +1767,22 @@ void cellGcm_rsx_process_fifo(void)
     AcquireSRWLockExclusive(&s_gcm_fifo_lock);
     gcm_rsx_process_fifo_unlocked();
     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
+}
+
+int cellGcm_with_fifo_boundary(CellGcmFifoBoundaryHandler handler, void *opaque)
+{
+    if (!handler) return 0;
+    int result = 0;
+    AcquireSRWLockExclusive(&s_gcm_fifo_lock);
+    if (s_gcm_context_ea || s_gcm_syscall_mode) {
+        gcm_rsx_process_fifo_unlocked();
+        u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
+        atomic_thread_fence(memory_order_acquire);
+        u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
+        if (get == put) result = handler(opaque);
+    }
+    ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
+    return result;
 }
 
 static void gcm_rsx_process_fifo_unlocked(void)

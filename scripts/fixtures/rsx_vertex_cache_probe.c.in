@@ -227,15 +227,15 @@ static int probe(void)
  * are the old ones and stay clean. No guest memory is written. */
 static int probe(void)
 {
-    const u32 tri[6] = { 0, 1, 2, 2, 1, 3 }, n = 6;
-    s_attr0_io = 0x1000000u; state.vertex_attribs[0].offset = 0x80000000u | s_attr0_io;   /* MAIN, IO page 0x10 */
+    const u32 tri[6] = { 2, 3, 4, 4, 3, 5 }, n = 6;
+    s_attr0_io = 0x10FFFE0u; state.vertex_attribs[0].offset = 0x80000000u | s_attr0_io;   /* element 0 in IO page 0x10; elements 2..5 in IO page 0x11 */
     set_indices(0, tri, n);
-    const u32 before = a0(0);
+    const u32 before = a0(2);
     int hit, eq, valid = step("fill", 0, 0, n, tri, &hit, &eq) && !hit && eq;
     memcpy(fresh0, expect, n * 32);
-    iomap(0x1100000u, s_attr0_io, WINDOW_PAGE);   /* IO page 0x10 shows EA page 0x11 */
-    valid &= a0(0) != before;
-    printf("MAIN window: raw offset %08X resolved to EA %08X, now EA %08X; no guest write\n", s_attr0_io, before, a0(0));
+    iomap(0x1200000u, 0x1100000u, WINDOW_PAGE);   /* IO page 0x11 shows EA page 0x12 while element 0 stays in page 0x10 */
+    valid &= a0(2) != before;
+    printf("MAIN window: raw offset %08X vertex 2 resolved to EA %08X, now EA %08X; no guest write\n", s_attr0_io, before, a0(2));
     valid &= step("MAIN remap", 0, 0, n, tri, &hit, &eq);
     valid &= memcmp(expect, fresh0, n * 32) != 0;
     return verdict(valid, hit, eq);

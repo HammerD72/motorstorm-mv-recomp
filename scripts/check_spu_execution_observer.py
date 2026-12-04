@@ -72,19 +72,33 @@ def build_run(name,enabled,changes=None):
         (local/Path(path).name).write_text(contents[path])
     (d/'observer.c').write_text(contents['runtime/diag/spu_execution_observer.c'].replace(
         '#include "../spu/spu_context.h"','#include "spu_context.h"'))
-    drain=function(contents['runtime/spu/spu_drain.c'],'static void spu_drain_call_scoped_body(')
+    drain=function(contents['runtime/spu/spu_drain.c'],'static void spu_drain_call_scoped_body_impl(')
     # The curated drain has additional diagnostics and policy routing. Exercise
     # its exact selection/IRQ/call slice in an authored loop, not a fork model.
     begin=drain.index('            spu_task_launch_check(ctx, (void*)fn);')
-    end=drain.index('            fn(ctx);',begin)+len('            fn(ctx);')
+    end=drain.index('            lt_dispatch(ctx, fn);',begin)+len('            lt_dispatch(ctx, fn);')
     pop=next(line for line in drain.splitlines() if line.startswith('#define SPU_DRAIN_POP_IRQ()'))
     base=next(line for line in drain.splitlines() if 'PS3_SPU_DISPATCH_BASE(fn);' in line)
+    # The curated drain keeps the one-per-iteration policy result in a local
+    # that is declared above the slice. The authored loop uses the production
+    # declaration, so the gate inside the slice compiles as in production.
+    owned=next(line for line in drain.splitlines() if 'const int owned = spu_native_owned_policy(ctx);' in line)
     body=('static int pm_interp_forced(const spu_context* c) { (void)c; return 0; }\n'
+        '#define lt_dispatch(ctx, fn) (fn)(ctx)\n'
+        '#ifdef _WIN32\n'
+        'static double lt_now(void) { return 0.0; }\n'
+        '#endif\n'
         'static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc) {\n'
-        'spu_irq_frame f={0}; int s_diag=0; (void)return_pc;\n'+pop+'\n'
-        'while (g_spu_trampoline_fn) {\n'
-        'void (*fn)(spu_context*)=g_spu_trampoline_fn; g_spu_trampoline_fn=0;\n'
-        +base+'\n'+drain[begin:end]+'\n}\nSPU_DRAIN_POP_IRQ();\n#undef SPU_DRAIN_POP_IRQ\n}\n')
+        'spu_irq_frame f={0}; int s_diag=0; (void)return_pc;\n'
+        '#ifdef _WIN32\n'
+        'const int lt_on=0; uint32_t lt_snap_depth=0, lt_snap_bodies=0, lt_depth=0, lt_bodies=0;\n'
+        'double lt_snap_child=0, lt_snap_disp=0, lt_snap_t=0, lt_child_ms=0, lt_disp_ms=0;\n'
+        '(void)lt_snap_depth; (void)lt_snap_bodies; (void)lt_depth; (void)lt_bodies;\n'
+        '(void)lt_snap_child; (void)lt_snap_disp; (void)lt_snap_t; (void)lt_child_ms; (void)lt_disp_ms;\n'
+        '#endif\n'+pop+'\n'
+        'while (g_spu_trampoline_fn) {\n'+owned+'\n'
+        +'void (*fn)(spu_context*)=g_spu_trampoline_fn; g_spu_trampoline_fn=0;\n'
+        +base+'\n'+drain[begin:end]+'\n}\nSPU_DRAIN_POP_IRQ();\n#undef SPU_DRAIN_POP_IRQ\n#undef lt_dispatch\n}\n')
     fixture=(root/'scripts/fixtures/spu_execution_observer.c').read_text()
     assert fixture.count('/* ACTUAL_SCOPED_BODY */')==1
     indirect=function(contents['runtime/spu/spu_channels.c'],'void spu_indirect_branch(')
@@ -93,16 +107,21 @@ def build_run(name,enabled,changes=None):
     assert fixture.count('/* ACTUAL_RESOLVED_TAIL */')==1
     fixture=fixture.replace('/* ACTUAL_RESOLVED_TAIL */',tail)
     fixture='#include "spu_native_owned.h"\n'+fixture
-    config='#include "spu_native_owned.h"\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
-    for signature in ['int spu_native_owned_enabled(void)','int spu_native_owned_observed(void)']:
+    config='#include "spu_native_owned.h"\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <limits.h>\n'
+    for signature in ['int spu_native_owned_enabled(void)','int spu_native_owned_image(void)','int spu_native_owned_observed(void)']:
         config+=function(contents['runtime/spu/spu_channels.c'],signature)+'\n'
     config+='void spu_native_owned_interpret(spu_context* c){(void)c;fputs("unexpected owned adapter\\n",stderr);abort();}\n'
     config+='int g_spu_pm_svc_on=0;int spu_pm_svc_can_run(const spu_context* c,uint32_t pc){(void)c;(void)pc;fputs("unexpected policy service\\n",stderr);abort();}void spu_pm_svc_drain_done(spu_context* c,uint32_t r){(void)c;(void)r;fputs("unexpected policy service\\n",stderr);abort();}'+'\n'
     (d/'owned-config.c').write_text(config)
+    # The gate of spu_native_owned.h calls the job dump probe. Link the actual
+    # include-only body, as scripts/check_native_leaf_dispatch.py does. The
+    # environment has no SPU_ switch, so the first probe call turns it off.
+    dump=d/'owned-job-dump.c'
+    dump.write_text('#include "spu_context.h"\n#include "spu_native_owned.h"\n#include "spu_job_dump.inc"\n')
     (d/'fixture.c').write_text(fixture.replace('/* ACTUAL_SCOPED_BODY */',body))
     exe=d/('fixture.exe'if os.name=='nt'else'fixture')
     inputs=[str(local/'spu_interp.c'),str(toolkit/'runtime/spu/spu_float_simd.c'),
-            str(d/'observer.c'),str(d/'fixture.c'),str(d/'owned-config.c')]
+            str(d/'observer.c'),str(d/'fixture.c'),str(d/'owned-config.c'),str(dump)]
     if msvc:
         flags=['/nologo','/std:c17','/O2','/UNDEBUG','/D_CRT_SECURE_NO_WARNINGS',
             '/DPS3_EXECUTION_OBSERVATION='+str(enabled),'/I'+str(toolkit/'include'),'/I'+str(local),

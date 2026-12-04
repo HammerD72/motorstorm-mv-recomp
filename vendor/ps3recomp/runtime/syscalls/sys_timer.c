@@ -9,6 +9,9 @@
 #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
 #include <string.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <intrin.h>   /* __rdtsc, __cpuid */
+#endif
 /* RD_PROBE_THREADSTATES: blocked-on tagging (sys_ppu_thread.c) */
 extern void ppu_thread_wait_begin(ppu_context* ctx, const char* kind, uint64_t a, uint64_t b);
 extern void ppu_thread_wait_end(ppu_context* ctx);
@@ -19,6 +22,71 @@ extern void ppu_thread_wait_end(ppu_context* ctx);
 sys_timer_info g_sys_timers[SYS_TIMER_MAX];
 
 #ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_MANUAL_RESET
+#define CREATE_WAITABLE_TIMER_MANUAL_RESET 0x00000001u
+#endif
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
+#endif
+
+static INIT_ONCE s_timer_fls_once = INIT_ONCE_STATIC_INIT;
+static DWORD s_timer_fls = FLS_OUT_OF_INDEXES;
+static volatile LONG s_short_sleep_min_us = -1;
+
+static VOID WINAPI lv2_timer_fls_cleanup(PVOID data)
+{
+    if (data) CloseHandle((HANDLE)data);
+}
+
+static BOOL CALLBACK lv2_timer_fls_init(PINIT_ONCE once, PVOID param, PVOID* ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    s_timer_fls = FlsAlloc(lv2_timer_fls_cleanup);
+    return TRUE;
+}
+
+static HANDLE lv2_thread_waitable_timer(void)
+{
+    InitOnceExecuteOnce(&s_timer_fls_once, lv2_timer_fls_init, NULL, NULL);
+    if (s_timer_fls == FLS_OUT_OF_INDEXES) return NULL;
+    HANDLE h = (HANDLE)FlsGetValue(s_timer_fls);
+    if (h) return h;
+    h = CreateWaitableTimerExW(NULL, NULL,
+        CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_ALL_ACCESS);
+    if (!h) h = CreateWaitableTimerW(NULL, TRUE, NULL);
+    if (h && !FlsSetValue(s_timer_fls, h)) {
+        CloseHandle(h);
+        return NULL;
+    }
+    return h;
+}
+
+static uint64_t lv2_short_sleep_min_us(void)
+{
+    LONG v = InterlockedCompareExchange(&s_short_sleep_min_us, -1, -1);
+    if (v >= 0) return (uint64_t)v;
+    const char* e = getenv("PS3RECOMP_SHORT_SLEEP_MIN_US");
+    LONG parsed = 150;
+    if (e && e[0]) {
+        char* end = NULL;
+        unsigned long val = strtoul(e, &end, 10);
+        if (end && *end == '\0' && val <= 1000000UL)
+            parsed = (LONG)val;
+    }
+    InterlockedExchange(&s_short_sleep_min_us, parsed);
+    return (uint64_t)parsed;
+}
+
+static int lv2_wait_timer_usec(uint64_t usec)
+{
+    HANDLE timer = lv2_thread_waitable_timer();
+    if (!timer) return 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
+    if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) return 0;
+    return WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+}
 static LARGE_INTEGER s_qpc_freq;
 static int           s_qpc_init = 0;
 
@@ -44,6 +112,59 @@ int lv2_deadline_passed(int64_t deadline)
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     return now.QuadPart >= deadline;
+}
+
+/* TSC ticks per QPC tick, Q32. 0 until the first spin calibrates it, -1 on a
+ * CPU without the invariant TSC (the spin then polls QPC). */
+static volatile LONGLONG s_tsc_per_qpc = 0;
+
+static LONGLONG tsc_per_qpc(void)
+{
+    LONGLONG ratio = s_tsc_per_qpc;
+    if (ratio) return ratio;
+    int info[4];
+    __cpuid(info, 0x80000007);
+    if (!(info[3] & (1 << 8))) return s_tsc_per_qpc = -1;
+    /* TSC read before QPC at the start, QPC before TSC at the end: the
+     * quotient is never below the true ratio, so a TSC deadline is never
+     * early. Two milliseconds give a relative error of 5e-5. */
+    const unsigned __int64 tsc_start = __rdtsc();
+    LARGE_INTEGER qpc_start, qpc_now;
+    QueryPerformanceCounter(&qpc_start);
+    do { QueryPerformanceCounter(&qpc_now); }
+    while (qpc_now.QuadPart - qpc_start.QuadPart < s_qpc_freq.QuadPart / 500 + 1);
+    const unsigned __int64 tsc = __rdtsc() - tsc_start;
+    const unsigned __int64 qpc = (unsigned __int64)(qpc_now.QuadPart - qpc_start.QuadPart);
+    ratio = (LONGLONG)(((tsc / qpc) << 32) + (((tsc % qpc) << 32) + qpc - 1) / qpc);
+    s_tsc_per_qpc = ratio;
+    return ratio;
+}
+
+void lv2_spin_usec(uint64_t usec)
+{
+    ensure_qpc_init();
+    const unsigned __int64 qpc_ticks = (usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL;
+    const LONGLONG ratio = tsc_per_qpc();
+    if (ratio > 0) {
+        /* Invariant TSC: this path reads no QPC (the start read fed only the
+         * fallback below). Rounded up, and anchored at the first TSC read:
+         * never done early. */
+        const unsigned __int64 ticks = qpc_ticks * (unsigned __int64)(ratio >> 32) +
+            ((qpc_ticks * (ratio & 0xFFFFFFFFULL) + 0xFFFFFFFFULL) >> 32);
+        const unsigned __int64 deadline = __rdtsc() + ticks;
+        while ((long long)(__rdtsc() - deadline) < 0) YieldProcessor();
+        return;
+    }
+    /* No invariant TSC: poll QPC to a QPC deadline. */
+    LARGE_INTEGER qpc_now;
+    QueryPerformanceCounter(&qpc_now);
+    const int64_t qpc_deadline = qpc_now.QuadPart + (int64_t)qpc_ticks;
+    unsigned spin_n = 0;
+    do {
+        if ((++spin_n & 31u) == 0) SwitchToThread();
+        else YieldProcessor();
+        QueryPerformanceCounter(&qpc_now);
+    } while (qpc_now.QuadPart < qpc_deadline);
 }
 #endif
 
@@ -230,41 +351,20 @@ static int64_t sys_timer_usleep_untraced(ppu_context* ctx)
 #ifdef _WIN32
     /* Use high-resolution sleep via waitable timer for better precision */
     if (usec >= 1000) {
-        HANDLE timer = CreateWaitableTimerW(NULL, TRUE, NULL);
-        if (timer) {
-            LARGE_INTEGER due;
-            due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
-            SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
-            WaitForSingleObject(timer, INFINITE);
-            CloseHandle(timer);
-        } else {
+        if (!lv2_wait_timer_usec(usec)) {
             Sleep((DWORD)(usec / 1000));
         }
     } else if (usec > 0) {
-        /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
-         * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies
-         * on accurate microsecond pacing -- a short usleep() spin waiting on
-         * another thread to make progress otherwise collapses to a single yield
-         * and busy-spins at full speed (so the wait is effectively a no-op).
-         * Busy-wait to a precise QPC deadline, yielding inside the spin
-         * (SwitchToThread) so a sibling host thread the guest may be waiting on
-         * still gets the core. Mirrors RPCS3's "Usleep Only" TSC busy-tail. */
-        ensure_qpc_init();
-        LARGE_INTEGER qpc_start, qpc_now;
-        QueryPerformanceCounter(&qpc_start);
-        const int64_t qpc_deadline = qpc_start.QuadPart +
-            (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
-        unsigned spin_n = 0;
-        do {
-            /* [MOD] Yield the core only every 32nd poll: SwitchToThread
-             * costs ~5-15us when a sibling guest thread is runnable, which
-             * is what inflated the observed 30us frame-clock sleeps to
-             * ~35-36us. Pause-spin between yields keeps the deadline tight
-             * (~1-2us) while staying cooperative. */
-            if ((++spin_n & 31u) == 0) SwitchToThread();
-            else YieldProcessor();
-            QueryPerformanceCounter(&qpc_now);
-        } while (qpc_now.QuadPart < qpc_deadline);
+        const uint64_t min_block = lv2_short_sleep_min_us();
+        if (min_block > 0 && usec >= min_block) {
+            if (!lv2_wait_timer_usec(usec)) {
+                lv2_spin_usec(usec);
+            }
+        } else {
+            /* Keep sub-150 us frame-path polls spinning to avoid scheduler
+             * timer overshoot (~500 us) on tight sync checks. */
+            lv2_spin_usec(usec);
+        }
     }
 #else
     if (usec > 0) {

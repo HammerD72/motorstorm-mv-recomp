@@ -51,9 +51,29 @@ void spu_lockline_unlock(void);
  * mark costs one locked PPU store to a line the kernel owns anyway. */
 void spu_coh_reserve(spu_context* ctx, uint32_t ea);
 
+/* Optional page-table hook called with `ea >> 12` after a reservation is
+ * recorded in `g_spu_coh_bitmap` and `g_spu_coh_armed` is set. */
+typedef void (*spu_coh_mark_fn)(uint32_t page);
+void spu_coh_set_mark_hook(spu_coh_mark_fn fn);
+
 /* Is `addr`'s line marked? The PPU store fast path -- a range-free O(1) bitmap
  * lookup guarded by a global that is zero until the first GETLLAR. */
 int spu_coh_is_reserved(uint32_t addr);
+
+/* The reserved-line bitmap. One bit per 128-byte line of the 32-bit guest
+ * address space, 4 MiB in total. A bit is set by `spu_coh_reserve` and is
+ * never cleared. Bits are counted from the low end of each byte. */
+#define SPU_COH_LINE_SHIFT  7                                  /* 128-byte lines */
+#define SPU_COH_BITMAP_BYTES  (1u << ((32 - SPU_COH_LINE_SHIFT) - 3))   /* 4 MiB */
+extern unsigned char g_spu_coh_bitmap[SPU_COH_BITMAP_BYTES];
+
+/* Bitmap lookup only, with the arithmetic of `spu_coh_is_reserved`. Callers
+ * test their own armed flag first: an unreserved title reads no bitmap byte. */
+static inline int spu_coh_bitmap_test(uint32_t addr)
+{
+    uint32_t line = addr >> SPU_COH_LINE_SHIFT;
+    return (g_spu_coh_bitmap[line >> 3] >> (line & 7)) & 1u;
+}
 /* Exported (not static like the bitmap): the PPU store fast paths gate on it
  * INLINE -- one predicted compare against a global that stays zero until SPU
  * code takes its first line reservation -- instead of paying a call into this

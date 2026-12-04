@@ -23,6 +23,7 @@ __declspec(dllimport) void Sleep(unsigned long milliseconds);
 /* PREFETCH_MODEL */
 #undef rsx_surface_readback_rows
 #include "ps3emu/guest_read_sync.h"
+#include "rsx_read_sync_memo.h"
 
 static int s_cpu_surface_recording;
 typedef struct {
@@ -32,8 +33,12 @@ typedef struct {
 static int rsx_surface_readback_rows(void *guest, size_t guest_bytes, unsigned guest_pitch,
                                      const void *gpu, size_t gpu_bytes, unsigned gpu_pitch,
                                      unsigned width, unsigned height, unsigned format);
+/* The bind of the production tail marks the last coherent read (our branch).
+ * The model owns the memo; no test reads it. */
+static rsx_read_sync_memo s_cpu_surface_mark_memo;
 /* PRODUCTION_REGION */
 /* PRODUCTION_TAIL */
+/* PRODUCTION_PENDING */
 /* PREFETCH_HELPERS */
 
 /* The queue state of the request path is not part of this model. Name it, so
@@ -43,6 +48,7 @@ static void name_queue_state(void) {
   (void)s_cpu_surface_head;
   (void)s_cpu_surface_tail;
   (void)s_cpu_surface_live;
+  (void)s_cpu_surface_prompt;
 }
 
 /* ---- The client read that arrives while the renderer packs ---- */
@@ -267,9 +273,30 @@ int main(void) {
   s_cpu_surface_profile_frequency = 1000;
   client_served(inside, 4, "a surface without a recorded write");
   s_cpu_surface_profile = 0;
-  cpu_surface_view_recorded(1);
-  client_queued(inside, 4, "a pending batch can write the ready surface");
-  cpu_surface_view_recorded(0);
+  /* A recorded draw that is not submitted can change each surface it
+   * targets. Only a read that meets such a target waits for the renderer. */
+  cpu_surface_pending_add(0x1000, 32, 2);
+  client_queued(inside, 4, "a recorded draw targets the surface");
+  client_queued(0x103C, 8, "a read that straddles a recorded target");
+  cpu_surface_batch_submitted();
+  s_cpu_surface_profile = 1;
+  client_served(inside, 4, "the batch that held the surface is submitted");
+  s_cpu_surface_profile = 0;
+  cpu_surface_pending_add(0x8000, 32, 2);
+  s_cpu_surface_profile = 1;
+  client_served(inside, 4, "a recorded draw targets another surface");
+  client_served(0x1000, 64, "the whole range of a surface beside a recorded draw elsewhere");
+  s_cpu_surface_profile = 0;
+  cpu_surface_pending_add(0x9000, 32, 0);
+  client_queued(inside, 4, "a recorded draw has an unknown extent");
+  cpu_surface_batch_submitted();
+  cpu_surface_pending_add(0x8000, 32, 2);
+  u64 pending = cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+  cpu_surface_view_store(&s_cpu_surface_pending_sequence, pending + 1);
+  client_queued(inside, 4, "the renderer changes the recorded draws");
+  cpu_surface_view_store(&s_cpu_surface_pending_sequence, pending);
+  client_served(inside, 4, "the renderer changed no recorded draw");
+  cpu_surface_batch_submitted();
   s_cpu_surface_profile = 1;
   client_served(0x1000, 64, "the whole range of a surface");
   s_cpu_surface_profile = 0;

@@ -61,3 +61,12 @@ static u32 current_rt_off(u32* width,u32* height,u32* mrt) {
 }
 static void cpu_surface_capture(D3D12DrawRecord* dr) { (void)dr; }
 static void vp_record_cb(u32 index,int vs,D3D12DrawRecord* dr) { (void)index;(void)vs;(void)dr; }
+static int vp_raw_on(void) { return 0; }
+static const void* upload_strip_vp_raw(const rsx_state* s, u32 f, u32 c, u32 p, u32 slot)
+{ (void)s; (void)f; (void)c; (void)p; (void)slot; return NULL; }
+static u64 s_vp_idx_draws, s_vp_idx_vertices, s_vp_idx_indices, s_vp_idx_wide;
+static int vp_idxbuf_on(void) { return 0; }
+static const rsx_vp_index_upload* upload_strip_vp_idxbuf(const rsx_state* s, u32 f, u32 c, int fan)
+{ (void)s; (void)f; (void)c; (void)fan; return NULL; }
+static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive, u32 prior_vertices)
+{ (void)dr; (void)first; (void)count; (void)indexed; (void)primitive; (void)prior_vertices; }

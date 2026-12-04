@@ -39,6 +39,13 @@
 #include "win32_compat.h"
 #include "thread_name.h"   /* ps3_thread_setname */
 #include "ps3emu/loadtime_trace.h"   /* #11 load-stage timing (observer) */
+#ifdef PORT_ENABLE_JOB_CAPTURE
+#include "motorstorm/job_capture_control.h"
+#endif
+#include "motorstorm/no_dialogs.h"   /* a diagnostic build writes its reports to stderr, not to a dialog */
+#if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)
+#include "motorstorm/deformation_depth_observer.h"
+#endif
 #include "vm_watch.h"               /* opt-in guest write watch (PS3RECOMP_VM_WRITE_WATCH=1) */
 
 #include <stdint.h>
@@ -106,6 +113,10 @@ unsigned cellGcm_flip_request_count(void);
  * here instead of a blind sleep services fence/label polls at ~0ms latency. */
 void*    cellGcm_fifo_kick_event(void);
 }
+
+/* ppu_loader.cpp: the opt-in PS3_SAMPLE profiler over the guest and runtime
+ * code of every thread. Inert unless PS3_SAMPLE is set. C++ linkage. */
+void ps3_sampler_start(void);
 
 /* ---------------------------------------------------------------------------
  * RSX present backend
@@ -377,6 +388,9 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
 
 int main(int argc, char** argv)
 {
+    /* First: no modal dialog from the debug CRT or from WER. A dialog stops
+     * the thread until a person clicks it, and an owned run has nobody there. */
+    motorstorm::no_dialogs();
     if (argc < 2) {
         printf("usage: %s <PPU ELF>\n", argv[0]);
         return 2;
@@ -392,6 +406,13 @@ int main(int argc, char** argv)
 #endif
 
     printf("=== ps3recomp game runner ===\n");
+
+#ifdef PORT_ENABLE_JOB_CAPTURE
+    if (!job_capture_control_start()) {
+        fprintf(stderr, "ERROR: job capture setup failed\n");
+        return 1;
+    }
+#endif
 
     if (!alloc_guest_vm()) {
         fprintf(stderr, "ERROR: could not allocate the guest address space\n");
@@ -422,6 +443,11 @@ int main(int argc, char** argv)
     _putenv("PS3_NET_ONLINE=1");
 
     ppu_recomp_register();   /* lifted function table -> address map */
+#if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)
+    /* The optional observer only shadows exact registered entries and calls
+     * their lifted originals. It is installed while guest dispatch is idle. */
+    deformation_depth_observer_install();
+#endif
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */
@@ -434,6 +460,9 @@ int main(int argc, char** argv)
     g_ps3_guest_caller = harness_guest_caller;
     { HANDLE _fc = CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
       ps3_thread_setname((uintptr_t)_fc, "frame_clock"); }
+    /* Opt-in sampling profiler (PS3_SAMPLE=<ms>): after the lifted tables are
+     * registered, before the first guest instruction. */
+    ps3_sampler_start();
 
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
            entry, STACK_TOP);

@@ -68,11 +68,9 @@ void spu_lockline_unlock(void) { atomic_flag_clear_explicit(&g_lockline, memory_
  * line outside a hardcoded window would be silently non-coherent, which is the
  * failure this whole file exists to remove.
  * ===========================================================================*/
-#define SPU_COH_LINE_SHIFT  7                                  /* 128-byte lines */
 #define SPU_COH_LINES       (1u << (32 - SPU_COH_LINE_SHIFT))   /* 2^25 lines */
-#define SPU_COH_BITMAP_SZ   (SPU_COH_LINES / 8)                 /* 4 MiB */
 
-static unsigned char s_coh_bitmap[SPU_COH_BITMAP_SZ];
+unsigned char g_spu_coh_bitmap[SPU_COH_BITMAP_BYTES];
 
 /* Zero until the first GETLLAR anywhere. Keeps the PPU store fast path off
  * the bitmap entirely for a title that runs no SPU code. Exported as
@@ -93,12 +91,28 @@ typedef struct coh_overflow {
 static coh_overflow* s_coh_overflow;
 
 unsigned long g_spu_lr_raise = 0;
+static spu_coh_mark_fn s_coh_mark_hook = NULL;
+
+void spu_coh_set_mark_hook(spu_coh_mark_fn fn)
+{
+    spu_lockline_lock();
+    s_coh_mark_hook = fn;
+    if (fn && g_spu_coh_armed) {
+        /* One 4 KB page spans 32 lock lines = 4 bitmap bytes. */
+        for (uint32_t page = 0; page < (SPU_COH_BITMAP_BYTES >> 2); ++page) {
+            const unsigned char* b = &g_spu_coh_bitmap[page << 2];
+            if (b[0] | b[1] | b[2] | b[3]) fn(page);
+        }
+    }
+    spu_lockline_unlock();
+}
 
 void spu_coh_reserve(spu_context* ctx, uint32_t ea)
 {
     uint32_t line = ea >> SPU_COH_LINE_SHIFT;
-    s_coh_bitmap[line >> 3] |= (unsigned char)(1u << (line & 7));
+    g_spu_coh_bitmap[line >> 3] |= (unsigned char)(1u << (line & 7));
     g_spu_coh_armed = 1;
+    if (s_coh_mark_hook) s_coh_mark_hook(ea >> 12);
 
     if (!ctx) return;
     /* Retained virtual contexts outnumber physical SPUs. Find an existing
@@ -188,7 +202,7 @@ int spu_coh_is_reserved(uint32_t addr)
 {
     if (!g_spu_coh_armed) return 0;
     uint32_t line = addr >> SPU_COH_LINE_SHIFT;
-    return (s_coh_bitmap[line >> 3] >> (line & 7)) & 1u;
+    return spu_coh_bitmap_test(addr);
 }
 
 /* A DMA PUT is issued BY an SPU, and hardware does not take that SPU's own

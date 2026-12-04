@@ -41,6 +41,7 @@
 #define PPU_FASTMEM_NO_RENAME
 #include "ps3emu/ppu_fastmem.h"
 #include "ppu_recomp.h"
+#include "ps3emu/ppu_function_registry.h"
 #include "ps3emu/milestone.h"   /* ps3_ms / ps3_msf -- boot milestone log */     /* ppu_context, func decls, ppu_recomp_register */
 #include "../memory/vm.h"   /* vm_commit -- sys_mmapper_search_and_map maps for real */
 #include "../platform/win32_compat.h"      /* Win32 types, interlocked ops, Sleep/QPC on POSIX */
@@ -389,15 +390,40 @@ static void sc_trace(uint64_t num, ppu_context* ctx, uint64_t a3, uint64_t a4,
 struct SampHG { uintptr_t h; uint32_t g; int spu; };
 extern "C" uint32_t spu_registry_size(void);
 extern "C" int      spu_registry_entry(uint32_t i, void** host, uint32_t* ls_addr);
+extern "C" uint32_t spu_registry_image(uint32_t i);
+
+/* Sampler key: a lifted PPU function is its guest address; a lifted SPU body
+ * is bit 31 plus the image id and the local-store address, because every
+ * image numbers its local store from zero. */
+static uint32_t samp_spu_key(uint32_t image, uint32_t ls)
+{
+    return 0x80000000u | ((image & 0x1FFFu) << 18) | (ls & 0x3FFFFu);
+}
+
+static void samp_fmt(char* out, size_t cap, uint32_t g)
+{
+    if (g & 0x80000000u)
+        _snprintf_s(out, cap, _TRUNCATE, "spu%u_LS_%05X", (g >> 18) & 0x1FFFu, g & 0x3FFFFu);
+    else
+        _snprintf_s(out, cap, _TRUNCATE, "func_%08X", g);
+}
 static SampHG*  s_samp_map = nullptr;
 static uint64_t s_samp_n   = 0;
+static uint64_t s_samp_map_ppu = 0;      /* the two tables the map holds */
+static uint32_t s_samp_map_spu = 0;
 
 static void samp_build_map(void)
 {
-    if (s_samp_map || !function_table_count) return;
+    /* The title loads its SPU images and registers PPU entry points after
+     * boot, so rebuild when either table grew. Only the sampler thread reads
+     * the map, between two samples. */
+    if (!function_table_count) return;
     uint32_t nspu = spu_registry_size();
-    s_samp_map = (SampHG*)malloc(((size_t)function_table_count + nspu) * sizeof(SampHG));
-    if (!s_samp_map) return;
+    if (s_samp_map && nspu == s_samp_map_spu && function_table_count == s_samp_map_ppu) return;
+    SampHG* fresh = (SampHG*)malloc(((size_t)function_table_count + nspu) * sizeof(SampHG));
+    if (!fresh) return;
+    free(s_samp_map); s_samp_map = fresh;
+    s_samp_map_ppu = function_table_count; s_samp_map_spu = nspu;
     uint64_t n = 0;
     for (uint64_t k = 0; k < function_table_count; k++) {
         s_samp_map[n].h   = (uintptr_t)function_table[k].func;
@@ -410,7 +436,7 @@ static void samp_build_map(void)
         void* host = 0; uint32_t ls = 0;
         if (!spu_registry_entry(k, &host, &ls) || !host) continue;
         s_samp_map[n].h   = (uintptr_t)host;
-        s_samp_map[n].g   = ls;
+        s_samp_map[n].g   = samp_spu_key(spu_registry_image(k), ls);
         s_samp_map[n].spu = 1; n++;
     }
     s_samp_n = n;
@@ -497,19 +523,48 @@ static uint64_t s_tid_ct[SAMP_TIDS];
  * thread", because it contributes no guest samples at all -- it is alive,
  * not dispatching, and not burning CPU, which means it is blocked in host
  * code. Counting ntdll vs everything else per thread says so directly. */
-#define SAMP_TIDS2 32
+#define SAMP_TIDS2 96
 static uint32_t s_t2_id[SAMP_TIDS2];
 static uint64_t s_t2_guest[SAMP_TIDS2], s_t2_ntdll[SAMP_TIDS2], s_t2_other[SAMP_TIDS2];
 
-static void samp_tid2(uint32_t tid, int guest, int ntdll)
+/* Per thread: the guest functions and the main-module code buckets it runs.
+ * One hot function on the main thread and another on an SPU lane are
+ * different findings, so each thread keeps its own counters. */
+#define SAMP_TFN 64
+#define SAMP_TRVA 256
+static uint32_t s_tfn_key[SAMP_TIDS2][SAMP_TFN];
+static uint32_t s_tfn_ct[SAMP_TIDS2][SAMP_TFN];
+static uint32_t s_trva_key[SAMP_TIDS2][SAMP_TRVA];
+static uint32_t s_trva_ct[SAMP_TIDS2][SAMP_TRVA];
+#define SAMP_TST 96
+static uint32_t s_tst_key[SAMP_TIDS2][SAMP_TST];
+static uint32_t s_tst_ct[SAMP_TIDS2][SAMP_TST];
+/* Program counter inside ntdll, 16-byte buckets (a system-call stub is 32
+ * bytes): the return address of a blocked thread names the system call it
+ * waits in. Resolved offline against the ntdll export table. */
+#define SAMP_TNT 128
+static uint32_t s_tnt_key[SAMP_TIDS2][SAMP_TNT];
+static uint32_t s_tnt_ct[SAMP_TIDS2][SAMP_TNT];
+
+static int samp_tid_slot(uint32_t tid)
 {
     for (int k = 0; k < SAMP_TIDS2; k++) {
         if (!s_t2_id[k] && !s_t2_guest[k] && !s_t2_ntdll[k] && !s_t2_other[k]) s_t2_id[k] = tid;
-        if (s_t2_id[k] == tid) {
-            if (guest) s_t2_guest[k]++; else if (ntdll) s_t2_ntdll[k]++; else s_t2_other[k]++;
-            return;
-        }
+        if (s_t2_id[k] == tid) return k;
     }
+    return -1;
+}
+
+/* Fixed-capacity counted set: a key that does not fit replaces the smallest
+ * count, so hot keys stay and a cold key costs one sample. Zero is no key. */
+static void samp_count(uint32_t* key, uint32_t* ct, int cap, uint32_t value)
+{
+    int low = 0;
+    for (int i = 0; i < cap; i++) {
+        if (key[i] == value) { ct[i]++; return; }
+        if (ct[i] < ct[low]) low = i;
+    }
+    key[low] = value; ct[low] = 1;
 }
 
 static void samp_tid_hit(uint32_t tid)
@@ -520,12 +575,13 @@ static void samp_tid_hit(uint32_t tid)
     }
 }
 
-static int samp_mod_hit(uintptr_t rip)
+static int samp_mod_hit(uintptr_t rip, uintptr_t* module)
 {
     HMODULE h = NULL;
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             (LPCSTR)rip, &h) || !h) return 0;
+    if (module) *module = (uintptr_t)h;
     char path[MAX_PATH]; if (!GetModuleFileNameA(h, path, sizeof path)) return 0;
     const char* base = strrchr(path, 92); base = base ? base + 1 : path;
     for (int k = 0; k < SAMP_MODS; k++) {
@@ -545,13 +601,18 @@ static int samp_mod_hit(uintptr_t rip)
 static uint32_t s_rva_key[SAMP_RVAS];
 static uint64_t s_rva_ct[SAMP_RVAS];
 
-static void samp_rva_hit(uintptr_t rip)
+static uint32_t samp_rva_key_of(uintptr_t rip)
 {
     static uintptr_t base;
     if (!base) base = (uintptr_t)GetModuleHandleA(NULL);
     uintptr_t off = rip - base;
-    if (off >= 0x40000000u) return;
-    uint32_t key = (uint32_t)(off >> 4) + 1;
+    if (off >= 0x40000000u) return 0;
+    return (uint32_t)(off >> 4) + 1;
+}
+
+static void samp_rva_hit(uint32_t key)
+{
+    if (!key) return;
     for (uint32_t i = (key * 2654435761u) % SAMP_RVAS, n = 0; n < SAMP_RVAS; n++, i = (i + 1) % SAMP_RVAS) {
         if (s_rva_key[i] == key) { s_rva_ct[i]++; return; }
         if (!s_rva_key[i]) { s_rva_key[i] = key; s_rva_ct[i] = 1; return; }
@@ -568,10 +629,10 @@ static void samp_report(void)
         for (int k = 0; k < SAMP_SLOTS; k++)
             if (s_samp_ct[k] > best) { best = s_samp_ct[k]; bi = k; }
         if (bi < 0 || !best) break;
-        fprintf(stderr, "[samp]   %5.1f%%  %s%08X  (%llu)\n",
+        char name[32]; samp_fmt(name, sizeof name, s_samp_fn[bi]);
+        fprintf(stderr, "[samp]   %5.1f%%  %-14s (%llu)\n",
                 s_samp_guest ? 100.0 * (double)best / (double)s_samp_guest : 0.0,
-                (s_samp_fn[bi] & 0x80000000u) ? "spu_LS_" : "func_",
-                s_samp_fn[bi] & 0x7FFFFFFFu, (unsigned long long)best);
+                name, (unsigned long long)best);
         s_samp_ct[bi] = 0;                      /* consume for the next rank */
     }
     for (int rank = 0; rank < 8; rank++) {
@@ -600,6 +661,48 @@ static void samp_report(void)
         fprintf(stderr, "[samp] tid %-6u guest=%-5llu ntdll=%-5llu other=%-5llu\n",
                 s_t2_id[k], (unsigned long long)s_t2_guest[k],
                 (unsigned long long)s_t2_ntdll[k], (unsigned long long)s_t2_other[k]);
+        for (int rank = 0; rank < 8; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TFN; i++)
+                if (s_tfn_ct[k][i] > best) { best = s_tfn_ct[k][i]; bi = i; }
+            if (bi < 0) break;
+            char name[32]; samp_fmt(name, sizeof name, s_tfn_key[k][bi]);
+            fprintf(stderr, "[samp]   tid %u guest-fn %5.1f%%  %-14s (%llu)\n", s_t2_id[k],
+                    100.0 * (double)best / (double)tot, name, (unsigned long long)best);
+            s_tfn_ct[k][bi] = 0;
+        }
+        /* Every bucket above 0.3 % of the thread, so the whole host-side
+         * cost of a thread is visible offline, not only its top 12. */
+        for (int rank = 0; rank < 96; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TRVA; i++)
+                if (s_trva_ct[k][i] > best) { best = s_trva_ct[k][i]; bi = i; }
+            if (bi < 0 || best * 300 < tot) break;
+            fprintf(stderr, "[samp]   tid %u rva 0x%08X %5.1f%% (%llu)\n", s_t2_id[k],
+                    (s_trva_key[k][bi] - 1) << 4, 100.0 * (double)best / (double)tot,
+                    (unsigned long long)best);
+            s_trva_ct[k][bi] = 0;
+        }
+        for (int rank = 0; rank < 48; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TST; i++)
+                if (s_tst_ct[k][i] > best) { best = s_tst_ct[k][i]; bi = i; }
+            if (bi < 0 || best * 100 < tot) break;
+            fprintf(stderr, "[samp]   tid %u st 0x%08X %5.1f%% (%llu)\n", s_t2_id[k],
+                    (s_tst_key[k][bi] - 1) << 4, 100.0 * (double)best / (double)tot,
+                    (unsigned long long)best);
+            s_tst_ct[k][bi] = 0;
+        }
+        for (int rank = 0; rank < 6; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TNT; i++)
+                if (s_tnt_ct[k][i] > best) { best = s_tnt_ct[k][i]; bi = i; }
+            if (bi < 0) break;
+            fprintf(stderr, "[samp]   tid %u nt 0x%08X %5.1f%% (%llu)\n", s_t2_id[k],
+                    (s_tnt_key[k][bi] - 1) << 4, 100.0 * (double)best / (double)tot,
+                    (unsigned long long)best);
+            s_tnt_ct[k][bi] = 0;
+        }
     }
     for (int rank = 0; rank < 25; rank++) {
         uint64_t best = 0; int bi = -1;
@@ -614,6 +717,10 @@ static void samp_report(void)
     memset(s_rva_key, 0, sizeof s_rva_key); memset(s_rva_ct, 0, sizeof s_rva_ct);
     memset(s_t2_id, 0, sizeof s_t2_id); memset(s_t2_guest, 0, sizeof s_t2_guest);
     memset(s_t2_ntdll, 0, sizeof s_t2_ntdll); memset(s_t2_other, 0, sizeof s_t2_other);
+    memset(s_tfn_key, 0, sizeof s_tfn_key); memset(s_tfn_ct, 0, sizeof s_tfn_ct);
+    memset(s_trva_key, 0, sizeof s_trva_key); memset(s_trva_ct, 0, sizeof s_trva_ct);
+    memset(s_tst_key, 0, sizeof s_tst_key); memset(s_tst_ct, 0, sizeof s_tst_ct);
+    memset(s_tnt_key, 0, sizeof s_tnt_key); memset(s_tnt_ct, 0, sizeof s_tnt_ct);
     s_samp_total = s_samp_guest = 0;
     fflush(stderr);
 }
@@ -639,6 +746,29 @@ static uint32_t samp_stack_guest(HANDLE h, const CONTEXT* c)
     return 0;
 }
 
+/* Return addresses on the stack of a suspended thread name the host and
+ * lifted callers that led to the sampled program counter; for a thread inside
+ * a system call this is the only way to learn what it waits for. Each distinct
+ * code address counts once per sample. Values left by earlier calls add noise
+ * below the true chain. */
+static void samp_stack_scan(const CONTEXT* c, uint32_t* key, uint32_t* ct, int cap)
+{
+    uintptr_t stack[128];
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), (LPCVOID)c->Rsp, stack, sizeof stack, &got)) return;
+    uint32_t seen[64]; int nseen = 0;
+    for (SIZE_T i = 0; i < got / sizeof stack[0]; i++) {
+        uint32_t s = samp_rva_key_of(stack[i]);
+        if (!s) continue;
+        int j = 0;
+        while (j < nseen && seen[j] != s) j++;
+        if (j < nseen) continue;
+        if (nseen >= (int)(sizeof seen / sizeof seen[0])) break;
+        seen[nseen++] = s;
+    }
+    for (int j = 0; j < nseen; j++) samp_count(key, ct, cap, seen[j]);
+}
+
 static DWORD WINAPI samp_thread(LPVOID p)
 {
     unsigned period = (unsigned)(uintptr_t)p;
@@ -662,21 +792,42 @@ static DWORD WINAPI samp_thread(LPVOID p)
                 HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT,
                                       FALSE, te.th32ThreadID);
                 if (!h) continue;
+                int k = samp_tid_slot(te.th32ThreadID);
+                CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
+                int got = 0;
                 if (SuspendThread(h) != (DWORD)-1) {
-                    CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
                     if (GetThreadContext(h, &c)) {
-                        s_samp_total++;
-                        uint32_t g = samp_lookup((uintptr_t)c.Rip);
-                        if (!g && s_samp_main > 0) g = samp_stack_guest(h, &c);
-                        if (g) { s_samp_guest++; samp_hit(g); samp_tid_hit(te.th32ThreadID);
-                                 samp_tid2(te.th32ThreadID, 1, 0); }
-                        else { int nt = samp_mod_hit((uintptr_t)c.Rip);
-                               if (!nt) samp_rva_hit((uintptr_t)c.Rip);
-                               samp_tid2(te.th32ThreadID, 0, nt); }
+                        got = 1;
+                        /* Under suspension only a copy of the stack, and only
+                         * for a thread that has run in this report window: a
+                         * thread-pool thread that never runs needs no callers.
+                         * Module lookups run after the resume. */
+                        if (!s_samp_main && k >= 0 && (s_t2_guest[k] || s_t2_other[k]))
+                            samp_stack_scan(&c, s_tst_key[k], s_tst_ct[k], SAMP_TST);
                     }
                     ResumeThread(h);
                 }
                 CloseHandle(h);
+                if (!got) continue;
+                {
+                    s_samp_total++;
+                    uint32_t g = samp_lookup((uintptr_t)c.Rip);
+                    if (!g && s_samp_main > 0) g = samp_stack_guest(NULL, &c);
+                    /* Guest code is in this module too, so every running
+                     * sample lands in a code bucket for offline symbols. */
+                    uintptr_t mb = 0;
+                    int nt = g ? 0 : samp_mod_hit((uintptr_t)c.Rip, &mb);
+                    uint32_t rk = nt ? 0 : samp_rva_key_of((uintptr_t)c.Rip);
+                    if (g) { s_samp_guest++; samp_hit(g); samp_tid_hit(te.th32ThreadID); }
+                    if (rk) samp_rva_hit(rk);
+                    if (k >= 0) {
+                        if (g) s_t2_guest[k]++; else if (nt) s_t2_ntdll[k]++; else s_t2_other[k]++;
+                        if (g) samp_count(s_tfn_key[k], s_tfn_ct[k], SAMP_TFN, g);
+                        if (rk) samp_count(s_trva_key[k], s_trva_ct[k], SAMP_TRVA, rk);
+                        if (nt) samp_count(s_tnt_key[k], s_tnt_ct[k], SAMP_TNT,
+                                           (uint32_t)(((uintptr_t)c.Rip - mb) >> 4) + 1);
+                    }
+                }
             } while (Thread32Next(snap, &te));
             CloseHandle(snap);
         }
@@ -684,6 +835,7 @@ static DWORD WINAPI samp_thread(LPVOID p)
         if (GetTickCount64() >= next_report) {
             fprintf(stderr, "[samp] --- report at t=%llums ---\n",
                     (unsigned long long)(GetTickCount64() - t0));
+            samp_build_map();
             samp_report();
             if (ei + 1 < sizeof early / sizeof early[0]) { ei++; next_report = t0 + early[ei]; }
             else next_report = GetTickCount64() + 10000;
@@ -1638,44 +1790,377 @@ static void ppu_spin_yield(void)
  * F-tr-08: fast-path support (see include/ps3emu/ppu_fastmem.h)
  *
  * The per-game ppu_recomp.h renames the vm_read/vm_write family this file
- * defines to inline fast-path bodies. Those bodies keep every behavior that
+ * defines to fast-path accessors. Those accessors keep every behavior that
  * is not a diagnostic -- alias normalize, bounds, null-page report, raw-SPU
  * MMIO side effects, GCM ref-poll, the hot-spin fair-share yield -- and
- * delegate the whole access back HERE when a diagnostic knob is armed
- * (ppu_fm_diag, set once by ppu_fm_arm at boot) or the access hits a
- * condition the fast path serves by delegation. The fire halves below are
+ * delegate the whole access back HERE when a bit of ppu_fm_slow is set (a
+ * diagnostic knob, armed by ppu_fm_arm at boot) or the page of the address
+ * is marked in ppu_fm_kind. ppu_fm_arm fills that page table with the pages
+ * that hold an address of such a condition. The fire halves below are
  * shared by the fast paths and the out-of-line bodies so the two cannot
  * drift apart.
  * -----------------------------------------------------------------------*/
-extern "C" volatile uint32_t ppu_fm_diag = 0;
+#ifndef _WIN32
+#include <time.h>                 /* clock_gettime */
+#endif
 
-/* Any of these in the environment routes every memory access through the
+/* Clock, thread ids and output of the PPU_FM_COUNT counter. They are outside
+ * the block below, so the check can give the counter an authored clock. */
+static uint64_t ppu_fm_count_now(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (uint64_t)t.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+#endif
+}
+
+static uint64_t ppu_fm_count_frequency(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return (uint64_t)f.QuadPart;
+#else
+    return 1000000000ull;
+#endif
+}
+
+static unsigned long ppu_fm_count_host_tid(void) { return (unsigned long)GetCurrentThreadId(); }
+
+static uint64_t ppu_fm_count_guest_tid(void)
+{
+    return g_active_ctx ? (uint64_t)g_active_ctx->thread_id : 0;
+}
+
+static void ppu_fm_count_emit(const char* line)
+{
+    fputs(line, stderr);
+    fflush(stderr);
+}
+
+/* Flag word of the fast paths (include/ps3emu/ppu_fastmem.h): one bit for
+ * each reason to leave the fast path. Each bit is set until ppu_fm_arm
+ * runs, so each access takes the out-of-line function until then. */
+extern "C" volatile uint32_t ppu_fm_slow = PPU_FM_S_ALL;
+
+/* Page table of the fast paths: one byte per 4 KB guest page. ppu_fm_arm
+ * sets the pages that hold an address with a slow-path reason. The header
+ * declares it with C linkage. */
+unsigned char ppu_fm_kind[PPU_FM_PAGES];
+
+/* Hot-spin detector switch of the inline fast paths: 1 = the detector runs.
+ * Only the exact value PPU_FM_SPINDET=0 turns it off. */
+extern "C" volatile uint32_t ppu_fm_spin_det = 1;
+
+/* ---- PPU_FM_COUNT: opt-in call counter of the accessors ------------------
+ * One counter per accessor and per host thread that calls the accessors. It
+ * runs only when ppu_fm_arm saw PPU_FM_COUNT. Then PPU_FM_S_COUNT is set in
+ * ppu_fm_slow, every access takes the out-of-line family, and
+ * ppu_fm_count_hit counts the call before the family gets it. The
+ * out-of-line function calls it only while PPU_FM_S_COUNT is set. The fast
+ * path of the header has no code of the counter.
+ *
+ * One line per second on stderr: one line for each thread with calls in that
+ * second, then the sum of all threads. A thread reads the clock one time
+ * per PPU_FM_COUNT_PERIOD calls. The first thread that finds one second
+ * since the last line prints it, so a quiet second has no line.
+ *
+ * The class of a thread is not in the line. The [thr] lines of the log give
+ * the name of a host thread id. */
+uint64_t ppu_fm_count_now(void);          /* clock ticks; defined above */
+uint64_t ppu_fm_count_frequency(void);    /* ticks per second */
+unsigned long ppu_fm_count_host_tid(void);
+uint64_t ppu_fm_count_guest_tid(void);    /* 0 for a thread without a guest context */
+void ppu_fm_count_emit(const char* line); /* one line, with its newline */
+
+#define PPU_FM_COUNT_SLOTS  32     /* the last slot takes every thread after the first 31 */
+#define PPU_FM_COUNT_PERIOD 16384  /* one clock read per this many calls on a thread */
+struct PpuFmCountSlot {
+    uint64_t n[PPU_FM_C_COUNT + 1];   /* one counter per accessor, then the total */
+    unsigned long tid;                /* host thread id */
+    uint64_t guest;                   /* guest thread id */
+    int used;
+};
+static struct PpuFmCountSlot ppu_fm_count_slots[PPU_FM_COUNT_SLOTS];
+static uint64_t ppu_fm_count_prev[PPU_FM_COUNT_SLOTS][PPU_FM_C_COUNT + 1];
+static uint32_t ppu_fm_count_next;             /* slots handed out */
+static PPU_FM_TLS int ppu_fm_count_slot = -1;  /* the slot of this thread */
+static int64_t ppu_fm_count_last;              /* clock ticks at the start of the current second */
+static uint32_t ppu_fm_count_seq;
+
+/* Appends the columns and the newline to `text`. */
+static void ppu_fm_count_columns(char* text, size_t cap, const uint64_t* n)
+{
+    static const char* const names[PPU_FM_C_COUNT + 1] = {
+        " read8", " read16", " read32", " read64",
+        " write8", " write16", " write32", " write64", " calls" };
+    size_t at = strlen(text);
+    for (int k = 0; k <= PPU_FM_C_COUNT; k++) {
+        int put = snprintf(text + at, cap - at, "%s=%llu", names[k], (unsigned long long)n[k]);
+        if (put < 0 || (size_t)put >= cap - at) break;
+        at += (size_t)put;
+    }
+    if (at + 1 < cap) { text[at] = '\n'; text[at + 1] = 0; }
+}
+
+/* The lines of one second. Only the thread that won the second is here. */
+static void ppu_fm_count_report(int64_t start, int64_t end)
+{
+    const uint32_t seq = ppu_fm_count_seq++;
+    uint64_t all[PPU_FM_C_COUNT + 1];
+    char text[512];
+    for (int k = 0; k <= PPU_FM_C_COUNT; k++) all[k] = 0;
+    for (int s = 0; s < PPU_FM_COUNT_SLOTS; s++) {
+        struct PpuFmCountSlot* slot = &ppu_fm_count_slots[s];
+        uint64_t line[PPU_FM_C_COUNT + 1];
+        int any = 0;
+        if (!__atomic_load_n(&slot->used, __ATOMIC_ACQUIRE)) continue;
+        /* Relaxed loads. Each counter only grows, so each delta is exact. */
+        for (int k = 0; k <= PPU_FM_C_COUNT; k++) {
+            uint64_t now = __atomic_load_n(&slot->n[k], __ATOMIC_RELAXED);
+            line[k] = now - ppu_fm_count_prev[s][k];
+            ppu_fm_count_prev[s][k] = now;
+            all[k] += line[k];
+            any |= line[k] != 0;
+        }
+        if (!any) continue;    /* a thread without calls in this second has no line */
+        snprintf(text, sizeof text, "[PPU_FM_COUNT] seq=%u scope=thread slot=%d tid=%lu guest=%llu",
+                 seq, s, slot->tid, (unsigned long long)slot->guest);
+        ppu_fm_count_columns(text, sizeof text, line);
+        ppu_fm_count_emit(text);
+    }
+    snprintf(text, sizeof text, "[PPU_FM_COUNT] seq=%u scope=all start=%lld end=%lld frequency=%llu",
+             seq, (long long)start, (long long)end,
+             (unsigned long long)ppu_fm_count_frequency());
+    ppu_fm_count_columns(text, sizeof text, all);
+    ppu_fm_count_emit(text);
+}
+
+static void ppu_fm_count_tick(void)
+{
+    const int64_t now = (int64_t)ppu_fm_count_now();
+    const int64_t frequency = (int64_t)ppu_fm_count_frequency();
+    int64_t last = __atomic_load_n(&ppu_fm_count_last, __ATOMIC_ACQUIRE);
+    int64_t expect;
+    if (last == 0) {
+        /* The first clock read starts the first second. */
+        __atomic_store_n(&ppu_fm_count_last, now, __ATOMIC_RELEASE);
+        return;
+    }
+    if (now - last < frequency) return;
+    expect = last;
+    if (!__atomic_compare_exchange_n(&ppu_fm_count_last, &expect, now, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return;    /* another thread prints this second */
+    ppu_fm_count_report(last, now);
+}
+
+extern "C" void ppu_fm_count_hit(unsigned k)
+{
+    int s;
+    s = ppu_fm_count_slot;
+    if (s < 0) {
+        /* The first count on this thread takes a slot. */
+        uint32_t i = __atomic_fetch_add(&ppu_fm_count_next, 1u, __ATOMIC_RELAXED);
+        struct PpuFmCountSlot* slot;
+        s = i < PPU_FM_COUNT_SLOTS ? (int)i : PPU_FM_COUNT_SLOTS - 1;
+        slot = &ppu_fm_count_slots[s];
+        slot->tid = ppu_fm_count_host_tid();
+        slot->guest = ppu_fm_count_guest_tid();
+        __atomic_store_n(&slot->used, 1, __ATOMIC_RELEASE);
+        ppu_fm_count_slot = s;
+    }
+    __atomic_fetch_add(&ppu_fm_count_slots[s].n[k], 1ull, __ATOMIC_RELAXED);
+    /* One clock read per PPU_FM_COUNT_PERIOD calls on this thread. */
+    if ((__atomic_fetch_add(&ppu_fm_count_slots[s].n[PPU_FM_C_COUNT], 1ull, __ATOMIC_RELAXED) + 1
+         & (PPU_FM_COUNT_PERIOD - 1)) == 0)
+        ppu_fm_count_tick();
+}
+
+/* The page of the GCM ref-poll address. ppu_fm_arm sets it before its loop. */
+static uint32_t ppu_fm_refpoll_page;
+
+/* The bits of the arm rule for one page: each page that is not entirely
+ * inside ppu_vm_size, the null pages, the raw SPU problem-state registers
+ * and the GCM ref-poll page. ppu_fm_arm sets them on each page. PPU_FM4:
+ * before the end of the memory. ppu_fm_window_end sets them on a page of
+ * the alias window whose page answer is IDENTITY. */
+static unsigned char ppu_fm_page_kind(uint32_t e)
+{
+    unsigned char kind = 0;
+    /* Bounds: each page that is not entirely inside ppu_vm_size. */
+    if (ppu_vm_size != 0 && (uint64_t)e + PPU_FM_PAGE_SIZE > ppu_vm_size)
+        kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+#if PPU_FM4
+    /* The lean gate has no exact bounds test at the call site. So the
+     * page before the end is flagged too: an access of up to 8 bytes
+     * that starts in its last 7 bytes ends past ppu_vm_size. */
+    if (ppu_vm_size != 0 && (uint64_t)e + PPU_FM_PAGE_SIZE + 7u > ppu_vm_size)
+        kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+#endif
+    if (e < 0x10000u) kind |= (unsigned char)PPU_FM_K_READ;   /* null-read report */
+    if (e < 0x1000u)  kind |= (unsigned char)PPU_FM_K_WRITE;  /* null-store report */
+    if (spu_raw_is_reg(e))
+        kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+    if (e == ppu_fm_refpoll_page) kind |= (unsigned char)PPU_FM_K_READ;   /* GCM ref-poll */
+    return kind;
+}
+
+#if PPU_FM4
+/* PPU_FM4: sets the page bytes of the fast memory path for a range that the
+ * read sync marks. The lean gate of a PPU read has no inline test of the
+ * marks: it sends each read of a flagged page to the out-of-line function,
+ * and that function has the test. Reads get the route bit: the sync is for
+ * reads only. The page before the range gets it too: an access of up to 8
+ * bytes that starts there can end in the range. */
+static void ppu_fm_mark_sync(unsigned first, unsigned last)
+{
+    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);
+    for (unsigned p = first; p <= last; p++)
+        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));
+}
+
+/* PPU_FM4: the page before a range that the read sync marked already. The
+ * pages of the range keep their bits (PPU_FM_K_SYNC), but the alias table
+ * can clear the read bit of the page before the range (ppu_fm_window_end),
+ * so each mark of the range sets it again. vm_read_sync_mark_edge calls
+ * this hook for a mark that the caller skips. */
+static void ppu_fm_mark_sync_edge(unsigned first)
+{
+    if (!first) return;   /* the runtime does not call the hook for page 0 */
+    ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);
+}
+
+static void ppu_fm_mark_coh(uint32_t page)
+{
+    ppu_fm_page_or(page, (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH));
+}
+
+/* PPU_FM4: the page byte of a page of the alias window. The alias table
+ * (runtime/syscalls/spu_ea_alias.c) calls the two functions when it
+ * computes the page answer of a page: begin, then it stores the answer,
+ * then end. A page answer is IDENTITY, ALIAS or MIXED
+ * (PPU_FM_ALIAS_IDENTITY, PPU_FM_ALIAS_ALIAS, PPU_FM_ALIAS_MIXED). The
+ * form of the page byte for each answer:
+ *   IDENTITY  the bits of the arm rule (ppu_fm_page_kind);
+ *   ALIAS     PPU_FM_K_ALIAS: the call site gives the alias answer;
+ *   MIXED     the route bits: each access goes out of line.
+ * ppu_fm_window_begin sets the route bits. From there to the end of
+ * ppu_fm_window_end, each access of the page takes the out-of-line
+ * function. That function reads the page answer itself. So no access
+ * runs on the page byte of an old answer after the new answer is stored.
+ * The bits of the read sync stay: PPU_FM_K_SYNC names that writer, and
+ * the page stays out of line. */
+extern "C" void ppu_fm_window_begin(unsigned page)
+{
+    ppu_fm_page_or(page, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));
+}
+
+extern "C" void ppu_fm_window_end(unsigned page, int state)
+{
+    const unsigned char sync = (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC);
+    const unsigned char arm = ppu_fm_page_kind(page << PPU_FM_PAGE_SHIFT);
+    unsigned char old;
+    unsigned char next;
+    do {
+        old = ppu_fm_kind[page];
+        next = (old & PPU_FM_K_SYNC) ? (unsigned char)(old & sync) : 0;
+        if (old & PPU_FM_K_COH)
+            next |= (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH);
+        if (state == PPU_FM_ALIAS_MIXED)
+            next |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+        else if (state == PPU_FM_ALIAS_ALIAS)
+            next |= (unsigned char)PPU_FM_K_ALIAS;
+        else
+            next |= arm;
+    } while (!__atomic_compare_exchange_n(&ppu_fm_kind[page], &old, next, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+}
+#else
+/* The alias table calls the two functions in each layout. */
+extern "C" void ppu_fm_window_begin(unsigned page) { (void)page; }
+extern "C" void ppu_fm_window_end(unsigned page, int state) { (void)page; (void)state; }
+#endif
+
+/* Decides at boot which memory accesses leave the fast paths: sets the flag
+ * word ppu_fm_slow and fills the page table ppu_fm_kind. A second call
+ * computes the same state.
+ *
+ * Any of these in the environment routes every memory access through the
  * out-of-line family, exactly as before the fast paths existed. PPU_FM=0 is
  * the runtime kill switch: same routing, no rebuild -- the one-binary A/B
  * knob for isolating a fastmem regression. */
 extern "C" void ppu_fm_arm(void)
 {
-    if (ppu_fm_diag) return;
+    const uint32_t refpoll = (ppu_hle_inject_base + 0x2008u) & ~(PPU_FM_PAGE_SIZE - 1u);
     static const char* const knobs[] = {
         "PPU_RWATCH", "PPU_FORCE_READ_ADDR", "PPU_HOTMAP", "PPU_RVAL",
         "PPU_RVAL64", "YDKJ_RWATCH", "PT", "PPU_WVAL", "PPU_WVAL_LO",
         "PPU_WVAL_HI", "PPU_WWATCH", "PS3_NULL_SWEEP", "SPU_WP",
         "PPU_FM", 0 };
+    uint32_t slow = 0;
+    const char* spindet;
+    const char* count;
+    const char* atom;
+#if PPU_FM4
+    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);
+    vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);
+#endif
+#if PPU_FM4
+    spu_coh_set_mark_hook(ppu_fm_mark_coh);
+#endif
+    ppu_fm_refpoll_page = refpoll;
+    for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
+        uint32_t e = p << PPU_FM_PAGE_SHIFT;
+        unsigned char kind = ppu_fm_page_kind(e);
+#if !PPU_FM4
+        if (ppu_fm_in_alias(e))
+            kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+#else
+        /* A page with the alias bit keeps that form: its access runs on the
+         * primary address, and the page byte of that address has the bounds
+         * rule. */
+        if (ppu_fm_kind[p] & PPU_FM_K_ALIAS) kind = 0;
+#endif
+        ppu_fm_kind[p] |= kind;
+    }
+    spindet = getenv("PPU_FM_SPINDET");
+    if (spindet && spindet[0] == '0' && !spindet[1]) ppu_fm_spin_det = 0;
+    /* PPU_FM_COUNT counts the calls of the accessors (ppu_fm_count_hit). The
+     * count needs the out-of-line family, so it is a diagnostic. A value that
+     * is present and is not the exact value 0 turns it on. */
+    count = getenv("PPU_FM_COUNT");
+    if (count && (count[0] != '0' || count[1])) {
+        slow |= PPU_FM_S_COUNT;
+        ppu_fm_count_emit("[PPU_FM_COUNT] on\n");
+    }
     for (int i = 0; knobs[i]; i++) {
         const char* e = getenv(knobs[i]);
+        int is_fm;
         if (!e) continue;
         /* SPU_WP is a boolean control: explicit zero disables the watch.
          * Do not turn every guest memory access into a diagnostic call for
          * a disabled watch. Address-valued knobs still use presence. */
         if (!strcmp(knobs[i], "SPU_WP") && e[0] == '0' && !e[1]) continue;
-        int is_fm = (knobs[i][0] == 'P' && knobs[i][4] == 'F' &&
-                     knobs[i][5] == 'M' && !knobs[i][6]);
+        is_fm = (knobs[i][0] == 'P' && knobs[i][4] == 'F' &&
+                knobs[i][5] == 'M' && !knobs[i][6]);
         /* PPU_FM=0 disarms the fast paths (kill switch); PPU_FM=1 keeps
          * them. Any other knob here being set at all arms the full
          * out-of-line family. */
-        if (is_fm) { if (e[0] == '0') { ppu_fm_diag = 1; return; } continue; }
-        ppu_fm_diag = 1; return;
+        if (is_fm) { if (e[0] == '0') { slow |= PPU_FM_S_DIAG; break; } continue; }
+        slow |= PPU_FM_S_DIAG; break;
     }
+    /* SPU_ATOM_EA arms the skip-freeze barrier probe in the SPU channel
+     * code (it sets g_barrier_sync_watch). Stores then take the
+     * out-of-line family. Reads keep the fast path. */
+    atom = getenv("SPU_ATOM_EA");
+    if (atom && ((uint32_t)strtoul(atom, 0, 16) & ~127u)) slow |= PPU_FM_S_WATCH;
+    ppu_fm_slow = slow;
 }
 
 /* GCM_REFPOLL fire (read32 of VM_HLE_INJECT_BASE+0x2008). Env-gated,
@@ -2199,7 +2684,7 @@ extern "C" uint32_t ppu_active_lr(void)
  * a free slot and spins forever at startup. 2^18 = 262144 slots keeps a 68k
  * image at ~26% load with headroom to ~190k functions at 75%.
  * -----------------------------------------------------------------------*/
-typedef void (*ppu_fn)(ppu_context*);
+typedef ps3emu_ppu_function ppu_fn;
 
 /* 2^18 = 262144 slots. MUST exceed the lifted function count or the open-addressing
  * insertion loop below spins forever (the re-lifted flОw has 104,415 functions; a
@@ -2211,16 +2696,24 @@ typedef void (*ppu_fn)(ppu_context*);
 static uint32_t g_addr[PPU_HASH_SIZE];
 static ppu_fn   g_fn[PPU_HASH_SIZE];
 static uint32_t g_fn_count = 0;
+static uint32_t g_fn_gen = 0;   /* bumped by every registration; see ppu_lookup_icall */
+
+static inline uint32_t ppu_hash(uint32_t addr)
+{
+    return (addr * 0x9E3779B1u) >> (32u - PPU_HASH_BITS);
+}
 
 extern "C" void ppu_register_function(uint64_t addr, ppu_fn fn)
 {
     uint32_t a = (uint32_t)addr;
-    uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
+    uint32_t i = ppu_hash(a);
     /* Bounded probe: never loop past the whole table. A full table (function
      * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
-        if (g_fn[i] == nullptr) { g_addr[i] = a; g_fn[i] = fn; g_fn_count++; return; }
-        if (g_addr[i] == a) { g_fn[i] = fn; return; }   /* overwrite */
+        if (g_fn[i] == nullptr) { g_addr[i] = a; g_fn[i] = fn; g_fn_count++;
+                                  __atomic_fetch_add(&g_fn_gen, 1u, __ATOMIC_RELEASE); return; }
+        if (g_addr[i] == a) { g_fn[i] = fn;   /* overwrite */
+                              __atomic_fetch_add(&g_fn_gen, 1u, __ATOMIC_RELEASE); return; }
         i = (i + 1) & PPU_HASH_MASK;
     }
     static int warned = 0;
@@ -2236,7 +2729,7 @@ extern "C" void ppu_register_function(uint64_t addr, ppu_fn fn)
  * Built lazily on first use (registration is boot-time-only). */
 static struct { void* host; uint32_t guest; } g_inv[PPU_HASH_SIZE];
 static uint32_t g_inv_n = 0;
-extern "C" uint32_t ppu_prof_resolve_host(void* ra)
+static uint32_t ppu_prof_resolve_host_slow(void* ra)
 {
     if (!g_inv_n) {
         for (uint32_t i = 0; i < PPU_HASH_SIZE; i++)
@@ -2257,15 +2750,49 @@ extern "C" uint32_t ppu_prof_resolve_host(void* ra)
     return lo ? g_inv[lo - 1].guest : 0;
 }
 
+extern "C" uint32_t ppu_prof_resolve_host(void* ra)
+{
+    struct RaSlot { void* ra; uint32_t guest; };
+    static thread_local RaSlot t_ra[256];
+    RaSlot& slot = t_ra[((uintptr_t)ra >> 2) & 255u];
+    if (slot.ra == ra && g_inv_n) return slot.guest;
+    const uint32_t g = ppu_prof_resolve_host_slow(ra);
+    if (g_inv_n) { slot.ra = ra; slot.guest = g; }
+    return g;
+}
+
 static ppu_fn ppu_lookup(uint32_t a)
 {
-    uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
+    uint32_t i = ppu_hash(a);
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
         if (g_fn[i] == nullptr) return nullptr;
         if (g_addr[i] == a) return g_fn[i];
         i = (i + 1) & PPU_HASH_MASK;
     }
     return nullptr;
+}
+
+/* Ported from sp00nznet/ps3recomp master e85647a3: per-thread 512-slot
+ * indirect-call cache tagged with g_fn_gen so late registrations invalidate. */
+static ppu_fn ppu_lookup_icall(uint32_t a)
+{
+    struct IcSlot { uint32_t addr, gen; ppu_fn fn; };
+    static thread_local IcSlot t_ic[512];
+    IcSlot& s = t_ic[(a >> 2) & 511u];
+    const uint32_t gen = __atomic_load_n(&g_fn_gen, __ATOMIC_ACQUIRE);
+    if (s.fn && s.addr == a && s.gen == gen) return s.fn;
+    ppu_fn fn = ppu_lookup(a);
+    if (fn) { s.addr = a; s.gen = gen; s.fn = fn; }
+    return fn;
+}
+
+extern "C" int ppu_get_registered_function(uint32_t a, ppu_fn* out)
+{
+    if (out == nullptr) return 0;
+    ppu_fn fn = ppu_lookup(a);
+    if (fn == nullptr) return 0;
+    *out = fn;
+    return 1;
 }
 
 extern "C" uint32_t ppu_function_count(void) { return g_fn_count; }
@@ -2543,6 +3070,32 @@ extern "C" void ppu_dump_bctrl_ring(uint32_t thread_id, const char* tag)
  * half restores from the wrong frame -- hands its caller garbage in a register
  * the caller trusts, and the damage surfaces far away as a "vtable used as an
  * object" or a double-allocated heap block. Reports the target once each. */
+struct IcallConfig {
+    bool diagnostics;
+    bool tocfix;
+};
+
+static IcallConfig g_icall{true, false};
+static thread_local int g_icall_depth = 0;
+
+extern "C" void ppu_icall_init(void)
+{
+    static const char* const keys[] = {
+        "PPU_CSCHECK", "PS3_ICALL_GATE",
+        "PPU_R2GUARD", "BCTRL_RING", "PS3_BREADCRUMB",
+        "PPU_TOCWATCH", "PS3_CALLTRACE",
+        "PS3_CALLTRACE_LR", "PS3_CALLTRACE_R5",
+        "PS3_CALLTRACE_FROM", "PS3_CALLTRACE_TO",
+        "FLOW_FORCE_RTCFG", "SPURS_TRACE",
+        "PS3_PRX_CALLTRACE", "PPU_RETWATCH"
+    };
+    bool enabled = false;
+    for (const char* key : keys)
+        enabled |= getenv(key) != nullptr;
+    g_icall = {enabled, getenv("PPU_TOCFIX") != nullptr};
+}
+
+template<bool Diagnose>
 static void ps3_indirect_call_impl(ppu_context* ctx);
 /* The impl declares these at block scope; outside an extern "C" function that
  * would give them C++ linkage, so pin it here. */
@@ -2594,18 +3147,18 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
     ReleaseSRWLockExclusive(&lk);
 }
 
-extern "C" void ps3_indirect_call(ppu_context* ctx)
+static __attribute__((noinline, cold)) void ps3_indirect_call_diagnostic(ppu_context* ctx)
 {
     static int on = -1;
     if (on < 0) on = getenv("PPU_CSCHECK") ? 1 : 0;
     { static int hg = -1; if (hg < 0) hg = getenv("PS3_ICALL_GATE") ? 1 : 0;
       if (hg) { const uint32_t tgt = (uint32_t)ctx->ctr; icall_hist(ctx, tgt, 0);
-                ps3_indirect_call_impl(ctx); icall_hist(ctx, tgt, 1); return; } }
-    if (!on) { ps3_indirect_call_impl(ctx); return; }
+                ps3_indirect_call_impl<true>(ctx); icall_hist(ctx, tgt, 1); return; } }
+    if (!on) { ps3_indirect_call_impl<true>(ctx); return; }
     uint64_t save[19]; uint32_t tgt = (uint32_t)ctx->ctr;
     save[0] = ctx->gpr[1];
     for (int r = 14; r < 32; r++) save[r - 13] = ctx->gpr[r];
-    ps3_indirect_call_impl(ctx);
+    ps3_indirect_call_impl<true>(ctx);
     if (ctx->gpr[1] != save[0] || memcmp(&ctx->gpr[14], &save[1], 18 * sizeof(uint64_t))) {
         static uint32_t seen[256]; static unsigned n;
         for (unsigned i = 0; i < n; i++) if (seen[i] == tgt) return;
@@ -2619,6 +3172,14 @@ extern "C" void ps3_indirect_call(ppu_context* ctx)
                               (uint32_t)save[r - 13], (uint32_t)ctx->gpr[r]);
         fprintf(stderr, "%s\n", buf);
     }
+}
+
+extern "C" void ps3_indirect_call(ppu_context* ctx)
+{
+    if (g_icall.diagnostics)
+        ps3_indirect_call_diagnostic(ctx);
+    else
+        ps3_indirect_call_impl<false>(ctx);
 }
 
 /* Veneer probe: the lifted long-call veneers call this on entry. See the
@@ -2636,6 +3197,7 @@ void ppu_veneer_probe(ppu_context* ctx)
                     (uint32_t)ctx->gpr[2] + 0xFFD0);
     }
 }
+template<bool Diagnose>
 static void ps3_indirect_call_impl(ppu_context* ctx)
 {
     g_active_ctx = ctx;
@@ -2645,6 +3207,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
      * from a stale/garbage frame slot leaves whole subtrees running with a
      * wrong TOC: every toc-relative global then reads from nowhere -- the
      * null-page storms that follow look like missing firmware, but are this. */
+    if constexpr (Diagnose) {
     { static int rg=-2; if(rg==-2) rg=getenv("PPU_R2GUARD")?1:0;
       if(rg){ static uint32_t good=0; static int n=0;
           uint32_t r2=(uint32_t)ctx->gpr[2];
@@ -2686,7 +3249,9 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
         for(int i=0;i<fr;i++) p+=snprintf(ln+p,sizeof(ln)-p," %llX",(unsigned long long)((char*)bt[i]-mb));
         fprintf(stderr,"%s\n",ln); } } }
 #endif
+    }
     uint32_t addr = (uint32_t)ctx->ctr;
+    if constexpr (Diagnose) {
     /* PS3_CALLTRACE=N: log the first N indirect calls (target + r3/r4) --
      * generic visibility into vtable/callback dispatch (e.g. which job body a
      * JobManager worker runs). */
@@ -2788,6 +3353,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
           }
       }
       skip_calltrace: ;
+    }
     /* Null / return-to-OS sentinel: a bctr to address 0 means the guest
      * unwound to the initial frame (or a not-yet-populated function pointer).
      * Don't treat it as an unresolved call -- just return to the caller. */
@@ -2887,6 +3453,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
     /* SPURS trace: log calls into libsre's cellSpurs export range so we can
      * identify the instance-init function (called with &spurs = 0x40009D00) and
      * confirm libsre receives the correct struct pointer. Env SPURS_TRACE. */
+    if constexpr (Diagnose) {
     if (addr >= 0x30031200u && addr < 0x30031900u) {
         static int64_t st=-2; if (st==-2){ const char* e=getenv("SPURS_TRACE"); st=e?1:0; }
         if (st) fprintf(stderr, "[SPURSTRACE] call libsre 0x%08X  r3=0x%08X r4=0x%08X r5=0x%08X\n",
@@ -2911,8 +3478,9 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
             }
         }
     }
+    }
 
-    ppu_fn fn = ppu_lookup(addr);
+    ppu_fn fn = ppu_lookup_icall(addr);
     if (!fn) {
         /* OPD-swap clobber fixup: a malformed memcpy (game func_0036FA74) writes
          * some handler/vtable OPDs as {TOC, func} (code & toc SWAPPED), so lifted
@@ -2934,14 +3502,13 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
         /* Recursion-depth guard: a malformed/cyclic jump table (or a tail-call
          * chain that never converges) can dispatch recursively without bound
          * and blow the host stack. Cap the depth, log once, then unwind. */
-        static thread_local int s_depth = 0;
-        if (s_depth > 4000) {
+        if (g_icall_depth > 4000) {
             static int warned = 0;
             if (warned++ < 8)
-                fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, s_depth);
+                fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, g_icall_depth);
             return;
         }
-        s_depth++;
+        g_icall_depth++;
         /* PPU_TOCFIX: the dispatched function's TOC (r2) is the OPD toc we were
          * called with. Tail-call trampoline links (`b target`) are intra-module, so
          * they must all run with THIS same r2. A link that does a cross-module call
@@ -2950,19 +3517,20 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
          * deserializer ran with a wrong TOC -> garbage globals -> abort. Re-pin r2
          * to the dispatched toc before each link so the chain stays consistent. */
         uint32_t _toc0 = (uint32_t)ctx->gpr[2];
-        static int _tf=-1; if(_tf<0)_tf=getenv("PPU_TOCFIX")?1:0;
+        const bool tocfix = Diagnose ? (getenv("PPU_TOCFIX") != nullptr) : g_icall.tocfix;
         if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
         g_vcall_sp++;
         fn(ctx);
         while (g_trampoline_fn) {
             void (*tf)(void*) = g_trampoline_fn;
             g_trampoline_fn = 0;
-            if (_tf) ctx->gpr[2] = _toc0;
+            if (tocfix) ctx->gpr[2] = _toc0;
             tf(ctx);
         }
         if (g_vcall_sp > 0) g_vcall_sp--;
         /* PPU_RETWATCH=<hex>: catch the first vcall(s) whose RETURN value (r3)
          * equals this, pinning the exact virtual method that produces the poison. */
+        if constexpr (Diagnose) {
         { static int64_t rw=-2; if(rw==-2){const char*e=getenv("PPU_RETWATCH"); rw=e?(int64_t)strtoul(e,0,16):-1;}
           if(rw>=0 && (uint32_t)ctx->gpr[3]==(uint32_t)rw){ static int _n=0; if(_n++<8){
             fprintf(stderr,"[RETWATCH] vcall -> func_%08X returned r3=0x%08X\n", addr, (uint32_t)rw);
@@ -2975,7 +3543,8 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
             fprintf(stderr,"%s\n",ln);
 #endif
           } } }
-        s_depth--;
+        }
+        g_icall_depth--;
         return;
     }
     /* Garbage virtual-call guard: a call target that resolves to no registered
