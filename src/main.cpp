@@ -100,6 +100,10 @@ extern ps3_guest_caller_fn g_ps3_guest_caller;
 uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                         uint64_t, uint64_t, uint64_t, uint64_t);
 
+/* GUEST_TIME_WARP (vendor runtime/syscalls/sys_timer.c). */
+unsigned ps3_time_warp_n(void);
+void     ps3_time_warp_end(void);
+
 /* The GCM half of the frame clock. */
 void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
@@ -246,19 +250,15 @@ static DWORD WINAPI frame_clock(LPVOID)
     QueryPerformanceCounter(&qpc_li);
     const ULONGLONG vblank_period = (ULONGLONG)(qpf_li.QuadPart * 1001ULL / 60000ULL);
     ULONGLONG next_tick = (ULONGLONG)qpc_li.QuadPart;
-    /* FRAME_CLOCK_TURBO=N (2..8, test harness only): beat N times faster from
-     * boot through the menus, so A/B races reach the race sooner. It ends for
-     * good at the first whole second (from 5 s on) with fewer than 30 presents,
-     * which is the race load; the race itself runs at the normal rate. */
-    ULONGLONG turbo = 1;
-    if (const char* tv = getenv("FRAME_CLOCK_TURBO")) {
-        long n = strtol(tv, NULL, 10);
-        if (n >= 2 && n <= 8) turbo = (ULONGLONG)n;
-    }
+    /* GUEST_TIME_WARP=N (2..8, test harness only): the guest clock, sleeps
+     * and this vblank beat run N times faster from boot through the menus, so
+     * A/B races reach the race sooner. The warp ends for good at the first
+     * whole second (from 5 s on) with fewer than 30 presents, which is the
+     * race load; the race itself runs at the normal rate. */
+    const bool warp_on = ps3_time_warp_n() > 1;
     ULONGLONG turbo_second_end = (ULONGLONG)qpc_li.QuadPart + (ULONGLONG)qpf_li.QuadPart;
     unsigned turbo_seconds = 0;
     LONG turbo_presents_at = 0;
-    if (turbo > 1) fprintf(stderr, "[TURBO] frame clock x%llu until the race load\n", turbo);
     /* High-resolution waitable timer for the fast cadence. Sleep() rounds to
      * the 15.6 ms scheduler tick -- and Windows 10+ ignores timeBeginPeriod
      * for unfocused processes -- which capped the FIFO-drain cadence at
@@ -291,7 +291,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * with the fast fence drain below, an unpaced guest otherwise
              * runs far past 60 fps. */
             cellGcmTickFlip();
-            next_tick += vblank_period / turbo;
+            next_tick += vblank_period / ps3_time_warp_n();
             /* Fell >1 s behind (debugger pause, machine sleep): resync
              * instead of machine-gunning catch-up vblanks. */
             if ((long long)(now - next_tick) > (long long)(qpf_li.QuadPart)) {
@@ -299,15 +299,15 @@ static DWORD WINAPI frame_clock(LPVOID)
                 break;
             }
         }
-        if (turbo > 1 && (long long)(now - turbo_second_end) >= 0) {
+        if (warp_on && ps3_time_warp_n() > 1 && (long long)(now - turbo_second_end) >= 0) {
             LONG presented = g_frames_presented;
             LONG in_second = presented - turbo_presents_at;
             turbo_presents_at = presented;
             turbo_second_end += (ULONGLONG)qpf_li.QuadPart;
             if (++turbo_seconds >= 5 && in_second < 30) {
-                fprintf(stderr, "[TURBO] off at %u s (%ld presents in the last second)\n",
+                fprintf(stderr, "[WARP] race load at %u s real (%ld presents in the last second)\n",
                         turbo_seconds, (long)in_second);
-                turbo = 1;
+                ps3_time_warp_end();
             }
         }
         if (!frame_clock_iteration(rsx_ok)) rsx_ok = 0;

@@ -65,8 +65,9 @@ static void sys_time_get_system_time(ppu_context* ctx)
 {
 #ifdef _WIN32
     static LARGE_INTEGER s_freq, s_base;
-    if (!s_freq.QuadPart) { QueryPerformanceFrequency(&s_freq); QueryPerformanceCounter(&s_base); }
-    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    extern "C" long long ps3_warp_qpc(long long real);   /* GUEST_TIME_WARP */
+    if (!s_freq.QuadPart) { QueryPerformanceFrequency(&s_freq); QueryPerformanceCounter(&s_base); s_base.QuadPart = ps3_warp_qpc(s_base.QuadPart); }
+    LARGE_INTEGER now; QueryPerformanceCounter(&now); now.QuadPart = ps3_warp_qpc(now.QuadPart);
     ctx->gpr[3] = (uint64_t)((now.QuadPart - s_base.QuadPart) * 1000000ull / (uint64_t)s_freq.QuadPart);
 #else
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
