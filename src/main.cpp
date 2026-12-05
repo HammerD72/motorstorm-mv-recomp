@@ -102,7 +102,7 @@ uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
 
 /* GUEST_TIME_WARP (vendor runtime/syscalls/sys_timer.c). */
 unsigned ps3_time_warp_n(void);
-void     ps3_time_warp_end(void);
+void     ps3_time_warp_end(const char* why);
 
 /* The GCM half of the frame clock. */
 void     cellGcmTickVBlank(void);
@@ -254,8 +254,17 @@ static DWORD WINAPI frame_clock(LPVOID)
      * and this vblank beat run N times faster from boot through the menus, so
      * A/B races reach the race sooner. The warp ends for good at the first
      * whole second (from 5 s on) with fewer than 30 presents, which is the
-     * race load; the race itself runs at the normal rate. */
+     * race load, or at GUEST_TIME_WARP_LIMIT_S real seconds (default 45),
+     * whichever comes first; the race itself runs at the normal rate. One
+     * "[WARP] end race-load|limit ..." line says which; a harness should
+     * accept a run only when it says race-load before the race starts. */
     const bool warp_on = ps3_time_warp_n() > 1;
+    unsigned warp_limit_s = 45;
+    if (warp_on) {
+        const char* e = getenv("GUEST_TIME_WARP_LIMIT_S");
+        long v = e ? strtol(e, NULL, 10) : 0;
+        if (v >= 5 && v <= 600) warp_limit_s = (unsigned)v;
+    }
     ULONGLONG turbo_second_end = (ULONGLONG)qpc_li.QuadPart + (ULONGLONG)qpf_li.QuadPart;
     unsigned turbo_seconds = 0;
     LONG turbo_presents_at = 0;
@@ -304,10 +313,13 @@ static DWORD WINAPI frame_clock(LPVOID)
             LONG in_second = presented - turbo_presents_at;
             turbo_presents_at = presented;
             turbo_second_end += (ULONGLONG)qpf_li.QuadPart;
-            if (++turbo_seconds >= 5 && in_second < 30) {
-                fprintf(stderr, "[WARP] race load at %u s real (%ld presents in the last second)\n",
-                        turbo_seconds, (long)in_second);
-                ps3_time_warp_end();
+            ++turbo_seconds;
+            const bool load = turbo_seconds >= 5 && in_second < 30;
+            if (load || turbo_seconds >= warp_limit_s) {
+                char why[96];
+                snprintf(why, sizeof why, "%s real=%us presents_last_s=%ld",
+                         load ? "race-load" : "limit", turbo_seconds, (long)in_second);
+                ps3_time_warp_end(why);
             }
         }
         if (!frame_clock_iteration(rsx_ok)) rsx_ok = 0;
