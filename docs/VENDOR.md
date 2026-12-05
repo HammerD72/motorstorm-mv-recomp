@@ -939,6 +939,22 @@ drain and owned gate with lifter-emitted calls and service bodies. It checks
 full GPR/LS/status parity in eleven modes and rejects nine compiled mutants,
 including a jump at the purported call site. The fixture uses authored bytes.
 
+## Service entry 0x2E18 for the job code (#398)
+
+The job code of the six SPURS lanes calls image 3 routine `0x2E18` with
+`bisl`. The routine has 22 instructions in the registered code range
+`0x2D68` to `0x3008`. Run `20261205T043419` shows 260 of 1342 walk-in exits
+into `0x2E18`. The entry was not registered, so the service gate refused the
+call and the interpreter ran the routine.
+
+`src/motorstorm/spu_pm_services.cpp` adds `0x2E18` to `kEntries`. The
+runtime does not change. The code range of the entry is registered already.
+
+Gates: a race run with `SPU_PM_SVC_VERIFY=1` gives zero mismatches, and
+`scripts/check_spu_pm_services.py` exits 0.
+
+Measured result: none. No run yet.
+
 ## Held textures validated by guest write watch (#332)
 
 The runtime uses own-fork commit
@@ -4394,3 +4410,281 @@ shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
 `scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
 
 Measured result: none. No game run yet.
+
+## SPU GET overlay note reject and staging hash memo (#390)
+
+Game source commit: this branch. Not in the fork.
+
+Files: `vendor/ps3recomp/runtime/spu/spu_channels.c`.
+
+The runtime calls `spu_overlay_note_get` on each SPU GET. The dense sampler
+dump of run `20261205T043419` attributes 9.8 percent of the busy lane time to
+this function. The FNV-1a-64 loop of the staging hash is that cost. The
+function body without the hash is 0.48 percent of the busy lane time. In the
+race, each lane loads a job module 440 to 620 times per second, and each load
+hashes each byte of the module.
+
+1. O(1) reject. `spu_overlay_get_reject` runs after the `resident_code` loop.
+   It returns at once for a transfer that cannot change a decision or a
+   state. That is the case when the EA is outside the EA range of the overlay
+   registry, when the registry has no signature entry or the transfer is
+   below 512 bytes, when the staging path cannot hash (no policy mode, or
+   outside the window), or when the transfer starts a burst without the
+   `C0DEC0DE` magic in header mode. `spu_ovl_append_entry` updates the
+   summary (lowest EA, highest EA, count of signature entries) before it
+   sets `s_ovl_src_count`. The registry format does not change. The registry
+   of MS1 is empty: no lifted module registers an overlay source.
+2. Hash memo. `stage_hash_bytes` leases one of 16 sets for the length of one
+   hash call. A set holds 4 ways. A way holds one image: its bytes (up to
+   0x20000) and, for each hash call of the burst that filled it, the offset,
+   the length and both FNV states after the call. A call that equals the
+   next record of its way (offset, length and bytes compared) adopts the two
+   states and hashes no byte. The first call that differs records the burst
+   from that record on. A burst that fits no way hashes and takes the next
+   way. The cursor of the burst in progress names the context and the state
+   that the context must have at its next call: the burst offset and the
+   three hash fields. A burst that began in another context, in a copy of the
+   context, or in another set hashes to its end. `spu_context` does not
+   change. `SPU_STAGE_MEMO=0` compiles the hash without the memo.
+
+Each decision stays bit-exact. A record gives the states of equal bytes at an
+equal offset, and the bytes are compared before a record is used. The cursor
+accepts a burst when its hash states are those of the recorded burst. Equal
+states prove equal bytes as the registry keys do.
+
+`python scripts/check_spu_overlay_note.py` compiles the production blocks
+with an authored fixture. It compares the decisions and the state of the
+production build with the reference build (`SPU_STAGE_MEMO=0`, reject call
+removed) in header mode `1` and in legacy mode `0`: 989 trace lines in each
+mode. The corpus has the first load, the repeat load, changed bytes at the
+same address, other bytes of the same size, other transfer sizes, a burst
+longer than a way, the limit of 64 records, a copy of a context in a burst, a
+burst that began on another host thread, a second host thread, registry
+entries by EA, region and signature, and the EA, size and window boundaries
+of the reject. `--mutants` rejects 8 source mutants: reject removed, reject
+too wide, summary held across a registry change, memo compare removed, key
+stored without size, sets shared across threads, cursor shared across
+contexts, lease kept. The check is in both jobs of
+`.github/workflows/source-audit.yml`.
+
+`--bench` measures this host only (nanoseconds per call, median, optimized
+build, one thread, DMA copy outside the timing). A load is the row of
+0x4000-byte GETs that stages one job image. The image sizes are those of the
+ten lifted job images.
+
+| image size | GETs | before | after, first load | after, repeat load |
+|---:|---:|---:|---:|---:|
+| 75360 | 5 | 66700 | 66600 | 2700 |
+| 122288 | 8 | 108700 | 108300 | 4100 |
+| 9008 | 1 | 8000 | 8200 | 700 |
+| 31376 | 2 | 27500 | 27900 | 1900 |
+| 60112 | 4 | 53500 | 54000 | 2800 |
+| 96688 | 6 | 85500 | 87000 | 3400 |
+| 79088 | 5 | 69600 | 72000 | 3700 |
+| 119440 | 8 | 107900 | 108700 | 5100 |
+| 5936 | 1 | 5200 | 5400 | 300 |
+| 45360 | 3 | 40400 | 41000 | 1800 |
+
+The hash costs 0.88 ns per byte before the change. The first load costs the
+same as before, within 4 percent. A repeat load costs 4 to 9 percent of the
+hash time. A data GET into the staging window costs 6.1 to 6.7 ns before and
+5.5 ns after.
+
+Estimate for the race, not a measurement: the dump holds 2943 samples in the
+hash loop in 20 s on 6 lanes. That is 9.76 percent of the busy lane time, or
+8.5 lane-milliseconds per frame at 27.8 ms. A 4-way memo covers an estimated
+87 to 97 percent of the loads of a lane. The upper bound of the saving is
+7.1 to 7.9 lane-milliseconds per frame. That is 1.3 ms of frame time only
+when each saved lane-millisecond is on the critical path.
+
+## SPU admission word: one decision per job for constant switches (#391)
+
+Game source commit: this branch. Not in the fork.
+
+1. `vendor/ps3recomp/runtime/spu/spu_context.h` defines one process-wide word,
+   `g_spu_admission` (`SPU_GATE int`), and its bits `SPU_ADM_*`.
+   `spu_native_owned.h` takes the word (`spu_admission_read`) from switches
+   that the runtime has read already: `SPU_LOCKSTEP` (`g_yz_lockstep_on`), the
+   launch options of `spu_task_launch_check` (`SPU_EXITTRACE`,
+   `SPU_NO_LS0_END`, `SPU_STEPTRACE`, `SPU_JOBDRAIN`), the count of the
+   stack-reset entries, `SPU_JOB_DUMP`, the three local store probes, the
+   observation option, `SPU_NATIVE_OWNED_IMAGE` and `SPU_PM_NATIVE_SVC`. The
+   reader reads no switch. While one switch of the gate is not read, the word
+   holds the hop bits only, without `SPU_ADM_GATE`.
+2. `spu_native_owned_run_ok` keeps its tests of the context state on each
+   call: image, local store, address range, alignment, `irq_frame`,
+   `irq_saved`, a pending interrupt, the resident owner and the service scope.
+   The job dump probe keeps its per-call test (`g_spu_job_dump >= 0`). The
+   three probes, the watch list, the observation option, the owner image limit
+   and the service switch come from the word. Without `SPU_ADM_GATE`, the
+   function returns `!spu_native_owned_stop_reason(ctx, pc)`, which is the
+   retained per-call list.
+3. `spu_context.h` adds two inline hooks of one trampoline hop.
+   `spu_hop_lockstep` calls `yz_lockstep_tick` unless the word holds
+   `SPU_ADM_NO_LOCKSTEP`. `spu_hop_launch` calls `spu_task_launch_check` unless
+   the word holds the quiet bit of the context kind and the flow record of the
+   policy module is not armed. The hook reads `policy_mode` and `g_pm_flow_ctx`
+   on each hop. `ctx->steps` stays a count on each hop. The `SPU_DRAIN` macro
+   and `spu_drain_call_scoped_body_impl` call the two hooks.
+4. `spu_task_launch_check` keeps its body. It stays the path for a trace
+   option, a stack-reset entry, the LS-0 job end, and each call before the
+   word is taken. `spu_drain.c` publishes the launch options in
+   `g_spu_launch_options` one time per process.
+5. The service scope is the header thread-local word `g_spu_svc_scope` (the
+   former static `t_svc`). `spu_native_owned_run_ok` reads its context without
+   a call. `g_yz_lockstep_on`, `g_pm_flow_ctx`, `g_spu_launch_options` and
+   `g_spu_stack_reset_n` are merged definitions in `spu_context.h`.
+6. `spu_run_with_halt` takes the word when the job starts. `spu_launch_flags_init`,
+   `ls_arm_now`, `spu_pm_services_register` and `spu_register_stack_reset_entry`
+   call `spu_admission_retake()` after each write, so that the next call takes
+   the word again.
+7. The tail of `spu_indirect_branch` calls `spu_check_stack_reset` unless the
+   word holds `SPU_ADM_NO_STACK_RESET`. The GETLLAR wait path in
+   `spu_mfc_atomic` calls `spu_hop_lockstep`.
+8. A fixture that writes the local store bytes directly and uses the
+   production `spu_run_with_halt` reads the local store options at its start
+   (`spu_ls_gate_init`), as the first local store access of the game does:
+   `spu_gate_diet.c` and `spu_pm_services.c`. A fixture that changes a gate
+   word after the word was taken calls `spu_admission_retake()`.
+
+`python scripts/check_spu_admission_fold.py --mutants` compiles
+`scripts/fixtures/spu_admission_fold.c` with the production headers, the
+production `spu_task_launch_check` and the production `ls_arm_now`. Mode `env`
+holds that the launch options and the lockstep switch are read one time per
+process, that each publication takes the word again, and that the launch hook
+keeps its call before the launch options are read. Mode `fold` holds, for on,
+off and mixed switches and for each order in which the runtime reads the
+switches: `spu_native_owned_run_ok` equals `!spu_native_owned_stop_reason` on
+each context state. Each hop hook has the effect of the call that it replaces,
+and makes no call when the word permits the skip. The word holds no switch
+that the runtime did not read. The check also audits that the folded
+functions read no switch on a call and that each writer of a switch takes the
+word again. It rejects 28 mutants: a switch read on each call, a folded check
+that ignores one switch, a mutable-state check held by the word, a word taken
+before a switch was read, and a publication or a take of the word that is
+removed. The check runs in both jobs of `.github/workflows/source-audit.yml`.
+
+## Native SPURS policy pass switch (issue #394)
+
+Game source commit: this branch. Not in the fork.
+
+Issue [#394](https://github.com/robbe1912/motorstorm-mv-recomp/issues/394)
+reports that the SPURS policy pass of image 3 is lifted but runs interpreted.
+The owned gate admits policy text only inside a native service scope. An
+opt-in switch now admits the lifted policy text outside the kernel-home
+window, under a text identity that the module load proves.
+
+Four changes in `vendor/ps3recomp/runtime/spu/`:
+
+1. `spu_native_owned.h` adds the option word `SPU_NATIVE_POLICY_PASS` (0 or 1,
+   default off, read once per process) and `spu_pm_policy_pass_ok`. The owned
+   gate admits a pc in `[img_ls_base + 0xA00, pm_pass_end)` of a policy
+   context while `pm_pass_end` is not 0. The gate tests the stop list, the
+   resident-code owners and the image scope first. Their rules do not change.
+2. `spu_context.h` adds `pm_pass_end` to `spu_context`. The legacy record of
+   `scripts/check_native_leaf_dispatch.py` includes the whole context, so that
+   check holds new hashes for the record. The pre-port record and the
+   production record stay equal.
+3. `spurs_policy.c` proves the identity in `pm_policy_pass_load` at each
+   module load, after the kernel-hook patch loop. The loaded window
+   `[img_ls_base, img_ls_base + pm_size)` must hash (FNV-1a-64) to a key that
+   the registry holds for the image of the context. The lifted entry must be
+   registered at the load base. The text above the home window must hold no
+   constant-target `bra`, `brasl`, `br` or `brsl` into the home window: lifted
+   code follows such a transfer with a host call, and that call does not pass
+   the gate. A failed proof leaves `pm_pass_end` at 0 and the interpreter runs
+   the text. Nothing is hashed while the switch is off.
+4. `spu_channels.c` adds the option reader `spu_native_policy_pass_enabled`.
+   The three lookup sites keep the label retry (`pc - img_ls_base`) off for a
+   pass context. The lift carries LS addresses as its labels, so a label can
+   equal an LS pc that holds other bytes.
+
+Limits: the proof covers the text at the load. The runtime does not detect a
+DMA that changes the text after the load. The switch makes the policy pass
+faster, so it also changes the time at which the policy module dispatches
+jobs.
+
+`python scripts/check_spu_native_policy_pass.py --mutants` builds the actual
+SPU runtime with `scripts/fixtures/spu_native_policy_pass.c` and rejects 7
+source mutants: switch ignored, identity check missing, identity check
+outside the load, scope not restored, home-window rule changed, lift labels
+unchecked, collision retry enabled.
+
+## SPU interpreter pc histogram (#400)
+
+The change is in the vendor copy of this repository. It is not in the
+fork `robbe1912/ps3recomp`.
+
+| File | Content |
+| --- | --- |
+| `runtime/spu/spu_interp_pc_hist.h` | `spu_pc_hist`: the table type and three helpers |
+| `runtime/spu/spu_interp.c` | 16 static tables, the claim of a thread, the write, and the count in the interpreter loop |
+| `scripts/check_spu_interp_pc_hist.py`, `scripts/fixtures/spu_interp_pc_hist.c` | 5 source rules, 3 environment cases, 4 mutants |
+
+`SPU_INTERP_PC_HIST=1` turns on the histogram of the guest pcs that the
+interpreter steps. The default is off. A host thread that runs the
+interpreter claims one of 16 static tables. A table holds one count per
+16-byte line of the 256 KiB local store and eight entry rows. Nothing is
+allocated and nothing grows. Threads past the table count share the last
+table. While the switch is off, the interpreter loop tests one null
+thread-local pointer per step.
+
+`spu_interp_pc_hist_write` writes one `[spu-pchist]` line per table with
+steps: the 32 most counted lines, then the entry pcs with their counts.
+The write comes at process exit. `SPU_INTERP_PC_HIST_WRITE=N` also writes
+the line each N seconds. The period is tested at each interpreter entry and
+each 1,048,576 steps. `scripts/run.py` terminates the game
+process, so a run needs `--spu-interp-pc-hist` and
+`--spu-interp-pc-hist-write N`. The counts are cumulative and are modulo
+2^32 for each line.
+
+`python scripts/check_spu_interp_pc_hist.py --mutants` rejects four
+mutants: the switch ignored, the index without its bound, the step counted
+outside the loop, and the most counted lines in no order.
+
+## Sampling profiler: grid pacing and raw dump (#387)
+
+Game source commit: this branch. Not in the fork.
+
+Reason: `samp_thread` paced its rounds with `Sleep(period)`. `Sleep(1)`
+takes 15.6 ms on Windows. Each round also walked every thread of the system
+with `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)`: 65 to 96 ms per round on
+a host with 4600 threads. Issue 387 reports about 50 ms per sample at
+`PS3_SAMPLE=1`.
+
+Changes in `vendor/ps3recomp/runtime/ppu/`:
+
+- New `ppu_sampler.h` holds the engine of the profiler thread. The
+  switches come from `PS3_SAMPLE`, `PS3_SAMPLE_MAIN` and `PS3_SAMPLE_DUMP`.
+  The rounds follow a fixed grid on the clock of `QueryPerformanceCounter`.
+  A high-resolution waitable timer (`CreateWaitableTimerExW` with
+  `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) ends each wait at an absolute
+  due time. A late round skips the points of the grid that passed.
+  `NtGetNextThread` of `ntdll.dll` walks the threads of the process only.
+- The round suspends all the threads first, then reads each context, then
+  resumes them. With 13 running threads, a context read right after the
+  suspension took a mean of 1.6 ms per thread and the round took 26 ms.
+  The three passes took 0.54 ms for 16 threads. The profiler thread runs
+  at time-critical priority. With 13 busy threads one level below normal
+  priority, a profiler thread at normal priority woke a median of 16 ms
+  late. At time-critical priority it woke 0.3 ms late.
+- `PS3_SAMPLE_DUMP=<path>` opens one `FILE` and writes one text line per
+  sample. `fflush` runs at each report. Without the switch no file opens
+  and no line is written.
+- `ppu_loader.cpp` keeps the guest map, the report tables, the report times
+  and the report format. Its hooks add the thread filter, the stack scan,
+  the guest function names and the report to the engine. The guest thread
+  id comes from `ppu_thread_host_handle`: `GetThreadId` gives the host
+  thread id of the handle.
+- The profiler is still off without `PS3_SAMPLE`. The `.pdata` self-check
+  and `ppu_poke_start` are unchanged.
+
+`python scripts/check_sampler_pacing.py --mutants` on Windows x64 builds
+the fixture `scripts/fixtures/sampler_pacing.c` against the header with
+real threads. It runs 1 s at 1 ms with one thread and at 5 ms with 16
+threads. It asserts the interval within 10 percent, the line count, the
+flush at each report, the record format and the absence of a file without
+the switch. It rejects 17 mutants of the header, among them `Sleep`
+pacing, a missing flush, a dump that is always on and wrong record fields.
+
+Measured result: none. No run yet.

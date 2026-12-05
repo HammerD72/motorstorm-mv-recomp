@@ -10,6 +10,21 @@ python scripts/run.py --seconds 600 --capture-havok-only
 
 Each invocation creates a unique temp/runs/UTC_TIMESTAMP with launch.json, stdout/stderr logs, resources.jsonl, frames.csv, pad.txt and final.json after closure. Launch identity includes EXE/ELF hashes, PID/create_time and capture profile. It uses configured isolated userdata and mutes host audio. `--capture-havok` activates existing hooks if present plus graphics/audio probes and sparse RSX capture. `--capture-havok-only` enables the existing Havok observer without those additional probes. The flags are mutually exclusive; empty output does not prove those boundaries executed.
 
+`--spu-interp-pc-hist` turns on the histogram of the guest pcs that the SPU
+interpreter steps. Each host thread that interprets writes `[spu-pchist]`
+lines: the 32 most counted 16-byte lines of local store, then the entry pcs
+with their counts. `--spu-interp-pc-hist-write N` writes the lines each N
+seconds. `scripts/run.py` terminates the game process, so a run needs the
+second argument. The histogram adds one count per interpreter step. A run
+with it is not a timing run. See `docs/research/NATIVE_JOB_TIMELINE.md`.
+
+`--spu-staged-miss-dir <directory>` sets the directory of the local store
+dumps that the runtime writes when a stage probe misses. The runtime dumps
+the window of 0x8400 bytes below the branch target, at most four times per
+process, and prints one `[spu-ovl] probe miss` line for each dump. The
+directory must be under the `temp` directory of the worktree. The dump is
+the input of the lift of a staged module. A run with it is not a timing run.
+
 `--trace-task-lifecycle N` enables a separate task exit/return diagnostic budget,
 1..4096 events per runtime component. `--trace-task-image ID` optionally restricts
 it to a registered image without spending the budget on other images. The
@@ -484,6 +499,17 @@ parity and matched gameplay timing. All memory, binaries, symbols and captures
 remain private; CI uploads authored-test logs/JSON only.
 
 For the default-off fingerprint-owned job experiment, pass `--native-owned-jobs` to [run.py](../scripts/run.py). The launcher clears inherited SPU flags, explicitly selects and records `SPU_NATIVE_OWNED_JOBS=1`, and retains required policy interpretation. Environment inheritance alone does not select this mode.
+
+Pass `--native-owned-jobs --native-policy-pass` to run the lifted SPURS policy
+text outside its kernel-home window (`SPU_NATIVE_POLICY_PASS=1`, default off).
+The launcher selects and records the switch. The switch requires
+`--native-owned-jobs` and excludes `--native-owned-image`. The runtime admits
+the text only when the module load proves its identity
+([VENDOR.md](VENDOR.md#native-spurs-policy-pass-switch-issue-394)). A native
+policy pass changes the time at which the policy module dispatches jobs.
+Compare it with the switch off in one chain. Confirm that the race boots and
+runs through the same replay gates. The `[pm-pass]` log line of each module
+load states whether the pass is on.
 
 Use `--native-owned-jobs --native-owned-image 210` to isolate compiled
 admission to the verified debug-US PVS image. The selected executable must
@@ -1201,6 +1227,40 @@ runs with the same options class.
 State the median and the p95 of each range. The goal needs a p95 within
 20 percent of the median, so count the frames above 150 ms too.
 
+## Profile-guided optimization
+
+The options `--pgo-generate` and `--pgo-use` need this order: generate
+build, one run, merge, use build. Add the options of the baseline build to
+each build command. The example uses `--optimize` only.
+
+```powershell
+python scripts/project.py build --optimize --pgo-generate temp/pgo
+python scripts/run.py --seconds 600
+$llvm = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin"
+& "$llvm\llvm-profdata.exe" merge -o temp/pgo/default.profdata (Get-ChildItem temp/pgo/*.profraw)
+python scripts/project.py build --optimize --pgo-use temp/pgo
+```
+
+The launcher removes an inherited `LLVM_PROFILE_FILE`. For a generate
+build, it sets the variable to `<dir>/%p.profraw`, and `launch.json`
+records the value. The run then writes one raw profile for the game
+process into the directory of the build. Every other build leaves the
+variable unset, so no run writes a profile by accident. Use one run that
+reaches the race frames of the comparison as the profile input. The use
+build records the SHA-256 of
+`default.profdata` in `build_identity.json`. A merge over the directory
+also collects the raw profiles of earlier runs; remove them first when the
+profile must come from one run. `--lto` combines with each mode, for
+example `build --optimize --lto --pgo-use temp/pgo`.
+
+A generate build writes its raw profile every 10 seconds from the frame
+clock (`src/pgo_profile_flush.h`). The launcher ends a run with
+`TerminateProcess`, so the exit hook of the profile runtime does not run.
+The profile of a run holds the counters up to the last write, and a run
+that ends inside the first 10 seconds leaves an empty file. An ordinary
+build has no reference to the profile runtime.
+`python scripts/check_pgo_profile_flush.py` covers both forms.
+
 ## Hardware budget of a run
 
 `--target-profile deck` runs the game inside the budget of a Steam Deck. A user
@@ -1349,3 +1409,68 @@ Example for the PVS job: `--job-dump 210:0x16270:400:50:E:/<worktree>/temp/jobdu
 `python scripts/spu_job_dump.py <directory>` prints one line per job. Add
 `--dma` for the DMA records. The check is
 [check_spu_job_dump.py](../scripts/check_spu_job_dump.py).
+
+## Sampling profiler
+
+`PS3_SAMPLE=<ms>` starts the sampling profiler of the runtime. The launcher
+passes `PS3_SAMPLE`, `PS3_SAMPLE_MAIN` and `PS3_SAMPLE_DUMP` through. The
+profiler is off without `PS3_SAMPLE`: no thread starts, no report prints
+and no file opens. A value of 0 gives 5 ms.
+
+- One round samples each thread of the process. The round suspends all
+  the threads, reads the program counter of each and resumes the threads.
+  The fixture of the check measures about 30 us per thread.
+- The interval is the period of the rounds on a fixed grid. Round n starts
+  at start + n * interval on the clock of `QueryPerformanceCounter`. A
+  high-resolution waitable timer ends each wait. A round that ends after
+  its due time starts at the next point of the grid. The samples of a late
+  round do not burst.
+- `PS3_SAMPLE=1` holds 1 ms with one sampled thread. `PS3_SAMPLE=5` holds
+  5 ms with 16 sampled threads. The interval holds within 10 percent on a
+  host where other processes do not take the processors.
+- `PS3_SAMPLE_MAIN=1` samples the boot thread only. A sample in runtime
+  code then counts for the nearest lifted return address on the stack of
+  the thread.
+- The reports print to the log at 0.5 s, 1 s, 2 s, 4 s, 8 s and then every
+  10 s. The report format does not change.
+
+`PS3_SAMPLE_DUMP=<path>` writes one text line per sample to the file. The
+file opens once at the start of the profiler. Its lines reach the disk at
+each report. The directory of the file must exist. Put the file inside
+`temp/` of the worktree. Example:
+`PS3_SAMPLE=2 PS3_SAMPLE_DUMP=E:/<worktree>/temp/runs/<run>/samples.txt`.
+
+One line has these fields:
+
+```
+t_us=<microseconds since process start> tid=<host tid> gt=<guest tid or 0> pc=0x<address> kind=<guest|host|ntdll|other> name=<function or bucket or ->
+```
+
+- `t_us` is the time at the start of the round. All lines of one round
+  have the same `t_us`.
+- `tid` is the host thread id. `gt` is the guest thread id. It is 0 for a
+  host thread without a guest thread.
+- `pc` is the program counter of the suspended thread, 16 hex digits.
+- `kind` is `guest` for lifted guest code, `host` for the main module,
+  `ntdll` for `ntdll.dll`, and `other` for any other module or an address
+  without a module.
+- `name` is `func_<address>` for a PPU function and `spu<image>_LS_<address>`
+  for an SPU body. It is `<module file>+0x<bucket>` for other code, or `-`
+  when no module owns the address. The bucket is the offset of the program
+  counter in the module, in units of 16 bytes.
+
+Overhead rule: a profiled run is not comparable with an unprofiled run.
+The suspension of the threads and the work of the profiler thread change
+the frame time. The profiler thread runs at time-critical priority, so a
+busy game thread does not delay a round. Compare frame times only between
+runs with the same profiler switches, or between runs without the
+profiler.
+
+The check is [check_sampler_pacing.py](../scripts/check_sampler_pacing.py).
+`python scripts/check_sampler_pacing.py --mutants` on Windows x64 builds
+`scripts/fixtures/sampler_pacing.c` against
+`vendor/ps3recomp/runtime/ppu/ppu_sampler.h`. The fixture runs 1 s at 1 ms
+with one thread and at 5 ms with 16 threads. It asserts the interval, the
+line count, the flush at each report and the record format. Run it on a
+host where other processes do not take the processors. A busy host delays
+the sampler thread. The check reports the host load with a failure.

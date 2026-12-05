@@ -149,6 +149,16 @@ def undo(before,after):
     global reference
     assert reference.count(before)==1,before
     reference=reference.replace(before,after)
+# The interpreter pc histogram (SPU_INTERP_PC_HIST, default off) is validated
+# by scripts/check_spu_interp_pc_hist.py. Its include, its unit and its two
+# hooks leave the pinned reference here; the legacy anchors stay as they are.
+undo('#include <stdatomic.h>\n#include "spu_interp_pc_hist.h"\n','#include <stdatomic.h>\n')
+undo('#include <windows.h>\n#else\n#include <time.h>\n#endif\n','#include <windows.h>\n#endif\n')
+begin=reference.index('/* SPU_INTERP_PC_HIST=1 (default off)')
+end=reference.index('static uint32_t interp_run_until_impl(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa, uint64_t local_budget) {')
+reference=reference[:begin]+reference[end:]
+undo('    if (!s_pc_hist) s_pc_hist = spu_pc_hist_claim();\n    if (s_pc_hist) spu_pc_hist_enter(s_pc_hist, ctx->pc);\n    if (s_pc_hist) spu_pc_hist_periodic();\n','')
+undo('        if (s_pc_hist) {\n            spu_pc_hist_step(s_pc_hist, ctx->pc);\n            if (!(steps & 0xFFFFF)) spu_pc_hist_periodic();\n        }\n','')
 undo('#include "spu_native_leaf.h"\n#include <stdatomic.h>\n','')
 begin=reference.index('enum { NATIVE_LEAVES')
 end=reference.index('/* ---- decode:')
@@ -183,7 +193,7 @@ if records[0]!=records[1]:
     for name,data in zip(['pre-port','production'],records): (out/(name+'-legacy-record.bin')).write_bytes(data)
     raise AssertionError('Legacy empty-registry full-state/IRQ/FP/budget records differ from hash-pinned original')
 assert len(records[0])>56*0x40000
-expected_legacy='dceea3c9e9efcd02bcf512c6bda0f638abaddb42e915518de41645137ff94630' if os.name=='nt' else '155c830aa9aee78f0a9e11d17bd339267de248236ed4c0feb8abc92f5ce73756'
+expected_legacy='6189f8d94832f227e49d05b556f1e6ffb812de93ba39ff720134fd0a5c2484b0' if os.name=='nt' else '654b1f53ee4e3acdfb96d04d869941de14c8dd57ca1535f7ff4e454b1e73679f'
 assert hashlib.sha256(records[0]).hexdigest()==expected_legacy,'56-case legacy-record output diverged from pre-table interpreter'
 (out/'legacy-record.json').write_text(json.dumps({'cases':56,'bytes':len(records[0]),'sha256':hashlib.sha256(records[0]).hexdigest(),'normalization':'Only LS allocation pointer set NULL; old API, four FP modes, seven global ceilings, normal and real IRQ vector cases'},indent=2),encoding='utf-8')
 

@@ -57,6 +57,9 @@ def main():
     ap.add_argument('--trace-video',action='store_true',help='Video/FS/semaphore observations; adds observer overhead')
     ap.add_argument('--trace-task-lifecycle',type=int,default=0,help='Opt-in task exit/return trace, 1..4096 events per runtime component')
     ap.add_argument('--spu-interp-stats',action='store_true',help='Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread')
+    ap.add_argument('--spu-interp-pc-hist',action='store_true',help='Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step')
+    ap.add_argument('--spu-interp-pc-hist-write',type=int,default=0,help='Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist')
+    ap.add_argument('--spu-staged-miss-dir',metavar='DIR',help='Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory')
     ap.add_argument('--title',default='',help='Base of the game window title: names the run and what it tests (default ps3recomp)')
     ap.add_argument('--trace-task-image',type=int,help='Restrict the lifecycle trace to a registered image ID')
     ap.add_argument('--capture-menu',action='store_true',help='Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture')
@@ -123,6 +126,7 @@ def main():
     ap.add_argument('--native-owned-image', type=int, help='Restrict native-owned jobs to one resident SPU image ID')
     ap.add_argument('--jobmod-header-fnv',action='store_true',help='Also identify staged job images by their declared C0DEC0DE span, ignoring load padding')
     ap.add_argument('--pm-native-services',action='store_true',help='Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs')
+    ap.add_argument('--native-policy-pass',action='store_true',help='Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs')
     ap.add_argument('--min-free-physical-gib',type=physical_reserve,default=4,help='Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work')
     ap.add_argument('--havok-threads',type=int,default=0,help='Havok PPU worker threads for the physics step: 0 keeps the game count (2), 1..6; above 0 requires a matching --havok-threads build')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
@@ -141,6 +145,9 @@ def main():
         if job_dump_dir is None: raise SystemExit('--job-dump takes <image>:<entry>[:<max jobs>[:<every n-th job>]]:<directory> with a decimal image above 0, a 0x entry and two optional numbers above 0: '+args.job_dump)
         try: Path(job_dump_dir).resolve().relative_to((ROOT/'temp').resolve())
         except ValueError: raise SystemExit('--job-dump directory escapes this worktree temp directory; no process launched')
+    if args.spu_staged_miss_dir is not None:
+        try: Path(args.spu_staged_miss_dir).resolve().relative_to((ROOT/'temp').resolve())
+        except ValueError: raise SystemExit('--spu-staged-miss-dir escapes this worktree temp directory; no process launched')
     if args.job_capture_execution_pc and (not args.capture_jobs or
             len(args.job_capture_execution_pc) > 32 or
             any(pc < 0 or pc > 0x3fffc or pc % 4 for pc in args.job_capture_execution_pc)):
@@ -158,11 +165,14 @@ def main():
     if args.capture_on_pad and not args.capture_burst_frames: raise SystemExit('Capture input event requires --capture-burst-frames')
     if args.capture_burst_frames and not (args.capture_menu or args.menu_replay): raise SystemExit('Capture burst requires --capture-menu or --menu-replay')
     if args.pm_native_services and not args.native_owned_jobs: raise SystemExit('Native policy services require --native-owned-jobs')
+    if args.native_policy_pass and not args.native_owned_jobs: raise SystemExit('Native policy pass requires --native-owned-jobs')
     if args.native_owned_image is not None:
         if not args.native_owned_jobs or not 1 <= args.native_owned_image <= 0x7fffffff:
             raise SystemExit('--native-owned-image requires --native-owned-jobs and an image ID in 1..2147483647')
         if args.pm_native_services or args.capture_jobs:
             raise SystemExit('--native-owned-image requires policy services and job capture to be off')
+        if args.native_policy_pass:
+            raise SystemExit('--native-owned-image requires the policy pass to be off: the image scope admits no policy text')
     if args.menu_replay:
         from menu_replay import load_profile
         replay_profile=load_profile(args.menu_replay)  # Reject blind routes before process creation.
@@ -250,6 +260,10 @@ def main():
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
+    # A --pgo-generate build writes its raw profile to the directory of its build identity.
+    env.pop('LLVM_PROFILE_FILE',None)
+    if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
+        env['LLVM_PROFILE_FILE']=str(Path(admitted['build_identity']['pgo']['directory'])/'%p.profraw')
     env.pop('D3D12_DBG',None)
     env.pop('PERF',None)
     for key in ('PS3RECOMP_VM_WRITE_WATCH','PS3RECOMP_VM_WRITE_WATCH_STRICT'):env.pop(key,None)
@@ -269,7 +283,14 @@ def main():
     if args.jobmod_header_fnv:env['SPU_JOBMOD_HEADER_FNV']='1'
     if args.job_dump is not None: env['SPU_JOB_DUMP']=args.job_dump
     if args.pm_native_services:env['SPU_PM_NATIVE_SVC']='1'
+    if args.native_policy_pass:env['SPU_NATIVE_POLICY_PASS']='1'
     if args.spu_interp_stats:env['SPU_INTERP_STATS']='1'
+    if args.spu_interp_pc_hist:env['SPU_INTERP_PC_HIST']='1'
+    if args.spu_interp_pc_hist_write:env['SPU_INTERP_PC_HIST_WRITE']=str(args.spu_interp_pc_hist_write)
+    if args.spu_staged_miss_dir is not None:
+        staged_miss_dir=Path(args.spu_staged_miss_dir).resolve()
+        staged_miss_dir.mkdir(parents=True,exist_ok=True)
+        env['SPU_STAGED_MISS_DIR']=str(staged_miss_dir)
     env.pop('PS3RECOMP_SPU_TASK_POOL',None)
     if args.spu_task_pool=='1':env['PS3RECOMP_SPU_TASK_POOL']='1'
     if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')
@@ -379,7 +400,7 @@ def main():
         # A budget that cannot be applied leaves no running game behind.
         try: budget=target_profile.DeckBudget(proc,cores=args.target_cores,memory_bytes=round(args.target_memory_gib*(1<<30)),clock_scale=args.target_cpu_scale)
         except BaseException: p.terminate(); p.wait(timeout=10); log.close(); err.close(); raise
-    record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
+    record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_NATIVE_POLICY_PASS','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
     if 'SPURS_KERNEL_NOTIFY' in env:record['environment']['SPURS_KERNEL_NOTIFY']=env['SPURS_KERNEL_NOTIFY']
     if 'SPU_INTERP_STATS' in env:record['environment']['SPU_INTERP_STATS']=env['SPU_INTERP_STATS']
     if 'PS3_TITLE' in env:record['environment']['PS3_TITLE']=env['PS3_TITLE']
@@ -392,6 +413,7 @@ def main():
     if 'PPU_FM' in env:record['environment']['PPU_FM']=env['PPU_FM']
     if 'PPU_FM_COUNT' in env:record['environment']['PPU_FM_COUNT']=env['PPU_FM_COUNT']
     if 'PPU_RESV_STORE' in env:record['environment']['PPU_RESV_STORE']=env['PPU_RESV_STORE']
+    if 'LLVM_PROFILE_FILE' in env:record['environment']['LLVM_PROFILE_FILE']=env['LLVM_PROFILE_FILE']
     record['ppu_fastmem3']=admitted['build_identity'].get('ppu_fastmem3')
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')

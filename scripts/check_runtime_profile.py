@@ -677,6 +677,24 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(env.get('SPU_NATIVE_OWNED_JOBS'), '1')
         self.assertEqual(record['environment'].get('SPU_PM_NATIVE_SVC'), '1')
 
+    def test_native_policy_pass_default_clears_inherited_selection(self):
+        with patch.dict(os.environ, {'SPU_NATIVE_POLICY_PASS': '1'}):
+            record, env = self.launch('--native-owned-jobs')
+        self.assertNotIn('SPU_NATIVE_POLICY_PASS', env)
+        self.assertNotIn('SPU_NATIVE_POLICY_PASS', record['environment'])
+
+    def test_native_policy_pass_selection_is_recorded(self):
+        record, env = self.launch('--native-owned-jobs', '--native-policy-pass')
+        self.assertEqual(env.get('SPU_NATIVE_POLICY_PASS'), '1')
+        self.assertEqual(env.get('SPU_NATIVE_OWNED_JOBS'), '1')
+        self.assertEqual(record['environment'].get('SPU_NATIVE_POLICY_PASS'), '1')
+
+    def test_native_policy_pass_requires_owned_jobs(self):
+        self.rejected('Native policy pass requires --native-owned-jobs', '--native-policy-pass')
+
+    def test_native_policy_pass_excludes_image_scope(self):
+        self.rejected('requires the policy pass to be off', '--native-owned-jobs', '--native-policy-pass', '--native-owned-image', '3')
+
     def check_spurs_marker_wake(self, mode):
         with patch.dict(os.environ, {'SPURS_MARKER_WAKE': '1'}):
             record, env = self.launch('--spurs-marker-wake', mode)
@@ -929,6 +947,7 @@ class ExecutionProfileTests(unittest.TestCase):
         helper.write_text('# authored renderer-optimization helper identity\n', encoding='utf-8')
         (self.root / 'src/runtime_optimization.cmake').write_text('# authored runtime-optimization helper identity\n', encoding='utf-8')
         (self.root / 'src/native_game_optimization.cmake').write_text('# authored native-game-optimization helper identity\n', encoding='utf-8')
+        (self.root / 'src/lto_pgo.cmake').write_text('# authored lto-pgo helper identity\n', encoding='utf-8')
         # The wrapper hashes the platform's own output name (ms1_recomp.exe on
         # Windows, ms1_recomp elsewhere). The mocked compiler creates that inert
         # output; the launcher's selected executable fixture is left as it is.
@@ -946,6 +965,13 @@ class ExecutionProfileTests(unittest.TestCase):
                     '{"enabled":%s}' % ('true' if '-DPORT_OPTIMIZE_NATIVE_GAME=ON' in command else 'false')), encoding='utf-8')
                 (binary / 'crt.json').write_text(authored.get('crt.json',
                     '{"release":%s}' % ('true' if '-DPORT_RELEASE_CRT=ON' in command else 'false')), encoding='utf-8')
+                # ThinLTO and PGO follow the same pattern: mode and directory come from the command.
+                mode = next(c.partition('=')[2] for c in map(str, command) if c.startswith('-DPORT_PGO_MODE='))
+                directory = next(c.partition('=')[2] for c in map(str, command) if c.startswith('-DPORT_PGO_DIR='))
+                (binary / 'lto-pgo.json').write_text(authored.get('lto-pgo.json',
+                    '{"lto":%s,"pgo":{"mode":"%s","directory":%s,"profile_sha256":null}}' % (
+                        'true' if '-DPORT_LTO=ON' in command else 'false', mode,
+                        json.dumps(directory or None))), encoding='utf-8')
             if command[1] == '--build':
                 if not output.exists():
                     output.write_bytes(b'authored inert build output; never executed')
