@@ -259,14 +259,24 @@ static DWORD WINAPI frame_clock(LPVOID)
      * One or two low seconds are menu hitches (seen: 0 then 2 presents, then
      * back over 100); the warped race load stays below 30 for about 8 s. One
      * "[WARP] end race-load|limit ..." line says which; a harness should
-     * accept a run only when it says race-load before the race starts. */
+     * accept a run only when it says race-load before the race starts.
+     * GUEST_TIME_WARP_STOP=<path>: a harness that can see the race itself
+     * (e.g. the race HUD) creates this file to end the warp; it is checked
+     * every 100 ms and replaces the presents rule ("[WARP] end marker ...").
+     * The presents rule missed short race loads on some builds and ran the
+     * warp into the race; the limit stays as the fallback. */
     const bool warp_on = ps3_time_warp_n() > 1;
     unsigned warp_limit_s = 45;
+    const char* warp_stop = NULL;
     if (warp_on) {
         const char* e = getenv("GUEST_TIME_WARP_LIMIT_S");
         long v = e ? strtol(e, NULL, 10) : 0;
         if (v >= 5 && v <= 600) warp_limit_s = (unsigned)v;
+        warp_stop = getenv("GUEST_TIME_WARP_STOP");
+        if (warp_stop && !*warp_stop) warp_stop = NULL;
     }
+    const ULONGLONG warp_t0 = (ULONGLONG)qpc_li.QuadPart;
+    ULONGLONG warp_stop_next = warp_t0;
     ULONGLONG turbo_second_end = (ULONGLONG)qpc_li.QuadPart + (ULONGLONG)qpf_li.QuadPart;
     unsigned turbo_seconds = 0, turbo_low_run = 0;
     LONG turbo_presents_at = 0;
@@ -310,6 +320,15 @@ static DWORD WINAPI frame_clock(LPVOID)
                 break;
             }
         }
+        if (warp_stop && ps3_time_warp_n() > 1 && (long long)(now - warp_stop_next) >= 0) {
+            warp_stop_next = now + (ULONGLONG)qpf_li.QuadPart / 10;
+            if (GetFileAttributesA(warp_stop) != INVALID_FILE_ATTRIBUTES) {
+                char why[64];
+                snprintf(why, sizeof why, "marker real=%.1fs",
+                         (double)(now - warp_t0) / (double)qpf_li.QuadPart);
+                ps3_time_warp_end(why);
+            }
+        }
         if (warp_on && ps3_time_warp_n() > 1 && (long long)(now - turbo_second_end) >= 0) {
             LONG presented = g_frames_presented;
             LONG in_second = presented - turbo_presents_at;
@@ -317,7 +336,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             turbo_second_end += (ULONGLONG)qpf_li.QuadPart;
             ++turbo_seconds;
             turbo_low_run = in_second < 30 ? turbo_low_run + 1 : 0;
-            const bool load = turbo_seconds >= 5 && turbo_low_run >= 3;
+            const bool load = !warp_stop && turbo_seconds >= 5 && turbo_low_run >= 3;
             if (load || turbo_seconds >= warp_limit_s) {
                 char why[96];
                 snprintf(why, sizeof why, "%s real=%us presents_last_s=%ld",
