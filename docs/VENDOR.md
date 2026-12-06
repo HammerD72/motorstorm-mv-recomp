@@ -982,8 +982,18 @@ drain closes the service scope when the call bracket ends.
 The opt-in `SPU_PM_SVC_VERIFY=1` path compares the interpreted service with a
 private compiled replay. The authored fixture builds the actual interpreter,
 drain and owned gate with lifter-emitted calls and service bodies. It checks
-full GPR/LS/status parity in eleven modes and rejects nine compiled mutants,
-including a jump at the purported call site. The fixture uses authored bytes.
+full GPR/LS/status parity in seventeen modes and rejects thirteen compiled
+mutants, including a jump at the purported call site, a nested call whose call
+site lies outside the registered ranges, and the verifier applied to a nested
+call. The fixture uses authored bytes.
+
+A `bisl` inside a registered service text that reaches another registered
+entry is a service call too: its call site lies in a registered code range.
+The lifted entry runs inside the scope of the first call, and that scope stays
+active after the nested call ends. Before this rule, the service gate refused
+a nested call and counted it as not a job call. The scope rule of the owned
+gate then ran the entry compiled only when its target lay in a registered
+code range. A nested call also replaced the scope of the first call.
 
 ## Service entry 0x2E18 for the job code (#398)
 
@@ -999,7 +1009,13 @@ runtime does not change. The code range of the entry is registered already.
 Gates: a race run with `SPU_PM_SVC_VERIFY=1` gives zero mismatches, and
 `scripts/check_spu_pm_services.py` exits 0.
 
-Measured result: none. No run yet.
+Measured result (2026-12-06, exe `e6157433723a`, commit `9eeb543a`, 2 runs of
+240 s with `--native-policy-pass --pm-native-services --pm-svc-verify`): 0
+`[pm-svc] VERIFY MISMATCH` lines. The verifier confirmed 2,438,620 and
+2,305,822 calls (`ok`). `bad`, `incomplete` and `overflow` stay at 0. Both runs
+reached the race (2 of 2 observed). With the verifier on, the frame time is
+31.8 ± 0.1 FPS, p50 31.1 ms. The verifier interprets and replays each call.
+These frame-time numbers are not a result of the service gate.
 
 ## Held textures validated by guest write watch (#332)
 
