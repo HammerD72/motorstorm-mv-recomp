@@ -1,0 +1,141 @@
+/* Fixture of scripts/check_rsx_stencil_write_mask.py.
+ *
+ * It runs the production code of the guest stencil write mask
+ * (NV4097_SET_STENCIL_MASK, 0x032C): the reset value and the decode of
+ * rsx_commands.c, the PSO key rsx_depth_stencil_key and the depth-stencil
+ * block of vp_get_fp_pso of rsx_d3d12_backend.c. The RSX state is the
+ * production rsx_state. A failed assertion ends the process with exit code 1
+ * and one FAIL line. The line holds the guest mask, the key and the write
+ * mask of the case. */
+#include <d3d12.h>
+#include <stdio.h>
+#include "rsx_commands.h"
+#include "rsx_d3d12_fallback.h"
+
+/* rsx_state_init of rsx_commands.c: the reset values of the RSX state. */
+@STATE_INIT@
+
+/* One block of rsx_process_method, the method ladder of the command buffer.
+ * It returns 0 when the method is NV4097_SET_STENCIL_MASK, else -1. */
+static int decode_stencil_mask(rsx_state* state, u32 method, u32 data)
+{
+@DECODE@
+    return -1;
+}
+
+@CMP_D3D@
+
+@STENCIL_OP_D3D@
+
+@DEPTH_KEYS@
+
+@DEPTH_STENCIL_KEY@
+
+/* The depth-stencil block of vp_get_fp_pso, the PSO of a guest fragment
+ * program. It reads the key only. */
+static D3D12_DEPTH_STENCIL_DESC depth_stencil_state(u64 ds_key)
+{
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
+@PSO@
+    return pd.DepthStencilState;
+}
+
+static char context[80]; /* the values of the current case */
+
+static void show(const rsx_state* st, u64 ds_key)
+{
+    sprintf(context, " (guest mask 0x%02X, key 0x%016llX, write mask 0x%02X)",
+            st->stencil_write_mask, ds_key,
+            (unsigned)depth_stencil_state(ds_key).StencilWriteMask);
+}
+
+#define CHECK(condition)                                                   \
+    do {                                                                   \
+        if (!(condition)) {                                                \
+            fprintf(stderr, "FAIL line %d: %s%s\n", __LINE__, #condition, \
+                    context);                                              \
+            return 1;                                                      \
+        }                                                                  \
+    } while (0)
+
+int main(void)
+{
+    rsx_state state, other;
+    u64 key, keys[256], key_off, key_all;
+    unsigned mask, n;
+
+    /* 1. The reset value: the guest mask is 0xFF and the key gets no mask
+     *    bit, with the stencil test off and with it on. With the stencil test
+     *    on the descriptor writes every stencil plane. The descriptor sets
+     *    the write mask only when the stencil test is on. */
+    rsx_state_init(&state);
+    key_off = rsx_depth_stencil_key(&state);
+    show(&state, key_off);
+    CHECK(state.stencil_write_mask == 0xFFu);
+    CHECK((key_off & RSX_DSK_SWMASK_INV) == 0);
+    CHECK(depth_stencil_state(key_off).StencilEnable == FALSE);
+    state.stencil_test_enable = 1;
+    key_all = rsx_depth_stencil_key(&state);
+    show(&state, key_all);
+    CHECK((key_all & RSX_DSK_SWMASK_INV) == 0);
+    CHECK(depth_stencil_state(key_all).StencilWriteMask == 0xFFu);
+
+    /* 2. Method 0x032C with data 0x7F and the stencil test on: the key gets
+     *    bits 0x80, the descriptor gets write mask 0x7F. */
+    rsx_state_init(&state);
+    CHECK(decode_stencil_mask(&state, NV4097_SET_STENCIL_MASK, 0x7Fu) == 0);
+    state.stencil_test_enable = 1;
+    key = rsx_depth_stencil_key(&state);
+    show(&state, key);
+    CHECK(state.stencil_write_mask == 0x7Fu);
+    CHECK(((key >> 29) & 0xFFu) == 0x80u);
+    CHECK(depth_stencil_state(key).StencilWriteMask == 0x7Fu);
+
+    /* The mask is the low 8 bits of the data word. */
+    CHECK(decode_stencil_mask(&state, NV4097_SET_STENCIL_MASK, 0x17Fu) == 0);
+    CHECK(state.stencil_write_mask == 0x7Fu);
+
+    /* Another method leaves the mask unchanged. */
+    CHECK(decode_stencil_mask(&state, NV4097_SET_STENCIL_FUNC, 0) == -1);
+    CHECK(state.stencil_write_mask == 0x7Fu);
+
+    /* 3. The same mask with the stencil test off: the key of the reset value
+     *    with the stencil test off. */
+    state.stencil_test_enable = 0;
+    key = rsx_depth_stencil_key(&state);
+    show(&state, key);
+    CHECK(key == key_off);
+
+    /* 4. Each of the 256 masks with the stencil test on: the key is the key
+     *    of the reset value with the inverted mask in bits 29 to 36, and the
+     *    descriptor gets the mask. With the stencil test off the key is the
+     *    key of the reset value. */
+    for (mask = 0; mask < 256; mask++) {
+        rsx_state_init(&state);
+        CHECK(decode_stencil_mask(&state, NV4097_SET_STENCIL_MASK, mask) == 0);
+        state.stencil_test_enable = 1;
+        key = rsx_depth_stencil_key(&state);
+        show(&state, key);
+        CHECK(state.stencil_write_mask == mask);
+        CHECK(key == ((key_all & ~RSX_DSK_SWMASK_INV)
+                      | ((u64)(0xFFu ^ mask) << 29)));
+        CHECK(depth_stencil_state(key).StencilWriteMask == mask);
+
+        /* A struct with the same mask has the same key. */
+        rsx_state_init(&other);
+        other.stencil_test_enable = 1;
+        other.stencil_write_mask = mask;
+        CHECK(rsx_depth_stencil_key(&other) == key);
+
+        /* A struct with a different mask has a different key. */
+        for (n = 0; n < mask; n++)
+            CHECK(keys[n] != key);
+        keys[mask] = key;
+
+        /* With the stencil test off the mask does not reach the key. */
+        state.stencil_test_enable = 0;
+        CHECK(rsx_depth_stencil_key(&state) == key_off);
+    }
+    puts("PASS stencil write mask: reset value, decode of 0x032C, PSO key and D3D12 write mask");
+    return 0;
+}
