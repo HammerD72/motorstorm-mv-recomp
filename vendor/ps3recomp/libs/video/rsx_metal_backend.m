@@ -1531,14 +1531,15 @@ static int ds_slot_for(const rsx_state* st)
         sd.depthFailureOperation     = gcm_stencil_op_to_metal(key.op_zfail);
         sd.depthStencilPassOperation = gcm_stencil_op_to_metal(key.op_zpass);
         sd.readMask                  = key.stencil_mask & 0xFFu;
-        /* SET_STENCIL_FUNC_MASK is the read mask. The write mask lives in
-         * NV4097_SET_STENCIL_MASK (0x032C), which rsx_commands.c does not
-         * decode and rsx_state has no field for, so every plane is writable
-         * here. It reads back wrong for a title that masks stencil planes;
-         * fixing it means adding the register upstream, not guessing here. */
+        /* SET_STENCIL_FUNC_MASK is the read mask. The write mask is
+         * NV4097_SET_STENCIL_MASK (0x032C). rsx_commands.c decodes it into
+         * rsx_state.stencil_write_mask. MtlDsKey has no field for it, so
+         * every plane is writable here. A title that masks stencil planes
+         * gets a wrong result. To fix it, add the field to MtlDsKey, fill
+         * it in ds_slot_for and set writeMask from it. */
         sd.writeMask                 = 0xFFu;
-        /* Two-sided stencil (SET_BACK_STENCIL_*) is not decoded upstream
-         * either; nv40 applies the front state to both faces when it is off,
+        /* Two-sided stencil (SET_BACK_STENCIL_*) is not decoded upstream;
+         * nv40 applies the front state to both faces when it is off,
          * which is what this does. */
         dd.frontFaceStencil = sd;
         dd.backFaceStencil  = sd;
