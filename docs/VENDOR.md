@@ -4829,3 +4829,56 @@ the switch. It rejects 17 mutants of the header, among them `Sleep`
 pacing, a missing flush, a dump that is always on and wrong record fields.
 
 Measured result: none. No run yet.
+
+## Sampling profiler: call chains of a sample
+
+Game source commit: this branch (`perf/sample-chains`). Not in the fork.
+
+Reason: the main game thread is blocked for half of each frame. The leaf
+of its program counter names a system call only. The stack scan of the
+report (`st` lines) cannot give ordered chains: lifted frames are small,
+so old return addresses stay inside the scanned 1 KB. A chain needs an
+unwind of the stack.
+
+Changes in `vendor/ps3recomp/runtime/ppu/ppu_sampler.h`:
+
+- `PS3_SAMPLE_CHAIN=<frames>` (1 to 32) adds ` chain=<name>|...` to each
+  line of the dump. The names are the callers of the sampled code from
+  the inside out: the lifted guest function of a return address, or the
+  module file and the exact offset of the address.
+- Each round copies the top of the stack of each suspended thread: at
+  most 32 KiB of `[Rsp, StackBase)`, with the bounds from the TEB that
+  `NtQueryInformationThread` gives. The walk runs after the resume on the
+  copy, because `RtlLookupFunctionEntry` and `RtlVirtualUnwind` take the
+  loader lock. A function without unwind information gives the return
+  address at the top of the stack.
+- The copy and each unwind step run under SEH. A fault ends the chain of
+  that sample (the line has no field) and counts in the report line
+  `[samp] chain: copy_faults=<n> walk_faults=<n>`.
+- The round reads the integer registers of the thread with its control
+  registers.
+- The walk runs after a copied stack only. The first version of the guard
+  stored the result of the copy as the entry count of the chain: no walk
+  ran and each line held `chain=-`. `scripts/check_sampler_pacing.py`
+  rejected it; the mutant `chain-copy-result-is-entry-count` pins the fix.
+- Without the SEH, a dump run ends 0.14 s to 0.6 s after the start of the
+  game (5 runs of 5 with `85b9feeb8c6b`, 4 under the debugger): the walk
+  gives `RtlVirtualUnwind` a frame base of `0xF8`, and the read of a
+  saved register at that address is the access violation that ends the
+  process. The build `fabf3e3cdd6d` ended the same way in one run.
+
+`scripts/check_sampler_pacing.py --mutants` rejects 22 mutants of the
+header. The fixture scenario `chain` checks the lines of the three
+thread roles: a guest line names only the guest function, a host line
+holds three callers with `worker_proc` first, a wait line holds
+`worker_proc`, and a line outside guest code holds an `ntdll.dll` entry.
+
+Measured result: none for frame time; the profiler is a diagnostic. The
+dump `20261205T234332` of the integration build (`PS3_SAMPLE=2`,
+`PS3_SAMPLE_CHAIN=24`, start of a race, 65,790 samples of the main thread
+in the last 60 s) ended with `copy_faults=0 walk_faults=0`. The dump run
+held 26.5 fps (p50 37.3 ms). The chain runs of the same replay without the
+sampler held 41 to 44 fps (p50 22 to 24 ms). The sampler with chains
+costs about 15 ms per frame here. Use its shares to rank waits, not as
+frame time. The report of the main thread found the `cellFsFstat` wait
+(17.2 % of the window, issue 413).
