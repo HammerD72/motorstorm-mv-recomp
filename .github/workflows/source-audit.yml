@@ -412,6 +412,8 @@ jobs:
         run: python scripts/check_rsx_mrt.py
       - name: Production depth attachment descriptors and fallback selection
         run: python scripts/check_rsx_depth_contract.py
+      - name: Guest stencil write mask decode, PSO key and D3D12 write mask
+        run: python scripts/check_rsx_stencil_write_mask.py
       - name: Depth admission, explicit clears and compatible fallbacks (WARP)
         run: python scripts/check_rsx_depth_admission.py --warp-only
       - name: Vertex homogeneous clipping pixel regression (WARP)
