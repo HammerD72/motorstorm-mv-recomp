@@ -39,6 +39,52 @@ The policy probe counter (`d16d2741`) is diagnostic. The learned-prefix
 draft has no game comparison and does not serialize concurrent writers.
 The main-thread memory helper study produced no patch.
 
+## Contended lwmutex trylock answers EBUSY (#402)
+
+Change to `runtime/ppu/ppu_sysprx.cpp` of the vendored runtime. This commit
+has the change, the check and this section. Upstream `sp00nznet/ps3recomp`
+has the same change in `aca2b25c22` ("ppu_sysprx: contended
+sys_lwmutex_trylock returns CELL_EBUSY", 2026-11-04). The fork branch
+`combined` (`bb7386a7`) still has the old line. The fork commit
+`210e2147` is on `fix/lwmutex-trylock-busy`, a local branch from
+`combined`. It is not pushed.
+
+`sys_lwmutex_trylock` returned `0x8001000B` (`CELL_ETIMEDOUT`) when another
+thread held the lwmutex. lv2 answers `CELL_EBUSY` (`0x8001000A`). The game has
+45 call sites of `sys_lwmutex_trylock`. 43 block with `sys_lwmutex_lock` only
+on `0x8001000A`; on any other value they continue without the lock.
+
+In `evo::filesystem` the main thread and its IO thread share 16 request
+slots under one lwmutex. Without the lock the IO thread can read state 2
+before the main thread stores the buffer. It skips the read and stores
+state 0. The main thread polls the slot, reads it as complete and parses a
+buffer that no read filled. That is the fatal `Resource file was not
+created with FileOStream` (`resourcesystem.cpp` 938) of
+[#402](https://github.com/robbe1912/motorstorm-mv-recomp/issues/402).
+
+Check: `python scripts/check_lwmutex_trylock_busy.py` compiles the production
+handler with `scripts/fixtures/lwmutex_trylock_busy.cpp` over one Win32
+semaphore. It rejects four mutants; the first is the old result code. It runs
+in the Windows job of the source audit.
+
+Measured result (2026-12-06, `build/w3-pp`, Debug, boot runs of #402 with
+`--native-policy-pass`, 12 s per boot):
+
+- Exe with this change only (`e8b17c8b446d`): 146 boots, 0 fatal. The IO
+  thread waited on the queue lwmutex in 133 of them (`[LWM-BLOCK]`).
+- Old line: exe `3db0b20e28db` gave 1 fatal in 103 boots. A local trace
+  build with the old result code (`3ab7943ac1cf`, not committed) gave 1
+  fatal in 24 boots. In these 24 boots the IO thread ran 96 scans without
+  the lock.
+- Amplified race on the trace build: a hold keeps the main thread between
+  its `state = 2` store and its buffer store and wakes the IO thread. Old
+  result code: 3 of 3 boots stop with the fatal (2 boots with the hold on
+  each post, 1 boot with the hold on the 300th post only). With this change
+  the state stays 2 through 1176 holds in 2 boots, and no boot stops.
+- Fisher (one-sided) on 0 of 146 against 2 of 127 gives p = 0.22. The counts
+  agree with the change and do not prove it alone. The amplified race
+  carries the proof. No frame-time measurement.
+
 ## PPU fast memory step 3: inline reads and alias answer
 
 Fork branch `codex/ppu-fastmem3`, based on `codex/frame60-fastmem-v2`
@@ -4610,6 +4656,101 @@ source mutants: switch ignored, identity check missing, identity check
 outside the load, scope not restored, home-window rule changed, lift labels
 unchecked, collision retry enabled.
 
+## Native SPURS policy kernel-home pass switch (lane interrupts)
+
+Game source commit: this branch. Not in the fork.
+
+The policy pass above leaves the first `0xA00` bytes of a policy image to
+the interpreter. That window holds the module entry at the load base and
+the interrupt glue at load base `+ 0x2C`. Run `20261205T155123.426128Z`
+(race replay, policy pass on) shows the cost on the six lanes
+`spurs_pm:4003F380:0..5`. Each lane enters the interpreter 69,312 to
+99,804 times at the glue and 39,066 to 67,639 times at the entry in about
+150 s. The numbers are in `docs/research/NATIVE_JOB_TIMELINE.md`.
+
+Three facts stop the lift of that window:
+
+- The glue has no lifted entry. No branch of the image targets it. The
+  interrupt vector at LS 0 is data.
+- The owned gate refuses a context in an interrupt (`irq_frame` or
+  `irq_saved` set). The functions that the glue calls in the admitted
+  window run interpreted too.
+- The module entry is below the window of the policy pass
+  (`img_ls_base + 0xA00`). The gate has no owner for that pc.
+
+After `iret`, `srr0` is a lifted label, and the next dispatch rejoins
+lifted code. The interpreted steps are before the `iret`: 568 per
+interrupt on lane 0 (glue 196, handler 372).
+
+An opt-in switch `SPU_PM_HOME_PASS` (0 or 1, default off) admits the
+window. It needs `SPU_NATIVE_POLICY_PASS=1`.
+
+Changes:
+
+1. `scripts/project.py` passes `--extra-funcs
+   spu_0002_policy_10135e00=0xA2C` to `build_spu_workloads.py`. The lifted
+   policy unit gets a function at `0xA2C` (190 functions in place of 189).
+   The shared tree `build/generated/spu-tree-hk3` does not change. A build
+   needs a copy of the tree in an ignored directory, and
+   `config/local.json` must point `spu_generated` at the copy.
+   The lifter of this branch emits a call bracket that saves and restores
+   `drain_ret_pc`. The shared tree predates it: a full relift of the policy
+   unit changes 69 call sites. The copy in the worktree
+   `motorstorm-wave3-lane-irq` (`temp/spu-tree-lane-irq/spu`) holds the
+   shared unit plus the one function: 17 added lines in `spu_recomp.c` and
+   1 added line in `spu_recomp.h`. The script
+   `temp/spu-tree-lane-irq/add_glue_entry.py` makes that unit from the
+   shared unit and the relift.
+2. `spu_native_owned.h` adds the option word, the inline reader
+   `spu_owned_pm_home_pass`, the hash `spu_pm_home_hash`, and the tests
+   `spu_pm_home_pass` and `spu_pm_home_ok`. The owned gate admits a pc in
+   `[img_ls_base, img_ls_base + 0x100)` of a policy context when the
+   window bytes in local store hash (FNV-1a-64) to the hash that the
+   module load stored. The gate tests the hash at each admission. A
+   changed window goes to the interpreter at the next dispatch.
+3. `spu_native_owned_run_ok` and `spu_native_owned_stop_reason` refuse
+   `irq_frame` and `irq_saved` only when the switch is off for the context.
+   A job context never holds the hash, so the rule for job code does not
+   change.
+4. `spurs_policy.c`: `pm_policy_pass_load` stores `pm_home_hash` at each
+   module load, after the kernel-hook patch loop. The store needs the
+   policy pass, the switch, and a lifted entry at `img_ls_base + 0x2C`.
+   The log line is `[pm-home] image <n> ls=<base> span=0x100 entry=<ls or
+   none>: native home pass <on or off>`.
+5. `spu_context.h` adds `pm_home_hash` to `spu_context`.
+6. `spu_drain.c`: `spu_take_interrupt` restores the saved register file
+   before it saves a new one, when the switch is on, a file is saved, and
+   interrupts are enabled. A pending event that the dispatch of a lifted
+   `iret` takes must save the registers of the interrupted code, not the
+   registers of the handler.
+7. `spu_channels.c` adds the option reader `spu_pm_home_pass_enabled`. A
+   value other than 0 or 1 stops the process with an error line.
+
+The interpreter is not changed. Its rejoin uses `spu_native_owned_can_run`,
+so a lifted function can also run inside the interrupt when the switch is
+on.
+
+Limits: the proof covers the window at the load. The gate detects a change
+of the window bytes only. The switch makes the policy lanes faster, so it
+also changes the time at which the policy module dispatches jobs. The
+window is one image (`spu_0002_policy_10135e00`, load base `0xA00`).
+
+`python scripts/check_spu_pm_home_pass.py --mutants` builds the actual SPU
+runtime with `scripts/fixtures/spu_pm_home_pass.c` and rejects 8 source
+mutants: switch ignored, hash not checked, refusal of the interrupt frame
+dropped without the switch (2 forms), home window admitted for a job
+context, take guard removed, home pass stored when the policy pass is
+refused, glue entry unchecked, span widened.
+
+Measured result: chains 5 and 5b (start of a race, last 60 s, 8 runs per
+arm). The home pass build `aa4a74adefb6` ran against the build `0680d542c0e6`
+of `main` at `1e409147`. With the home pass: 44.07 +- 1.62 fps, p50 22.39 +-
+0.78 ms, p90 24.69 ms. Base: 41.71 +- 2.43 fps, p50 23.65 +- 1.21 ms, p90
+26.37 ms. The median changes by -1.26 ms, Welch t -2.53. The home pass
+build used the tree copy with the glue entry (`spu_tree` in
+`build_identity.json`). A build with the shared tree has no entry at
+`0xA2C`, so the switch has no effect there.
+
 ## SPU interpreter pc histogram (#400)
 
 The change is in the vendor copy of this repository. It is not in the
@@ -4688,3 +4829,56 @@ the switch. It rejects 17 mutants of the header, among them `Sleep`
 pacing, a missing flush, a dump that is always on and wrong record fields.
 
 Measured result: none. No run yet.
+
+## Sampling profiler: call chains of a sample
+
+Game source commit: this branch (`perf/sample-chains`). Not in the fork.
+
+Reason: the main game thread is blocked for half of each frame. The leaf
+of its program counter names a system call only. The stack scan of the
+report (`st` lines) cannot give ordered chains: lifted frames are small,
+so old return addresses stay inside the scanned 1 KB. A chain needs an
+unwind of the stack.
+
+Changes in `vendor/ps3recomp/runtime/ppu/ppu_sampler.h`:
+
+- `PS3_SAMPLE_CHAIN=<frames>` (1 to 32) adds ` chain=<name>|...` to each
+  line of the dump. The names are the callers of the sampled code from
+  the inside out: the lifted guest function of a return address, or the
+  module file and the exact offset of the address.
+- Each round copies the top of the stack of each suspended thread: at
+  most 32 KiB of `[Rsp, StackBase)`, with the bounds from the TEB that
+  `NtQueryInformationThread` gives. The walk runs after the resume on the
+  copy, because `RtlLookupFunctionEntry` and `RtlVirtualUnwind` take the
+  loader lock. A function without unwind information gives the return
+  address at the top of the stack.
+- The copy and each unwind step run under SEH. A fault ends the chain of
+  that sample (the line has no field) and counts in the report line
+  `[samp] chain: copy_faults=<n> walk_faults=<n>`.
+- The round reads the integer registers of the thread with its control
+  registers.
+- The walk runs after a copied stack only. The first version of the guard
+  stored the result of the copy as the entry count of the chain: no walk
+  ran and each line held `chain=-`. `scripts/check_sampler_pacing.py`
+  rejected it; the mutant `chain-copy-result-is-entry-count` pins the fix.
+- Without the SEH, a dump run ends 0.14 s to 0.6 s after the start of the
+  game (5 runs of 5 with `85b9feeb8c6b`, 4 under the debugger): the walk
+  gives `RtlVirtualUnwind` a frame base of `0xF8`, and the read of a
+  saved register at that address is the access violation that ends the
+  process. The build `fabf3e3cdd6d` ended the same way in one run.
+
+`scripts/check_sampler_pacing.py --mutants` rejects 22 mutants of the
+header. The fixture scenario `chain` checks the lines of the three
+thread roles: a guest line names only the guest function, a host line
+holds three callers with `worker_proc` first, a wait line holds
+`worker_proc`, and a line outside guest code holds an `ntdll.dll` entry.
+
+Measured result: none for frame time; the profiler is a diagnostic. The
+dump `20261205T234332` of the integration build (`PS3_SAMPLE=2`,
+`PS3_SAMPLE_CHAIN=24`, start of a race, 65,790 samples of the main thread
+in the last 60 s) ended with `copy_faults=0 walk_faults=0`. The dump run
+held 26.5 fps (p50 37.3 ms). The chain runs of the same replay without the
+sampler held 41 to 44 fps (p50 22 to 24 ms). The sampler with chains
+costs about 15 ms per frame here. Use its shares to rank waits, not as
+frame time. The report of the main thread found the `cellFsFstat` wait
+(17.2 % of the window, issue 413).

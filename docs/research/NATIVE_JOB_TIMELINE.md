@@ -1630,3 +1630,222 @@ modules on a quiet host.
   a new launcher argument.
 - The preserved tree is read-only. A relift needs a copy in a new ignored
   local directory and a new `config/local.json` entry.
+
+## Policy lanes: interrupt glue and module entry of image 3
+
+Source: run `temp/runs/20261205T155123.426128Z` of
+`E:/GitRepos/motorstorm-wave3-integration` (race replay, policy pass on,
+interpreter pc histogram on). The numbers are from the last
+`[spu-pchist] period` line of each lane table. The tables cover about
+150 s of guest time. The lifted image is `spu_0002_policy_10135e00` with
+load base `0xA00`.
+
+| Lane | Entries at `0x00A00` (module entry) | Entries at `0x00A2C` (glue) |
+| --- | --- | --- |
+| `spurs_pm:4003F380:0` | 67,639 | 99,804 |
+| `spurs_pm:4003F380:1` | 64,851 | 95,830 |
+| `spurs_pm:4003F380:2` | 67,344 | 99,274 |
+| `spurs_pm:4003F380:3` | 65,116 | 96,393 |
+| `spurs_pm:4003F380:4` | 66,343 | 97,912 |
+| `spurs_pm:4003F380:5` | 39,066 | 69,312 |
+
+No other entry pc is recorded. Hot lines of lane 0: `0x00A60` and
+`0x00AB0` 7,585,028 each (save loop and restore loop of the glue),
+`0x00A50` and `0x00AC0` 2,195,666 each, `0x01A20` to `0x01AA0` and
+`0x02C20` to `0x02C90` 1,771,456 each, `0x02750` to `0x027B0` about
+1.48 M each, `0x01D80` to `0x01DA0` about 1.0 M each. Each lane steps
+55 to 58 million interpreted instructions.
+
+1. Why the glue at `0x00A2C` runs interpreted. The lift has no label at
+   `0x00A2C`. The function `func_00000A00` covers `0xA00` to `0xA2B`. The
+   next function starts at `0xA5C`. No branch targets the glue: the
+   interrupt vector at LS 0 holds its address as data. The gate
+   `spu_native_owned_run_ok` also returns 0 when `irq_frame` or
+   `irq_saved` is set, and the dispatch inside the interrupt sets
+   `irq_saved`.
+2. Where `srr0` points after `iret`, and the interpreted steps.
+   `native.err` holds 13 readable `[pm-iret] interp bail` lines. `srr0` is
+   `0x02188` on 8 lines and `0x02B58` on 5 lines. Both pcs are lifted
+   labels (`func_00002188`, `func_00002B58`, 2 instructions each). After
+   the `iret`, `spu_irq_regs_maybe_restore` (`spu_drain.c`) restores the
+   register file, and the next dispatch at `srr0` rejoins lifted code.
+   The interpreted steps are before the `iret`. The `steps=` field is
+   the step count of the interpreter call at the bail: 480 with
+   `srr0=0x02188` and 1481 with `srr0=0x02B58`, mean 865 over the 13
+   lines. The 13 lines are the first bails of the process, not a sample
+   of the race.
+   The histogram gives the steady state of lane 0. Its hot lines are 568
+   interpreted instructions per interrupt (56,714,040 steps for 99,804
+   interrupts). The glue takes 196 (lines `0x00A50` to `0x00AC0`). The
+   other 372 are in the admitted window: `0x01A20` to `0x01AB0`,
+   `0x01D80` to `0x01DA0`, `0x02750` to `0x027B0` and `0x02C20` to
+   `0x02C90`. The lifted glue makes three calls through a register
+   (`spu_link(0xA90)`, `spu_link(0xA98)`, `spu_link(0xAE0)`). The comment
+   of the kernel-hook patch in `spurs_policy.c` names the handler at
+   image `0x1810` (LS `0x2210`: `RdEventStat`, `WrEventAck`,
+   `WrListStallAck`). Its lifted functions exist, but the gate refuses
+   them during the interrupt. Inference: the four ranges are the handler
+   and its callees. The histogram holds no call stack.
+3. The guest event. The lines `[spu-int] TAKEN img=3 events=0x402&0x2
+   vector->0x00A2C ... stallstat=0x1 parked=0x1` show the mask `0x2`:
+   SPU event 0x2 (`SPU_EVENT_SN`). The DMA list element with the
+   stall-and-notify bit raises it (`vendor/ps3recomp/runtime/spu/spu_dma.h`,
+   `spu->event_status |= 0x2u`), and the event ack clears it
+   (`spu_channels.c`, `event_status &= ~0x2u`). The rate is 665
+   interrupts per second on lane 0 (99,804 in about 150 s), and about
+   3,724 per second on the six lanes.
+4. Why `0x00A00` runs interpreted. `spu_run_policy_module` starts each
+   module run at the load base. The policy pass admits
+   `[img_ls_base + 0xA00, pm_pass_end)` only. The entry has no store of
+   a hash, so the gate returns `SPU_STOP_NO_OWNER`. The interpreter
+   runs `0xA00` to `0xA28` (11 instructions), then `bi r0` reaches the
+   admitted `0x2A10` and rejoins. No hot line lies between `0x00AF0`
+   and `0x013FF`, so that call is short. The count is 67,639 module runs
+   per lane 0 in about 150 s: about 450 per second, about 2,469 per
+   second on the six lanes. `[pm-pass] image 3` is logged 25 times, so
+   most runs do not load the module again.
+
+The switch `SPU_PM_HOME_PASS` covers items 1 and 4, and the refusal of
+the interrupt frame in item 2. See `docs/VENDOR.md`, section "Native
+SPURS policy kernel-home pass switch".
+Measured result: chains 5 and 5b (start of a race, last 60 s, 8 runs per
+arm). The home pass build `aa4a74adefb6` ran against the build `0680d542c0e6`
+of `main` at `1e409147`. With the home pass: 44.07 +- 1.62 fps, p50 22.39 +-
+0.78 ms, p90 24.69 ms. Base: 41.71 +- 2.43 fps, p50 23.65 +- 1.21 ms, p90
+26.37 ms. The median changes by -1.26 ms, Welch t -2.53. The home pass
+build used the tree copy with the glue entry (`spu_tree` in
+`build_identity.json`). A build with the shared tree has no entry at
+`0xA2C`, so the switch has no effect there.
+
+## Interpreted code of the six race lanes
+
+Issue [#392](https://github.com/robbe1912/motorstorm-mv-recomp/issues/392)
+asks which guest code runs through the interpreter on the six SPURS lanes
+of the race. The answer comes from run `20261205T043419` (Debug build of
+`main` after Wave 2, executable `18085eb3`, options `SPU_NATIVE_OWNED_JOBS=1`,
+`SPU_PM_INTERP=1`, `SPU_PM_NATIVE_SVC=1`, `SPU_PM_GATE_TRACE=0`,
+`SPU_PM_RETIRE_GUARD=0`). Its dump samples the lanes
+`spurs_pm:4003F380:0` to `:5` every 2 ms. The last 20 seconds hold 59,832
+lane samples. Wait samples are 47.85 %. Busy lane time is 52.15 %. Each
+share below is a share of that busy lane time, and it is a share of a
+Debug build (`/Od`, no inlining).
+
+Status on 2026-12-06: the first row is in `main`. The option
+`--native-policy-pass` admits the policy pass of image 3 to the native
+path ([#394](https://github.com/robbe1912/motorstorm-mv-recomp/pull/394),
+merged with #403). The kernel-home pass of the policy lanes is in `main`
+since [#404](https://github.com/robbe1912/motorstorm-mv-recomp/pull/404)
+(`--spu-pm-home-pass`). The shares below are those of the Debug build
+before these changes.
+
+The dump has no guest pc for an interpreter sample. Four sources name the
+code: the source line of each host sample, the walk-in lines of the run
+log, the function tables of the lifted tree, and the lifted guest samples
+that share a busy run with an interpreter sample. The last source is a
+hint.
+
+### Role of `spu_step` and `interp_run_until_impl`
+
+`spu_step` (`vendor/ps3recomp/runtime/spu/spu_interp.c:206`) fetches,
+decodes and runs one guest instruction. It holds 14.62 %. The Debug call
+overhead is 56.4 % of it: the decode call (line 211, 33.2 %), the
+instruction fetch (209, 9.5 %), the function return (463, 7.8 %) and the
+prologue (206, 5.9 %). That is 8.25 %. The switch dispatch (214) holds
+11.5 % and the load case (225) 2.9 %.
+
+`interp_run_until_impl` (`spu_interp.c:503`) is the loop around `spu_step`.
+It holds 12.47 %. It runs about 15 tests before each instruction. None of
+them is guest work. The largest lines are the native leaf entry test
+(1039, 2.1 %), the owned rejoin gate (1056, 1.8 %), the resident span loop
+(615, 1.2 %), the kernel-home test (1029, 0.7 %), the gate trace branch
+(796, 0.6 %), the handoff pc test (560, 0.6 %), the rejoin trace (1096,
+0.5 %), the kernel-home trace (1081, 0.5 %), the retire guard pc (710,
+0.5 %), `in_span` (1020, 0.5 %) and the pc `0xA70` test (540, 0.5 %).
+
+So `spu_step` is the cost of the guest instruction and
+`interp_run_until_impl` is the host cost per instruction. The loop cost is
+46 % of the interpreter core of 27.09 %. The share per second stays
+between 25.0 % and 29.2 % in the window.
+
+### Code that runs interpreted
+
+| Piece | Image, local store range | Size | Path to the interpreter | Gate or lifter rule |
+| --- | --- | --- | --- | --- |
+| Policy pass | 3, text `0xA00` to `0x3580` | `0x2B80` bytes, 189 lifted functions | Lifted. The owned gate refuses it. | `spu_native_owned_run_ok` passes a pc outside a resident span only inside a native service scope (`vendor/ps3recomp/runtime/spu/spu_native_owned.h:94-114`). Rule M18 keeps `0xA00` to `0x1400` interpreted (`spu_interp.c:1022-1031`). |
+| Policy routine `0x2E18` that job code calls | 3, `0x2E18` to `0x2E6C` | `0x58` bytes, 22 instructions | Lifted entry in the registered range `0x2D68` to `0x3008`. It is not a registered entry, so no scope is active. | `pm_svc_call_ok` requires a registered entry (`vendor/ps3recomp/runtime/spu/spu_channels.c:3451-3452`; entries at `src/motorstorm/spu_pm_services.cpp:22`). The resolver then takes the owned miss (`spu_channels.c:3916-3918`). |
+| Policy routines `0x16F8` and `0x2C14` | 3, `0x16F8` to `0x1904`; `0x2C14` in `0x2B88` to `0x2CA0` | `0x210` bytes, 132 instructions; the length of `0x2C14` is not determined | Lifted entries in registered ranges. They run with no active scope. | Same gate as the policy pass. |
+| Return stubs in job code | 210, 211, 212, 213, 215, 217, 218 and 219: 28 addresses from `0x04110` to `0x20C60` | 2 instructions (22 addresses) or 4 instructions (6 addresses) | Not lifted. | The lifter seeds entries from four sources (`vendor/ps3recomp/tools/find_spu_functions.py:8-13`). The address after an indirect call is not one of them. `--extra-funcs` adds addresses by hand (`vendor/ps3recomp/tools/spu_lifter.py:1117-1121`). `scripts/spu/jobmod_extra_funcs.json` has no list for images 210 and 219. |
+| Runtime-loaded code | 1, `0x2F010` and `0x2F078` | Not determined | Not lifted. The resolver sends it to the interpreter (`spu_channels.c:4236-4269`). | `SPU_INTERP_UNLIFTED` (`spu_channels.c:4174-4182`). |
+
+Evidence for each piece:
+
+- Policy pass. The run log prints 1342 walk-in exits out of job code.
+  349 (26.0 %) go to `0x2C14`, 265 (19.7 %) to `0x16F8`, 260 (19.4 %) to
+  `0x2E18` and 186 (13.9 %) to the interrupt handler at `0xA2C`. 270
+  (20.1 %) go to the job launch return `0x3098`. The handler and `0x3098`
+  have no lifted entry. The lanes entered job code 1,351,680 times. Of
+  348 printed enters, 279 (80.2 %) are at the 23 addresses without a lifted
+  entry and 69 at the eight module entry points.
+- Interpreter samples by company. 75.7 % of the interpreter core samples
+  (20.5 %) are in busy runs without a lifted guest sample. These runs hold
+  policy text only. 21.5 % (5.8 %) are in runs with lifted job code, and
+  2.8 % (0.8 %) in runs with lifted image 3 code, which is a native
+  service.
+- Return stubs. The lifter emits an indirect call as a resolver call and a
+  drain call with the return address (`spu_lifter.py:924-941`). A native
+  callee returns natively. A stub runs interpreted only after an
+  interpreted callee, until the next lifted entry.
+- Runtime-loaded code. The log holds ten lines for image 1, at 65 to 66
+  seconds. The six lanes hold no sample of image 1 or image 2. The async
+  SPU thread (tid 3440) holds 2573 interpreter core samples and guest
+  samples of images 1 and 2. That thread is not one of the six lanes, and
+  its effect on frame time is not measured.
+
+Two statements of the issue need a correction. `spu218_LS_*` is image 218,
+the job module `mp3StereoJobCode` (`scripts/spu/jobmod_meta.json`). The
+policy module is image 3. The image 1 lines are ten lines at 65 to 66
+seconds, not a repeat through the race.
+
+### Bounded changes
+
+| Piece | Bounded change | Correctness gate | Expected share of busy lane time |
+| --- | --- | --- | --- |
+| Policy pass | Admit image 3 text outside the kernel-home window under text identity. Native policy code starts only at lifted entries. | 1. The local store bytes of each registered range equal the guest image at each handoff, or the gate stays closed. 2. The M18 window and the interrupt stop list stay. 3. Job dumps are equal with the change off and on. 4. The capture comparison of the race. | Replaces up to 26.3 % (27.09 % less 0.8 %). The freed part is not determined before a run. |
+| `0x2E18` | Add `0x2E18` to `kEntries`. | `SPU_PM_SVC_VERIFY=1` gives zero mismatches between the compiled call and the interpreted call on a race run (`spu_channels.c:3302-3325`). `python scripts/check_spu_pm_services.py` exits 0. | Inside the 5.8 % of the runs with lifted job code. The log shows about 270,000 calls per run of 22 interpreted instructions each. |
+| Return stubs | Seed the address after each indirect call as a function entry in `find_spu_functions.py`, or list the 28 addresses in `jobmod_extra_funcs.json`. Relink the tree. | The split proof of the relift (0 defects) and `python scripts/check_spu_tree.py`. | No share of its own. It removes 80 % of the walk-in enters after the two rows above. |
+| Runtime-loaded code of image 1 | None for the lanes. | A job dump of the image 1 task, if the async thread needs a lift. | 0 % on the six lanes. |
+
+The loop cost is a separate group. These changes do not reduce the number
+of interpreted instructions. `docs/NEXT_STEPS.md` keeps the interpreter as
+a migration bridge, so they come after the rows above.
+
+| Loop test in `interp_run_until_impl` | Bounded change | Correctness gate | Share |
+| --- | --- | --- | --- |
+| Diagnostic switches that are off in the run (lines 710, 796, 1076, 1081, 1096) and the two budget tests (526, 1116) | One cached switch word per interpreter entry | With each option on, the log lines and counters are the same. `python scripts/check_spu_interp_threads.py` and `python scripts/check_spu_interp_dispatch.py` exit 0. | 3.0 % |
+| Owned mode and rejoin gate (lines 1055, 1056) | Entry lookup first, then the gate | The job dump of a race is equal with the change off and on. | 2.2 %, plus an unknown part of `spu_native_owned_can_run` (4.85 %) |
+| Native leaf entry test (line 1039) | One cached word | A native leaf registration refreshes the word. | 2.1 % |
+| Resident span loop (lines 615, 631) | One range compare with the active span | The enter and exit counters stay equal. | 1.5 % |
+
+`spu_step` has no such line. Its 8.25 % of call overhead is a property of
+the Debug build.
+
+### Not determined
+
+- Which guest pcs hold the interpreter time: the pass between two jobs,
+  the handler path or the service bodies. No option counts interpreted
+  steps per guest pc. A histogram of the guest pc per image and second in
+  the interpreter (64 buckets) determines it. The existing option
+  `SPU_NATIVE_OWNED_MISS_LOG=1` counts the misses per image and cause per
+  lane and second (`spu_native_owned.h:154-161`). A race run with it is
+  the first run to make.
+- The share of the policy text inside the kernel-home window `0xA00` to
+  `0x1400`. The text between `0xC00` and `0x1440` holds live tables of
+  the job manager (`src/motorstorm/spu_pm_services.cpp:14-17`). The first
+  bounded change needs that share.
+- The instruction rate of the Debug interpreter. It converts instruction
+  counts (22 and 132 per call) into time. A dump of a Release profile run
+  gives the shares of that build.
+- The frame-time effect of any change. Only a race run of the main agent
+  gives it.
+
+Private runs: `temp/runs/20261205T043419.912566Z`.
