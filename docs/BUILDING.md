@@ -65,6 +65,90 @@ python scripts/project.py generate --stage spu
 
 PPU: loader/import metadata, named executable .symtab bounds, preserved lifter with HLE imports and C++ nonlocal jumps. Stripped retail needs independently validated function metadata. SPU: embedded ELF extraction, symtab-named job/policy extraction (`scripts/spu/extract_ms1_named.py`, identity-checked against `scripts/spu/jobmod_meta.json`), build_spu_workloads and the job-module lift. Review unsupported-instruction diagnostics and registration; firmware codecs (9-13) and DSP captures (14, 15, 20, 21, 24) remain outside this stage.
 
+`generate --stage ppu` applies the instruction patches of this game before the
+lift. The table for an ELF is `scripts/analysis/patches/<ELF stem>.json`
+(`EBOOT_MSMVdbgUS.json` for the debug build, `EBOOT.json` for the retail
+build). Each entry holds the `address`, the word of the ELF (`expect`), the new
+`word` and a `name`. The lifter reads these four fields. It stops when the ELF
+holds a different word at the address, so a table cannot patch a wrong build.
+The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
+each patched statement. `--no-patches` lifts the ELF words as they are.
+An entry can also name its instructions for the check: `was` is the
+instruction of `expect` and `now` is the instruction of `word`, in the text of
+capstone.
+
+The debug table holds four entries for the frame time step (#341). The main
+game timer uses a fixed step of 33,333 us for each frame in the game play
+states. The game time is then `frames x step`, not the wall clock time: at
+52 FPS it runs at 1.73x. Entries 1, 3 and 4 set a time mode to the measured
+frame time. Entry 2 sets the fixed step count of time mode A to 1. The
+frame time.
+
+Measured result (2026-12-07): 4 alternating pairs at the race start, last 60 s
+of each run, against the build without the table. Race p50 difference of the
+pairs: +1.09, +0.98, +1.58 and +1.73 ms (mean +1.35 ms). With the table the
+game clock follows the frame time: one write-watch run shows a `Timer::Step`
+delta of 80 to 166 ms at 11.7 FPS. At equal game time the logged work counters
+of the two arms agree within 5 %. The base windows hold less of the pack near
+the player than the windows with the table, because the base game runs 1.5x
+faster. A cost of the measured timer path itself is not shown and not excluded
+(#341, #430).
+
+The main timer gets its time mode from three time modes of the game:
+
+- Time mode at `Config + 0x08` (entry 3): the mode from the boot to the race
+  start, thus the mode of the main menu and of the vehicle preview.
+  `Config::Config` builds it. `Config::ExecuteAsync` and `Config::Execute`
+  select it.
+- Time mode at `Config + 0x30` (entry 4): the mode of the transition of
+  `Config::GoAsync` only.
+- Time mode A (entries 1 and 2): the mode of the race. `Config::Execute`
+  selects it at the race start.
+
+`Config::C2` (0x46E4B4) builds the same two fixed modes at 0x46E4E8 and at
+0x46E534. It has no caller in the ELF, so the table does not patch it.
+`Config::C1` (0x46DFE4) has one caller: `Server::Initialise`.
+
+| # | Debug address | Retail address | Site | Change | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0x131C0 | 0x13030 | `func_000130C4` (`main`), time mode A | step mode 0 to 1 | Race timer: the frame time is measured |
+| 2 | 0x131C4 | 0x13034 | `func_000130C4` (`main`), time mode A | fixed step count 2 to 1 | The value of the retail patch |
+| 3 | 0x46E018 | 0x400400 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x08` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
+| 4 | 0x46E064 | 0x40044C | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | `Config::GoAsync` transition timer: the frame time is measured |
+
+`HavokUpdate` runs `ceil(frame time x 59)` physics substeps for each frame
+and divides the frame time by that count, so one substep is at most 16.95 ms.
+A frame over 50.8 ms gets 3 substeps of 1/59 s. The table does not change
+this logic: at 30 FPS the game runs 2 substeps of 16.7 ms for each frame, the
+step of the console.
+
+Limits of the four entries:
+
+- The countdown is frame based: 180 frames, thus 4.5 s at 40 FPS.
+- The 1/30 s and 1/60 s constants stay per frame.
+
+The retail table `EBOOT.json` holds the same four entries. A static analysis
+mapped the debug sites to the retail ELF by instruction words. The
+`TimeMode::TimeMode` constructor is 0x6730BC in the debug ELF and 0x605E08 in
+the retail ELF. All 49 words are equal. `Config::Config` is 0x46DFE4 in the
+debug ELF and 0x4003CC in the retail ELF. Of 308 words, 260 are equal and the
+other 48 differ only in addresses: TOC offsets, branch targets and `Config`
+member offsets. The function has one caller in each ELF: `Server::Initialise`
+calls it at 0x4DEC18 (debug) and at 0x470084 (retail).
+The argument setup of the two constructor calls is the same in both ELFs:
+`li r6, 0`, `li r8, 1`, `li r9, 0` before each call. The second constructor
+copy (debug 0x46E4B4, retail 0x40089C) has no caller in both ELFs.
+The retail words of entries 1 and 2 are the words of the RPCS3 community
+patch. Nobody built, lifted or ran the retail table.
+
+`python scripts/check_ppu_lifter_patches.py` proves the lifter option and both
+tables without the game. It runs the lifter on 16 bytes of guest code and
+rejects seven wrong lists. Capstone decodes each word of each table. For an
+entry with `was` and `now`, a wrong `expect` and a wrong `word` stop the
+check. With `--elf ELF`, the check also proves that the ELF holds `expect`
+at each address of the table of that ELF. The fork commit of the lifter
+option is in [vendor provenance](VENDOR.md#ppu-lifter-instruction-patches-341).
+
 The PPU lifter admits each call target in an executable section of the ELF
 and takes the function names from the ELF symbol table. Two checks prove a
 lifted PPU tree. `python scripts/check_ppu_lift_coverage.py --tree DIR` finds

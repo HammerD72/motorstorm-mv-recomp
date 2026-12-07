@@ -5060,3 +5060,87 @@ and real-header syntax pass in 8 trees.
 27 loader mutants and 78 mutants.
 
 Measured result: none. The change is a declaration only.
+
+## PPU lifter instruction patches (#341)
+
+Change to `tools/ppu_lifter.py` of the vendored tools. The fork commits
+`9f8c0e30` and `caefb140` are on `feat/ppu-lifter-patches`, a branch of the
+the fork from `combined` `bb7386a7`. Fork PR 26 merged them into `combined`
+with merge commit `e5638119`.
+
+The game time is `frames x step`: the main game timer adds a fixed step for
+each frame. Issue #341 needs a change of four guest instruction words. The
+lifter had no input for such a change, so a fix needed a hand edit of the
+lifted tree, and the next lift removed the edit. The four words are now a
+table of this repository. [Build setup](BUILDING.md#generate) states the
+entries and their limits. The lifter source holds no game bytes.
+
+`HavokUpdate` runs `ceil(frame time x 59)` physics substeps for each frame
+and divides the frame time by that count, so one substep is at most 16.95 ms.
+A frame over 50.8 ms gets 3 substeps of 1/59 s. The table does not change
+this logic: at 30 FPS the game runs 2 substeps of 16.7 ms for each frame, the
+step of the console.
+
+`ppu_lifter.py` gets the option `--patches FILE`. The file holds a JSON list
+of `address`, `expect`, `word` and `name`. The lifter applies the list after
+the decode and before it finds the function bounds. An entry applies only
+when the ELF holds `expect` at `address`. A list for another build of the
+ELF stops the lift before it writes a file. The lifter also stops on an
+address outside the executable image, an address that is not 4-byte aligned,
+two entries for one address, a word over 32 bits, an empty list and a file
+that is not a list. Each patched statement gets the comment
+`/* patch <name>: was 0x........ */`. The lifter prints
+`patches: N instruction word(s) replaced from FILE`. Without `--patches`,
+the output of the lifter does not change.
+
+`caefb140` makes the `comment` attribute optional in `lift_function`. The
+fork tests `test_ppu_cs_epilogue_restore.py`, `test_ppu_vcmp_record_cr6.py`
+and `test_ppu_vmx_lanes.py` build instructions as `SimpleNamespace` objects
+without that attribute. The first form of the option read the attribute on
+each instruction and stopped these tests with `AttributeError` in the fork CI
+(Linux jobs of fork PR 26). The vendor copy of this repository holds the same
+4 lines.
+
+The fork CI of the merged head fails in the Linux jobs at 3 tool tests that
+require Windows D3D12 (`test_cpu_surface_prefetch_gpu.py`,
+`test_rsx_snapshot_gpu.py`, `test_rsx_texture_gpu.py`), in the Windows jobs at
+`STL1000` of the runner image, and the macOS jobs were cancelled. The two
+commits change Python tools only. The Release workflow passes on Linux, macOS
+and Windows.
+
+To reproduce the lift of the four words, follow
+[build setup](BUILDING.md#generate): `python scripts/project.py generate
+--stage ppu` with the debug ELF. The lifter prints
+`patches: 4 instruction word(s) replaced`. The patch comments are in the
+translation units of `main` and `Config::Config`.
+`python scripts/project.py generate --stage ppu --no-patches` lifts the ELF
+words as they are. That tree has no patch comment. Each lift needs its own
+output directory, because generation refuses an existing tree.
+
+Checks:
+- `python tools/test_ppu_lifter_patches.py` in the fork worktree:
+  `PASS: --patches replaces two words, prints them, and rejects seven wrong lists`
+  and `PASS: lift_function takes instructions without a comment attribute`.
+- `python scripts/check_ppu_lifter_patches.py` runs in the `audit` job of
+  `source-audit.yml`. The lifter replaces two words and rejects seven wrong
+  lists. Both tables are valid. The check rejects 8 wrong fields: a wrong
+  `expect` and a wrong `word` of each of the four debug entries. With
+  `--elf <debug ELF>`, the four words of the ELF equal `expect`.
+  The check also lifts instructions that have no `comment` attribute.
+- Lift proof of the four entries (2026-12-07, debug ELF, production function
+  list and import stubs): the lifter of this branch lifted `main` and
+  `Config::Config` without the table and with the table. The control of each
+  function is equal to its text in the baseline tree `ppu5-mainlift-20261204`
+  (1777 and 336 lines). The patched lift differs in the four statements only.
+  Each has its patch comment. The source grows by the four comment lines
+  (1779 and 338 lines). The sites are in `func_000130C4` (`main`,
+  `ppu_recomp.cpp_000.cpp`) and `func_0046DFE4` (`Config::Config`,
+  `ppu_recomp.cpp_002.cpp`).
+
+Measured result: none for the option. A lift without `--patches` does not
+change. The frame time result of the four entries is open (#341). The A/B run
+of the four-word executable is in progress.
+
+Limits: the proof covers two functions, not a full tree. The retail table
+was not lifted or run. It holds the two timer entries only; [build
+setup](BUILDING.md#generate) states the warning.
