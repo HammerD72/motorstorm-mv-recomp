@@ -655,18 +655,24 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
     /* Take the admission word for this job (spu_native_owned.h). */
     (void)spu_admission();
     const uint32_t stats_mark = spu_interp_stats_mark();
-    /* Both jumps below leave float scopes without running their leave. */
-    const uint64_t sf_mark = spu_sf_simd_mark();
+    /* The entry, an interpreter pass and the trampoline chain of SPU_DRAIN
+     * run outside spu_drain_call, where the float helpers had no scope and
+     * took the scalar path. Hold one scope over the whole top-level run. A
+     * jump skips the leave of an inner scope and lands inside this one. The
+     * scope state does not change. The MXCSR at the landing is the held one:
+     * the jump keeps it, or the platform returns it to the value at the
+     * setjmp, which this scope set. The landings and the resumed code of a
+     * stack reset need no restore. The run leaves the scope after the
+     * switch. */
+    const uint64_t sf_top = spu_sf_simd_enter();
     switch (setjmp(s_spu_halt_env)) {
     case 1:
-        spu_sf_simd_leave(sf_mark);
         spu_interp_stats_unwind(stats_mark);
         spu_lt_unwind();
         halted = 1;
         g_spu_trampoline_fn = 0;
         break;
     case 2: {
-        spu_sf_simd_leave(sf_mark);
         spu_interp_stats_unwind(stats_mark);
         spu_lt_unwind();
         /* A one-way guest stack reset invalidates every lifted host caller.
@@ -674,12 +680,8 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
         ctx->host_depth = 0;
         ctx->drain_ret_pc = 0;
         g_spu_trampoline_fn = 0;
-        /* The abandoned callers' scope covered this code; hold one again. A
-         * further jump out of it lands above and restores sf_mark. */
-        const uint64_t sf_scope = spu_sf_simd_enter();
         spu_indirect_branch(ctx);
         SPU_DRAIN(ctx);
-        spu_sf_simd_leave(sf_scope);
         break;
     }
     default:
@@ -803,6 +805,7 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
               fflush(stderr); } }
         SPU_DRAIN(ctx);
     }
+    spu_sf_simd_leave(sf_top);
     ctx->drain_ret_pc = 0; /* no compiled caller survives this driver return */
     yz_lockstep_unregister(ctx);   /* leave the ring; hand the token onward */
     s_spu_halt_armed = outer_armed;
@@ -2619,10 +2622,15 @@ static unsigned s_stage_good_n;
 #endif
 #if SPU_STAGE_MEMO
 /* Capacity: each lifted jobmod image with its load padding; the largest is
- * 0x1DDC0. A burst that outgrows a way keeps the records before that point. */
+ * 0x1DDC0. A burst that outgrows a way keeps the records before that point.
+ * The ways are the images one set serves. A lane of MotorStorm alternates
+ * between more than four images: with four ways the round-robin victim gave
+ * the way of an image to the next image before the first came back, and each
+ * load of each image hashed again. The bytes of the ways are static and the
+ * system commits only the pages a record touches. */
 #define SPU_STAGE_MEMO_CAP   0x20000u
 #define SPU_STAGE_MEMO_RECS  64u       /* hash calls per way */
-#define SPU_STAGE_MEMO_WAYS  4u        /* images per set */
+#define SPU_STAGE_MEMO_WAYS  16u       /* images per set */
 #define SPU_STAGE_MEMO_POOL  16u       /* sets: hash calls that can run at the same time */
 /* One hash call of a memoized burst: bytes [off, off + n) of the burst and
  * the states after it. Bit 31 of hdr_len: the header key completed in this
