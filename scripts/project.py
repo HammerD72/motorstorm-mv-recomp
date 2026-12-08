@@ -144,7 +144,10 @@ def main():
             functions=meta/'named.functions.json'
             run([sys.executable,ROOT/'scripts/analysis/debug_elf_functions.py',c['elf'],'--out',functions])
             # Guest instruction patches of this game, one table for each ELF build (docs/BUILDING.md).
-            patches=ROOT/'scripts/analysis/patches'/(c['elf'].stem+'.json')
+            # The debug build gets its table by SHA256, so a dump saved as EBOOT.elf does not get the retail table.
+            from native_game_binding import PRODUCTION
+            debug=hashlib.sha256(c['elf'].read_bytes()).hexdigest()==PRODUCTION.elf_sha256
+            patches=ROOT/'scripts/analysis/patches'/(('EBOOT_MSMVdbgUS' if debug else c['elf'].stem)+'.json')
             patch_args=['--patches',patches] if patches.is_file() and not args.no_patches else []
             if not patch_args: print(f'PPU patches: none for {c["elf"].name}')
             run([sys.executable,TOOLS/'ppu_lifter.py',c['elf'],'--functions',functions,'--hle-stubs',meta/(c['elf'].stem+'.imports.json'),'--source-name','ppu_recomp.cpp','--cpp-nonlocal-jumps','--output',out,'--jobs',args.jobs]+patch_args)
