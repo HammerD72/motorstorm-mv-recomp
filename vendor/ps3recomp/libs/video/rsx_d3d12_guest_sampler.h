@@ -5,7 +5,8 @@
  * Filtering decodes NV4097_SET_TEXTURE_FILTER / CONTROL0 instead of the old
  * fixed policy (unit 0 point+clamp, every other unit linear+wrap). States this
  * decoder cannot express exactly (legacy GL clamp, mirror-once-border,
- * convolution filters, unenabled units) keep that old fixed policy. */
+ * unenabled units) keep that old fixed policy. Convolution filters are sampled
+ * bilinear from the top level (see rsx_guest_sampler). */
 #ifndef RSX_D3D12_GUEST_SAMPLER_H
 #define RSX_D3D12_GUEST_SAMPLER_H
 #include <d3d12.h>
@@ -60,6 +61,13 @@ static int rsx_guest_sampler(const rsx_guest_sampler_regs* r, D3D12_SAMPLER_DESC
      * min 1 nearest, 2 linear, 3 nearest/mip-nearest, 4 linear/mip-nearest,
      * 5 nearest/mip-linear, 6 linear/mip-linear, 7 convolution; mag 1/2/4. */
     unsigned min = (r->filter >> 16) & 7u, mag = (r->filter >> 24) & 7u;
+    /* Convolution (min 7 / mag 4; kernel in FILTER [15:13], 1 quincunx,
+     * 2 Gaussian) has no D3D12 filter and no verified kernel (#97). Sample it
+     * bilinear from the top level, the closest fixed-function match. It used to
+     * fall back to the legacy policy, which is point sampling on unit 0: the
+     * low-resolution screen-mud mask (Gaussian, unit 0) showed as hard squares. */
+    if (min == 7) min = 2;
+    if (mag == 4) mag = 2;
     if (min < 1 || min > 6 || mag < 1 || mag > 2) return 0;
     int min_linear = (min == 2 || min == 4 || min == 6);
     int mag_linear = mag == 2;

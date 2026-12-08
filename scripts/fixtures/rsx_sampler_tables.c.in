@@ -131,6 +131,14 @@ static void decoder_checks(void)
     set_regs(&r, 0x00010101u, 0x02060000u, 0x80000000u | (4u << 4) | (3072u << 7), 0);
     check(rsx_guest_sampler(&r, &d) == 1 && d.Filter == D3D12_FILTER_ANISOTROPIC && d.MaxAnisotropy == 8,
           "trilinear anisotropic");
+    /* The screen-mud mask: clamp, Gaussian convolution min and mag, LOD 0..15. */
+    set_regs(&r, 0x60030303u, 0x04074000u, 0x80078000u, 0);
+    check(rsx_guest_sampler(&r, &d) == 1, "convolution decodes");
+    check(d.Filter == D3D12_ENCODE_BASIC_FILTER(1, 1, 0, 0) && d.MaxAnisotropy == 1,
+          "convolution samples bilinear");
+    check(d.MinLOD == 0.0f && d.MaxLOD == 0.0f, "convolution samples the top level");
+    check(d.AddressU == D3D12_TEXTURE_ADDRESS_MODE_CLAMP && d.AddressV == D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+          "convolution keeps its clamp addressing");
     set_regs(&r, 0x00050101u, 0x02060000u, 0x80000000u, 0);
     check(rsx_guest_sampler(&r, &d) == 0, "legacy clamp falls back");
     set_regs(&r, 0x00010101u, 0x02060000u, 0, 0);
