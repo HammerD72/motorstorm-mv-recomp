@@ -68,7 +68,9 @@ PPU: loader/import metadata, named executable .symtab bounds, preserved lifter w
 `generate --stage ppu` applies the instruction patches of this game before the
 lift. The table for an ELF is `scripts/analysis/patches/<ELF stem>.json`
 (`EBOOT_MSMVdbgUS.json` for the debug build, `EBOOT.json` for the retail
-build). Each entry holds the `address`, the word of the ELF (`expect`), the new
+build). An ELF with the SHA256 of the debug build gets `EBOOT_MSMVdbgUS.json`
+under any file name, so a debug dump saved as `EBOOT.elf` does not get the
+retail table. Each entry holds the `address`, the word of the ELF (`expect`), the new
 `word` and a `name`. The lifter reads these four fields. It stops when the ELF
 holds a different word at the address, so a table cannot patch a wrong build.
 The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
