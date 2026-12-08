@@ -10,13 +10,23 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
+#if defined(_WIN32) && !defined(MOTORSTORM_FRAME_TIME_FIXTURE)
+/* High-resolution waitable timer of the frame pacing. */
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 void game_original_game_flow_update(ppu_context*);
 void game_original_application_processing(ppu_context*);
 
 #ifdef MOTORSTORM_FRAME_TIME_FIXTURE
 // scripts/check_frame_time.py compiles this file with the clock of its fixture.
+// The fixture advances its clock by each wait.
 std::chrono::steady_clock::time_point motorstorm_frame_time_fixture_now();
+void motorstorm_frame_time_fixture_wait(std::int64_t us);
 #endif
 
 namespace {
@@ -27,6 +37,18 @@ bool enabled() {
         const char* mode = std::getenv("MS_FRAME_TIME");
         if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
             throw std::runtime_error("MS_FRAME_TIME must be 0 or 1");
+        return !mode || std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+// MS_FIXED_STEP=0 returns to the measured step of DT4/DT5/DT6. An unset value
+// or 1 enables the fixed 1/60 s step with an accumulator for the main timer T1.
+bool fixedStepEnabled() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_FIXED_STEP");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");
         return !mode || std::strcmp(mode, "0") != 0;
     }();
     return value;
@@ -50,6 +72,44 @@ std::chrono::steady_clock::time_point hostTime() {
     return motorstorm_frame_time_fixture_now();
 #else
     return std::chrono::steady_clock::now();
+#endif
+}
+
+// Microseconds that the frame pacing waited on this thread.
+thread_local std::int64_t pacedUs = 0;
+
+// Waits for the given microseconds of the steady clock. Most of the wait
+// sleeps. The last half millisecond spins, so that the frame does not end late.
+void waitMicroseconds(std::int64_t us) {
+    pacedUs += us;
+#ifdef MOTORSTORM_FRAME_TIME_FIXTURE
+    motorstorm_frame_time_fixture_wait(us);
+#else
+    const auto target = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+    constexpr std::int64_t kSpinUs = 500;
+    if (us > kSpinUs) {
+        const auto sleepUs = static_cast<std::int64_t>(us - kSpinUs);
+#if defined(_WIN32)
+        // The high-resolution waitable timer of the frame clock in src/main.cpp.
+        // Sleep() and std::this_thread::sleep_for round up to the scheduler
+        // tick of 15.6 ms.
+        static const HANDLE timer = [] {
+            return CreateWaitableTimerExW(nullptr, nullptr,
+                                          0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                          TIMER_ALL_ACCESS);
+        }();
+        LARGE_INTEGER due;
+        due.QuadPart = -sleepUs * 10; // Relative time in units of 100 ns.
+        if (!timer || !SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            std::this_thread::sleep_for(std::chrono::microseconds(sleepUs));
+        else
+            WaitForSingleObject(timer, INFINITE);
+#else
+        std::this_thread::sleep_for(std::chrono::microseconds(sleepUs));
+#endif
+    }
+    while (std::chrono::steady_clock::now() < target) {
+    }
 #endif
 }
 
@@ -78,17 +138,31 @@ bool countdownActive = false;
 constexpr std::uint64_t kGlobalVarsPointerSlot = 0xE829CCu; // TOC 0xE8A6C0 - 0x7CF4
 constexpr std::uint32_t kMainTimer = 0x50u;
 constexpr std::uint32_t kTimerStep = 0x10u;
+constexpr std::uint32_t kTimerPaused = 0x1Cu;
+
+// Fixed 1/60 s simulation step (rounded from 1,000,000 / 60 us) and per-frame
+// step cap to prevent a spiral of steps after a stall.
+constexpr std::int64_t kFixedStepUs = 16667;
+constexpr std::int64_t kMaxFixedSteps = 4;
 
 // One line for each second of the thread that calls the frame function: wall
-// microseconds, the sum of the T1 steps and the number of calls. The first
-// line comes after the first full second.
-void logMainTimer() {
+// microseconds, the sum of the T1 steps, the number of calls, the fixed-step
+// count, the dropped microseconds and the microseconds of the frame pacing.
+// The first line comes after the first full second.
+void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
     static thread_local std::chrono::steady_clock::time_point lineStart{};
     static thread_local std::int64_t t1Us = 0;
     static thread_local std::int64_t calls = 0;
+    static thread_local std::int64_t steps = 0;
+    static thread_local std::int64_t droppedUs = 0;
+    static thread_local std::int64_t pacedTotal = 0;
     const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
     t1Us += static_cast<std::int64_t>(vm_read64(globals + kMainTimer + kTimerStep));
     ++calls;
+    steps += frameSteps;
+    droppedUs += frameDroppedUs;
+    pacedTotal += pacedUs;
+    pacedUs = 0;
     const auto now = hostTime();
     if (calls == 1)
         lineStart = now;
@@ -96,12 +170,17 @@ void logMainTimer() {
         return;
     const auto wall =
         std::chrono::duration_cast<std::chrono::microseconds>(now - lineStart).count();
-    std::fprintf(stderr, "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld\n",
+    std::fprintf(stderr,
+                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld\n",
                  static_cast<long long>(wall), static_cast<long long>(t1Us),
-                 static_cast<long long>(calls));
+                 static_cast<long long>(calls), static_cast<long long>(steps),
+                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal));
     lineStart = now;
     t1Us = 0;
     calls = 0;
+    steps = 0;
+    droppedUs = 0;
+    pacedTotal = 0;
 }
 
 // The 1/60 s words of evo::Ticker::update (0x3EB098), evo::GuiWidget::updateTime
@@ -130,6 +209,7 @@ constexpr std::uint32_t kTimeModeStep = 0x00u;
 // step mode 1 in the three fixed modes that T1 gets. A PPU tree that was
 // generated before that table has step mode 0 there.
 constexpr std::uint32_t kTimeModeStepMode = 0x1Cu;
+constexpr std::uint32_t kStepModeFixed = 0u;
 constexpr std::uint32_t kStepModeMeasured = 1u;
 
 // HavokUpdate 0x4F0C50 stops its frame time at this value (GOT 0xE8C0D0).
@@ -141,6 +221,23 @@ static_assert(sizeof(float) == sizeof(std::uint32_t), "float32 holds the guest s
 std::uint32_t mainTimerMode() {
     const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
     return globals ? vm_read32(globals + kMainTimer + kTimerMode) : 0u;
+}
+
+// Microseconds in double, then one rounding to float: the form of
+// Time::GetSeconds 0x67173C. A frame that equals the baseline gives equal
+// floats, so the word is the guest constant.
+void writeFrameWords(std::int64_t frameUs, std::uint32_t mode) {
+    float clamp = 0.0f, step = 0.0f;
+    std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
+    std::memcpy(&step, &kTickerStepBits, sizeof(step));
+    const float frame =
+        std::min(static_cast<float>(static_cast<double>(frameUs) * 1e-6), clamp);
+    const auto baselineUs = static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep));
+    const float baseline = static_cast<float>(static_cast<double>(baselineUs) * 1e-6);
+    const float seconds = step * (frame / baseline);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &seconds, sizeof(bits));
+    for (const auto word : kFrameTimeWords) vm_write32(word, bits);
 }
 
 // DT4 at run time, before the original steps T1 at 0x112DC: one store when the
@@ -196,7 +293,7 @@ void motorstorm_frame_time(ppu_context* context) {
     if (!enabled()) {
         game_original_application_processing(context);
         if (log)
-            logMainTimer();
+            logMainTimer(0, 0);
         return;
     }
     // The time mode of T1, or 0 when the game holds no GlobalVars or T1 holds
@@ -205,7 +302,7 @@ void motorstorm_frame_time(ppu_context* context) {
     if (!mode) {
         game_original_application_processing(context);
         if (log)
-            logMainTimer();
+            logMainTimer(0, 0);
         return;
     }
     // One step for each call of the frame function on this thread. The first call
@@ -214,29 +311,80 @@ void motorstorm_frame_time(ppu_context* context) {
     // step from the delta of T1 is 0 in the pause menu, and the ticker stops.
     static thread_local std::chrono::steady_clock::time_point last{};
     static thread_local bool lastValid = false;
+    static thread_local std::int64_t accumulatorUs = 0;
     const auto now = hostTime();
+    if (!fixedStepEnabled()) {
+        if (lastValid) {
+            const auto frameUs =
+                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+            writeFrameWords(frameUs, mode);
+        }
+        last = now;
+        lastValid = true;
+        forceMeasuredStep(mode);
+        game_original_application_processing(context);
+        if (log)
+            logMainTimer(0, 0);
+        return;
+    }
+    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
+    const bool paused = vm_read8(globals + kMainTimer + kTimerPaused) != 0;
+    if (paused) {
+        accumulatorUs = 0;
+        if (lastValid) {
+            const auto frameUs =
+                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+            writeFrameWords(frameUs, mode);
+        }
+        last = now;
+        lastValid = true;
+        game_original_application_processing(context);
+        if (log)
+            logMainTimer(0, 0);
+        return;
+    }
+    std::int64_t steps = 1;
+    std::int64_t droppedUs = 0;
+    // A frame with one step ends no earlier than one step of wall time.
+    bool pacing = false;
     if (lastValid) {
-        // Microseconds in double, then one rounding to float: the form of
-        // Time::GetSeconds 0x67173C. A frame that equals the baseline gives
-        // equal floats, so the word is the guest constant.
-        const auto frameUs =
-            std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-        float clamp = 0.0f, step = 0.0f;
-        std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
-        std::memcpy(&step, &kTickerStepBits, sizeof(step));
-        const float frame =
-            std::min(static_cast<float>(static_cast<double>(frameUs) * 1e-6), clamp);
-        const auto baselineUs = static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep));
-        const float baseline = static_cast<float>(static_cast<double>(baselineUs) * 1e-6);
-        const float seconds = step * (frame / baseline);
-        std::uint32_t bits = 0;
-        std::memcpy(&bits, &seconds, sizeof(bits));
-        for (const auto word : kFrameTimeWords) vm_write32(word, bits);
+        const auto frameUs = std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
+        accumulatorUs += frameUs;
+        const std::int64_t rawSteps =
+            (accumulatorUs >= 0) ? (accumulatorUs + kFixedStepUs / 2) / kFixedStepUs : 0;
+        if (rawSteps > kMaxFixedSteps) {
+            steps = kMaxFixedSteps;
+            droppedUs = accumulatorUs - steps * kFixedStepUs;
+            accumulatorUs = 0;
+        } else {
+            steps = std::max<std::int64_t>(1, rawSteps);
+            accumulatorUs -= steps * kFixedStepUs;
+            pacing = steps == 1 && accumulatorUs < 0;
+        }
+        writeFrameWords(steps * kFixedStepUs, mode);
     }
     last = now;
     lastValid = true;
-    forceMeasuredStep(mode);
+    const auto savedModeStep = vm_read64(mode + kTimeModeStep);
+    if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
+        vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
+    vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * kFixedStepUs));
     game_original_application_processing(context);
+    vm_write64(mode + kTimeModeStep, savedModeStep);
+    // Frame pacing at the end of a 1-step frame. Account for the wall time
+    // spent inside ApplicationProcessing so we wait only the remaining part
+    // of the 1/60 s step, never a full step on top of the frame's own work.
+    if (pacing) {
+        const auto workUs = std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::microseconds>(hostTime() - now).count());
+        const auto waitUs = -accumulatorUs - workUs;
+        if (waitUs > 0) {
+            waitMicroseconds(waitUs);
+            accumulatorUs = 0;
+            last = hostTime();
+        }
+    }
     if (log)
-        logMainTimer();
+        logMainTimer(steps, droppedUs);
 }
