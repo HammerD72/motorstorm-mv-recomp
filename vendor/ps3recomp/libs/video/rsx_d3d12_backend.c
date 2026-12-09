@@ -204,6 +204,7 @@ typedef struct {
     u32 depth_alias_order[16];  /* last earlier record of the batch that wrote that attachment, +1 */
     u32 depth_alias_mask;
     int tex_rt[16];     /* pre-pass: OffRT index sampled by unit, -1 = none */
+    u32 fb_mask;        /* pre-pass: units sampling the snapshot of their own colour target */
     int tex_slot;       /* legacy single-slot path (atlas); -1 = none */
     int vs_idx;         /* VPVSEntry slot for this draw's vertex program (-1 = primary) */
     int blend;          /* guest blend enable at draw time */
@@ -259,6 +260,8 @@ typedef struct {
     u32 cpu_address,cpu_pitch,cpu_format;
     u64 gpu_generation,cpu_generation;
     ID3D12Resource *cpu_readback;
+    ID3D12Resource*       snap;        /* feedback snapshot (off_rt_snapshot_res) */
+    D3D12_RESOURCE_STATES snap_st;
 } OffRT;
 static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_find */
 #define INITIAL_OFF_RTS 16
@@ -5656,6 +5659,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
          * rare (a surface changing size), so the stall costs nothing. */
         wait_for_gpu_required();
         cpu_surface_retire(r);
+        if (r->snap) { r->snap->lpVtbl->Release(r->snap); r->snap = NULL; }
         r->res->lpVtbl->Release(r->res); r->res = NULL;   /* dims/format changed */
         off_rt_changed();
         if (r->up) { r->up->lpVtbl->Release(r->up); r->up = NULL; }
@@ -5675,6 +5679,10 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
             } else {
                 wait_for_gpu_required();
                 cpu_surface_retire(&s_d3d.off_rt[slot]);
+                if (s_d3d.off_rt[slot].snap) {
+                    s_d3d.off_rt[slot].snap->lpVtbl->Release(s_d3d.off_rt[slot].snap);
+                    s_d3d.off_rt[slot].snap = NULL;
+                }
                 s_d3d.off_rt[slot].res->lpVtbl->Release(s_d3d.off_rt[slot].res);
                 s_d3d.off_rt[slot].res = NULL;
                 off_rt_changed();
@@ -6240,6 +6248,74 @@ static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     s_rt_barriers++;
     r->st = to;
+}
+
+/* Render-target feedback. A draw may sample one of its own colour targets: on
+ * RSX each pixel reads the surface as it was before the draw (MotorStorm's
+ * screen-mud buffer is updated this way, read-modify-write at the same pixel).
+ * D3D12 cannot have one resource bound as render target and shader resource
+ * at once; doing it anyway is undefined and on NVIDIA corrupts the surface in
+ * tile-sized blocks. Such a unit samples a snapshot instead: the pre-pass
+ * points its descriptor at off_rt_snapshot_res(), and the draw refreshes the
+ * snapshot with off_rt_snapshot_take() just before it is recorded.
+ * RSX_RT_FEEDBACK_COPY=0 keeps the old direct binding. */
+static int rt_feedback_copy_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RSX_RT_FEEDBACK_COPY"); on = !(e && e[0] == '0'); }
+    return on;
+}
+static int off_rt_is_draw_target(const D3D12DrawRecord* dr, int slot)
+{
+    if (dr->rt_off && off_rt_find(dr->rt_off) == slot) return 1;
+    for (int m = 0; m < 3; m++)
+        if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;
+    return 0;
+}
+static ID3D12Resource* off_rt_snapshot_res(int slot)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    if (r->snap) return r->snap;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC td = {0};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = r->w; td.Height = r->h; td.DepthOrArraySize = 1; td.MipLevels = 1;
+    td.Format = (DXGI_FORMAT)r->dxgi; td.SampleDesc.Count = 1;
+    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
+            s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+            NULL, &IID_ID3D12Resource, (void**)&r->snap))) {
+        r->snap = NULL;
+        return NULL;
+    }
+    r->snap_st = D3D12_RESOURCE_STATE_COPY_DEST;
+    { static int _n = 0; if (_n++ < 8)
+        fprintf(stderr, "[RTFB] snapshot for RT %d (0x%08X %ux%u)\n", slot, r->off, r->w, r->h); }
+    return r->snap;
+}
+static u64 s_rt_feedback_copies;
+static void off_rt_snapshot_take(int slot)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    if (!r->snap) return;
+    const D3D12_RESOURCE_STATES back = r->st;
+    off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_RESOURCE_BARRIER b = {0};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = r->snap;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    if (r->snap_st != D3D12_RESOURCE_STATE_COPY_DEST) {
+        b.Transition.StateBefore = r->snap_st;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+    }
+    s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list, r->snap, r->res);
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+    r->snap_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    off_rt_transition(slot, back);
+    s_rt_feedback_copies++;
 }
 
 /* Set by the present entry point: 1 = this batch ends with a swapchain
@@ -7224,7 +7300,22 @@ static void render_frame(void)
         int _srv_memo_hit = 0;
         u32 _set_mask = 0, _memo_slot = 0;
         u64 _memo_hash = 0;
-        if (draw_memo_on) {
+        /* Feedback draws sample a snapshot, so their window is never shared. */
+        int _fb = 0;
+        unsigned _fb_units = 0;
+        dr->fb_mask = 0;
+        if (rt_feedback_copy_on() && (dr->rt_off || dr->rt_mrt[0] || dr->rt_mrt[1] || dr->rt_mrt[2])) {
+            /* Titles leave a unit pointing at the target while the program
+             * samples nothing there; only sampled units are feedback. */
+            _fb_units = guest_sampler_record_mask(dr);
+            for (int _u = 0; _u < 16 && !_fb; _u++) {
+                const u32 _raw = dr->tex[_u].raw;
+                _fb = (_fb_units & (1u << _u)) && dr->tex[_u].set && _raw &&
+                      (_raw == dr->rt_off || _raw == dr->rt_mrt[0] ||
+                       _raw == dr->rt_mrt[1] || _raw == dr->rt_mrt[2]);
+            }
+        }
+        if (draw_memo_on && !_fb) {
             for (int _u = 0; _u < 16; _u++)
                 if (dr->tex[_u].set) _set_mask |= 1u << _u;
             if (srv_prev_d != ~0u && _set_mask == srv_prev_set_mask) {
@@ -7319,7 +7410,12 @@ static void render_frame(void)
                 int rt = _vol_unit ? -1 : off_rt_find(dr->tex[_u].raw);
                 if (rt >= 0) {
                     dr->tex_rt[_u] = rt;
-                    srv_write(wslot, s_d3d.off_rt[rt].res, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
+                    ID3D12Resource* _src = s_d3d.off_rt[rt].res;
+                    if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(dr, rt)) {
+                        ID3D12Resource* _snap = off_rt_snapshot_res(rt);
+                        if (_snap) { _src = _snap; dr->fb_mask |= 1u << _u; }
+                    }
+                    srv_write(wslot, _src, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
                               D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
                     continue;
                 }
@@ -7388,7 +7484,9 @@ static void render_frame(void)
                 if (srv_persist_active) srv_persist_finish_table(_d);
                 else srv_finish_table(_d);
             }
-            if (draw_memo_on) {
+            if (_fb) {
+                srv_prev_d = ~0u;   /* the next draw must not reuse this window */
+            } else if (draw_memo_on) {
                 if (s_srv_draw_memo.used < SRV_DRAW_MEMO_SIZE / 2u) {
                     s_srv_draw_memo.epoch[_memo_slot] = s_srv_draw_memo.cur_epoch;
                     s_srv_draw_memo.draw[_memo_slot] = _d;
@@ -7933,6 +8031,35 @@ static void render_frame(void)
                     if (rt >= 0 && rt != cur_rt &&
                         rt != cur_m[0] && rt != cur_m[1] && rt != cur_m[2])
                         off_rt_transition(rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                }
+                /* A bound colour target sampled without a snapshot: the
+                 * pre-pass did not see it as feedback (log once per run). */
+                if (rt_feedback_copy_on()) {
+                    static int _miss = 0;
+                    for (int _u = 0; _u < 16 && _miss < 4; _u++) {
+                        const int rt = dr->tex_rt[_u];
+                        if (rt >= 0 && !(dr->fb_mask & (1u << _u)) && (!dpso || (dsampler_mask & (1u << _u))) &&
+                            (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
+                            _miss++;
+                            fprintf(stderr, "[RTFB] unit %d samples bound RT %d without a snapshot (raw 0x%08X, rt_off 0x%08X)\n",
+                                    _u, rt, dr->tex[_u].raw, dr->rt_off);
+                        }
+                    }
+                }
+                /* Units reading their own colour target sample its snapshot:
+                 * copy the target as it is before this draw, once per target. */
+                const u32 _fb_now = dr->fb_mask & (dpso ? dsampler_mask : 0xFFFFu);
+                if (_fb_now) {
+                    int _taken[4] = {-1, -1, -1, -1}, _nt = 0;
+                    for (int _u = 0; _u < 16; _u++) {
+                        if (!(_fb_now & (1u << _u))) continue;
+                        const int rt = dr->tex_rt[_u];
+                        int _dup = 0;
+                        for (int _i = 0; _i < _nt; _i++) _dup |= _taken[_i] == rt;
+                        if (_dup || _nt == 4) continue;
+                        _taken[_nt++] = rt;
+                        off_rt_snapshot_take(rt);
+                    }
                 }
                 /* Guest sampler table (s0-s15). A heap change invalidates the
                  * bound SRV table, so force it to be set again. */
