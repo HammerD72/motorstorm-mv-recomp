@@ -5665,7 +5665,7 @@ static int off_rt_grow(void)
 }
 
 /* Ensure an RT resource and its CPU RTV exist. SRVs live in draw tables. */
-static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)
 {
     if (!off || !s_d3d.rt_rtv_heap || !s_d3d.srv_heap) return -1;
     if (!w) w = s_d3d.width;
@@ -5749,10 +5749,23 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
     {
         extern uint8_t* vm_base;
         extern u32 cellGcmResolveOffset(u32);
-        u32 bpp = (want_fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 8u :
-                  (want_fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16u :
-                  (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
+        /* Guest bytes a texel come from the guest format, the inverse of the
+         * readback (#349): B8 is one guest byte a texel in RGBA8 host storage.
+         * guest_pitch is the surface pitch the draw recorded (0: packed rows).
+         * Formats without a guest layout there, and RT_FORCE_RGBA8 targets of
+         * other formats, keep the 4-byte A8R8G8B8 fill. */
+        u32 gbpp = want_fmt == rsx_surface_dxgi(rsx_fmt) ? rsx_surface_upload_bpp(rsx_fmt) : 0u;
+        u32 bpp = gbpp ? rsx_surface_upload_host_bpp(rsx_fmt) : 4u;
+        u32 grow = w * (gbpp ? gbpp : 4u);
+        u32 gpitch = (gbpp && guest_pitch >= grow) ? guest_pitch : grow;
         u32 pitch = (w * bpp + 255) & ~255u;
+        { static u32 s_fmt_seen = 0;
+          if (!(s_fmt_seen & (1u << (rsx_fmt & 31u)))) {
+              s_fmt_seen |= 1u << (rsx_fmt & 31u);
+              fprintf(stderr, "[RTINIT] fmt=0x%02X %ux%u guest_pitch=%u fill=%s\n",
+                      rsx_fmt & 31u, w, h, guest_pitch,
+                      gbpp ? "guest-format" : "argb8-4byte");
+          } }
         u32 src = cellGcmResolveOffset(off);
         if (vm_base && src != 0xFFFFFFFFu) {
             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -5768,30 +5781,20 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
                 void* mp = NULL; D3D12_RANGE nr = {0,0};
                 if (SUCCEEDED(r->up->lpVtbl->Map(r->up, 0, &nr, &mp)) && mp) {
                     const u8* sp = vm_base + src;
-                    for (u32 y = 0; y < h; y++) {
-                        const u8* srow = sp + (u64)y * w * bpp;
+                    if (gbpp) {
+                        if (rsx_surface_upload_rows(mp, (size_t)pitch * h, pitch, sp,
+                                (size_t)(h - 1) * gpitch + grow, gpitch, w, h, rsx_fmt))
+                            fprintf(stderr, "[RTINIT] fill rejected: fmt=0x%02X %ux%u pitch=%u\n",
+                                    rsx_fmt & 31u, w, h, gpitch);
+                    } else for (u32 y = 0; y < h; y++) {
+                        /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
+                        const u8* srow = sp + (u64)y * gpitch;
                         u8* drow = (u8*)mp + (u64)y * pitch;
-                        if (want_fmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
-                            /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
-                            for (u32 x = 0; x < w; x++) {
-                                drow[x*4+0] = srow[x*4+1];
-                                drow[x*4+1] = srow[x*4+2];
-                                drow[x*4+2] = srow[x*4+3];
-                                drow[x*4+3] = srow[x*4+0];
-                            }
-                        } else if (want_fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-                            for (u32 x = 0; x < w * 4; x++) {   /* u16 halves, BE */
-                                drow[x*2+0] = srow[x*2+1];
-                                drow[x*2+1] = srow[x*2+0];
-                            }
-                        } else {                                 /* u32 floats, BE */
-                            u32 nw = (w * bpp) / 4;
-                            for (u32 x = 0; x < nw; x++) {
-                                drow[x*4+0] = srow[x*4+3];
-                                drow[x*4+1] = srow[x*4+2];
-                                drow[x*4+2] = srow[x*4+1];
-                                drow[x*4+3] = srow[x*4+0];
-                            }
+                        for (u32 x = 0; x < w; x++) {
+                            drow[x*4+0] = srow[x*4+1];
+                            drow[x*4+1] = srow[x*4+2];
+                            drow[x*4+2] = srow[x*4+3];
+                            drow[x*4+3] = srow[x*4+0];
                         }
                     }
                     r->up->lpVtbl->Unmap(r->up, 0, NULL);
@@ -7143,12 +7146,12 @@ static void render_frame(void)
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
         D3D12DrawRecord* dr = &s_d3d.draws[_d];
         if (dr->is_vp && dr->rt_off) {
-            int index=off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt);
+            int index=off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0]);
             cpu_surface_bind(index,dr,0);
         }
         for (int _m = 0; _m < 3; _m++)
             if (dr->is_vp && dr->rt_mrt[_m])
-                {int index=off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);cpu_surface_bind(index,dr,(unsigned)_m+1);}
+                {int index=off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1]);cpu_surface_bind(index,dr,(unsigned)_m+1);}
     }
 
     /* Resolve each draw's textures before recording commands. Equal resolved

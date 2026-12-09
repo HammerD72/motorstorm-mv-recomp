@@ -369,7 +369,7 @@ WRITE = re.compile(r'(?:off_rt\[[^\]]*\]\.|\br->)(?:res|off)\s*=(?!=)|\(void\*\*
 
 
 def wiring(backend, others):
-    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)')
+    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
     lines = get.split('\n')
     writes = 0
     for i, line in enumerate(lines):
