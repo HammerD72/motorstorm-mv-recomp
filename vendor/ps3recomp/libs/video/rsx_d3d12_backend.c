@@ -6273,10 +6273,10 @@ static int off_rt_is_draw_target(const D3D12DrawRecord* dr, int slot)
         if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;
     return 0;
 }
-/* Copies per target identity, printed at exit: the cost of a snapshot is one
- * copy of its target per feedback draw. `made` counts the creations of the
- * snapshot (a surface that leaves and comes back makes a new one). */
-typedef struct { u32 off, w, h; u64 made, copies; } RtFbStat;
+/* Copies per target identity. `made` counts the creations of the snapshot
+ * (a surface that leaves and comes back makes a new one). The launcher ends
+ * the game with a terminate, so the table prints during the run as well: see
+ * off_rt_snapshot_take. */
 static RtFbStat s_rt_feedback_stat[16];
 static u32 s_rt_feedback_stat_n;
 static RtFbStat* rt_feedback_stat(u32 off, u32 w, u32 h)
@@ -6326,7 +6326,6 @@ static ID3D12Resource* off_rt_snapshot_res(int slot)
         fprintf(stderr, "[RTFB] snapshot for RT %d (0x%08X %ux%u)\n", slot, r->off, r->w, r->h); }
     return r->snap;
 }
-static u64 s_rt_feedback_copies;
 static void off_rt_snapshot_take(int slot)
 {
     OffRT* r = &s_d3d.off_rt[slot];
@@ -6348,8 +6347,13 @@ static void off_rt_snapshot_take(int slot)
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     r->snap_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     off_rt_transition(slot, back);
-    s_rt_feedback_copies++;
-    rt_feedback_stat(r->off, r->w, r->h)->copies++;
+    RtFbStat* st = rt_feedback_stat(r->off, r->w, r->h);
+    st->copies++;
+    /* One line per power of two up to 65536 copies, then one per 65536th
+     * copy: at most 17 + copies / 65536 lines per target. */
+    if (st->copies <= 65536 ? !(st->copies & (st->copies - 1)) : !(st->copies & 65535))
+        fprintf(stderr, "[RTFB] target 0x%08X %ux%u made=%llu copies=%llu\n", st->off, st->w, st->h,
+                (unsigned long long)st->made, (unsigned long long)st->copies);
 }
 
 /* Set by the present entry point: 1 = this batch ends with a swapchain
