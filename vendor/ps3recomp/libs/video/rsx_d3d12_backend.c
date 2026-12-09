@@ -158,6 +158,8 @@ typedef struct {
     u32 alpha_ctl;     /* alpha test: enable<<16 | (func&7)<<8 | ref (low 8b) */
     u32 alpha_ref_raw; /* NV4097_SET_ALPHA_REF raw word: float16/32 targets
                         * decode the ref from more than the low 8 bits */
+    u32 fog_mode;      /* NV4097_SET_FOG_MODE at draw time (rides b1 fp_alpha.y) */
+    u32 fog_p0, fog_p1;/* NV4097_SET_FOG_PARAMS raw float bits (fp_alpha.z/.w) */
     u32 fp_const_n;    /* inline-CONST slots snapshotted into this draw's b1
                         * slot (0xFFFF = snapshot refused; see vp_record_cb) */
     u32 fp_snap;       /* content-addressed FP identity: snapshot idx+1 of the
@@ -5218,6 +5220,46 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
  * data change). n is the decompiler's per-instruction CONST slot count, so
  * the layout here matches the compiled shader's fp_constants[N] exactly;
  * N==0 still consumes one dummy slot, which fp_alpha sits after. */
+/* Fog. A fragment program that reads FOGC gets the factor the hardware
+ * derives from the vertex program's fog coordinate (o5.x) with the fog mode
+ * and the two fog params. The decompiler wraps FOGC reads in rsx_fogc(),
+ * which evaluates the mode carried here: fp_alpha.y = mode code (0 = raw
+ * coordinate, as before), fp_alpha.z/.w = the two params. RSX_FOG=0 sends
+ * code 0. RSX_FOG_LAYOUT=1 broadcasts the factor to all four lanes instead
+ * of (coordinate, factor, 0, 0). */
+static void rsx_record_fog(D3D12DrawRecord* dr, const rsx_state* st)
+{
+    dr->fog_mode = st ? st->fog_mode : 0;
+    dr->fog_p0 = st ? st->fog_param0 : 0;
+    dr->fog_p1 = st ? st->fog_param1 : 0;
+}
+static int rsx_fog_same(const D3D12DrawRecord* pv, const rsx_state* st)
+{
+    return pv->fog_mode == (st ? st->fog_mode : 0) &&
+           pv->fog_p0 == (st ? st->fog_param0 : 0) &&
+           pv->fog_p1 == (st ? st->fog_param1 : 0);
+}
+static void rsx_fog_b1(u32* alpha_slot, const D3D12DrawRecord* dr)
+{
+    static int on = -1, layout = -1;
+    if (on < 0) { const char* e = getenv("RSX_FOG"); on = !(e && e[0] == '0'); }
+    if (layout < 0) { const char* e = getenv("RSX_FOG_LAYOUT"); layout = e && e[0] == '1'; }
+    float code = 0.0f;
+    if (on) switch (dr->fog_mode) {
+        case 0x2601u: code = 1.0f; break;   /* LINEAR */
+        case 0x0800u: code = 2.0f; break;   /* EXP */
+        case 0x0801u: code = 3.0f; break;   /* EXP2 */
+        case 0x0802u: code = 4.0f; break;   /* EXP_ABS */
+        case 0x0803u: code = 5.0f; break;   /* EXP2_ABS */
+        case 0x0804u: code = 6.0f; break;   /* LINEAR_ABS */
+        default: code = 0.0f; break;
+    }
+    if (code != 0.0f && layout) code += 8.0f;
+    memcpy(alpha_slot + 1, &code, 4);
+    memcpy(alpha_slot + 2, &dr->fog_p0, 4);
+    memcpy(alpha_slot + 3, &dr->fog_p1, 4);
+}
+
 static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* dr)
 {
     if (!s_d3d.vp_fpcb_mapped || slot >= MAX_DRAWS || !dr || !dr->fp_addr) return;
@@ -5270,6 +5312,7 @@ static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* dr)
         ? 0.0f : rsx_fp_alpha_ref(dr->alpha_ref_raw, dr->rt_fmt);
     u32 shader_n = n ? n : 1u;          /* N==0 emits fp_constants[1] */
     memcpy(ks + shader_n * 4u, &ref, 4);
+    rsx_fog_b1(ks + shader_n * 4u, dr);
     /* FPK_DBG=1: the constants as the shader will see them. A program whose
      * only output is fp_constants[0].xxxx renders black if those constants
      * never arrive, which looks identical to geometry that never
@@ -5313,6 +5356,7 @@ static void vp_serve_pso_consts(u32 slot, D3D12DrawRecord* dr, u32 pso_n)
     float ref = rsx_env_once("NO_ALPHATEST") ? 0.0f
               : rsx_fp_alpha_ref(dr->alpha_ref_raw, dr->rt_fmt);
     memcpy(ks + (size_t)pso_n * 4u, &ref, 4);
+    rsx_fog_b1(ks + (size_t)pso_n * 4u, dr);
     dr->fp_const_n = pso_n;
     { static u32 seen[8]; static int ns = 0; int known = 0;
       for (int i = 0; i < ns; i++) if (seen[i] == dr->fp_addr) known = 1;
@@ -10386,7 +10430,8 @@ static int vp_triangle_can_merge(u32 primitive, u32 first, u32 rec, u32 buf, int
         | ((state->alpha_func & 7u) << 8) | (state->alpha_ref & 255u) : 0;
     if (pv->zeta_off != (state ? state->surface_zeta_offset : 0)) return 0;
     if (check_control && (pv->fp_ctrl != (state ? state->shader_control : 0) ||
-        pv->alpha_ctl != alpha || pv->alpha_ref_raw != (state ? state->alpha_ref : 0))) return 0;
+        pv->alpha_ctl != alpha || pv->alpha_ref_raw != (state ? state->alpha_ref : 0) ||
+        !rsx_fog_same(pv, state))) return 0;
     /* RSX_VP_IDXBUF: a merge appends vertices to the previous record, so
      * both records must be expanded vertex lists. The index range of an
      * indexed record is fixed, and the indices of the new draw would not
@@ -10473,6 +10518,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                                   | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
                     dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
                 }
+                rsx_record_fog(dr, s_d3d.current_rsx_state);
                 for (int _u = 0; _u < 16; _u++) {
                     dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                     dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -10621,6 +10667,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                               | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
                 dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
             }
+            rsx_record_fog(dr, s_d3d.current_rsx_state);
             for (int _u = 0; _u < 16; _u++) {
                 dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                 dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -10833,6 +10880,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
                           | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
             dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
         }
+        rsx_record_fog(dr, s_d3d.current_rsx_state);
         for (int _u = 0; _u < 16; _u++) {
             dr->tex[_u].off = s_d3d.cur_texs[_u].off;
             dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
