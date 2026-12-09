@@ -5735,6 +5735,346 @@ same function already holds, `SPURS_PM_CLAIMLOG` and `SPURS_PM_PIPE`; both of
 those were left as they are, because each is read once per process and each
 guards its whole body.
 
+## RSX flip pipeline 1 of 5: the idle pump takes no lock for an empty queue
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `c34394ae`
+(`perf(rsx): guard idle pump with head hint`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc`. This game tree is a port.
+The fork file and the game file are not equal, so the game commit applies the
+same change to the lines of this tree.
+
+Reason: item 8 of the brief `rsx_flip_pipeline.md`.
+`rsx_d3d12_backend_pump_messages` calls `cpu_surface_snapshot_pending` and
+`cpu_surface_service(0)` at every pump. The frame clock pumps every 1 to 2 ms,
+so about 20 times per frame. Both calls take `s_cpu_surface_lock`, also when
+the queue is empty. The client takes the same lock in `cpu_surface_request`.
+`cpu_surface_flush_wanted` reads the atomic head of the queue first. The two
+other calls now read it too.
+
+1. `rsx_cpu_surface.inc`: `RSX_HEAD_HINT=1` makes `cpu_surface_service` and
+   `cpu_surface_snapshot_pending` return before the lock while the atomic head
+   of the queue is null. The switch is off by default. Only the value `1` is
+   on. `cpu_surface_init` reads it once. The owner registration of
+   `cpu_surface_service` stays first. With the switch off, each site reads one
+   static and takes the old path. Pass it with `run.py --rsx-switch
+   RSX_HEAD_HINT=1`. `run.py` strips an inherited `RSX_*` variable.
+2. No wake is lost. The client queues its request, then sets the FIFO kick
+   event. A request that arrives after the head read of one pump sets the
+   event after that read. The event is auto-reset. The next wait of the frame
+   clock returns at once, and the next pump serves the request. Such a
+   request waits for one pump period, at most.
+3. `cpu_surface_shutdown` prints one line per switch of this series to the
+   renderer log (`native.err`), also when the switch is off:
+   `[RSX_FLIP_PIPELINE] switch=RSX_HEAD_HINT on=1 ran=N fell_back=M
+   wait_ms=X.XXX`.
+   - `ran` counts the lock acquisitions that the hint spared. An idle pump
+     counts two: one in `cpu_surface_service` and one in
+     `cpu_surface_snapshot_pending`.
+   - `fell_back` counts the calls with the switch on that took the lock,
+     because a request was queued.
+   - `wait_ms` is the sum of host milliseconds that the process waited on the
+     new path. The new path of this switch never waits, so the value is 0.
+
+The line does not show a frame time. It does not count the lock traffic of the
+client. It does not tell how long a request waited for its pump.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `head-hint`: the switch off gives
+  the trace of the old statements, the switch on takes no lock in 3 idle
+  pumps and `ran=6 fell_back=2`. 4 mutants rejected.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is below 0.1 ms per frame. The pump still
+reads the environment switch statics and the head of the queue. The client
+side of the lock is not changed.
+
+## RSX flip pipeline 2 of 5: reads are served at the drain boundary
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `b4a2b27c`
+(`perf(rsx): serve prompt reads at drain boundary`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc`,
+`vendor/ps3recomp/libs/video/cellGcmSys.c`,
+`vendor/ps3recomp/libs/video/rsx_fifo_boundary.h` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. This game tree is a port.
+The fork files and the game files are not equal, so the game commit applies
+the same change to the lines of this tree.
+
+Reason: item 6 of the brief `rsx_flip_pipeline.md`.
+`cpu_surface_capture` runs for every recorded draw and clear. Its call to
+`cpu_surface_service_ready` takes `s_cpu_surface_lock` when a request is
+queued. The client takes the same lock in `cpu_surface_request`.
+
+1. `rsx_cpu_surface.inc`: `RSX_SERVICE_AT_BOUNDARY=1` removes the service
+   call from `cpu_surface_capture`. `cpu_surface_pending_add` stays in each
+   draw. The new handler `cpu_surface_drain_boundary` calls
+   `cpu_surface_service_ready` once. The switch is off by default. Only the
+   value `1` is on. `cpu_surface_init` reads it once. With the switch off, the
+   draw takes the old path and reads one static. Pass it with `run.py
+   --rsx-switch RSX_SERVICE_AT_BOUNDARY=1`.
+2. `cellGcmSys.c`: `cellGcm_set_drain_boundary` stores one handler.
+   `gcm_rsx_process_fifo_unlocked` calls it once at the normal end of a drain,
+   before the reference publish. The two early returns before the walk do not
+   call it. The FIFO lock is held during the call. The handler does not
+   reenter the FIFO. `rsx_fifo_boundary.h` declares the function.
+3. `rsx_d3d12_backend.c`: `rsx_d3d12_backend_init` registers the handler only
+   when the switch is on. `rsx_d3d12_backend_shutdown` clears it. The idle
+   pump keeps its `cpu_surface_service(0)` in both modes.
+4. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_SERVICE_AT_BOUNDARY on=1 ran=N
+   fell_back=M wait_ms=X.XXX`.
+   - `ran` counts the recorded draws and clears that did not call
+     `cpu_surface_service_ready`.
+   - `fell_back` is always 0. The switch has no fallback path.
+   - `wait_ms` is always 0. The new path does not wait.
+
+The line does not show a frame time. It does not count the reads that the
+drain boundary or the pump served. It does not show how long a read waited.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `service-boundary`: the switch off
+  gives the trace of the old statements. The switch on does not serve at a
+  recorded draw and serves both reads at the drain boundary, with
+  `ran=1 fell_back=0`. Mutants `capture-still-serves` and
+  `boundary-ignores-switch` are rejected, with the 4 mutants of switch 1.
+- `python scripts/check_cpu_surface_prompt.py`: exit 0 on Windows and on
+  Linux. It pins the service call after the pending add and the order of the
+  pump.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.1 to 0.2 ms per frame [INFERENCE]. A
+read that does not overlap a pending target now waits for the next drain
+boundary or pump. Before, the next recorded draw served it. The frame clock
+runs the pump and then the drain, on one thread. `--cpu-surface-prompt` stays
+as the control. With the prompt service off, `cpu_surface_service_ready`
+returns before the lock in both modes.
+
+## RSX flip pipeline 3 of 5: a listed surface is copied in the batch that writes it
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `e0b6b2a2`
+(`perf(rsx): copy listed surfaces in writer batch`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. This game tree is a port.
+The fork files and the game files are not equal, so the game commit applies
+the same change to the lines of this tree.
+
+Reason: item 3 of the brief `rsx_flip_pipeline.md`.
+`cpu_surface_prefetch_issue` records the copy of a listed surface on its own
+command list and submits that list behind the batches submitted so far. That
+is one more command list and one more fence value for each copy.
+
+1. `rsx_cpu_surface.inc`: `RSX_COPY_INTO_WRITER_BATCH=1` adds
+   `cpu_surface_prefetch_append`. It records the copy of each listed surface
+   on the command list of the batch whose draws wrote that surface. The two
+   layout transitions of the copy are in the same list, so they give the
+   surface back its state `r->st`. `OMSetRenderTargets` unbinds a listed
+   surface that the last draw still has as its target. An entry stays alone
+   when the GPU still writes its readback buffer, or when no surface of the
+   entry moved since its last copy.
+2. `rsx_d3d12_backend.c`: `render_frame` calls `cpu_surface_prefetch_append`
+   after its last draw and before `Close`. It calls
+   `cpu_surface_prefetch_appended` after `ExecuteCommandLists`. That function
+   signals the prefetch fence and moves each entry to the new generation.
+3. The body of `cpu_surface_prefetch_issue` is now in two helpers,
+   `cpu_surface_prefetch_readback` and `cpu_surface_prefetch_record`. The old
+   path calls the same helpers.
+4. `cpu_surface_copy` counts a read of a listed surface as a fallback when the
+   entry does not hold the current generation. That read takes the old copy
+   path.
+5. The switch is off by default. Only the value `1` is on. `cpu_surface_init`
+   reads it once. With the switch off, `cpu_surface_prefetch_append` clears
+   one counter and returns after one static read.
+   `cpu_surface_prefetch_appended` returns at once. Pass the switch with
+   `run.py --rsx-switch RSX_COPY_INTO_WRITER_BATCH=1`. The switch needs a
+   list in `RSX_CPU_SURFACE_PREFETCH`.
+6. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_COPY_INTO_WRITER_BATCH on=1 ran=N
+   fell_back=M wait_ms=X.XXX`.
+   - `ran` counts the copies that a batch of the writer recorded.
+   - `fell_back` counts the reads of a listed surface that took the old copy
+     path.
+   - `wait_ms` is the sum of host milliseconds that reads waited in
+     `cpu_surface_prefetch_take` for the fence of a prefetch copy, while the
+     switch is on. A copy of the old path is in the sum too.
+
+The line does not show a frame time. It does not count the command lists that
+the old path submits. It does not show when the GPU ran a copy.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `writer-batch`: the switch off
+  gives the trace of the old statements. The switch on records one copy and
+  the unbind on the list of the batch. The read packs that copy, records
+  nothing and waits for no fence. A second read, after a batch left the
+  entry alone, takes the old copy path and counts as the fallback. Result:
+  `ran=1 fell_back=1`. 5 mutants rejected: `append-keeps-target-bound`,
+  `append-records-no-copy`, `appended-keeps-generation`,
+  `fallback-not-counted` and `append-ignores-switch`.
+- `scripts/fixtures/cpu_surface_prefetch.c` gains the model call
+  `OMSetRenderTargets` for the checks that compile the unit.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.3 to 0.5 ms per frame. The copy now
+runs in the batch that wrote the surface, so it ends with that batch. A read
+that comes before the end of the batch falls back to the old copy path.
+
+## RSX flip pipeline 4 of 5: no retire of the batch in submit_record_capacity
+
+Game commit on the branch of this series. This change is not in the fork. The
+fork has no `RSX_DRAIN_OVERLAP`: its `submit_record_capacity` starts with
+`vp_upload_retire(NULL)` and has no second retire. A skip there would record
+the next batch while the GPU still runs the last one, on the same upload
+slots. Carried into `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`.
+
+Reason: item 1 of the brief `rsx_flip_pipeline.md`.
+`submit_record_capacity` calls `record_batch_retire` at its start, also when
+`RSX_DRAIN_OVERLAP=1` is on. That retire waits for the GPU inside a frame, at
+a draw boundary.
+
+1. `rsx_d3d12_backend.c`: `RSX_NO_BATCH_RETIRE=1` skips that call when
+   `drain_overlap()` is on. With overlap on, the next drain and the leading
+   retirement of `render_frame` run before a slot of the record is reused.
+   With overlap off, the call runs and counts as a fallback. The switch is
+   off by default. Only the value `1` is on. `cpu_surface_init` reads it
+   once. With the switch off, the call runs and the site reads one static.
+   Pass the switch with `run.py --rsx-switch RSX_NO_BATCH_RETIRE=1`.
+2. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_NO_BATCH_RETIRE on=1 ran=N fell_back=M
+   wait_ms=X.XXX`.
+   - `ran` counts the capacity records with the switch on and overlap on.
+     They did not call `record_batch_retire`.
+   - `fell_back` counts the capacity records with the switch on and overlap
+     off.
+   - `wait_ms` is always 0. The new path does not wait.
+
+The line does not show a frame time. It does not show how long the skipped
+retire would have waited. It does not show a stall of the GPU.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `no-batch-retire`: the switch off
+  gives the trace of the old statements. With the switch on and overlap on
+  the leading retire is skipped. Only the wait in `render_frame` retires the
+  batch. The second step runs with overlap off: both retires run and count
+  as the fallback. Result: `ran=1 fell_back=1`. 3 mutants
+  rejected: `retire-dropped-without-switch`, `retire-ignores-overlap` and
+  `retire-fallback-not-counted`.
+- `python scripts/check_rsx_record_retire.py` and
+  `python scripts/check_rsx_retire_stats.py`: exit 0. Each fixture gains the
+  stand-in of the switch static.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.9 ms per frame. Risk of the brief:
+medium. A path that reuses a slot without its own retire tears geometry.
+Verify with `--rsx-switch RSX_RETIRE_STATS=1` and the `drain` and `prep`
+phases of `--profile-renderer`.
+
+## RSX flip pipeline 5 of 5: no first wait in cpu_surface_copy for a complete batch
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `628d0367`
+(`perf(rsx): skip prior copy fence when reached`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. This game tree is a port.
+The fork files and the game files are not equal, so the game commit applies
+the same change to the lines of this tree.
+
+Reason: item 2 of the brief `rsx_flip_pipeline.md`.
+`cpu_surface_copy` waits twice: before the copy and after it. The first wait
+ends all earlier work on the GPU. The queue order gives that property too.
+The caller refuses a read while a recorded write is pending.
+
+1. `rsx_cpu_surface.inc`: `RSX_FENCE_NONBLOCK=1` makes `cpu_surface_written`
+   stamp each surface that a recorded draw writes. `rsx_flip_batch_signalled`
+   replaces the stamp of every stamped surface by the fence value of the
+   batch. `cpu_surface_copy` takes its first wait only when the stamp is
+   missing, pending or not reached (`rsx_flip_prior_reached`). The second
+   wait, on the fence of the copy, stays.
+2. `rsx_d3d12_backend.c`: `OffRT` gains `gpu_fence`. `move_to_next_frame`
+   calls `rsx_flip_batch_signalled` behind the signal of the frame fence.
+   The function reads the switch. The backend includes the unit below that
+   function, so the line cannot read the switch static.
+3. The switch is off by default. Only the value `1` is on. `cpu_surface_init`
+   reads it once. With the switch off, each site reads one static and takes
+   the old path. Pass the switch with `run.py --rsx-switch
+   RSX_FENCE_NONBLOCK=1`.
+4. Game-only lines: the stamp is inline in `cpu_surface_written`. The fork
+   uses a helper. `check_cpu_surface_fast_read.py` reads the body of
+   `cpu_surface_written` alone. `gpu_scale_drained_all` stays after the
+   first wait site in both modes. The static `s_rsx_flip_batch_fence`
+   stands next to `rsx_flip_prior_reached`, not with the switches. The
+   helper slice of `check_cpu_surface_profile.py`,
+   `check_cpu_surface_prompt.py` and `check_cpu_surface_snapshot_fast.py`
+   holds the switches and has no D3D type for it.
+5. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_FENCE_NONBLOCK on=1 ran=N fell_back=M
+   wait_ms=X.XXX`.
+   - `ran` counts the reads that skipped the first wait.
+   - `fell_back` counts the reads with the switch on that took the first
+     wait.
+   - `wait_ms` is the sum of host milliseconds of the fence query of the new
+     path. The new path does not block.
+
+The line does not show a frame time. It does not show how long the skipped
+wait would have blocked. It does not show when the GPU ran the copy.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `fence-nonblock`: the switch off
+  gives the trace of the old statements. The switch on needs only the wait of
+  the copy after a finished batch. A batch in flight takes the first wait.
+  Result: `ran=1 fell_back=1`. 5 mutants rejected: `skip-without-completion`,
+  `skip-ignores-switch`, `write-leaves-no-stamp`,
+  `batch-signal-keeps-stamp` and the wiring mutant
+  `switch-static-above-unit`. The wiring mutant puts the switch static into
+  the call line of the backend. The backend includes the unit below that
+  line, so the static is not declared there.
+- `python scripts/check_cpu_surface_fast_read.py`: exit 0. Its assertion on
+  the body of `cpu_surface_written` accepts the stamp.
+- `python scripts/check_cpu_surface_profile.py`,
+  `python scripts/check_cpu_surface_prompt.py` and
+  `python scripts/check_cpu_surface_snapshot_fast.py`: exit 0 on Windows
+  and on Linux. They compile the helper slice of the unit.
+- `python scripts/check_shader_pipeline.py`: exit 0 on Windows. It compiles
+  the backend with the unit. Its Linux run exits 1 with the same text on
+  `main`: the check needs Windows.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.9 ms per frame. Risk of the brief:
+medium. A read while the GPU still writes the surface shows a torn value.
+The read falls back to the blocking wait until the batch is complete. Verify
+with `--profile-cpu-surfaces`, which reports `prior_fence` and `copy_fence`.
+ `cpu_surface_retire` does not clear the stamp of a slot. A copy runs only
+when `gpu_generation` is not 0 and differs from `cpu_generation`. Only
+`cpu_surface_written` raises `gpu_generation`, and it stamps the slot. So a
+copy never uses the stamp of an earlier occupant of the slot.
+
+
+Measured result of the five switches (2026-12-09; host A; K exe `36921590796e`, which is
+`main` `32347b97` + PR 471 + this change; replay
+`normal-play-profile-menu-boot-settled-ticket.json`; alternating arms; clean runs only).
+
+- `RSX_NO_BATCH_RETIRE=1` alone: 5 runs per arm. Ride p50 21.40 +- 1.03 against 20.45 +- 0.65
+  ms (delta -0.94 ms, Welch t -1.73); ride mean -0.88 ms (t -2.37); frames over 33 ms 4.76
+  against 3.95 % (-0.81 points, t -1.65). Last 1800 frames: mean -1.52 ms (t -2.41), p90 -3.41 ms
+  (t -3.12), p99 -6.54 ms (t -2.61). An earlier chain with 2 runs per arm gave p50 -1.57 ms
+  (t -3.48).
+- `RSX_COPY_INTO_WRITER_BATCH=1`: the race-load stall in 2 of 2 runs. After the race load the
+  game draws the old menu and reads no pad command again. Do not use this switch.
+- `RSX_HEAD_HINT=1` and `RSX_SERVICE_AT_BOUNDARY=1`: one valid run each (p50 21.59 and
+  20.73 ms against `k0` 20.82 +- 0.63 ms). No statement.
+- `RSX_FENCE_NONBLOCK=1`: 0 valid runs in 2 (one race-load stall, one ride without a detected
+  target). No statement.
+- All five on: the race-load stall in 6 of 8 runs.
+
+Each switch stays off by default. A switch becomes the default only with its own measurement
+and a visual check of the user.
+
 ## Render target feedback snapshot (#472)
 
 Game-repository change to `rsx_d3d12_backend.c` (PR #472); not ported to the
