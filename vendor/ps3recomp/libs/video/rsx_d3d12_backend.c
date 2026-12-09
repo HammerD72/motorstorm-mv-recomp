@@ -5226,19 +5226,9 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
  * which evaluates the mode carried here: fp_alpha.y = mode code (0 = raw
  * coordinate, as before), fp_alpha.z/.w = the two params. RSX_FOG=0 sends
  * code 0. RSX_FOG_LAYOUT=1 broadcasts the factor to all four lanes instead
- * of (coordinate, factor, 0, 0). */
-static void rsx_record_fog(D3D12DrawRecord* dr, const rsx_state* st)
-{
-    dr->fog_mode = st ? st->fog_mode : 0;
-    dr->fog_p0 = st ? st->fog_param0 : 0;
-    dr->fog_p1 = st ? st->fog_param1 : 0;
-}
-static int rsx_fog_same(const D3D12DrawRecord* pv, const rsx_state* st)
-{
-    return pv->fog_mode == (st ? st->fog_mode : 0) &&
-           pv->fog_p0 == (st ? st->fog_param0 : 0) &&
-           pv->fog_p1 == (st ? st->fog_param1 : 0);
-}
+ * of (coordinate, factor, 0, 0). The record sites copy mode/params from
+ * rsx_state into the draw record inline (no helper), so the check fixtures
+ * that compile those functions need nothing new. */
 static void rsx_fog_b1(u32* alpha_slot, const D3D12DrawRecord* dr)
 {
     static int on = -1, layout = -1;
@@ -10431,7 +10421,9 @@ static int vp_triangle_can_merge(u32 primitive, u32 first, u32 rec, u32 buf, int
     if (pv->zeta_off != (state ? state->surface_zeta_offset : 0)) return 0;
     if (check_control && (pv->fp_ctrl != (state ? state->shader_control : 0) ||
         pv->alpha_ctl != alpha || pv->alpha_ref_raw != (state ? state->alpha_ref : 0) ||
-        !rsx_fog_same(pv, state))) return 0;
+        pv->fog_mode != (state ? state->fog_mode : 0) ||
+        pv->fog_p0 != (state ? state->fog_param0 : 0) ||
+        pv->fog_p1 != (state ? state->fog_param1 : 0))) return 0;
     /* RSX_VP_IDXBUF: a merge appends vertices to the previous record, so
      * both records must be expanded vertex lists. The index range of an
      * indexed record is fixed, and the indices of the new draw would not
@@ -10512,13 +10504,16 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->cmask = rsx_record_color_masks(s_d3d.current_rsx_state);
                 dr->alpha_ctl = 0;
                 dr->alpha_ref_raw = 0;
+                dr->fog_mode = dr->fog_p0 = dr->fog_p1 = 0;
                 if (s_d3d.current_rsx_state) {
                     dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                                   | ((s_d3d.current_rsx_state->alpha_func & 0x07u) << 8)
                                   | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
                     dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
+                    dr->fog_mode = s_d3d.current_rsx_state->fog_mode;
+                    dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
+                    dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
                 }
-                rsx_record_fog(dr, s_d3d.current_rsx_state);
                 for (int _u = 0; _u < 16; _u++) {
                     dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                     dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -10661,13 +10656,16 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->cmask = rsx_record_color_masks(s_d3d.current_rsx_state);
             dr->alpha_ctl = 0;
             dr->alpha_ref_raw = 0;
+            dr->fog_mode = dr->fog_p0 = dr->fog_p1 = 0;
             if (s_d3d.current_rsx_state) {
                 dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                               | ((s_d3d.current_rsx_state->alpha_func & 0x07u) << 8)
                               | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
                 dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
+                dr->fog_mode = s_d3d.current_rsx_state->fog_mode;
+                dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
+                dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
             }
-            rsx_record_fog(dr, s_d3d.current_rsx_state);
             for (int _u = 0; _u < 16; _u++) {
                 dr->tex[_u].off = s_d3d.cur_texs[_u].off;
                 dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
@@ -10874,13 +10872,16 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
         dr->cmask = rsx_record_color_masks(s_d3d.current_rsx_state);
         dr->alpha_ctl = 0;
         dr->alpha_ref_raw = 0;
+        dr->fog_mode = dr->fog_p0 = dr->fog_p1 = 0;
         if (s_d3d.current_rsx_state) {
             dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                           | ((s_d3d.current_rsx_state->alpha_func & 0x07u) << 8)
                           | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
             dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
+            dr->fog_mode = s_d3d.current_rsx_state->fog_mode;
+            dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
+            dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
         }
-        rsx_record_fog(dr, s_d3d.current_rsx_state);
         for (int _u = 0; _u < 16; _u++) {
             dr->tex[_u].off = s_d3d.cur_texs[_u].off;
             dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
