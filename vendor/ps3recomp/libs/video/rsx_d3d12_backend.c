@@ -262,6 +262,7 @@ typedef struct {
     int                   used;        /* referenced this frame */
     u32 cpu_address,cpu_pitch,cpu_format;
     u64 gpu_generation,cpu_generation;
+    u64 gpu_fence;   /* RSX_FENCE_NONBLOCK=1: fence value that completes the last batch that wrote the surface */
     ID3D12Resource *cpu_readback;
     ID3D12Resource*       snap;        /* feedback snapshot (off_rt_snapshot_res) */
     D3D12_RESOURCE_STATES snap_st;
@@ -2373,10 +2374,15 @@ static void gpu_working_sets_release(void)
     srv_persist_reset();
 }
 
+/* RSX_FENCE_NONBLOCK=1: the definition is in rsx_cpu_surface.inc, which this
+ * file includes below. So this line cannot read the switch static. The
+ * function reads it. */
+static void rsx_flip_batch_signalled(ID3D12Fence *fence,u64 value);
 static void move_to_next_frame(void)
 {
     u64 current_fence = s_d3d.fence_values[s_d3d.frame_index];
     s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, current_fence);
+    rsx_flip_batch_signalled(s_d3d.fence,current_fence);
 
     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
 
@@ -8585,8 +8591,12 @@ skip_dump_consider: ;
 
     phase_gpu_end();
     gpu_scale_end(s_d3d.cmd_list, gscale);
+    /* RSX_COPY_INTO_WRITER_BATCH=1: the copies of the listed surfaces that
+     * this batch wrote join it, after its draws. */
+    cpu_surface_prefetch_append(s_d3d.cmd_list);
     /* Close and execute */
     submit_recorded_commands();
+    cpu_surface_prefetch_appended();
     gpu_scale_submitted(gscale, fi);
     s_cpu_surface_recording=0;
 
@@ -9028,7 +9038,11 @@ static void submit_record_capacity(void* context, int present)
 {
     (void)context;
     if (present) abort();
-    record_batch_retire();
+    /* RSX_NO_BATCH_RETIRE=1: with RSX_DRAIN_OVERLAP=1 the next drain and the
+     * leading retirement of render_frame retire the batch before its slots
+     * are reused. */
+    if(s_rsx_flip_no_batch_retire.on&&drain_overlap())s_rsx_flip_no_batch_retire.ran++;
+    else { if(s_rsx_flip_no_batch_retire.on)s_rsx_flip_no_batch_retire.fell_back++; record_batch_retire(); }
     int saved = s_present_this_frame;
     s_present_this_frame = 0;
     render_frame();
@@ -11436,6 +11450,8 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
 
     cpu_surface_init();
     rsx_deform_init();
+    /* RSX_SERVICE_AT_BOUNDARY=1: the end of a FIFO drain serves the prompt queue. */
+    if(s_rsx_flip_service_boundary.on)cellGcm_set_drain_boundary(cpu_surface_drain_boundary,NULL);
     rsx_retire_stats_init();
     rsx_set_backend(&s_d3d12_backend);
 
@@ -11449,6 +11465,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
 void rsx_d3d12_backend_shutdown(void)
 {
     if (!s_d3d.initialized) return;
+    cellGcm_set_drain_boundary(NULL,NULL);
     cpu_surface_shutdown();
 
     gpu_working_sets_release();

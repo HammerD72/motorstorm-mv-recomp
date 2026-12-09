@@ -253,6 +253,61 @@ static int cpu_surface_stale_request(u32 address,u32 bytes,u32 client_thread) {
  * table, the sum of its sequence numbers, the sequence number of the recorded
  * draws, and the number of surfaces that hold a range. */
 enum { CPU_SURFACE_SNAPSHOT_TABLE, CPU_SURFACE_SNAPSHOT_SEQUENCES, CPU_SURFACE_SNAPSHOT_PENDING, CPU_SURFACE_SNAPSHOT_MATCHED, CPU_SURFACE_SNAPSHOT_SEEN };
+/* Switches of the RSX flip pipeline. Each is off by default; cpu_surface_init
+ * reads it once. With a switch off, its site takes the old path and reads one
+ * static. A switch counts ran (the new path completed), fell_back (the switch
+ * is on and the old path ran) and wait_ticks (host time of the waits of the
+ * new path). cpu_surface_shutdown prints the counts of each switch in one
+ * [RSX_FLIP_PIPELINE] line. The renderer thread owns them. */
+typedef struct RsxFlipSwitch {
+    int on;
+    unsigned long long ran, fell_back, wait_ticks;
+} RsxFlipSwitch;
+/* RSX_HEAD_HINT=1: the pump takes no lock while the request queue is empty.
+ * cpu_surface_flush_wanted reads the same unlocked hint. The client queues a
+ * request before it sets the kick event, so a request queued after the hint
+ * load wakes the next pump. */
+static RsxFlipSwitch s_rsx_flip_head_hint;
+/* RSX_SERVICE_AT_BOUNDARY=1: a recorded draw no longer serves the prompt
+ * queue. The end of the FIFO drain and the idle pump serve it, once per
+ * boundary. A disjoint read then waits for the next boundary, not for the
+ * next recorded draw. */
+static RsxFlipSwitch s_rsx_flip_service_boundary;
+/* RSX_COPY_INTO_WRITER_BATCH=1: the batch whose draws write a listed surface
+ * also records the copy of that surface, before Close. A later read then
+ * packs the copy. It submits no command list and waits for no fence of its
+ * own. The GPU runs one copy per writing batch. */
+static RsxFlipSwitch s_rsx_flip_writer_batch;
+static u64 rsx_flip_tick(void) {
+    LARGE_INTEGER t;QueryPerformanceCounter(&t);return (u64)t.QuadPart;
+}
+/* RSX_NO_BATCH_RETIRE=1: submit_record_capacity takes its leading retire
+ * only without RSX_DRAIN_OVERLAP=1. With overlap on, the next drain and the
+ * leading retirement of render_frame retire the batch before a slot of it is
+ * reused. The wait itself stays: gpu_pso_retire at the start of render_frame
+ * waits for the GPU in every batch. */
+static RsxFlipSwitch s_rsx_flip_no_batch_retire;
+/* RSX_FENCE_NONBLOCK=1: cpu_surface_copy takes its first wait only while the
+ * GPU still runs a batch that wrote the current generation of the surface.
+ * cpu_surface_written stamps the surface. move_to_next_frame calls
+ * rsx_flip_batch_signalled behind each batch; that replaces the stamp by the
+ * fence value that completes the batch. */
+#define RSX_FLIP_WRITER_PENDING UINT64_MAX
+static RsxFlipSwitch s_rsx_flip_fence_nonblock;
+static u64 s_rsx_flip_frequency;   /* ticks per second; 0 until a switch is on */
+/* The switch is on for the value "1". */
+static int rsx_flip_switch(RsxFlipSwitch *s,const char *value) {
+    s->on=value&&value[0]=='1'&&!value[1];
+    return s->on;
+}
+static void rsx_flip_pipeline_print(void) {
+    const struct { const char *name;const RsxFlipSwitch *s; } switches[]={{"RSX_HEAD_HINT",&s_rsx_flip_head_hint},
+        {"RSX_SERVICE_AT_BOUNDARY",&s_rsx_flip_service_boundary},{"RSX_COPY_INTO_WRITER_BATCH",&s_rsx_flip_writer_batch},
+        {"RSX_NO_BATCH_RETIRE",&s_rsx_flip_no_batch_retire},{"RSX_FENCE_NONBLOCK",&s_rsx_flip_fence_nonblock}};
+    for(unsigned i=0;i<sizeof switches/sizeof switches[0];i++)
+        fprintf(stderr,"[RSX_FLIP_PIPELINE] switch=%s on=%d ran=%llu fell_back=%llu wait_ms=%.3f\n",switches[i].name,switches[i].s->on,
+            switches[i].s->ran,switches[i].s->fell_back,switches[i].s->wait_ticks*1000.0/(double)(s_rsx_flip_frequency?s_rsx_flip_frequency:1));
+}
 static void cpu_surface_fence_wait(void) {
     if(s_cpu_surface_fence_value==UINT64_MAX)cpu_surface_fail("GPU fence counter overflow",E_FAIL);
     u64 value=++s_cpu_surface_fence_value;
@@ -286,6 +341,28 @@ static void cpu_surface_fence_block(ID3D12Fence *fence,HANDLE event,u64 value,co
     if(cpu_surface_fence_reached(fence,value))return;
     CPU_SURFACE_HR(fence->lpVtbl->SetEventOnCompletion(fence,value,event));
     if(WaitForSingleObject(event,30000)!=WAIT_OBJECT_0 || !cpu_surface_fence_reached(fence,value))cpu_surface_fail(operation,E_FAIL);
+}
+/* ID3D12Fence. It stands here and not with the switches, because the helper
+ * slice of the profile and prompt checks has no D3D types and does not use
+ * it. */
+static void *s_rsx_flip_batch_fence;
+/* RSX_FENCE_NONBLOCK=1: 1 when every batch that wrote the current generation
+ * of r is complete, so the copy list needs no wait for earlier work. Counts
+ * the new path and its fallback, and the host time of the check. */
+static int rsx_flip_prior_reached(OffRT *r) {
+    u64 flip_begin=rsx_flip_tick();
+    int reached=r->gpu_fence && r->gpu_fence!=RSX_FLIP_WRITER_PENDING && cpu_surface_fence_reached((ID3D12Fence *)s_rsx_flip_batch_fence,r->gpu_fence);
+    if(reached)s_rsx_flip_fence_nonblock.ran++;else s_rsx_flip_fence_nonblock.fell_back++;
+    s_rsx_flip_fence_nonblock.wait_ticks+=rsx_flip_tick()-flip_begin;
+    return reached;
+}
+/* RSX_FENCE_NONBLOCK=1: move_to_next_frame calls this behind each batch with
+ * the fence value of the batch. Every surface that the batch wrote holds that
+ * value from then on. */
+static void rsx_flip_batch_signalled(ID3D12Fence *fence,u64 value) {
+    if(!s_rsx_flip_fence_nonblock.on)return;
+    s_rsx_flip_batch_fence=fence;
+    for(int i=0;i<CPU_SURFACE_CAPACITY;i++)if(s_d3d.off_rt[i].gpu_fence==RSX_FLIP_WRITER_PENDING)s_d3d.off_rt[i].gpu_fence=value;
 }
 /* Renderer thread only: one client-visible view for each slot of the surface
  * pool. CPU_SURFACE_CAPACITY is the slot count of the pool. */
@@ -524,7 +601,9 @@ static int cpu_surface_prefetch_take(OffRT *r) {
     u32 width=cpu_surface_prefetch_width(r);
     if(!e->generation || e->generation!=r->gpu_generation || cpu_surface_prefetch_moved(e,r,width)){e->missed++;return 0;}
     if(!cpu_surface_fence_reached(s_cpu_surface_prefetch_fence,e->fence)) {
+        u64 flip_begin=s_rsx_flip_writer_batch.on?rsx_flip_tick():0;
         e->waited++;cpu_surface_fence_block(s_cpu_surface_prefetch_fence,s_cpu_surface_prefetch_event,e->fence,"prefetch GPU fence wait");
+        if(flip_begin)s_rsx_flip_writer_batch.wait_ticks+=rsx_flip_tick()-flip_begin;
     }
     gpu_scale_drained_all();   /* RSX_GPU_SCALE: the modeled time of the copy and of the batches it runs behind */
     cpu_surface_prefetch_pack(e,r,r->gpu_generation);e->used++;cpu_surface_view_update(r);
@@ -542,6 +621,68 @@ static OffRT *cpu_surface_prefetch_track(CpuSurfacePrefetch *e) {
     if(e->slot>=0)cpu_surface_prefetch_untrack(e);
     return NULL;
 }
+/* Make sure e holds a readback buffer of the size of the copy of r. */
+static void cpu_surface_prefetch_readback(CpuSurfacePrefetch *e,OffRT *r) {
+    u32 pitch=rsx_surface_readback_host_pitch(r->w,r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    u64 bytes=(u64)pitch*r->h;
+    if(!pitch || bytes>256u*1024u*1024u)cpu_surface_fail("prefetch surface copy bounds",E_INVALIDARG);
+    if(e->readback && e->readback_bytes!=bytes){e->readback->lpVtbl->Release(e->readback);e->readback=NULL;}
+    if(!e->readback) {
+        D3D12_HEAP_PROPERTIES hp={0};hp.Type=D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC desc={0};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width=bytes;desc.Height=1;desc.DepthOrArraySize=1;desc.MipLevels=1;desc.SampleDesc.Count=1;
+        desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        CPU_SURFACE_HR(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device,&hp,D3D12_HEAP_FLAG_NONE,&desc,
+            D3D12_RESOURCE_STATE_COPY_DEST,NULL,&IID_ID3D12Resource,(void **)&e->readback));
+        e->readback_bytes=bytes;
+    }
+    e->readback_pitch=pitch;
+}
+/* Record on list the copy of r into its readback. The two layout barriers
+ * restore r->st in the same list. */
+static void cpu_surface_prefetch_record(ID3D12GraphicsCommandList *list,CpuSurfacePrefetch *e,OffRT *r) {
+    D3D12_RESOURCE_BARRIER barrier={0};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource=r->res;barrier.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore=r->st;barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+    if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE)list->lpVtbl->ResourceBarrier(list,1,&barrier);
+    D3D12_TEXTURE_COPY_LOCATION src={0},dst={0};src.pResource=r->res;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource=e->readback;dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Footprint.Format=(DXGI_FORMAT)r->dxgi;
+    dst.PlacedFootprint.Footprint.Width=r->w;dst.PlacedFootprint.Footprint.Height=r->h;
+    dst.PlacedFootprint.Footprint.Depth=1;dst.PlacedFootprint.Footprint.RowPitch=e->readback_pitch;
+    list->lpVtbl->CopyTextureRegion(list,&dst,0,0,0,&src,NULL);
+    if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;barrier.Transition.StateAfter=r->st;
+        list->lpVtbl->ResourceBarrier(list,1,&barrier);
+    }
+}
+/* RSX_COPY_INTO_WRITER_BATCH=1. render_frame calls append into its open batch
+ * before Close, then appended after ExecuteCommandLists. append takes each
+ * listed surface whose generation moved since the copy of its entry: the
+ * replay of this batch wrote it. An entry whose readback the GPU still
+ * writes is left alone. */
+static CpuSurfacePrefetch *s_cpu_surface_prefetch_open[CPU_SURFACE_PREFETCH_MAX];
+static OffRT *s_cpu_surface_prefetch_open_surface[CPU_SURFACE_PREFETCH_MAX];
+static unsigned s_cpu_surface_prefetch_open_count;
+static void cpu_surface_prefetch_append(ID3D12GraphicsCommandList *list) {
+    s_cpu_surface_prefetch_open_count=0;
+    if(!s_rsx_flip_writer_batch.on || !s_cpu_surface_prefetch_count)return;
+    for(unsigned i=0;i<s_cpu_surface_prefetch_count;i++) {
+        CpuSurfacePrefetch *e=&s_cpu_surface_prefetch[i];OffRT *r=cpu_surface_prefetch_track(e);
+        if(!r || !r->gpu_generation || r->gpu_generation==e->generation || !cpu_surface_prefetch_width(r))continue;
+        if(!cpu_surface_fence_reached(s_cpu_surface_prefetch_fence,e->fence))continue;
+        s_cpu_surface_prefetch_open[s_cpu_surface_prefetch_open_count]=e;
+        s_cpu_surface_prefetch_open_surface[s_cpu_surface_prefetch_open_count++]=r;
+    }
+    if(!s_cpu_surface_prefetch_open_count)return;
+    /* The last draw can still have a listed surface bound as its target. */
+    list->lpVtbl->OMSetRenderTargets(list,0,NULL,TRUE,NULL);
+    for(unsigned i=0;i<s_cpu_surface_prefetch_open_count;i++) {
+        CpuSurfacePrefetch *e=s_cpu_surface_prefetch_open[i];OffRT *r=s_cpu_surface_prefetch_open_surface[i];
+        cpu_surface_prefetch_readback(e,r);
+        cpu_surface_prefetch_record(list,e,r);
+    }
+}
 /* Queue copies of the given surfaces behind every batch submitted so far. */
 static void cpu_surface_prefetch_issue(CpuSurfacePrefetch **entries,OffRT **surfaces,unsigned count) {
     CPU_SURFACE_HR(s_cpu_surface_prefetch_alloc->lpVtbl->Reset(s_cpu_surface_prefetch_alloc));
@@ -549,34 +690,8 @@ static void cpu_surface_prefetch_issue(CpuSurfacePrefetch **entries,OffRT **surf
     unsigned gscale=gpu_scale_begin(s_cpu_surface_prefetch_list);
     for(unsigned i=0;i<count;i++) {
         CpuSurfacePrefetch *e=entries[i];OffRT *r=surfaces[i];
-        u32 pitch=rsx_surface_readback_host_pitch(r->w,r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-        u64 bytes=(u64)pitch*r->h;
-        if(!pitch || bytes>256u*1024u*1024u)cpu_surface_fail("prefetch surface copy bounds",E_INVALIDARG);
-        if(e->readback && e->readback_bytes!=bytes){e->readback->lpVtbl->Release(e->readback);e->readback=NULL;}
-        if(!e->readback) {
-            D3D12_HEAP_PROPERTIES hp={0};hp.Type=D3D12_HEAP_TYPE_READBACK;
-            D3D12_RESOURCE_DESC desc={0};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
-            desc.Width=bytes;desc.Height=1;desc.DepthOrArraySize=1;desc.MipLevels=1;desc.SampleDesc.Count=1;
-            desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            CPU_SURFACE_HR(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device,&hp,D3D12_HEAP_FLAG_NONE,&desc,
-                D3D12_RESOURCE_STATE_COPY_DEST,NULL,&IID_ID3D12Resource,(void **)&e->readback));
-            e->readback_bytes=bytes;
-        }
-        e->readback_pitch=pitch;
-        D3D12_RESOURCE_BARRIER barrier={0};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Transition.pResource=r->res;barrier.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        barrier.Transition.StateBefore=r->st;barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
-        if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE)s_cpu_surface_prefetch_list->lpVtbl->ResourceBarrier(s_cpu_surface_prefetch_list,1,&barrier);
-        D3D12_TEXTURE_COPY_LOCATION src={0},dst={0};src.pResource=r->res;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        dst.pResource=e->readback;dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        dst.PlacedFootprint.Footprint.Format=(DXGI_FORMAT)r->dxgi;
-        dst.PlacedFootprint.Footprint.Width=r->w;dst.PlacedFootprint.Footprint.Height=r->h;
-        dst.PlacedFootprint.Footprint.Depth=1;dst.PlacedFootprint.Footprint.RowPitch=pitch;
-        s_cpu_surface_prefetch_list->lpVtbl->CopyTextureRegion(s_cpu_surface_prefetch_list,&dst,0,0,0,&src,NULL);
-        if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
-            barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;barrier.Transition.StateAfter=r->st;
-            s_cpu_surface_prefetch_list->lpVtbl->ResourceBarrier(s_cpu_surface_prefetch_list,1,&barrier);
-        }
+        cpu_surface_prefetch_readback(e,r);
+        cpu_surface_prefetch_record(s_cpu_surface_prefetch_list,e,r);
     }
     gpu_scale_end(s_cpu_surface_prefetch_list,gscale);
     CPU_SURFACE_HR(s_cpu_surface_prefetch_list->lpVtbl->Close(s_cpu_surface_prefetch_list));
@@ -619,6 +734,20 @@ static void cpu_surface_prefetch_print(void) {
         fprintf(stderr,"[CPUSURFACE_PREFETCH] offset=%08X used=%llu waited=%llu missed=%llu copies=%llu\n",
             e->off,e->used,e->waited,e->missed,e->copies);
     }
+}
+/* RSX_COPY_INTO_WRITER_BATCH=1: the batch with the appended copies is
+ * submitted. The prefetch fence value behind it completes them. */
+static void cpu_surface_prefetch_appended(void) {
+    if(!s_cpu_surface_prefetch_open_count)return;
+    CPU_SURFACE_HR(s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue,s_cpu_surface_prefetch_fence,++s_cpu_surface_prefetch_fence_value));
+    for(unsigned i=0;i<s_cpu_surface_prefetch_open_count;i++) {
+        CpuSurfacePrefetch *e=s_cpu_surface_prefetch_open[i];OffRT *r=s_cpu_surface_prefetch_open_surface[i];
+        e->generation=r->gpu_generation;e->fence=s_cpu_surface_prefetch_fence_value;e->wanted=0;e->copies++;
+        e->address=r->cpu_address;e->pitch=r->cpu_pitch;e->w=r->w;e->width=cpu_surface_prefetch_width(r);
+        e->height=r->h;e->format=r->cpu_format;
+    }
+    s_rsx_flip_writer_batch.ran+=s_cpu_surface_prefetch_open_count;
+    s_cpu_surface_prefetch_open_count=0;
 }
 /* Prefetch refresh, once per submitted batch. */
 static void cpu_surface_prefetch_refresh(void) {
@@ -694,6 +823,8 @@ static void cpu_surface_copy(OffRT *r) {
     if(s_cpu_surface_deform.owned&&s_cpu_surface_deform.owned(r->off))return;
     if(!r->res || !r->cpu_address || !r->cpu_pitch || !r->gpu_generation || r->cpu_generation==r->gpu_generation){if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->hits++;return;}
     if(cpu_surface_prefetch_take(r))return;   /* the prefetched copy holds this generation */
+    /* RSX_COPY_INTO_WRITER_BATCH=1: a listed surface takes the old copy path. */
+    if(s_rsx_flip_writer_batch.on && cpu_surface_prefetch_entry(r))s_rsx_flip_writer_batch.fell_back++;
     unsigned bpp=rsx_surface_readback_bpp(r->cpu_format);
     if(!bpp || r->cpu_pitch%bpp)cpu_surface_fail("unsupported guest surface layout",E_INVALIDARG);
     u32 width=r->w;
@@ -714,7 +845,11 @@ static void cpu_surface_copy(OffRT *r) {
     }
     if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->allocation+=cpu_surface_tick()-profile_begin;
     profile_begin=cpu_surface_tick();
-    cpu_surface_fence_wait();
+    /* RSX_FENCE_NONBLOCK=1: no first wait when every batch that wrote the
+     * current generation of the surface is complete. The queue order puts
+     * the copy list behind that work. */
+    int flip_skip=s_rsx_flip_fence_nonblock.on&&rsx_flip_prior_reached(r);
+    if(!flip_skip)cpu_surface_fence_wait();
     gpu_scale_drained_all();   /* RSX_GPU_SCALE: the rest of the modeled time of every submitted batch */
     if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->prior_fence+=cpu_surface_tick()-profile_begin;
     profile_begin=cpu_surface_tick();
@@ -878,6 +1013,12 @@ static void cpu_surface_service(int snapshot_boundary) {
     LONG thread=(LONG)GetCurrentThreadId();
     LONG owner=InterlockedCompareExchange(&s_cpu_surface_thread,thread,0);
     if(owner && owner!=thread)cpu_surface_fail("renderer service thread changed",E_FAIL);
+    /* RSX_HEAD_HINT=1: an empty hint needs no lock. The owner registration
+     * above stays first: the other services return until it is done. */
+    if(s_rsx_flip_head_hint.on) {
+        if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; return; }   /* unlocked hint, as in flush_wanted */
+        s_rsx_flip_head_hint.fell_back++;
+    }
     AcquireSRWLockExclusive(&s_cpu_surface_lock);
     CpuSurfaceRequest *request=s_cpu_surface_head;
     if(snapshot_boundary)s_cpu_surface_head=s_cpu_surface_tail=NULL;
@@ -928,6 +1069,11 @@ static int cpu_surface_snapshot_boundary(void *opaque) {
     cpu_surface_service(1);return 1;
 }
 static int cpu_surface_snapshot_pending(void) {
+    /* RSX_HEAD_HINT=1: an empty queue holds no snapshot. */
+    if(s_rsx_flip_head_hint.on) {
+        if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; return 0; }   /* unlocked hint, as in flush_wanted */
+        s_rsx_flip_head_hint.fell_back++;
+    }
     int pending=0;AcquireSRWLockShared(&s_cpu_surface_lock);
     for(CpuSurfaceRequest *r=s_cpu_surface_head;r;r=r->next)if(r->snapshot_ranges){pending=1;break;}
     ReleaseSRWLockShared(&s_cpu_surface_lock);return pending;
@@ -1240,6 +1386,14 @@ static void cpu_surface_service_ready(void) {
         ready=next;
     }
 }
+/* The FIFO drain calls this handler once at its end: the drain boundary of
+ * RSX_SERVICE_AT_BOUNDARY. It runs on the renderer thread, outside
+ * render_frame, and it does not reenter the FIFO. */
+static int cpu_surface_drain_boundary(void *opaque) {
+    (void)opaque;
+    if(s_rsx_flip_service_boundary.on)cpu_surface_service_ready();
+    return 1;
+}
 /* Early submission for reads that need a recorded write. A queued read that
  * overlaps a pending colour target would otherwise wait while the renderer
  * records the rest of the frame (~26 ms per MotorStorm deformation-depth
@@ -1276,6 +1430,16 @@ static void cpu_surface_init(void) {
     s_cpu_surface_flush=!(flush&&flush[0]=='0'&&!flush[1]);
     const char *fast=getenv("RSX_CPU_SURFACE_FAST");s_cpu_surface_fast=fast&&fast[0]=='1'&&!fast[1];
     const char *snapshot_fast=getenv("RSX_CPU_SURFACE_SNAPSHOT_FAST");s_cpu_surface_snapshot_fast=snapshot_fast&&snapshot_fast[0]=='1'&&!snapshot_fast[1];
+    /* RSX flip pipeline switches: read once here, fixed for the process. */
+    int flip=rsx_flip_switch(&s_rsx_flip_head_hint,getenv("RSX_HEAD_HINT"))
+        |rsx_flip_switch(&s_rsx_flip_service_boundary,getenv("RSX_SERVICE_AT_BOUNDARY"))
+        |rsx_flip_switch(&s_rsx_flip_writer_batch,getenv("RSX_COPY_INTO_WRITER_BATCH"))
+        |rsx_flip_switch(&s_rsx_flip_no_batch_retire,getenv("RSX_NO_BATCH_RETIRE"))
+        |rsx_flip_switch(&s_rsx_flip_fence_nonblock,getenv("RSX_FENCE_NONBLOCK"));
+    if(flip) {
+        LARGE_INTEGER f;if(!QueryPerformanceFrequency(&f)||f.QuadPart<=0)cpu_surface_fail("flip pipeline frequency",E_FAIL);
+        s_rsx_flip_frequency=(u64)f.QuadPart;
+    }
     cpu_surface_batch_submitted();
     cpu_surface_eager_configure(getenv("RSX_CPU_SURFACE_EAGER"));
     if(s_cpu_surface_profile) {
@@ -1299,6 +1463,7 @@ static void cpu_surface_retire(OffRT *r) {
     r->cpu_address=r->cpu_pitch=0;r->gpu_generation=r->cpu_generation=0;cpu_surface_view_retire(r);
 }
 static void cpu_surface_shutdown(void) {
+    rsx_flip_pipeline_print();
     vm_read_sync_set_handler(NULL,NULL);
     vm_read_snapshot_set_handler(NULL,NULL);
     cpu_surface_prefetch_shutdown();
@@ -1331,7 +1496,8 @@ static void cpu_surface_capture(D3D12DrawRecord *draw) {
     /* Every recorded draw/clear passes here; its targets are pending until
      * the batch is submitted. Then serve the reads none of them touch. */
     for(unsigned i=0;i<4;i++)cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],draw->rt_h);
-    cpu_surface_service_ready();
+    /* RSX_SERVICE_AT_BOUNDARY=1: the drain boundary and the pump serve the queue. */
+    if(s_rsx_flip_service_boundary.on)s_rsx_flip_service_boundary.ran++;else cpu_surface_service_ready();
 }
 /* Ranges of the read sync marks: a bind of a surface that an earlier bind marked
  * makes no second mark (rsx_read_sync_memo.h). The render thread owns it. */
@@ -1347,7 +1513,7 @@ static void cpu_surface_bind(int index,const D3D12DrawRecord *draw,unsigned targ
     cpu_surface_view_update(r);
 }
 static void cpu_surface_written(int primary,const int secondary[3]) {
-    if(primary>=0){s_d3d.off_rt[primary].gpu_generation++;cpu_surface_view_update(&s_d3d.off_rt[primary]);}
-    for(int i=0;i<3;i++)if(secondary[i]>=0){s_d3d.off_rt[secondary[i]].gpu_generation++;cpu_surface_view_update(&s_d3d.off_rt[secondary[i]]);}
+    if(primary>=0){s_d3d.off_rt[primary].gpu_generation++;if(s_rsx_flip_fence_nonblock.on)s_d3d.off_rt[primary].gpu_fence=RSX_FLIP_WRITER_PENDING;cpu_surface_view_update(&s_d3d.off_rt[primary]);}
+    for(int i=0;i<3;i++)if(secondary[i]>=0){s_d3d.off_rt[secondary[i]].gpu_generation++;if(s_rsx_flip_fence_nonblock.on)s_d3d.off_rt[secondary[i]].gpu_fence=RSX_FLIP_WRITER_PENDING;cpu_surface_view_update(&s_d3d.off_rt[secondary[i]]);}
 }
 #undef CPU_SURFACE_HR
