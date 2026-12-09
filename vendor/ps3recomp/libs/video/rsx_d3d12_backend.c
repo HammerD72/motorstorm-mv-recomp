@@ -205,6 +205,7 @@ typedef struct {
     u32 depth_alias_mask;
     int tex_rt[16];     /* pre-pass: OffRT index sampled by unit, -1 = none */
     u32 fb_mask;        /* pre-pass: units sampling the snapshot of their own colour target */
+    u32 fb_units;       /* pre-pass: units the program of the draw samples (record mask) */
     int tex_slot;       /* legacy single-slot path (atlas); -1 = none */
     int vs_idx;         /* VPVSEntry slot for this draw's vertex program (-1 = primary) */
     int blend;          /* guest blend enable at draw time */
@@ -6272,6 +6273,32 @@ static int off_rt_is_draw_target(const D3D12DrawRecord* dr, int slot)
         if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;
     return 0;
 }
+/* Copies per target identity, printed at exit: the cost of a snapshot is one
+ * copy of its target per feedback draw. `made` counts the creations of the
+ * snapshot (a surface that leaves and comes back makes a new one). */
+typedef struct { u32 off, w, h; u64 made, copies; } RtFbStat;
+static RtFbStat s_rt_feedback_stat[16];
+static u32 s_rt_feedback_stat_n;
+static RtFbStat* rt_feedback_stat(u32 off, u32 w, u32 h)
+{
+    for (u32 i = 0; i < s_rt_feedback_stat_n; i++)
+        if (s_rt_feedback_stat[i].off == off) return &s_rt_feedback_stat[i];
+    if (s_rt_feedback_stat_n == 16) return &s_rt_feedback_stat[15];
+    RtFbStat* e = &s_rt_feedback_stat[s_rt_feedback_stat_n++];
+    e->off = off; e->w = w; e->h = h;
+    return e;
+}
+static void rt_feedback_stats_print(void)
+{
+    u64 total = 0;
+    for (u32 i = 0; i < s_rt_feedback_stat_n; i++) total += s_rt_feedback_stat[i].copies;
+    fprintf(stderr, "[RTFB] exit: %u targets, copies total %llu:", s_rt_feedback_stat_n, (unsigned long long)total);
+    for (u32 i = 0; i < s_rt_feedback_stat_n; i++)
+        fprintf(stderr, " 0x%08X %ux%u made=%llu copies=%llu", s_rt_feedback_stat[i].off, s_rt_feedback_stat[i].w,
+                s_rt_feedback_stat[i].h, (unsigned long long)s_rt_feedback_stat[i].made,
+                (unsigned long long)s_rt_feedback_stat[i].copies);
+    fprintf(stderr, "\n");
+}
 static ID3D12Resource* off_rt_snapshot_res(int slot)
 {
     OffRT* r = &s_d3d.off_rt[slot];
@@ -6282,13 +6309,19 @@ static ID3D12Resource* off_rt_snapshot_res(int slot)
     td.Width = r->w; td.Height = r->h; td.DepthOrArraySize = 1; td.MipLevels = 1;
     td.Format = (DXGI_FORMAT)r->dxgi; td.SampleDesc.Count = 1;
     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
-            s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
-            NULL, &IID_ID3D12Resource, (void**)&r->snap))) {
+    const HRESULT _hr = s_d3d.device->lpVtbl->CreateCommittedResource(
+        s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+        NULL, &IID_ID3D12Resource, (void**)&r->snap);
+    if (FAILED(_hr)) {
         r->snap = NULL;
+        { static int _f = 0; if (_f++ < 8)
+            fprintf(stderr, "[RTFB] snapshot creation failed for RT %d (0x%08X %ux%u, hr 0x%08lX)\n",
+                    slot, r->off, r->w, r->h, (unsigned long)_hr); }
         return NULL;
     }
     r->snap_st = D3D12_RESOURCE_STATE_COPY_DEST;
+    rt_feedback_stat(r->off, r->w, r->h)->made++;
+    { static int _reg = 0; if (!_reg) { _reg = 1; atexit(rt_feedback_stats_print); } }
     { static int _n = 0; if (_n++ < 8)
         fprintf(stderr, "[RTFB] snapshot for RT %d (0x%08X %ux%u)\n", slot, r->off, r->w, r->h); }
     return r->snap;
@@ -6316,6 +6349,7 @@ static void off_rt_snapshot_take(int slot)
     r->snap_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     off_rt_transition(slot, back);
     s_rt_feedback_copies++;
+    rt_feedback_stat(r->off, r->w, r->h)->copies++;
 }
 
 /* Set by the present entry point: 1 = this batch ends with a swapchain
@@ -7304,10 +7338,11 @@ static void render_frame(void)
         int _fb = 0;
         unsigned _fb_units = 0;
         dr->fb_mask = 0;
+        dr->fb_units = 0;
         if (rt_feedback_copy_on() && (dr->rt_off || dr->rt_mrt[0] || dr->rt_mrt[1] || dr->rt_mrt[2])) {
             /* Titles leave a unit pointing at the target while the program
              * samples nothing there; only sampled units are feedback. */
-            _fb_units = guest_sampler_record_mask(dr);
+            dr->fb_units = _fb_units = guest_sampler_record_mask(dr);
             for (int _u = 0; _u < 16 && !_fb; _u++) {
                 const u32 _raw = dr->tex[_u].raw;
                 _fb = (_fb_units & (1u << _u)) && dr->tex[_u].set && _raw &&
@@ -8032,13 +8067,14 @@ static void render_frame(void)
                         rt != cur_m[0] && rt != cur_m[1] && rt != cur_m[2])
                         off_rt_transition(rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 }
-                /* A bound colour target sampled without a snapshot: the
-                 * pre-pass did not see it as feedback (log once per run). */
+                /* A sampled unit bound to a colour target without a snapshot: the
+                 * pre-pass saw the feedback and the creation of the snapshot failed
+                 * (logged with [RTFB]). At most 4 lines per run. */
                 if (rt_feedback_copy_on()) {
                     static int _miss = 0;
                     for (int _u = 0; _u < 16 && _miss < 4; _u++) {
                         const int rt = dr->tex_rt[_u];
-                        if (rt >= 0 && !(dr->fb_mask & (1u << _u)) && (!dpso || (dsampler_mask & (1u << _u))) &&
+                        if (rt >= 0 && (dr->fb_units & (1u << _u)) && !(dr->fb_mask & (1u << _u)) && (!dpso || (dsampler_mask & (1u << _u))) &&
                             (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
                             _miss++;
                             fprintf(stderr, "[RTFB] unit %d samples bound RT %d without a snapshot (raw 0x%08X, rt_off 0x%08X)\n",
