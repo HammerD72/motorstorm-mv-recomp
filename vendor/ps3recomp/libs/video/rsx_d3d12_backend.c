@@ -6273,6 +6273,7 @@ static int off_rt_is_draw_target(const D3D12DrawRecord* dr, int slot)
         if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;
     return 0;
 }
+typedef struct { u32 off, w, h; u64 made, copies; } RtFbStat;
 /* Copies per target identity. `made` counts the creations of the snapshot
  * (a surface that leaves and comes back makes a new one). The launcher ends
  * the game with a terminate, so the table prints during the run as well: see
