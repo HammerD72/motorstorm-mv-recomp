@@ -5244,6 +5244,48 @@ the gain is one host core, not main-thread time. The `[spu-ovl]` probe HIT
 line prints 16 times per process, so the log holds no line of the image 24
 dispatch.
 
+## Runtime entries of the reverb (image 21)
+
+Reason: the lifted image 1 unit `spu_0000_at_00EDE500` reaches a staged DSP
+module through an indirect call whose link value is a module offset. Its
+`spu_recomp.c` holds `spu_link(0x3C50)` at line 633, `spu_link(0x3E98)` at
+line 812 and `spu_link(0x43D0)` at line 1221. The same lift script names
+`0x03C50` and `0x043D0` as the link values of the two compressor calls
+(module +0x4B0 and +0x888). One such call serves every module that stages
+at its target base, so a link value names the caller, not the callee.
+
+Change: `scripts/spu/lift_ms1_debug_dsp.py` seeds the reverb module offsets
++0x90, +0xA0 and +0x310 as function starts and prints one per-base stage
+probe per offset, as it does for the compressor. `scripts/check_spu_tree.py`
+requires `0x2FD90`, `0x2FDA0` and `0x30010` as rows of
+`mstream_dsp_dbg_reverb_b2FD00`.
+
+State of the trees of this repository:
+
+- The check passes on every lifted tree here. `temp/spu-tree-frame60/spu`,
+  `build/generated/spu-tree-frametime-20261207/spu`,
+  `build/generated/spu-tree-hk3/spu` and `temp/spu-tree-lane-irq/spu` hold
+  the three addresses as rows, 87 lifted functions each. The branch scanner
+  found +0x90 and +0x310 in those trees on its own; the new seeds pin them.
+  No tree here changes with this commit.
+- Those trees register a stage probe for the reverb at module +0xA0 only:
+  `temp/spu-tree-frame60/spu/spu_workloads.c` line 119 (image 15, module
+  relative) and line 132 (image 21, base `0x2FD00`). A probe matches a pc
+  only when `pc - entry` equals its lift base, so a branch to `0x2FD90` or
+  `0x30010` gets no hit today and goes to the staged interpreter.
+- The two new per-base probes fill the probe table. The DSP images need 11
+  registrations (compressor 5, reverb 4, race module 2: the first entry of
+  a module adds a module-relative probe) and the codecs need 5, so the new
+  tree copy registers 16 of the 16 slots of `SPU_STAGE_PROBE_MAX`. A later
+  `spu_workload_register_stage_probe` prints `stage-probe table full` and
+  drops the probe.
+
+Measured result: none. No run log of this repository names a branch into
+the reverb span `[0x2FD00, 0x31F00)`. Run `20261210T125135.301447Z` (tree
+`temp/spu-tree-frame60/spu`) holds 0 `interpreting unlifted` lines and 16
+probe hits, none of them image 21. A run that stages and calls the reverb
+must show the gain before a build carries the new tree.
+
 ## Production PPU tree lifted with the current lifter
 
 The production builds used the tree `ppu5-vmx-local` (Wave 1) until
