@@ -6184,3 +6184,23 @@ detection without the program mask; unit use without the program mask; unit
 use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
+
+## Live FF-composite GET guard (#468)
+
+`mfc_do_transfer_mode` in `spu_dma.h` consumes a policy GET of image 200
+whose EA high word is `0xFFFFFFFF` (M49: an unfilled buffer-table slot; the
+gather would re-issue the fetch forever). The alias fixup at the top of the
+function keeps the low 32 bits of the EA, so the guard's test of `ea >> 32`
+after it was always 0 and the guard never fired. The function now saves the
+high word as the command wrote it (`MFC_EAH`) before the fixup, and the guard
+tests that. The `[mfc] FF-composite table GET consumed` line prints the
+saved high word.
+
+Measured facts: a race on our host issues no GET with `MFC_EAH` =
+`0xFFFFFFFF` of any image (two races, #468), so the change has no effect on
+the race line.
+
+Check: `check_spu_ff_composite_guard.py` runs the production function in
+`fixtures/spu_ff_composite_guard.c` (6 cases: the consumed GET and five
+neighbours that transfer) and rejects 4 mutants: the test after the fixup,
+the save after the fixup, the image test dropped and the GET test dropped.
