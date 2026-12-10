@@ -5241,6 +5241,21 @@ the gain is one host core, not main-thread time. The `[spu-ovl]` probe HIT
 line prints 16 times per process, so the log holds no line of the image 24
 dispatch.
 
+### Runtime entries of the reverb (image 21)
+
+In a race, image 1 calls the staged reverb at base `0x2FD00` at three
+module offsets: +0xA0 (lr `0x03C50`), +0x90 (lr `0x03E98`) and +0x310
+(lr `0x043D0`). +0x90 and +0x310 are not static branch targets, and +0x310
+lies inside a function for the branch scanner. Only +0xA0 was a seeded
+function and a stage probe, so calls at the other two offsets ran
+interpreted. `scripts/spu/lift_ms1_debug_dsp.py` now seeds all three as
+function starts and registers a companion probe for each, as it does for
+the compressor. `scripts/check_spu_tree.py` requires `0x2FD90`, `0x2FDA0`
+and `0x30010` as rows of `mstream_dsp_dbg_reverb_b2FD00`. A tree lifted
+before this change reports that unit as stale until it is lifted again.
+The tree then registers 9 stage probes for the three DSP images (compressor 4,
+reverb 3, race module 2).
+
 ## Production PPU tree lifted with the current lifter
 
 The production builds used the tree `ppu5-vmx-local` (Wave 1) until
