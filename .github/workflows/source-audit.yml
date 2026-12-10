@@ -20,6 +20,8 @@ jobs:
         run: python scripts/check_ppu_lifter_patches.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: Lift manifest gate
+        run: python scripts/check_lift_manifest.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log

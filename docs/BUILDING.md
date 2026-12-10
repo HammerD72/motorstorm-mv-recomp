@@ -75,6 +75,42 @@ retail table. Each entry holds the `address`, the word of the ELF (`expect`), th
 holds a different word at the address, so a table cannot patch a wrong build.
 The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
 each patched statement. `--no-patches` lifts the ELF words as they are.
+
+### Lift manifest
+
+Each generate writes `lift.json` into its tree: the SHA-256 of the lifter code
+of the stage, the patch table (PPU), the ELF, the game commit and the time. The
+lifter code of the PPU stage is `ppu_lifter.py`, `ppu_disasm.py` and
+`elf_parser.py`; of the SPU stage `spu_lifter.py`, `spu_disasm.py`,
+`find_spu_functions.py`, `elf_parser.py`, `build_spu_workloads.py`,
+`lift_jobmods.py`, `wrap_spu_elf.py` and `scripts/spu/lift_ms1_jobmods.py`
+(`STAGE_FILES` in `scripts/lift_manifest.py`).
+
+`build` reads the manifest of the PPU and the SPU tree before the compile. It
+stops when a tree has no manifest, when its lifter code differs from the
+lifter code of the checkout, or when the PPU patch table differs from the table
+that `generate --stage ppu` would apply now. The message names both lifter
+hashes and the changed files. A tree of an older lifter compiles, but runs
+slower: the Wave 1 lift cost 1.59 ms per frame against a lift of the current
+lifter (#424). `--allow-stale-lift` builds anyway, for a trial tree or a
+`--no-patches` lift; the build identity records the hashes of both trees in
+`lift`.
+
+A tree from before the manifest gets one without a new tree:
+
+```powershell
+python scripts/project.py generate --stage ppu --stamp-existing
+```
+
+This lifts into `temp/lift-stamp-<stage>-<time>/` and compares every file with
+the existing tree. When all are equal it writes `lift.json` into the existing
+tree; otherwise it names the files that differ and writes nothing. The
+comparison lift stays in `temp/`.
+
+`python scripts/check_lift_manifest.py` proves the gate without the game: fake
+trees, a changed lifter file, a missing manifest, a changed patch table, the
+stamp of an equal and of a different tree, and `build` with the configure step
+replaced (it stops before CMake, and `--allow-stale-lift` reaches it).
 An entry can also name its instructions for the check: `was` is the
 instruction of `expect` and `now` is the instruction of `word`, in the text of
 capstone.
