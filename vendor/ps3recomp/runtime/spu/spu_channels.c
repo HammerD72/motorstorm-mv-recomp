@@ -534,9 +534,8 @@ void spu_stop(spu_context* ctx)
 
 /* Run a lifted SPU entry with a halt landing pad. Returns 1 if the job halted
  * (via spu_halt), 0 if it returned normally. */
-/* The four option readers of spu_native_owned.h. Each reads the process
- * environment once, stores the value plus one into its process-wide global
- * word with an atomic exchange, and returns the cached value on later calls. */
+/* The option readers cache the value plus one in a process-wide atomic word.
+ * The observation reader publishes its result before it prints a notice. */
 int spu_native_owned_enabled(void) {
     int word = spu_owned_word_load(&g_spu_native_owned_mode);
     if (word) return word - 1;
@@ -564,11 +563,11 @@ int spu_native_owned_observed(void) {
     for (unsigned i=0;i<sizeof(options)/sizeof(options[0]);++i)
         if (getenv(options[i])!=NULL) { observed=1; if (!why) why=options[i]; }
 #endif
-    /* #345: say once that the requested native-owned jobs stay interpreted. */
-    if (observed && spu_native_owned_enabled())
+    /* Publish the result once. Only the publisher prints the notice. */
+    if (spu_owned_word_claim(&g_spu_native_owned_observed, observed + 1) &&
+        observed && spu_native_owned_enabled())
         fprintf(stderr,"[spu] SPU_NATIVE_OWNED_JOBS=1 has no effect: %s keeps every"
                        " SPU job interpreted (#345)\n",why);
-    spu_owned_word_store(&g_spu_native_owned_observed, observed + 1);
     return observed;
 }
 int spu_native_owned_image(void) {

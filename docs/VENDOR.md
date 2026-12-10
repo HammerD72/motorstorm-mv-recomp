@@ -6199,8 +6199,14 @@ comes when native-owned jobs are off.
 
 Measured result: none. The change adds a diagnostic line only.
 
-Check: `check_spu_owned_observed_notice.py` compiles the production
-`spu_native_owned_enabled` and `spu_native_owned_observed` with observation
-off and on and runs 8 option sets. It rejects 4 mutants: the enabled test
-dropped, the notice dropped, the observed value lost, and the cached word
-dropped (a line on every read).
+Fork commit: [`be92425b4cc6bc2fc4bb53d4f69c96664621e18b`](https://github.com/robbe1912/ps3recomp/commit/be92425b4cc6bc2fc4bb53d4f69c96664621e18b),
+based on `combined`. Draft port: [ps3recomp #46](https://github.com/robbe1912/ps3recomp/pull/46).
+check: game check script passes on Windows.
+
+Check: `check_spu_owned_observed_notice.py` compiles the production atomic
+helpers, `spu_native_owned_enabled` and `spu_native_owned_observed` with
+observation off and on. It runs 8 option sets and synchronizes 8 first callers.
+Only the caller that publishes the cached value prints a notice.
+The check also compiles and runs the MSVC intrinsic helper branch.
+It rejects 5 mutants: the enabled test dropped, the notice dropped, the
+observed value lost, the cache reset, and publication after the notice.
