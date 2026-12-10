@@ -552,16 +552,22 @@ int spu_native_owned_observed(void) {
     int word = spu_owned_word_load(&g_spu_native_owned_observed);
     if (word) return word - 1;
     int observed;
+    const char* why;
 #if PS3_EXECUTION_OBSERVATION || PS3_ATOMIC_OBSERVATION
     observed=1; /* retain the original interpreter observation granularity */
+    why="execution or atomic observation is compiled in (a job capture build)";
 #else
     static const char* const options[]={"SPU_TRACE_CALLS","SPU_BOUNDARY_DIR",
         "SPU_CALLTRACE","SPU_PCHIST","SPU_LS_LOWREAD","SPU_LS_WATCH",
         "SPU_SMC_WATCH","SPU_STEPCAP","SPU_TRACE","YDKJ_SPU_TRACE","YDKJ_CRI_GATE1TRACE"};
-    observed=0;
+    observed=0; why=NULL;
     for (unsigned i=0;i<sizeof(options)/sizeof(options[0]);++i)
-        observed |= getenv(options[i])!=NULL;
+        if (getenv(options[i])!=NULL) { observed=1; if (!why) why=options[i]; }
 #endif
+    /* #345: say once that the requested native-owned jobs stay interpreted. */
+    if (observed && spu_native_owned_enabled())
+        fprintf(stderr,"[spu] SPU_NATIVE_OWNED_JOBS=1 has no effect: %s keeps every"
+                       " SPU job interpreted (#345)\n",why);
     spu_owned_word_store(&g_spu_native_owned_observed, observed + 1);
     return observed;
 }

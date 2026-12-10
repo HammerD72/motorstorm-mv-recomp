@@ -6184,3 +6184,23 @@ detection without the program mask; unit use without the program mask; unit
 use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
+
+## Notice when observation keeps native-owned jobs interpreted (#345)
+
+`spu_native_owned_observed` in `spu_channels.c` returns 1 when execution or
+atomic observation is compiled in, or when an SPU trace option is set. Then
+`spu_native_owned_stop_reason` sends every job to the interpreter, and
+`SPU_NATIVE_OWNED_JOBS=1` has no effect. The function now prints one line on
+`stderr` in that case, the first time it is read:
+`[spu] SPU_NATIVE_OWNED_JOBS=1 has no effect: <cause> keeps every SPU job
+interpreted (#345)`. The cause is the compiled-in observation or the first
+option of its list that is set. The returned value is unchanged, and no line
+comes when native-owned jobs are off.
+
+Measured result: none. The change adds a diagnostic line only.
+
+Check: `check_spu_owned_observed_notice.py` compiles the production
+`spu_native_owned_enabled` and `spu_native_owned_observed` with observation
+off and on and runs 8 option sets. It rejects 4 mutants: the enabled test
+dropped, the notice dropped, the observed value lost, and the cached word
+dropped (a line on every read).
