@@ -6075,6 +6075,48 @@ Measured result of the five switches (2026-12-09; host A; K exe `36921590796e`, 
 Each switch stays off by default. A switch becomes the default only with its own measurement
 and a visual check of the user.
 
+## First fill of a render target from the guest format (#349)
+
+Game copy only: `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c` and
+`vendor/ps3recomp/libs/video/rsx_surface_readback.h`. No fork commit yet.
+
+`off_rt_get` seeds a new GPU render target from guest memory. Before this
+change it sized the guest rows from the host DXGI format: a B8 target (guest
+format 9, RGBA8 host storage) was read as 4 guest bytes a texel with packed
+rows of `4 * width`. GPU texel (x, y) then started with guest byte
+`4 * (y * width + x) + 1`, and the fill read 4 times the surface from guest
+memory. The readback (`rsx_surface_readback_rows`) already takes one byte a
+texel from host byte 2.
+
+1. `rsx_surface_readback.h`: `rsx_surface_upload_rows` is the inverse of the
+   readback. Guest bytes a texel come from the guest format (`4`, `5`, `8`: 4;
+   `9` B8: 1; `11`: 8; `12`: 16; `13` F_X32: 4). B8 writes its byte to R, G
+   and B (the readback takes B) and 255 to A. Rows follow the guest pitch; the
+   fill rejects a guest or host span shorter than the last real row.
+2. `off_rt_get(off, w, h, rsx_fmt, guest_pitch)`: the two callers in
+   `render_frame` pass the surface pitch the draw recorded
+   (`dr->cpu_pitch[target]`, from `cpu_surface_capture`). A pitch of 0 or one
+   shorter than a row means packed rows. Formats without a guest layout there
+   (`1`, `2`, `3`, `10`, `14` to `16`) and `RT_FORCE_RGBA8` targets of other
+   formats keep the 4-byte A8R8G8B8 fill, as before.
+3. Log: one `[RTINIT] fmt=0x.. WxH guest_pitch=.. fill=guest-format|argb8-4byte`
+   line per guest format seen, and `[RTINIT] fill rejected` if the bound check
+   refuses a fill.
+
+Scope: the guest address is still `cellGcmResolveOffset(off)`, and targets
+that overlap in guest memory are still seeded from one guest snapshot. Both
+stay with #228.
+
+Check: `python scripts/check_rsx_surface_upload.py` compiles the production
+header with exact-size guest buffers: 8 formats (B8 also with the upper format
+bits set), widths 1, 3, 64, 257 and 320, heights 1, 2 and 5, row padding 0, 1,
+7 and 64 bytes. It checks the B8, A8R8G8B8 and F_X32 texels, that host row
+padding is untouched, the round trip through `rsx_surface_readback_rows`, and
+the guest, pitch and host bounds. 9 mutants of the fill each fail a named
+state. It also checks the `off_rt_get` wiring and the two callers.
+
+Measured result: none. The shadow arm of #346 is not run again.
+
 ## Render target feedback snapshot (#472)
 
 Game-repository change to `rsx_d3d12_backend.c` (PR #472); not ported to the
