@@ -118,11 +118,21 @@ int main(void)
     spu_context_init(c, 0);
     int rc;
     int m = moved(c, 1, 200, 0xFFFFFFFFu, T_GET, &rc);
-    check(rc == 1 && !m && untouched(c), "image 200 policy GET with EAH 0xFFFFFFFF is consumed, no data moves");
+    check(rc == 0 && !m && untouched(c), "image 200 policy GET with EAH 0xFFFFFFFF is consumed, no data moves");
     check(moved(c, 1, 201, 0xFFFFFFFFu, T_GET, &rc), "image 201 policy GET with EAH 0xFFFFFFFF transfers the low word");
     check(moved(c, 0, 200, 0xFFFFFFFFu, T_GET, &rc), "image 200 GET outside policy mode transfers");
     check(moved(c, 1, 200, 0, T_GET, &rc), "image 200 policy GET with EAH 0 transfers");
     check(moved(c, 1, 200, 0xFFFFFFFEu, T_GET, &rc), "image 200 policy GET with EAH 0xFFFFFFFE transfers");
     check(moved(c, 1, 200, 0xFFFFFFFFu, T_PUT, &rc), "image 200 policy PUT with EAH 0xFFFFFFFF transfers");
+    /* A consumed GET must not abort the list before a later stall element. */
+    spu_ls_write32(c, 0x3000, T_SIZE);
+    spu_ls_write32(c, 0x3004, T_EAL);
+    spu_ls_write32(c, 0x3008, 0x80000000u);
+    spu_ls_write32(c, 0x300c, T_EAL);
+    spu_ls_write32(c, 0x3010, 0);
+    spu_ls_write32(c, 0x3014, T_EAL);
+    rc = mfc_run_list_mode(c, 0x3000, 3, T_LSA, 0xFFFFFFFF00000000ull, T_GET, 1, 0);
+    check(rc == 0 && c->list_stall_mask == 2 && c->list_stall_remaining[1] == 1,
+          "consumed list GET reaches the next stall and preserves the remaining element");
     return failures ? 1 : 0;
 }

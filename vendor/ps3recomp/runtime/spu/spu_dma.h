@@ -391,7 +391,7 @@ static inline int mfc_do_transfer_mode(spu_context* spu, uint32_t lsa, uint64_t 
                             " lsa=0x%05X ea=0x%08X%08X size=%u\n",
                     (uint32_t)spu->pc & SPU_LS_MASK, lsa,
                     ea_hi, (uint32_t)ea, size);
-        return 1;
+        return 0;
     }
     /* SPU_DMACHK=1: report transfers that break the MFC rules the guest's own
      * dma.h asserts on -- size 0 or > 16 KB, size not a multiple of 16 for

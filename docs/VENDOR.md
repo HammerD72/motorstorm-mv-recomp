@@ -6187,20 +6187,31 @@ report without the program mask; miss report without the pipeline mask.
 
 ## Live FF-composite GET guard (#468)
 
-`mfc_do_transfer_mode` in `spu_dma.h` consumes a policy GET of image 200
-whose EA high word is `0xFFFFFFFF` (M49: an unfilled buffer-table slot; the
-gather would re-issue the fetch forever). The alias fixup at the top of the
-function keeps the low 32 bits of the EA, so the guard's test of `ea >> 32`
+`mfc_do_transfer_mode` in `spu_dma.h` now skips an image-200 policy GET
+whose EA high word is `0xFFFFFFFF`. This restores the existing M49 rule.
+The samples in #468 do not establish that the game uses this encoding for
+an unfilled buffer-table slot.
+The alias fixup at the top of the function keeps the low 32 bits of the EA,
+so the guard's test of `ea >> 32`
 after it was always 0 and the guard never fired. The function now saves the
 high word as the command wrote it (`MFC_EAH`) before the fixup, and the guard
 tests that. The `[mfc] FF-composite table GET consumed` line prints the
 saved high word.
 
-Measured facts: a race on our host issues no GET with `MFC_EAH` =
-`0xFFFFFFFF` of any image (two races, #468), so the change has no effect on
-the race line.
+Two diagnostic races in #468 recorded no GET with `MFC_EAH` equal to
+`0xFFFFFFFF`. These samples do not prove that other workloads omit this
+encoding. They do not measure the cost of the now-active guard.
+No frame-time A/B result accompanies this change yet.
+
+Fork commit: [`9169ffd8164a221d052982f7006f916d06e0d6df`](https://github.com/robbe1912/ps3recomp/commit/9169ffd8164a221d052982f7006f916d06e0d6df),
+based on `combined`. Draft port: [ps3recomp #47](https://github.com/robbe1912/ps3recomp/pull/47).
+The fork base has no title alias fixup. Its port tests the incoming high word.
+check: game check script passes on Windows.
 
 Check: `check_spu_ff_composite_guard.py` runs the production function in
-`fixtures/spu_ff_composite_guard.c` (6 cases: the consumed GET and five
-neighbours that transfer) and rejects 4 mutants: the test after the fixup,
-the save after the fixup, the image test dropped and the GET test dropped.
+`fixtures/spu_ff_composite_guard.c`. It checks the consumed GET, five
+neighbours that transfer, and a three-element list. A consumed GET returns
+success, so the list reaches its later stall and preserves the remaining
+element. The check rejects 5 mutants: the test after the fixup, the save
+after the fixup, the image test dropped, the GET test dropped, and the
+consumed GET returning an error.

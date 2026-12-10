@@ -33,6 +33,8 @@ MUTANTS = [
     ('image-dropped', lambda h: h.replace('spu->policy_mode && spu->image_id == 200 &&\n                         ea_hi',
                                           'spu->policy_mode &&\n                         ea_hi')),
     ('get-dropped', lambda h: h.replace(TEST, 'ea_hi == 0xFFFFFFFFu, 0)) {')),
+    ('list-aborted', lambda h: h.replace('ea_hi, (uint32_t)ea, size);\n        return 0;',
+                                       'ea_hi, (uint32_t)ea, size);\n        return 1;')),
 ]
 
 
