@@ -138,6 +138,40 @@ hide mechanism was not traced, and this run does not verify menu or race renderi
 
 Inherited probes are cleared; development SPU_PM_INTERP=1 remains. Six known pre-menu wedge probes are zeroed: SPU_WP, SPU_PM_GATE_TRACE, SPU_PM_RETIRE_GUARD, SPU_PM_PC_RESUME, SPU_PM_FLOW_RESUME, SPU_PM_YIELD_RESUME. Probe-off boots both clean/instrumented menus; individual guilty knob is not isolated. FLOW_FSDBG=1 correlated with early resourcesystem 938 fatal and is omitted. Hooks alone were exonerated for this pre-menu wedge, not permanent stability.
 
+## Measured launch preset
+
+`--preset race` gives the launcher the option set of the measured race runs:
+
+```powershell
+python scripts/run.py --preset race --seconds 600
+```
+
+The preset gives a value to an option only where the command line leaves that option at its
+default. An option that you pass keeps your value, also a value that equals the default. Without
+`--preset` the launcher changes nothing.
+
+The set has four groups. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
+`--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
+and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
+`--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
+`--jobmod-header-fnv`, `--pm-native-services`, `--native-policy-pass`, six SPURS lanes,
+`--spu-task-pool 1` and the three SPURS wake options. Native kernels: particle thresholds,
+collisions and random, vehicle update, particle kernel and visibility batch. Depth: the depth
+observer and the native depth query.
+
+The last two groups need a build with the matching capability. Build the preset with
+`python scripts/project.py build --preset race --build-dir build/race`. The build preset sets the
+checked optimization flags, the release CRT and the native kernels of the launch preset, each
+only where the command line does not give the option. A build without `--preset` keeps each
+default. `build_identity.json` holds `build_preset`.
+An option of the two groups stays off when the selected executable lacks its capability. The
+native depth query also stays off without the observer. `launch.json` holds `preset` and
+`preset_skipped`, the names of the options that stayed off.
+
+The measurement of each group is in `docs/research/RIDE_FRAME_BUDGET.md`, section "Launcher
+options". The preset is not the default. `scripts/check_launch_preset.py` checks the wiring and
+the states of the preset without game input.
+
 ## Runtime profile admission (issue 149)
 
 The default `--execution-profile baseline-interpreter` retains that curated
@@ -1042,11 +1076,16 @@ catch a texel that differs by more than one. Without the switches the
 runtime takes the GPU path.
 
 `--fastmem-spin-detector 0|1` controls the spin detector of the PPU fast
-memory reads. The default `1` keeps the detector on. The value `0` sets
-`PPU_FM_SPINDET=0` and the launch record names the key. Without the option
-the launcher clears an inherited `PPU_FM_SPINDET`. Use `0` only for a profile
-of the lifted code. A guest loop that spins on one address then gets no
-yield and no hot-spin report.
+memory reads. The default `0` sets `PPU_FM_SPINDET=0`: a plain read of the
+lifted code stays inline. The launch record names the key. The value `1`
+keeps the detector on; the launcher then clears an inherited
+`PPU_FM_SPINDET`. With the detector off, a guest loop that spins on one
+address gets no yield and no hot-spin report.
+
+Measured on 2026-12-10 (build `w5-k`, exe `8862ab5ee11b`, replay of the race
+start, one run per arm, last 1800 frames): 33.2 ms p50 with the detector on
+against 20.4 ms with the detector off. The table is in section 9.3 of
+`docs/research/RIDE_FRAME_BUDGET.md`.
 
 `--fastmem-gate 0|1` controls the fast memory paths of the PPU lifted code.
 The default `1` keeps them on. The value `0` sets `PPU_FM=0`: each guest

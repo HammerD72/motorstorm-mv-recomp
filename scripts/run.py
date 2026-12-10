@@ -5,6 +5,7 @@ import psutil
 from project import ROOT, config
 from native_window import visible_native_window
 from runtime_profile import PROFILES, admit_execution_profile, supports_job_wait_profile
+from launch_preset import PRESETS, chosen, mark, resolve, apply as apply_preset
 from native_resource_guard import commit_reserve, physical_reserve, limits, first_breach
 
 class Memory(ctypes.Structure):
@@ -48,6 +49,8 @@ def main():
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
     ap.add_argument('--execution-profile',choices=PROFILES,default='baseline-interpreter',
                     help='Runtime policy; toolkit-default explicitly starts a fresh baseline')
+    ap.add_argument('--preset',choices=tuple(PRESETS),
+                    help='Launcher options of the measured race runs; an option that you pass explicitly keeps your value')
     capture=ap.add_mutually_exclusive_group()
     capture.add_argument('--capture-havok',action='store_true',help='Existing Havok plus graphics/audio diagnostic profile')
     capture.add_argument('--capture-havok-only',action='store_true',help='Enable only the existing Havok observer, without graphics/audio probes')
@@ -99,7 +102,7 @@ def main():
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
-    ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='1',help='1: the fast memory spin detector runs (default); 0: PPU_FM_SPINDET=0 turns it off')
+    ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
     ap.add_argument('--fastmem-count',choices=('0','1'),default='0',help='1: PPU_FM_COUNT=1 turns on the call counter of the PPU fast memory accessors (a diagnostic: it costs speed); 0: default')
     ap.add_argument('--submit-draws',type=int,default=0,help='Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)')
@@ -141,7 +144,10 @@ def main():
     target.add_argument('--target-cores',type=int,default=4,help='Physical cores with their SMT siblings for --target-profile deck (default 4)')
     target.add_argument('--target-memory-gib',type=float,default=8.0,help='Commit limit of the game in GiB for --target-profile deck (default 8)')
     target.add_argument('--target-cpu-scale',type=float,default=2.0,help='How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)')
+    preset_defaults={}
+    if chosen() in PRESETS:preset_defaults=mark(ap,chosen())
     args=ap.parse_args()
+    preset_given=resolve(args,preset_defaults)
     if args.profile_renderer_draws and not args.profile_renderer:
         ap.error('--profile-renderer-draws requires --profile-renderer')
     if args.target_profile!='none' and (args.target_cores<1 or args.target_memory_gib<=0 or args.target_cpu_scale<=0):
@@ -204,6 +210,9 @@ def main():
     elf_sha256=hashlib.sha256(c['elf'].read_bytes()).hexdigest()
     try: admitted=admit_execution_profile(args.execution_profile,exe,elf_sha256)
     except (OSError,ValueError) as error: raise SystemExit(str(error))
+    preset_skipped=[]
+    if args.preset:
+        preset_skipped=apply_preset(args,preset_given,admitted['build_identity'],args.preset)
     if args.native_owned_image is not None:
         identity = admitted['build_identity']
         if identity['runtime_capabilities'].get('native_owned_image') is not True or identity.get('job_capture'):
@@ -468,6 +477,8 @@ def main():
     record.update(admitted)
     record['environment'].update(admitted['execution_environment'])
     record['profile_job_waits']=args.profile_job_waits
+    record['preset']=args.preset
+    record['preset_skipped']=preset_skipped
     record['profile_ppu_waits']=args.profile_ppu_waits
     record['profile_renderer']=args.profile_renderer
     record['profile_textures']=args.profile_textures
