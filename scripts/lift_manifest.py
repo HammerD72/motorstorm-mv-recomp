@@ -2,9 +2,9 @@
 
 `project.py generate` writes `<tree>/lift.json` after a lift. `project.py build`
 reads it for the PPU and the SPU tree and stops before the compile when the
-lifter code of the tree differs from the lifter code of this checkout, or when
-the tree has no manifest. `--allow-stale-lift` builds anyway; the build
-identity then records the hashes of the tree.
+lifter code differs from this checkout. `--allow-stale-lift` permits a stale
+manifest. A missing manifest gives a warning by default.
+`--require-lift-manifest` makes a missing manifest fatal.
 
 The gate compares the code that turns guest bytes into C: each stage's lifter
 and the modules it imports or runs, plus the PPU patch table. The other fields
@@ -23,10 +23,16 @@ VERSION = 1
 
 # Files whose content decides the lifted C of each stage, relative to ROOT.
 STAGE_FILES = {
-    'ppu': (f'{TOOLS}/ppu_lifter.py', f'{TOOLS}/ppu_disasm.py', f'{TOOLS}/elf_parser.py'),
-    'spu': (f'{TOOLS}/spu_lifter.py', f'{TOOLS}/spu_disasm.py', f'{TOOLS}/find_spu_functions.py',
-            f'{TOOLS}/elf_parser.py', f'{TOOLS}/build_spu_workloads.py', f'{TOOLS}/lift_jobmods.py',
-            f'{TOOLS}/wrap_spu_elf.py', 'scripts/spu/lift_ms1_jobmods.py'),
+    'ppu': (f'{TOOLS}/ppu_lifter.py', f'{TOOLS}/ppu_disasm.py',
+            f'{TOOLS}/elf_parser.py', f'{TOOLS}/ppu_loader.py',
+            'scripts/analysis/debug_elf_functions.py', 'scripts/project.py'),
+    'spu': (f'{TOOLS}/spu_lifter.py', f'{TOOLS}/spu_disasm.py',
+            f'{TOOLS}/find_spu_functions.py', f'{TOOLS}/elf_parser.py',
+            f'{TOOLS}/build_spu_workloads.py', f'{TOOLS}/lift_jobmods.py',
+            f'{TOOLS}/wrap_spu_elf.py', f'{TOOLS}/extract_spu_images.py',
+            'scripts/spu/extract_ms1_named.py', 'scripts/spu/lift_ms1_jobmods.py',
+            'scripts/spu/jobmod_meta.json', 'scripts/spu/jobmod_extra_funcs.json',
+            'scripts/project.py'),
 }
 
 
@@ -85,15 +91,19 @@ def read(tree):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def problems(tree, stage, patches=None, root=ROOT):
-    """Reasons the tree is not a lift of this checkout's lifter; empty when it is.
+def problems(tree, stage, patches=None, root=ROOT, require_manifest=False):
+    """Return stale-tree problems. Warn for an absent manifest unless required.
 
     `patches` is the patch table the generate step would apply now (PPU only;
     None when it applies none)."""
     record = read(tree)
     if record is None:
-        return [f'{stage.upper()} tree {tree} has no {NAME}: it was lifted before the manifest existed, '
-                f'or by hand. Run: python scripts/project.py generate --stage {stage} --stamp-existing']
+        message = (f'{stage.upper()} tree {tree} has no {NAME}: it was lifted before the manifest existed, '
+                   f'or by hand. Run: python scripts/project.py generate --stage {stage} --stamp-existing')
+        if require_manifest:
+            return [message]
+        print('Warning:', message)
+        return []
     found = []
     if record.get('stage') != stage:
         found.append(f'{tree}/{NAME} is a {record.get("stage")} manifest, expected {stage}')

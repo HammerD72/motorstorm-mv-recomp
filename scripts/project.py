@@ -113,7 +113,8 @@ def main():
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
-    b.add_argument('--allow-stale-lift',action='store_true',help='Build from a PPU or SPU tree without a lift.json of this checkout\'s lifter (an older lift, a trial tree); the build identity records the tree hashes')
+    b.add_argument('--allow-stale-lift',action='store_true',help='Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default')
+    b.add_argument('--require-lift-manifest',action='store_true',help='Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue')
     b.add_argument('--preset',choices=tuple(BUILD_PRESETS),help='Set each option of the measured build where the command line does not give it')
     g=sub.add_parser('generate'); g.add_argument('--stage',choices=['ppu','spu'],required=True); g.add_argument('--jobs',type=int,default=8)
     g.add_argument('--stamp-existing',action='store_true',help='Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)')
@@ -194,10 +195,12 @@ def main():
     if args.cmd=='build':
         if not 1<=args.jobs<=8: raise SystemExit('Use 1..8 jobs to bound compiler memory')
         source_root=(args.ps3recomp_dir or ROOT/'vendor/ps3recomp').resolve()
-        # A tree lifted by another lifter compiles, and runs slower or wrong (#424). Stop before the compile.
-        lift_problems=lift_manifest.problems(c['generated']/'ppu','ppu',patches=ppu_patch_table(c))+lift_manifest.problems(spu_tree,'spu')
+        # Reject a stale manifest before compilation. Keep unstamped legacy trees usable.
+        lift_problems=lift_manifest.problems(c['generated']/'ppu','ppu',patches=ppu_patch_table(c),require_manifest=args.require_lift_manifest)+lift_manifest.problems(spu_tree,'spu',require_manifest=args.require_lift_manifest)
+        if args.require_lift_manifest and any(not (tree/lift_manifest.NAME).is_file() for tree in (c['generated']/'ppu',spu_tree)):
+            raise SystemExit('Required lift manifest missing:\n  '+'\n  '.join(lift_problems)+'\nStamp the tree or omit --require-lift-manifest.')
         if lift_problems and not args.allow_stale_lift:
-            raise SystemExit('Stale or unstamped lift:\n  '+'\n  '.join(lift_problems)+'\nRegenerate the tree, stamp it, or pass --allow-stale-lift.')
+            raise SystemExit('Stale lift:\n  '+'\n  '.join(lift_problems)+'\nRegenerate the tree, stamp it, or pass --allow-stale-lift.')
         for line in lift_problems: print('Allowed stale lift:',line)
         from runtime_profile import runtime_identity
         runtime_record=runtime_identity(source_root)
@@ -290,7 +293,7 @@ def main():
         identity['native_depth_query']=args.depth_observer
         identity['build_preset']=args.preset
         identity['lift']={'ppu':lift_manifest.identity(c['generated']/'ppu','ppu'),'spu':lift_manifest.identity(spu_tree,'spu'),
-                          'allow_stale_lift':args.allow_stale_lift,'problems':lift_problems}
+                          'allow_stale_lift':args.allow_stale_lift,'require_lift_manifest':args.require_lift_manifest,'problems':lift_problems}
         identity['havok_threads']=havok_threads
         identity['memory_copy']=memory_copy
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())

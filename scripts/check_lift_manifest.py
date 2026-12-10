@@ -1,16 +1,17 @@
 """Lift manifest gate (#424), without the game.
 
 Part 1 runs scripts/lift_manifest.py on a fake checkout: a fresh lift passes;
-a changed lifter file, a missing manifest, a manifest of the other stage and a
-changed PPU patch table each give a problem that names the cause; the tree
+a changed lifter file, a required missing manifest, a manifest of the other
+stage and a changed PPU patch table each give a problem that names the cause; the tree
 comparison of --stamp-existing ignores lift.json and finds changed, missing
 and extra files.
 Part 2 drives scripts/project.py with a fake configuration, the lifter and
 CMake replaced by recorders:
   - generate writes lift.json into the new tree;
   - generate --stamp-existing stamps an equal tree and refuses a different one;
-  - build stops before the first CMake call on a stale or unstamped tree, and
-    names both lifter hashes;
+  - build warns and continues on an unstamped tree by default;
+  - build stops on an unstamped tree with --require-lift-manifest;
+  - build stops on a stale tree and names both lifter hashes;
   - build --allow-stale-lift reaches CMake and records the tree hashes.
 Part 3 hashes the lifter files of this checkout, so a renamed tool fails here.
 """
@@ -61,12 +62,27 @@ def part1(base):
     table.write_text('{"patches": []}\n', encoding='utf-8')
     ppu = tree(base, 'ppu', {'ppu_recomp.cpp_000.cpp': 'a'})
     spu = tree(base, 'spu', {'spu_workloads.c': 'b'})
-    check(lift_manifest.problems(ppu, 'ppu', patches=table, root=root)[0].find('--stamp-existing') > 0,
-          'missing manifest: the problem names --stamp-existing')
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        found = lift_manifest.problems(ppu, 'ppu', patches=table, root=root)
+    check(found == [] and len(out.getvalue().splitlines()) == 1
+          and 'Warning: PPU tree' in out.getvalue() and 'no lift.json' in out.getvalue(),
+          'missing manifest: one warning by default')
+    check(lift_manifest.problems(ppu, 'ppu', patches=table, root=root, require_manifest=True)[0].find('--stamp-existing') > 0,
+          'required missing manifest: the problem names --stamp-existing')
     lift_manifest.write(ppu, lift_manifest.manifest('ppu', patches=table, root=root))
     lift_manifest.write(spu, lift_manifest.manifest('spu', root=root))
     check(lift_manifest.problems(ppu, 'ppu', patches=table, root=root) == [], 'fresh PPU lift: no problem')
     check(lift_manifest.problems(spu, 'spu', root=root) == [], 'fresh SPU lift: no problem')
+    for stage, rel in (('ppu', 'scripts/analysis/debug_elf_functions.py'),
+                       ('spu', 'scripts/spu/jobmod_extra_funcs.json')):
+        path = root / rel
+        original = path.read_text(encoding='utf-8')
+        path.write_text(original + '# changed\n', encoding='utf-8')
+        found = lift_manifest.problems(ppu if stage == 'ppu' else spu, stage,
+                                       patches=table if stage == 'ppu' else None, root=root)
+        check(len(found) == 1 and rel in found[0], f'changed {rel}: the {stage.upper()} tree is stale')
+        path.write_text(original, encoding='utf-8')
     old = lift_manifest.read(ppu)['lifter_sha256']
     lifter = root / 'vendor/ps3recomp/tools/ppu_lifter.py'
     lifter.write_text(lifter.read_text(encoding='utf-8') + '# changed\n', encoding='utf-8')
@@ -162,8 +178,27 @@ def part2(base):
     check(message is not None and 'Existing lift preserved' in message, 'generate keeps an existing tree')
 
     (ppu / lift_manifest.NAME).rename(Path(base) / 'ppu-lift.json')
-    message, cmake, _, _ = run_project(BUILD, config)
-    check(message is not None and 'no lift.json' in message and cmake == [], 'build stops before CMake on an unstamped PPU tree')
+    message, cmake, _, out = run_project(BUILD, config)
+    warnings = [line for line in out.splitlines() if line.startswith('Warning:')]
+    check(message is None and len(cmake) == 1 and len(warnings) == 1
+          and 'PPU tree' in warnings[0] and 'no lift.json' in warnings[0],
+          'build of an unstamped PPU tree warns once and reaches CMake')
+    for flags in (['--require-lift-manifest'], ['--require-lift-manifest', '--allow-stale-lift']):
+        message, cmake, _, _ = run_project(BUILD + flags, config)
+        check(message is not None and 'no lift.json' in message and cmake == [],
+              'required missing PPU manifest stops before CMake: ' + ' '.join(flags))
+    spu = generated / 'spu'
+    saved_spu = Path(base) / 'spu-lift.json'
+    (spu / lift_manifest.NAME).rename(saved_spu)
+    message, cmake, _, out = run_project(BUILD, config)
+    warnings = [line for line in out.splitlines() if line.startswith('Warning:')]
+    check(message is None and len(cmake) == 1 and len(warnings) == 2
+          and all('no lift.json' in line for line in warnings),
+          'build with both manifests absent warns once per stage and reaches CMake')
+    message, cmake, _, _ = run_project(BUILD + ['--require-lift-manifest'], config)
+    check(message is not None and 'SPU tree' in message and cmake == [],
+          'required missing SPU manifest stops before CMake')
+    saved_spu.rename(spu / lift_manifest.NAME)
     config['lift_text'] = 'lifted B'
     message, *_ = run_project(['generate', '--stage', 'ppu', '--stamp-existing'], config)
     check(message is not None and 'not stamped' in message and lift_manifest.read(ppu) is None,
