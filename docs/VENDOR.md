@@ -6226,3 +6226,29 @@ detection without the program mask; unit use without the program mask; unit
 use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
+
+## Notice when observation keeps native-owned jobs interpreted (#345)
+
+`spu_native_owned_observed` in `spu_channels.c` returns 1 when execution or
+atomic observation is compiled in, or when an SPU trace option is set. Then
+`spu_native_owned_stop_reason` sends every job to the interpreter, and
+`SPU_NATIVE_OWNED_JOBS=1` has no effect. The function now prints one line on
+`stderr` in that case, the first time it is read:
+`[spu] SPU_NATIVE_OWNED_JOBS=1 has no effect: <cause> keeps every SPU job
+interpreted (#345)`. The cause is the compiled-in observation or the first
+option of its list that is set. The returned value is unchanged, and no line
+comes when native-owned jobs are off.
+
+Measured result: none. The change adds a diagnostic line only.
+
+Fork commit: [`be92425b4cc6bc2fc4bb53d4f69c96664621e18b`](https://github.com/robbe1912/ps3recomp/commit/be92425b4cc6bc2fc4bb53d4f69c96664621e18b),
+based on `combined`. Draft port: [ps3recomp #46](https://github.com/robbe1912/ps3recomp/pull/46).
+check: game check script passes on Windows.
+
+Check: `check_spu_owned_observed_notice.py` compiles the production atomic
+helpers, `spu_native_owned_enabled` and `spu_native_owned_observed` with
+observation off and on. It runs 8 option sets and synchronizes 8 first callers.
+Only the caller that publishes the cached value prints a notice.
+The check also compiles and runs the MSVC intrinsic helper branch.
+It rejects 5 mutants: the enabled test dropped, the notice dropped, the
+observed value lost, the cache reset, and publication after the notice.
