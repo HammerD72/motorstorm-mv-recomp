@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1107 switch names in 4 tables.
-405 rows have a complete mention. 702 rows have none.
+Scan result: 1109 switch names in 4 tables.
+407 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -102,7 +102,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--device` | flag | scripts/check_rsx_clip.py:41 | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
 | `--disc` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
 | `--dma` | flag | scripts/spu_job_dump.py:200 | `list the DMA records of each job` | `docs/OPERATIONS.md` |
-| `--drain-overlap` | flag | scripts/run.py:124 | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
+| `--drain-overlap` | flag | scripts/run.py:125 | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
 | `--dump` | flag | scripts/check_spu_dma_hash.py:22 |  | `docs/BUILDING.md` |
 | `--dynamic-fps` | flag | scripts/run.py:108 | `1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)` | `docs/OPERATIONS.md` |
 | `--eager-surface` | flag | scripts/run.py:98 | `Add an RSX surface offset (hex) to the eager list; repeatable, needs --eager-surface-submit 1, 3 extra offsets at most` | `docs/OPERATIONS.md` |
@@ -122,6 +122,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--fetch-historical` | flag | scripts/check_runtime_profile.py:1454 | `Fetch the pinned capability source when reachable; otherwise its test skips explicitly` | `docs/OPERATIONS.md` |
 | `--ffmpeg` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
 | `--fixture` | flag | scripts/check_spu_task_pool.py:122 |  |  |
+| `--flip-min-interval-us` | flag | scripts/run.py:124 | `With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)` | `docs/OPERATIONS.md` |
 | `--fork` | flag | scripts/check_spu_float_fast.py:199 | `Checkout of the fork to check next to the vendor tree` |  |
 | `--format` | flag | scripts/analysis/cpu_surface_report.py:201 |  | `docs/CPU_SURFACE_REPORT.md` |
 | `--fps-limit` | flag | scripts/run.py:122 | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
@@ -150,10 +151,10 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--iterations` | flag | scripts/check_spu_stage_probe.py:639 |  | `docs/VENDOR.md` |
 | `--job-capture-execution-pc` | flag | scripts/run.py:76 | `Retain execution events matching a raw source or target SPU PC; repeat up to 32 times` | `docs/OPERATIONS.md` |
 | `--job-capture-seconds` | flag | scripts/run.py:75 | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
-| `--job-dump` | flag | scripts/run.py:151 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
+| `--job-dump` | flag | scripts/run.py:152 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
 | `--job-wait` | flag | scripts/native_game_binding.py:525 |  |  |
-| `--jobmod-dispatch-log` | flag | scripts/run.py:136 | `Diagnostic: log the first 16 and every 64th native job transfer a lift serves ([pm-jobmod] DISPATCH resolver=lift); slows SPU threads` | `docs/OPERATIONS.md` |
-| `--jobmod-header-fnv` | flag | scripts/run.py:139 | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
+| `--jobmod-dispatch-log` | flag | scripts/run.py:137 | `Diagnostic: log the first 16 and every 64th native job transfer a lift serves ([pm-jobmod] DISPATCH resolver=lift); slows SPU threads` | `docs/OPERATIONS.md` |
+| `--jobmod-header-fnv` | flag | scripts/run.py:140 | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py:660 | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
 | `--jobs` | flag | scripts/check_pvs_kernel.py:38 | `number of complete jobs (default: all)` | `docs/BUILDING.md` |
 | `--json` | flag | scripts/spu/lift_coverage.py:663 | `also write the full result to this file` |  |
@@ -173,8 +174,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--menu-boot` | flag | scripts/native_game_binding.py:530 |  |  |
 | `--menu-replay` | flag | scripts/run.py:72 | `Private observed-screen profile; normal PAD_FILE input, not a scene jump` | `docs/OPERATIONS.md` |
 | `--meta` | flag | scripts/spu/extract_ms1_named.py:241 | `stable ids/names/identities (default: committed copy)` |  |
-| `--min-free-commit-gib` | flag | scripts/run.py:135 | `Host free-commit reserve, 1..12 GiB (default 12); records budget and preserves other guards` | `docs/OPERATIONS.md` |
-| `--min-free-physical-gib` | flag | scripts/run.py:145 | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
+| `--min-free-commit-gib` | flag | scripts/run.py:136 | `Host free-commit reserve, 1..12 GiB (default 12); records budget and preserves other guards` | `docs/OPERATIONS.md` |
+| `--min-free-physical-gib` | flag | scripts/run.py:146 | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
 | `--mode` | flag | scripts/native_pad.py:269 |  |  |
 | `--modes` | flag | scripts/check_spu_dma_fast.py:317 | `modes of the fixture (its argument)` |  |
 | `--module-lift` | flag | scripts/spu/lift_flash_codec_at_base.py:98 | `original module lift spu_recomp.c (extern stub source)` | `docs/BUILDING.md` |
@@ -186,15 +187,15 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-depth` | flag | scripts/run.py:88 | `Experimental native depth query; requires --depth-observer and a matching native-query build` | `docs/NATIVE_GAME.md` |
 | `--native-job-wait` | flag | scripts/project.py:87 | `Bind verified native cooperative dependency waits (default on)` |  |
 | `--native-memory-copy` | flag | scripts/native_game_binding.py:534 |  | `docs/BUILDING.md` |
-| `--native-memory-copy-profile` | flag | scripts/run.py:149 | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
-| `--native-owned-image` | flag | scripts/run.py:138 | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
-| `--native-owned-jobs` | flag | scripts/run.py:137 | `Opt in to fingerprint-owned native jobs while retaining policy interpretation` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
+| `--native-memory-copy-profile` | flag | scripts/run.py:150 | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
+| `--native-owned-image` | flag | scripts/run.py:139 | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
+| `--native-owned-jobs` | flag | scripts/run.py:138 | `Opt in to fingerprint-owned native jobs while retaining policy interpretation` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--native-particle-collisions` | flag | scripts/project.py:95 | `Build the verified standalone particle-box collision batch (default off)` | `docs/NATIVE_GAME.md` |
 | `--native-particle-kernel` | flag | scripts/native_game_binding.py:547 | `Bind the verified native particle command kernel of SPU image 213` | `docs/OPERATIONS.md` |
 | `--native-particle-random` | flag | scripts/project.py:97 | `Build the native random generator of SPU job image 213 (default off)` | `docs/OPERATIONS.md` |
 | `--native-particle-thresholds` | flag | scripts/project.py:107 | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` | `docs/NATIVE_GAME.md` |
 | `--native-pcm-cubic` | flag | scripts/project.py:93 | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` | `docs/NATIVE_GAME.md` |
-| `--native-policy-pass` | flag | scripts/run.py:142 | `Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
+| `--native-policy-pass` | flag | scripts/run.py:143 | `Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
 | `--native-pvs` | flag | scripts/native_game_binding.py:549 | `Bind the native kernel of the PVS job main of SPU image 210` | `docs/OPERATIONS.md` |
 | `--native-vehicle-batch` | flag | scripts/native_game_binding.py:545 | `Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture` | `docs/NATIVE_GAME.md` |
 | `--native-vehicle-update` | flag | scripts/native_game_binding.py:543 | `Bind the verified vehicle update of SPU image 219` | `docs/OPERATIONS.md` |
@@ -240,8 +241,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--pdb-sha` | flag | scripts/analyze_native_stacks.py:37 |  |  |
 | `--pgo-generate` | flag | scripts/project.py:81 | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
 | `--pgo-use` | flag | scripts/project.py:82 | `Profile-guided optimization, use step: optimize with DIR/default.profdata, the llvm-profdata merge of the raw profiles of a --pgo-generate run (default off)` | `docs/BUILDING.md` |
-| `--pm-native-services` | flag | scripts/run.py:140 | `Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
-| `--pm-svc-verify` | flag | scripts/run.py:141 | `Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services` | `docs/OPERATIONS.md` |
+| `--pm-native-services` | flag | scripts/run.py:141 | `Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
+| `--pm-svc-verify` | flag | scripts/run.py:142 | `Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services` | `docs/OPERATIONS.md` |
 | `--polls` | flag | scripts/native_pad.py:267 |  |  |
 | `--ppu-fastmem3` | flag | scripts/project.py:74 | `1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build` | `docs/BUILDING.md` |
 | `--pr-head` | flag | scripts/check_rsx_vertex_continuation.py:126 |  |  |
@@ -253,8 +254,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--profile-flip` | flag | scripts/run.py:121 | `Record flip wait, vblank and guest delivery latency in groups of 64 waits` | `docs/OPERATIONS.md` |
 | `--profile-job-waits` | flag | scripts/run.py:93 | `Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support` | `docs/OPERATIONS.md` |
 | `--profile-ppu-waits` | flag | scripts/run.py:94 | `Record the wall time of guest waits ([PPU_WAIT_PROFILE] lines: cond, semaphore, mutex, event queue, event flag)` | `docs/OPERATIONS.md` |
-| `--profile-renderer` | flag | scripts/run.py:130 | `CPU renderer phases and per-batch GPU timestamps, without broad asset/Havok probes` | `docs/OPERATIONS.md` |
-| `--profile-renderer-draws` | flag | scripts/run.py:131 | `Add per-draw GPU timestamps to --profile-renderer; adds timing overhead` | `docs/OPERATIONS.md` |
+| `--profile-renderer` | flag | scripts/run.py:131 | `CPU renderer phases and per-batch GPU timestamps, without broad asset/Havok probes` | `docs/OPERATIONS.md` |
+| `--profile-renderer-draws` | flag | scripts/run.py:132 | `Add per-draw GPU timestamps to --profile-renderer; adds timing overhead` | `docs/OPERATIONS.md` |
 | `--profile-textures` | flag | scripts/run.py:92 | `Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead` | `docs/OPERATIONS.md` |
 | `--prompt-flip` | flag | scripts/run.py:120 | `Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit` | `docs/OPERATIONS.md` |
 | `--ps3recomp-dir` | flag | scripts/project.py:84 | `Selected toolkit source (default: curated vendor runtime)` | `docs/BUILDING.md` |
@@ -268,8 +269,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--register-fn` | flag | scripts/spu/lift_ms1_jobmods.py:198 |  |  |
 | `--release-crt` | flag | scripts/project.py:79 | `Link the release CRT in the Debug build (measurement build; default off)` | `docs/BUILDING.md` |
 | `--replay` | flag | scripts/check_native_world_properties.py:44 | `replay a minimized WORLD_FOREST_V1 input; mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
-| `--replay-observe-seconds` | flag | scripts/run.py:132 | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
-| `--replay-screen-stride` | flag | scripts/run.py:133 | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
+| `--replay-observe-seconds` | flag | scripts/run.py:133 | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
+| `--replay-screen-stride` | flag | scripts/run.py:134 | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py:154 |  | `docs/RUN_RETENTION.md` |
 | `--reps` | flag | scripts/bench_spu_call_path.py:306 | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
 | `--require-lift-manifest` | flag | scripts/project.py:120 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
@@ -290,14 +291,14 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py:256 | `only the audit and the actual adapter` |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
-| `--spu-dma-fast` | flag | scripts/run.py:144 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
+| `--spu-dma-fast` | flag | scripts/run.py:145 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py:117 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py:553 | `Second generated tree that holds the lifted SPU images` |  |
 | `--spu-inplace-merge` | flag | scripts/run.py:116 | `Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.` | `docs/OPERATIONS.md` |
 | `--spu-interp-pc-hist` | flag | scripts/run.py:63 | `Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step` | `docs/OPERATIONS.md` |
 | `--spu-interp-pc-hist-write` | flag | scripts/run.py:64 | `Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist` | `docs/OPERATIONS.md` |
 | `--spu-interp-stats` | flag | scripts/run.py:62 | `Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread` | `docs/research/RIDE_FRAME_BUDGET.md` |
-| `--spu-pm-home-pass` | flag | scripts/run.py:143 | `Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs` | `docs/VENDOR.md` |
+| `--spu-pm-home-pass` | flag | scripts/run.py:144 | `Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs` | `docs/VENDOR.md` |
 | `--spu-staged-miss-dir` | flag | scripts/run.py:65 | `Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory` | `docs/OPERATIONS.md` |
 | `--spu-task-pool` | flag | scripts/run.py:115 | `Run async SPU tasks on reused host threads instead of a new thread per task (default 0)` | `docs/OPERATIONS.md` |
 | `--spurs-kernel-notify` | flag | scripts/run.py:102 | `Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)` | `docs/OPERATIONS.md` |
@@ -311,14 +312,14 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--submit-draws` | flag | scripts/run.py:114 | `Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)` | `docs/OPERATIONS.md` |
 | `--surface-prefetch` | flag | scripts/run.py:96 | `Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)` | `docs/OPERATIONS.md` |
 | `--syntax` | flag | scripts/check_native_atomic_observer.py:17 | `Also compile the full production SPU translation unit` | `docs/VENDOR.md` |
-| `--target-cores` | flag | scripts/run.py:154 | `Physical cores with their SMT siblings for --target-profile deck (default 4)` | `docs/OPERATIONS.md` |
-| `--target-cpu-scale` | flag | scripts/run.py:156 | `How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)` | `docs/OPERATIONS.md` |
-| `--target-memory-gib` | flag | scripts/run.py:155 | `Commit limit of the game in GiB for --target-profile deck (default 8)` | `docs/OPERATIONS.md` |
-| `--target-profile` | flag | scripts/run.py:153 | `Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit` | `docs/OPERATIONS.md` |
-| `--texture-cache-mib` | flag | scripts/run.py:128 | `Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it` | `docs/OPERATIONS.md` |
-| `--texture-mips` | flag | scripts/run.py:129 | `Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)` | `docs/OPERATIONS.md` |
-| `--texture-retention` | flag | scripts/run.py:125 | `Explicit reference or bounded persistent DX12 texture cache` | `docs/OPERATIONS.md` |
-| `--texture-watch` | flag | scripts/run.py:126 | `With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held ...` | `docs/OPERATIONS.md` |
+| `--target-cores` | flag | scripts/run.py:155 | `Physical cores with their SMT siblings for --target-profile deck (default 4)` | `docs/OPERATIONS.md` |
+| `--target-cpu-scale` | flag | scripts/run.py:157 | `How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)` | `docs/OPERATIONS.md` |
+| `--target-memory-gib` | flag | scripts/run.py:156 | `Commit limit of the game in GiB for --target-profile deck (default 8)` | `docs/OPERATIONS.md` |
+| `--target-profile` | flag | scripts/run.py:154 | `Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit` | `docs/OPERATIONS.md` |
+| `--texture-cache-mib` | flag | scripts/run.py:129 | `Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it` | `docs/OPERATIONS.md` |
+| `--texture-mips` | flag | scripts/run.py:130 | `Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)` | `docs/OPERATIONS.md` |
+| `--texture-retention` | flag | scripts/run.py:126 | `Explicit reference or bounded persistent DX12 texture cache` | `docs/OPERATIONS.md` |
+| `--texture-watch` | flag | scripts/run.py:127 | `With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held ...` | `docs/OPERATIONS.md` |
 | `--time` | flag | scripts/check_native_bind_auto.py:1099 | `also run the timing mode (implies --lifted)` | `docs/NATIVE_GAME.md` |
 | `--timeout` | flag | scripts/quiet_run.py:194 | `seconds until a blocked command ends (exit 124); 0 for no limit` | `docs/BUILDING.md` |
 | `--title` | flag | scripts/run.py:66 | `Base of the game window title: names the run and what it tests (default ps3recomp)` | `docs/OPERATIONS.md` |
@@ -334,7 +335,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--vehicle-substep-uncap` | flag | scripts/run.py:109 | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
 | `--vehicle-substeps` | flag | scripts/run.py:106 | `8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)` | `docs/OPERATIONS.md` |
 | `--vendor` | flag | scripts/check_deform_cpu_buffer.py:635 | `folder of the runtime source` |  |
-| `--vertex-cache` | flag | scripts/run.py:127 | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
+| `--vertex-cache` | flag | scripts/run.py:128 | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
 | `--video-dir` | flag | scripts/check_rsx_surface_layout.py:17 |  |  |
 | `--visibility` | flag | scripts/native_game_binding.py:526 |  |  |
 | `--visibility-batch` | flag | scripts/native_game_binding.py:527 |  |  |
@@ -358,8 +359,8 @@ read consumes. A row gives the earliest read of the name in its file.
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2756 |  |  |
-| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2853 |  |  |
+| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2786 |  |  |
+| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2883 |  |  |
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c:204 |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3064 |  |  |
 | `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:317 |  |  |
@@ -371,7 +372,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `CAP_BIKE_ARM_FILE` | env | src/diagnostics/bike_capture.h:77 |  | `docs/OPERATIONS.md` |
 | `CAP_BIKE_DIR` | env | src/diagnostics/bike_capture.h:73 |  |  |
 | `CAP_HAVOK_DIR` | env | src/diagnostics/havok_capture.h:43 |  |  |
-| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2377 |  |  |
+| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2407 |  |  |
 | `CELLMARK_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11561 |  |  |
 | `CELLMARK_DUMP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2524 |  |  |
 | `CELLMARK_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8671 |  |  |
@@ -400,7 +401,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `DRAW_LIMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7277 |  |  |
 | `DRAW_SKIP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7284 |  |  |
 | `EMPTYTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7435 |  |  |
-| `FLIP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:880 |  |  |
+| `FLIP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:884 |  |  |
 | `FLIP_LAT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:157 |  | `docs/VENDOR.md` |
 | `FLOW_FORCE_RTCFG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3188 |  |  |
 | `FLOW_FSDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:571 |  | `docs/OPERATIONS.md` |
@@ -428,36 +429,37 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FS_READ_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:536 |  |  |
 | `FS_STACK` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:308 |  |  |
 | `FS_ZERO_FILE` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:210 |  |  |
-| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1604 |  |  |
-| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1497 |  |  |
+| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1634 |  |  |
+| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1527 |  |  |
 | `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6717 |  |  |
-| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2070 |  |  |
-| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1915 |  |  |
-| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3520 |  |  |
-| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1931 |  |  |
-| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1794 |  |  |
-| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1966 |  |  |
-| `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:442 |  |  |
-| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2043 |  |  |
-| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2507 |  |  |
-| `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:213 |  | `docs/OPERATIONS.md` |
+| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2100 |  |  |
+| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1945 |  |  |
+| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3550 |  |  |
+| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1961 |  |  |
+| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1824 |  |  |
+| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1996 |  |  |
+| `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:446 |  |  |
+| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2073 |  |  |
+| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2537 |  |  |
+| `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:217 |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_GRID` | env | src/main.cpp:243 |  | `docs/OPERATIONS.md` |
-| `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:979 |  |  |
-| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2341 |  |  |
+| `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1126 |  | `docs/OPERATIONS.md` |
+| `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:983 |  |  |
+| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2371 |  |  |
 | `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6868 |  |  |
-| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1989 |  |  |
-| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1003 |  |  |
-| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1870 |  |  |
-| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1693 |  |  |
-| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1713 |  |  |
+| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2019 |  |  |
+| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1007 |  |  |
+| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1900 |  |  |
+| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1723 |  |  |
+| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1743 |  |  |
 | `GCM_REFPOLL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2263 |  |  |
-| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1748 |  |  |
-| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1944 |  |  |
-| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2173 |  |  |
-| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1990 |  |  |
-| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1988 |  |  |
-| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1991 |  |  |
-| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1992 |  |  |
+| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1778 |  |  |
+| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1974 |  |  |
+| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2203 |  |  |
+| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2020 |  |  |
+| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2018 |  |  |
+| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2021 |  |  |
+| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2022 |  |  |
 | `GUEST_THROTTLE_US` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3982 |  |  |
 | `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:629 |  | `docs/VENDOR.md` |
 | `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9854 |  |  |
@@ -558,9 +560,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:490 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10151 |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3518 |  | `docs/VENDOR.md` |
-| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1412 |  |  |
-| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1332 |  |  |
-| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1389 |  |  |
+| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1442 |  |  |
+| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1362 |  |  |
+| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1419 |  |  |
 | `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:900 |  |  |
 | `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:654 |  |  |
 | `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:726 |  | `docs/NATIVE_GAME.md` |
@@ -805,7 +807,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1203 |  | `docs/VENDOR.md` |
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1434 |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:1246 |  |  |
-| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1995 |  |  |
+| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2025 |  |  |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9087 |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9067 |  |  |
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9086 |  |  |
@@ -863,7 +865,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11395 |  |  |
 | `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1156 |  |  |
 | `RSX_WIN_Y` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1157 |  |  |
-| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2311 |  |  |
+| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2341 |  |  |
 | `RTT_PASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7243 |  |  |
 | `RTT_SAVEA` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8810 |  |  |
 | `RTT_SAVERT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8571 |  |  |
@@ -1066,7 +1068,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SYS_RSX_DMACTL_OFF` | env | vendor/ps3recomp/libs/video/sys_rsx.c:294 |  |  |
 | `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:380 |  |  |
 | `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:377 |  |  |
-| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1987 |  |  |
+| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2017 |  |  |
 | `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:378 |  |  |
 | `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11362 |  |  |
 | `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2670 |  |  |
@@ -1133,7 +1135,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_GUARD_INST` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:952 |  |  |
 | `YDKJ_GUESTINIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:374 |  |  |
 | `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:380 |  |  |
-| `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:458 |  |  |
+| `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:462 |  |  |
 | `YDKJ_HLE_DRAW` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:455 |  |  |
 | `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:584 |  |  |
 | `YDKJ_INSTDUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:928 |  |  |
