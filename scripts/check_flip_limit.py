@@ -13,6 +13,9 @@ FPS = 'GCM_FLIP_LIMIT_FPS'
 GRID = 'GCM_FLIP_LIMIT_GRID'
 REPORT = 'GCM_FLIP_LIMIT_FPS must be a decimal 1..240'
 LAUNCH_RANGE = 'Frame limit must be 0 (off) or 1..240'
+MIN_INTERVAL = 'GCM_FLIP_MIN_INTERVAL_US'
+INTERVAL_RANGE = 'Flip minimum interval must be 0..100000 us'
+INTERVAL_NEEDS = '--flip-min-interval-us needs --prompt-flip or --fps-limit'
 # Production parts. Each one is found in its file by the anchor.
 PARSER = 'unsigned cellGcm_flip_limit_fps(void)'
 LIMIT_ON = 'static int gcm_flip_limit_on(void)'
@@ -24,6 +27,7 @@ REQUESTED = 'static int gcm_flip_limit_requested(void)'
 BEAT = 'static int gcm_flip_beat_waits_for_take(u64 now)'
 PEEK = 'int cellGcm_peek_flip_pending_synced(void)'
 TAKE = 'int cellGcm_take_flip_pending_synced(void)'
+INTERVAL = 'static u64 gcm_flip_min_interval_ns(void)'
 LIMIT_NAME = ' * Present limit\n'
 LIMIT_END = '/* One fast-cadence iteration of the frame loop'
 PRESENT = 'static void present_guest_frame(void)'
@@ -455,14 +459,14 @@ def parts():
         'LIMIT_ON': function(gcm, LIMIT_ON), 'SWITCH': function(gcm, SWITCH),
         'PROMPT': function(gcm, PROMPT), 'AT_TAKE': function(gcm, AT_TAKE),
         'REQUESTED': function(gcm, REQUESTED), 'BEAT': function(gcm, BEAT),
-        'PEEK': function(gcm, PEEK), 'TAKE': function(gcm, TAKE),
+        'PEEK': function(gcm, PEEK), 'TAKE': function(gcm, TAKE), 'INTERVAL': function(gcm, INTERVAL),
         'LIMIT': main[start:main.index(LIMIT_END)], 'PRESENT': function(main, PRESENT),
         'ITERATION': function(main, ITERATION),
     }
 
 
 def build(found, out, name):
-    order = ('VBLANK', 'FALLBACK', 'PARSER', 'LIMIT_ON', 'SWITCH', 'PROMPT', 'AT_TAKE', 'HOLD_ENABLED',
+    order = ('VBLANK', 'INTERVAL', 'FALLBACK', 'PARSER', 'LIMIT_ON', 'SWITCH', 'PROMPT', 'AT_TAKE', 'HOLD_ENABLED',
              'REQUESTED', 'BEAT', 'PEEK', 'TAKE')
     host = ('LIMIT', 'PRESENT', 'ITERATION')
     unit = out / (name + '.c')
@@ -559,7 +563,34 @@ def check_launcher():
         made.rejected(re.escape('--fps-limit-grid needs --fps-limit'), '--fps-limit-grid')
     finally:
         made.doCleanups()
-    return len(results) + 4
+    def interval(*options, inherited=None):
+        made = case()
+        try:
+            with patch.dict(os.environ, inherited or {}):
+                record, env = made.launch(*options)
+            return record['environment'].get(MIN_INTERVAL), env.get(MIN_INTERVAL)
+        finally:
+            made.doCleanups()
+    def refused(pattern, *options):
+        made = case()
+        try:
+            made.rejected(re.escape(pattern), *options)
+        finally:
+            made.doCleanups()
+    intervals = (
+        ('interval default', interval('--prompt-flip'), (None, None)),
+        ('interval inherited value cleared', interval('--prompt-flip', inherited={MIN_INTERVAL: '0'}), (None, None)),
+        ('--flip-min-interval-us 0', interval('--prompt-flip', '--flip-min-interval-us', '0'), ('0', '0')),
+        ('--flip-min-interval-us 100000', interval('--prompt-flip', '--flip-min-interval-us', '100000'), ('100000', '100000')),
+        ('--flip-min-interval-us 0 with the limit', interval('--fps-limit', '30', '--flip-min-interval-us', '0'), ('0', '0')),
+    )
+    for name, got, want in intervals:
+        if got != want:
+            raise RuntimeError(f'launcher {name}: record, env = {got}; want {want}')
+    for value in ('100001', '-1'):
+        refused(INTERVAL_RANGE, '--prompt-flip', '--flip-min-interval-us', value)
+    refused(INTERVAL_NEEDS, '--flip-min-interval-us', '0')
+    return len(results) + len(intervals) + 7
 
 
 def check_fixture(out):
