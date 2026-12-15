@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1107 switch names in 4 tables.
-405 rows have a complete mention. 702 rows have none.
+Scan result: 1108 switch names in 4 tables.
+405 rows have a complete mention. 703 rows have none.
 
 Exclusions of the scan:
 
@@ -89,6 +89,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--compiler` | flag | scripts/check_compressor_block.py:48 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--compiler-style` | flag | scripts/check_native_world_properties.py:45 | `compiler command syntax; Windows MinGW clang++ can use gnu` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--configure-only` | flag | scripts/project.py:70 |  |  |
+| `--count` | flag | scripts/check_ppu_fp_console.py:410 |  |  |
 | `--cpu` | flag | scripts/bench_spu_call_path.py:309 | `pin the thread to this CPU (default: no affinity)` |  |
 | `--cpu-surface-fast` | flag | scripts/run.py:99 | `Serve current-generation CPU surface reads on the calling thread (default 0); 1 enables the fast path` | `docs/OPERATIONS.md` |
 | `--cpu-surface-flush` | flag | scripts/run.py:119 | `Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump` | `docs/VENDOR.md` |
@@ -1187,10 +1188,10 @@ switches of the game.
 |---|---|---|---|---|
 | `CC` | env host | scripts/check_compressor_block.py:48 |  | `docs/BUILDING.md` |
 | `CXX` | env host | scripts/check_deformation_depth.py:64 |  | `docs/NATIVE_GAME.md` |
-| `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
-| `LIB` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
+| `INCLUDE` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
+| `LIB` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
-| `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:194 |  |  |
+| `MV_CLANGXX` | env host | scripts/check_ppu_fp_console.py:409 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py:51 |  |  |
 | `VCINSTALLDIR` | env host | scripts/check_spu_stage_probe.py:619 |  |  |
