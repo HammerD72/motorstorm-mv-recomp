@@ -52,7 +52,7 @@ python scripts/project.py setup --elf 'D:/YourDump/EBOOT_MSMVdbgUS.ELF' --disc '
 
 This validates ELF/disc/FFmpeg presence and writes local.json. The public example describes the schema. Presence is not executable/disc compatibility; verify identities.
 
-Install the local staged-source protection once: `python scripts/install_hooks.py`. Before committing, run `python scripts/check_repository.py` and `python scripts/check_docs.py`; see [repository audit](REPOSITORY.md).
+Install the local staged-source protection once: `python scripts/install_hooks.py`. Before committing, run `python scripts/check_repository.py`, `python scripts/check_docs.py` and `python scripts/list_switches.py --check`; the hook runs the three. A new script goes into the index before `python scripts/list_switches.py` writes the page, because the scan reads tracked files only. See [repository audit](REPOSITORY.md).
 
 ## Generate
 
