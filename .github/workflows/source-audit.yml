@@ -88,6 +88,8 @@ jobs:
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
         run: python scripts/check_spu_fingerprint_cache.py
+      - name: Blocking lock waits, no lost wake-up and the old spin path
+        run: python scripts/check_lock_wait.py
       - name: Stage-probe hash skipping differential and byte accounting
         run: python scripts/check_spu_stage_probe.py --iterations 400 --mutants
       - name: SPU host diet of the drain call and admission cache oracle
@@ -185,6 +187,10 @@ jobs:
         run: python scripts/check_native_vehicle_batch.py
       - name: Native BindAutoParams binding, fixture and negative controls
         run: python scripts/check_native_bind_auto.py
+      - name: Native shadow pass producer, wiring, fixture and negative controls
+        run: python scripts/check_native_shadow_pass.py
+      - name: Native render pose interpolation binding, fixture and negative controls
+        run: python scripts/check_pose_interpolation.py
       - name: Guarded native leaf interpreter dispatch
         run: python scripts/check_native_leaf_dispatch.py
       - name: Ordered record batches and retirement controls
@@ -261,6 +267,8 @@ jobs:
         run: python scripts/check_fps_csv_persistence.py
       - name: Actual AA surface layout regression
         run: python scripts/check_rsx_surface_layout.py
+      - name: RSX pass timer, constant slot reuse and draw merge
+        run: python scripts/check_rsx_draw_merge.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
       - name: Container allocation ABI and accounting
@@ -407,6 +415,10 @@ jobs:
         run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
+      - name: SPU float trust scope switch
+        run: python scripts/check_spu_float_trust_scope.py
+      - name: SPU float trust scope build switch
+        run: python scripts/check_spu_float_trust_scope_build.py
       - name: Explicit SPURS dispatch identity
         run: python scripts/check_task_dispatch_identity.py
       - name: Check task exit lifecycle and runner reason
@@ -574,6 +586,8 @@ jobs:
         run: python scripts/check_fps_csv_persistence.py
       - name: Actual AA surface layout regression
         run: python scripts/check_rsx_surface_layout.py
+      - name: RSX pass timer, constant slot reuse and draw merge
+        run: python scripts/check_rsx_draw_merge.py
       - name: Load-time observer/report regression
         run: python scripts/check_loadtime.py
       - name: Latest-five retention filesystem safety
@@ -610,10 +624,14 @@ jobs:
         run: python scripts/check_gcm_flip_prompt.py
       - name: Sleep spin clock reads (TSC path reads no QPC)
         run: python scripts/check_sys_timer_clock_reads.py
+      - name: GCM sync wait (GCM_SYNC_WAIT)
+        run: python scripts/check_gcm_sync_wait.py
       - name: Full render-batch accounting and submission errors
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
         run: python scripts/check_spu_fingerprint_cache.py
+      - name: Blocking lock waits, no lost wake-up and the old spin path
+        run: python scripts/check_lock_wait.py
       - name: Checked baseline SPU shuffle dispatch and fallback
         run: python scripts/check_spu_shufb_dispatch.py --require-simd-code
       - name: Exact native SPU call return boundaries
@@ -702,6 +720,10 @@ jobs:
         run: python scripts/check_native_vehicle_batch.py
       - name: Native BindAutoParams binding, fixture and negative controls
         run: python scripts/check_native_bind_auto.py
+      - name: Native shadow pass producer, wiring, fixture and negative controls
+        run: python scripts/check_native_shadow_pass.py
+      - name: Native render pose interpolation binding, fixture and negative controls
+        run: python scripts/check_pose_interpolation.py
       - name: SPURS marker wake on a job commit, fallback and launcher
         run: python scripts/check_spurs_marker_wake.py
       - name: SPURS marker wake filter, concurrent signaler and launcher
@@ -868,6 +890,10 @@ jobs:
         run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
+      - name: SPU float trust scope switch
+        run: python scripts/check_spu_float_trust_scope.py
+      - name: SPU float trust scope build switch
+        run: python scripts/check_spu_float_trust_scope_build.py
       - name: Explicit SPURS dispatch identity
         run: python scripts/check_task_dispatch_identity.py
       - name: Check task exit lifecycle and runner reason

@@ -27,6 +27,9 @@ def require_worktree_private_replay(profile_path, profile):
         if step.get('stall'): require_state(step['stall'],'Menu replay stalled')
     for action in profile.get('optional_actions',[]): require_state(action,'Menu replay optional')
     require_state(profile['target'],'Menu replay target')
+    if 'race_restart' in profile:
+        for key in ('continue','restart'):
+            require_state(profile['race_restart'][key],'Pause '+key)
 
 # MotorStorm race surfaces whose CPU reads --surface-prefetch 1 serves from copies queued ahead.
 SURFACE_PREFETCH='01A80500,00A80500,02A30480'
@@ -103,10 +106,12 @@ def main():
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
+    ap.add_argument('--physics-hz',choices=('0','30'),default='0',help='30: run complete Havok ticks at 30 Hz on measured game time (experimental, requires a --vehicle-step-log build); 0 keeps one update per frame')
     ap.add_argument('--vehicle-substeps',choices=('0','8'),default=None,help='8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
-    ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
+    ap.add_argument('--vehicle-batch',choices=('0','verify','direct'),default='0',help='Vehicle batch mode: 0 off (default); verify runs the native vehicle kernel on the host and compares the 0x1E20-byte state after the SPU wait; direct runs an eligible vehicle wave (mask 1 with one substep or mask 7 with 0..12 substeps, 1..16 vehicles) on the host without the SPU batch and uses the original batch for each other wave; verify requires a matching --native-vehicle-batch build, direct a matching build that records vehicle_batch_direct')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
+    ap.add_argument('--frame-ticks',choices=('0','1'),default='1',help='1 (default): with --physics-hz 30 the game time of a frame is the whole 30 Hz ticks that Havok runs (MS_FRAME_TICKS=1), so animation, IK and camera step with the vehicle; 0 keeps the measured game time; no effect without --physics-hz 30')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
@@ -115,6 +120,9 @@ def main():
     ap.add_argument('--spu-task-pool',choices=('0','1'),default='0',help='Run async SPU tasks on reused host threads instead of a new thread per task (default 0)')
     ap.add_argument('--spu-inplace-merge',choices=('0','1'),default='0',help='Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.')
     ap.add_argument('--spu-fingerprint-cache',choices=('0','1'),default='0',help='1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off')
+    ap.add_argument('--spu-lockline-wait',choices=('0','1'),default='1',help='1: a host thread that waits for the SPU lock-line lock or for a cellSync mutex parks on WaitOnAddress after its spin budget, the default; 0: SPU_LOCKLINE_WAIT=0 keeps the spin and yield')
+    ap.add_argument('--gcm-sync-wait',choices=('0','1'),default='1',help='1: the main thread waits for the reference publish of the renderer instead of spinning in sys_timer_usleep (GCM sync wait), the default; 0: GCM_SYNC_WAIT=0 keeps the spin')
+    ap.add_argument('--spu-getllar-wait',choices=('0','1'),default='1',help='1: an SPU task thread that reads one unchanged guest line 1024 times again parks until a writer wakes it, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop')
     ap.add_argument('--cpu-surface-prompt',choices=('default','0','1'),default='default',help='Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service')
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
@@ -144,9 +152,13 @@ def main():
     ap.add_argument('--min-free-physical-gib',type=physical_reserve,default=4,help='Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work')
     ap.add_argument('--havok-threads',type=int,default=0,help='Havok PPU worker threads for the physics step: 0 keeps the game count (2), 1..6; above 0 requires a matching --havok-threads build')
     ap.add_argument('--vehicle-step-log',choices=('0','1'),default='0',help='Vehicle step rate log: 1 prints one [vstep] line per second on the game thread; requires a matching --vehicle-step-log build')
+    ap.add_argument('--vehicle-trajectory',choices=('0','1'),default='0',help='Vehicle trajectory log: 1 prints one [vtraj] line after each 30 Hz physics clock step; requires --physics-hz 30 and a matching build with vehicle_trajectory')
     ap.add_argument('--native-memory-copy',choices=('0','1'),default='0',help='Native copy of the lifted memcpy: 1 uses the native copy; requires a matching --native-memory-copy build')
     ap.add_argument('--native-memory-copy-profile',action='store_true',help='Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1')
     ap.add_argument('--native-bind-auto',choices=('off','native','shadow'),default='off',help='Native renderer::Technique::BindAutoParams mode (default off); native or shadow requires a matching --native-bind-auto build')
+    ap.add_argument('--native-shadow-pass',choices=('off','native','compare'),default='off',help='Native shadow pass producer mode (default off); native or compare requires a matching --native-shadow-pass 1 build')
+    ap.add_argument('--pose-interp',choices=('0','1'),default='0',help='Render pose interpolation of issue 333: 1 shows the pose between the last two 30 Hz ticks on frames without a tick; requires --physics-hz 30, --frame-ticks 1 and a matching --pose-interp 1 build')
+    ap.add_argument('--pose-interp-log',choices=('0','1'),default='0',help='Pose interpolation log: 1 prints one [pose] line per vehicle and present and the [pose-facts] lines of step 1, with or without --pose-interp 1; requires a matching --pose-interp 1 build')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
     target=ap.add_argument_group('target','Hardware budget of the run')
     target.add_argument('--target-profile',choices=('none','deck'),default='none',help='Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit')
@@ -205,6 +217,8 @@ def main():
         from menu_replay import load_profile
         replay_profile=load_profile(args.menu_replay)  # Reject blind routes before process creation.
         require_worktree_private_replay(args.menu_replay, replay_profile)
+        if 'race_restart' in replay_profile and (args.vehicle_step_log!='1' or args.physics_hz!='30'):
+            raise SystemExit('Race restart needs --vehicle-step-log 1 --physics-hz 30; no process launched')
     if not 1<=args.seconds<=600: raise SystemExit('Bounded run must be 1..600 seconds')
     if not 1<=args.replay_observe_seconds<=600: raise SystemExit('Replay observation must be 1..600 seconds')
     if args.replay_observe_seconds!=5 and not args.menu_replay: raise SystemExit('Replay observation requires --menu-replay')
@@ -265,10 +279,26 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('Havok thread count above 0 requires a matching --havok-threads build; no process launched')
+    if args.physics_hz == '30':
+        identity=admitted['build_identity']
+        if (identity.get('physics_clock') is not True
+                or identity.get('vehicle_step_log') is not True
+                or identity.get('frame_time') is not True
+                or identity.get('sha256') != admitted['exe_sha256']
+                or identity.get('elf_sha256') != elf_sha256):
+            raise SystemExit('Physics clock requires a matching --vehicle-step-log build with frame time; no process launched')
+        if (args.dynamic_fps=='1' or args.vehicle_substeps=='8' or args.vehicle_substep_uncap=='1'
+                or os.environ.get('MS_FRAME_TIME','1')!='1' or os.environ.get('MS_FIXED_STEP','0')!='0'):
+            raise SystemExit('Physics clock requires measured time without vehicle overrides; no process launched')
     if args.vehicle_step_log != '0':
         identity=admitted['build_identity']
         if not identity.get('vehicle_step_log') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('Vehicle step log requires a matching --vehicle-step-log build; no process launched')
+    if args.vehicle_trajectory != '0':
+        if args.physics_hz != '30':
+            raise SystemExit('Vehicle trajectory requires --physics-hz 30; no process launched')
+        if admitted['build_identity'].get('vehicle_trajectory') is not True:
+            raise SystemExit('Vehicle trajectory requires a matching --vehicle-step-log build with vehicle_trajectory; no process launched')
     if args.native_memory_copy != '0':
         identity=admitted['build_identity']
         if not identity.get('memory_copy') or identity.get('sha256') != admitted['exe_sha256']:
@@ -276,13 +306,25 @@ def main():
     if args.vehicle_batch != '0':
         identity=admitted['build_identity']
         if not identity.get('vehicle_batch') or identity.get('sha256') != admitted['exe_sha256']:
-            raise SystemExit('Vehicle batch verify requires a matching --native-vehicle-batch build; no process launched')
+            raise SystemExit(f'Vehicle batch {args.vehicle_batch} requires a matching --native-vehicle-batch build; no process launched')
+        if args.vehicle_batch == 'direct' and not identity.get('vehicle_batch_direct'):
+            raise SystemExit('Vehicle batch direct requires a matching --native-vehicle-batch build with vehicle_batch_direct; no process launched')
     if args.native_memory_copy_profile and args.native_memory_copy != '1':
         raise SystemExit('--native-memory-copy-profile requires --native-memory-copy 1; no process launched')
     if args.native_bind_auto != 'off':
         identity=admitted['build_identity']
         if not identity.get('native_bind_auto') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('Native BindAutoParams requires a matching --native-bind-auto build; no process launched')
+    if args.native_shadow_pass != 'off':
+        identity=admitted['build_identity']
+        if not identity.get('native_shadow_pass') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Native shadow pass requires a matching --native-shadow-pass 1 build; no process launched')
+    if args.pose_interp != '0' or args.pose_interp_log != '0':
+        identity=admitted['build_identity']
+        if not identity.get('pose_interpolation') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Pose interpolation requires a matching --pose-interp 1 build; no process launched')
+    if args.pose_interp != '0' and (args.physics_hz != '30' or args.frame_ticks != '1'):
+        raise SystemExit('Pose interpolation requires --physics-hz 30 with --frame-ticks 1; no process launched')
     if args.capture_jobs:
         identity = admitted['build_identity']
         if not identity.get('job_capture') or not identity.get('queue_call_observation'):
@@ -317,9 +359,15 @@ def main():
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
     env['MS_VEHICLE_STEP_LOG']=args.vehicle_step_log
+    env['MS_PHYSICS_HZ']=args.physics_hz
+    env['MS_VEHICLE_TRAJECTORY']=args.vehicle_trajectory
+    env['MS_FRAME_TICKS']=args.frame_ticks
     env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy
     env['MS_NATIVE_MEMORY_COPY_PROFILE']='1' if args.native_memory_copy_profile else '0'
     env['MS_NATIVE_BIND_AUTO']=args.native_bind_auto
+    env['MS_NATIVE_SHADOW_PASS']=args.native_shadow_pass
+    env['MS_POSE_INTERPOLATION']=args.pose_interp
+    env['MS_POSE_INTERPOLATION_LOG']=args.pose_interp_log
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
     env.pop('LLVM_PROFILE_FILE',None)
     if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
@@ -359,6 +407,12 @@ def main():
     if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')
     env.pop('SPU_FINGERPRINT_CACHE',None)
     if args.spu_fingerprint_cache=='1':env['SPU_FINGERPRINT_CACHE']='1'
+    env.pop('SPU_LOCKLINE_WAIT',None)
+    if args.spu_lockline_wait=='0':env['SPU_LOCKLINE_WAIT']='0'
+    env.pop('SPU_GETLLAR_WAIT',None)
+    if args.spu_getllar_wait=='0':env['SPU_GETLLAR_WAIT']='0'
+    env.pop('GCM_SYNC_WAIT',None)
+    if args.gcm_sync_wait=='0':env['GCM_SYNC_WAIT']='0'
     env['PS3_KEYS_FILE']=str(c.get('keys',ROOT/'game/private_keys')/'keys.json')
     if args.trace_task_lifecycle:
         env['SPU_TASK_LIFECYCLE_TRACE']=str(args.trace_task_lifecycle)
@@ -499,10 +553,12 @@ def main():
     record['ppu_fastmem3']=admitted['build_identity'].get('ppu_fastmem3')
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')
+    record['spu_float_trust_scope']=admitted['build_identity'].get('spu_float_trust_scope')
     record['main_tid']=main_tid
     if 'SPU_JOB_DUMP' in env:record['environment']['SPU_JOB_DUMP']=env['SPU_JOB_DUMP']
     if 'PS3RECOMP_SPU_TASK_POOL' in env:record['environment']['PS3RECOMP_SPU_TASK_POOL']=env['PS3RECOMP_SPU_TASK_POOL']
     if 'SPU_FINGERPRINT_CACHE' in env:record['environment']['SPU_FINGERPRINT_CACHE']=env['SPU_FINGERPRINT_CACHE']
+    record['environment'].update({k:env[k] for k in ('SPU_LOCKLINE_WAIT','SPU_GETLLAR_WAIT','GCM_SYNC_WAIT') if k in env})
     record['resource_limits']=resource_policy
     record['target']=budget.record if budget else None
     record['resource_breach']=None
@@ -511,9 +567,15 @@ def main():
     record['environment']['MS_BOOT_MENU'] = env['MS_BOOT_MENU']
     record['environment']['MS_HAVOK_THREADS'] = env['MS_HAVOK_THREADS']
     record['environment']['MS_VEHICLE_STEP_LOG'] = env['MS_VEHICLE_STEP_LOG']
+    record['environment']['MS_PHYSICS_HZ'] = env['MS_PHYSICS_HZ']
+    record['environment']['MS_VEHICLE_TRAJECTORY'] = env['MS_VEHICLE_TRAJECTORY']
+    record['environment']['MS_FRAME_TICKS'] = env['MS_FRAME_TICKS']
     record['environment']['MS_NATIVE_MEMORY_COPY'] = env['MS_NATIVE_MEMORY_COPY']
     record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'] = env['MS_NATIVE_MEMORY_COPY_PROFILE']
     record['environment']['MS_NATIVE_BIND_AUTO'] = env['MS_NATIVE_BIND_AUTO']
+    record['environment']['MS_NATIVE_SHADOW_PASS'] = env['MS_NATIVE_SHADOW_PASS']
+    record['environment']['MS_POSE_INTERPOLATION'] = env['MS_POSE_INTERPOLATION']
+    record['environment']['MS_POSE_INTERPOLATION_LOG'] = env['MS_POSE_INTERPOLATION_LOG']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc

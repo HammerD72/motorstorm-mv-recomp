@@ -134,7 +134,8 @@ CMAKE_BIND_CHAIN = (
     " AND NOT PORT_NATIVE_PARTICLE_COLLISIONS AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL"
     " AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION"
     " AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_VISIBILITY_BATCH"
-    " AND NOT PORT_NATIVE_MEMORY_COPY AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO)\n"
+    " AND NOT PORT_NATIVE_MEMORY_COPY AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO"
+    " AND NOT PORT_NATIVE_SHADOW_PASS)\n"
     "        if(NOT PORT_NATIVE_VEHICLE_BATCH)\n"
     "            return()\n"
     "        endif()"
@@ -145,7 +146,7 @@ CMAKE_CONFIGURE_CHAIN = (
     " AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL"
     " AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION"
     " AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_MEMORY_COPY"
-    " AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO)\n"
+    " AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO AND NOT PORT_NATIVE_SHADOW_PASS)\n"
     "        if(NOT PORT_NATIVE_VEHICLE_BATCH)\n"
     "            return()\n"
     "        endif()"
@@ -175,7 +176,7 @@ BUILD_REQUEST = (
 )
 BUILD_DEFINE = "f'-DPORT_NATIVE_BIND_AUTO={\"ON\" if bind_auto else \"OFF\"}',"
 BUILD_FLAG = "identity['native_bind_auto']=bind_auto"
-BUILD_RECORD = "or args.depth_observer or bind_auto or args.capture_jobs or memory_copy or frame_time:"
+BUILD_RECORD = "or args.depth_observer or bind_auto or shadow_pass or args.capture_jobs or memory_copy or frame_time:"
 CONTRACT = (
     "BIND_AUTO = Contract(PRODUCTION.elf_sha256,\n"
     f"    '{binding.BIND_AUTO.body_sha256}',\n"
@@ -184,7 +185,7 @@ CONTRACT = (
     + "".join(f"        ('{sym}', '{sha}'),\n" for sym, sha in binding.BIND_AUTO.companions)
     + "    ))"
 )
-KNOWN = "FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY,"
+KNOWN = "FRAME_TIME, BIND_AUTO, SHADOW_PASS_SCOPE, SHADOW_PASS_LIST, MENU_VIDEO, MEMCPY,"
 SCRIPT_OPTION = "parser.add_argument('--native-bind-auto', action='store_true',"
 SCRIPT_SELECT = "        selected.append(BIND_AUTO)"
 HOOK_ORIGINAL = f"void {ORIGINAL}(ppu_context* ctx);"
@@ -228,9 +229,9 @@ def audit_registration(cmake, build, script, hook, workflow):
 REGISTRATION_MUTANTS = (
     ("cmake option default on", "cmake", CMAKE_OPTION, CMAKE_OPTION.replace(" OFF)", " ON)")),
     ("cmake bind chain without option", "cmake",
-     CMAKE_BIND_CHAIN, CMAKE_BIND_CHAIN.replace(" AND NOT PORT_NATIVE_BIND_AUTO)", "")),
+     CMAKE_BIND_CHAIN, CMAKE_BIND_CHAIN.replace(" AND NOT PORT_NATIVE_BIND_AUTO AND NOT PORT_NATIVE_SHADOW_PASS)", "")),
     ("cmake configure chain without option", "cmake",
-     CMAKE_CONFIGURE_CHAIN, CMAKE_CONFIGURE_CHAIN.replace(" AND NOT PORT_NATIVE_BIND_AUTO)", "")),
+     CMAKE_CONFIGURE_CHAIN, CMAKE_CONFIGURE_CHAIN.replace(" AND NOT PORT_NATIVE_BIND_AUTO AND NOT PORT_NATIVE_SHADOW_PASS)", "")),
     ("cmake without binding option", "cmake", CMAKE_BINDING_OPTION, ""),
     ("cmake without source", "cmake", CMAKE_SOURCE, ""),
     ("cmake lets a GNU compiler fuse the bind_auto products", "cmake", CMAKE_NO_CONTRACT_GNU, ""),
@@ -249,7 +250,7 @@ REGISTRATION_MUTANTS = (
      CONTRACT.replace(binding.BIND_AUTO.companions[0][1], "0" * 64)),
     ("binding wrong original", "script", CONTRACT, CONTRACT.replace(ORIGINAL, "game_original_bind")),
     ("binding wrong native", "script", CONTRACT, CONTRACT.replace(NATIVE, "motorstorm_bind_auto")),
-    ("binding not known", "script", KNOWN, "FRAME_TIME, MENU_VIDEO, MEMCPY,"),
+    ("binding not known", "script", KNOWN, "FRAME_TIME, SHADOW_PASS_SCOPE, SHADOW_PASS_LIST, MENU_VIDEO, MEMCPY,"),
     ("binding without option", "script", SCRIPT_OPTION, ""),
     ("binding never selected", "script", SCRIPT_SELECT, ""),
     ("adapter without original", "hook", HOOK_ORIGINAL, ""),
