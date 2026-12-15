@@ -55,6 +55,12 @@ FUNCTIONS = (
      "e75586e7991912a0a3f072a7072f47381470071c9558cb3919e6c9ccc5987f50"),
     ("func_001F3060", "game_original_chase_init", "motorstorm_observe_chase_init",
      "97a0be1ef48aee7b45cbb1e38150d2ef979921dc8ece9f4ba1904976a10dfca9"),
+    ("func_00338474", "game_original_apply_damage", "motorstorm_observe_apply_damage",
+     "941f9678a037ff2e453c544bcfe9e6503f1752e7c9b622e011b26f328514a23f"),
+    ("func_00335058", "game_original_level_damage", "motorstorm_observe_level_damage",
+     "e2b76f7a35cdc88883e22a1da481dd97eacbd241d28425817fe1d30ba1deaf1b"),
+    ("func_00152DB0", "game_original_kill_driver", "motorstorm_observe_kill_driver",
+     "3f883c3c16cc49da8c75bf4cac736e175c8e6968bf248ab84174a59af5c42fa7"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
@@ -124,7 +130,7 @@ def audit_launcher(text):
 
 def audit_registration(cmake, build, script, hook):
     """Each registration line occurs once. Both early returns of the CMake module
-    know the option. The eight contracts keep their identity."""
+    know the option. The contracts keep their identity."""
     for name, text, line in (
         ("cmake option", cmake, CMAKE_OPTION),
         ("cmake binding option", cmake, CMAKE_BINDING_OPTION),
@@ -327,6 +333,11 @@ void game_original_chase_init(ppu_context* ctx) {
     ctx->gpr[3] = ctx->lr = 0;
     ctx->fpr[13] = ctx->fpr[0] = 0;
 }
+// The renamed bodies of the rider release observers. The fixture does not
+// call the observers.
+void game_original_apply_damage(ppu_context*) {}
+void game_original_level_damage(ppu_context*) {}
+void game_original_kill_driver(ppu_context*) {}
 void ppu_vldf4(Vector* v, float* values) { std::memcpy(values, v->lanes, sizeof(v->lanes)); }
 void ppu_vstf4(Vector* v, const float* values) { std::memcpy(v->lanes, values, sizeof(v->lanes)); }
 void ppu_vx_madd(Vector* dst, Vector* a, Vector* b, Vector* c) {
@@ -424,6 +435,11 @@ loc_0020B97C:
     putFloat(0x83D0, -4.25f);
     putFloat(0x83D4, 5.0f);
     putFloat(0x83D8, 6.125f);
+    // The look target of the first frame. The [vcamf] line prints it at the
+    // first chase call of the next frame.
+    putFloat(0x83C0, 7.25f);
+    putFloat(0x83C4, -8.5f);
+    putFloat(0x83C8, 9.125f);
 }
 void chase(unsigned caller) {
     ppu_context ctx{};
@@ -448,6 +464,8 @@ std::uint32_t vm_read32(std::uint64_t address) {
     // The step mode of the time mode, the flag object of HavokUpdate (TOC +
     // 0x1A0C) and the time scale (TOC + 0x3FD8, 1e-6f) of the [vskip] line.
     if (address == 0x101C) return 0;
+    // The object of g_pCamera is absent: the [vcamf] line has no basis.
+    if (address == 0x10138E10) return 0;
     if (address == 0x1A0C) return 0x5000;
     if (address == 0x3FD8) return 0x358637BD;
     if (guestMapped && address == 0x204) return 0x3000;
@@ -760,11 +778,15 @@ STEP = ("[vtraj] f=%d k=%d step_ms=33.333 pl=00F0C104 n=2 "
 # Frame 2 has a camera update but no new physics tick.
 CAMERA = ("[vcam] f=%d k=3 cam=00008000 id=00F0C104 mode=17 span=1 "
           "spring1=1.500,-2.000,3.500 spring2=-4.250,5.000,6.125 tid=N\n")
+# The line of frame 1 prints at the first chase call of frame 2. The fixture
+# has no camera object, so the line has no basis.
+FRAME_CAMERA = ("[vcamf] n=1 f=1 k0=3 k=3 calls=1 spring1=1.500,-2.000,3.500 "
+                "spring2=-4.250,5.000,6.125 look=7.250,-8.500,9.125 tid=N\n")
 TRAJECTORY = ("".join(STEP % (1, k) for k in range(1, 4))
               + "[vcam-init] f=1 k=3 cam=00008000 lr=0020B998 value=235.500 limit=200.000 tid=N\n"
               + CAMERA % 1
               + "[vcam-init] f=2 k=3 cam=00008000 lr=0020B978 value=0.000 limit=0.000 tid=N\n"
-              + CAMERA % 2 + STEP % (3, 4))
+              + FRAME_CAMERA + CAMERA % 2 + STEP % (3, 4))
 TRAJECTORY_REJECTED = f"message={TRAJECTORY_VARIABLE} must be 0 or 1\n"
 TRAJECTORY_CLOCK = f"message={TRAJECTORY_VARIABLE} needs MS_PHYSICS_HZ=30\n"
 CASES = {
@@ -853,8 +875,10 @@ HOOK_MUTANTS = {
     # One clock for all: the hook runs the plan of the frame.
     "one clock runs one tick more": [("    for (unsigned tick = 0; tick < plan.ticks; ++tick) {",
                                       "    for (unsigned tick = 0; tick <= plan.ticks; ++tick) {")],
+    # The bound is a division, not the literal 0: GCC -Wtype-limits rejects an
+    # unsigned comparison with 0, and a mutant must fail by its behavior.
     "one clock runs no tick": [("    for (unsigned tick = 0; tick < plan.ticks; ++tick) {",
-                                "    for (unsigned tick = 0; tick < 0; ++tick) {")],
+                                "    for (unsigned tick = 0; tick < plan.ticks / 1000000u; ++tick) {")],
     "one clock pause keeps the clock": [
         ("        physics_clock::resetFrame();\n        lastChase = {};\n        return;\n"
          "    }\n    const auto plan = physics_clock::takePlan();",

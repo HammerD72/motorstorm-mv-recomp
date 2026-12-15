@@ -965,6 +965,26 @@ The same option also records the final chase camera:
   comparison `value` and `limit`. Other callers report zeros. `lr=0020B978`
   is the flag reset. Match rows by thread, camera and the latest `f` and `k`.
   An update can occur without a new physics tick.
+- `[vcamf]` gives the final chase camera of each game frame. `n` counts the
+  frames with a chase call. `f` and `k0` to `k` give the frame and its ticks.
+  `calls` is the number of chase calls in the frame. `spring1`, `spring2` and
+  `look` are the positions after the last call. `cam` is the object of
+  `g_pCamera` that the renderer reads: the field of view `fov`, the axes
+  `axis0` and `axis1`, the direction `fwd` and the position `pos`. The line
+  prints at the first chase call of the next frame.
+
+The same option also records the rider release of a vehicle (issue 333):
+
+- `[vdmg]` gives each call of `VehicleComponent::ApplyDamage`: the contact
+  impulse `impulse`, the damage scale, the accumulated damage before and
+  after (`damage0`, `damage1`), the health range (`low`, `high`), the level
+  of the component and the flag `exploded`.
+- `[vlevel]` gives each call of `DoLevelDamage` from `ApplyDamage`
+  (`lr=003385C8`) and each call that sets `exploded`. The game releases the
+  rider when `level` is 100 or more.
+- `[vkill]` gives each call of `AIRACEMANAGER::KillDriver`. `dead0` and
+  `dead1` are the dead flag before and after the call. `vehicle` and
+  `character` identify the driver.
 
 Limits:
 

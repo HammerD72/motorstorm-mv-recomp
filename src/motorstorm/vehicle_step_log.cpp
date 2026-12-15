@@ -592,6 +592,50 @@ void motorstorm_observe_havok_update(ppu_context* context) {
     lineStart = now;
 }
 
+// Camera::SetupCameraFromTo 0x1DD960 (call 0x20B780) ends the chase camera. It
+// writes the basis that the renderer reads into the object of g_pCamera
+// (0x10138E10): axis0 at +0x10, axis1 at +0x20, forward at +0x30 (unit
+// vector from the look target to the position), position at +0x40. The field
+// of view is the float at +0x00 (GetCameraFOV 0x1EE1FC).
+constexpr std::uint32_t cameraObject = 0x10138E10;
+constexpr std::uint64_t lookOffset = 0x3C0, spring2Offset = 0x3D0, springOffset = 0x390;
+
+// One [vcamf] line per game frame: the springs and the look target after the
+// last chase call of the frame, and the basis and the field of view as the
+// next frame finds them. The line prints at the first chase call of the next
+// frame, so that it also holds the writes after the chase call of the frame.
+// `n` counts the frames with a chase call.
+struct FinalCamera {
+    std::uint64_t frame = 0, firstTick = 0, lastTick = 0;
+    float spring1[3] = {}, spring2[3] = {}, look[3] = {};
+    unsigned calls = 0;
+};
+thread_local FinalCamera finalCamera;
+thread_local std::uint64_t cameraFrames = 0;
+
+void logFinalCamera() {
+    const auto object = vm_read32(cameraObject);
+    std::fprintf(stderr,
+                 "[vcamf] n=%llu f=%llu k0=%llu k=%llu calls=%u spring1=%.3f,%.3f,%.3f "
+                 "spring2=%.3f,%.3f,%.3f look=%.3f,%.3f,%.3f",
+                 static_cast<unsigned long long>(cameraFrames),
+                 static_cast<unsigned long long>(finalCamera.frame),
+                 static_cast<unsigned long long>(finalCamera.firstTick),
+                 static_cast<unsigned long long>(finalCamera.lastTick), finalCamera.calls,
+                 finalCamera.spring1[0], finalCamera.spring1[1], finalCamera.spring1[2],
+                 finalCamera.spring2[0], finalCamera.spring2[1], finalCamera.spring2[2],
+                 finalCamera.look[0], finalCamera.look[1], finalCamera.look[2]);
+    if (object) {
+        std::fprintf(stderr, " cam=%08X fov=%.3f axis0=%.3f,%.3f,%.3f axis1=%.3f,%.3f,%.3f "
+                     "fwd=%.3f,%.3f,%.3f pos=%.3f,%.3f,%.3f",
+                     static_cast<unsigned>(object), guestFloat(object),
+                     guestFloat(object + 0x10), guestFloat(object + 0x14), guestFloat(object + 0x18),
+                     guestFloat(object + 0x20), guestFloat(object + 0x24), guestFloat(object + 0x28),
+                     guestFloat(object + 0x30), guestFloat(object + 0x34), guestFloat(object + 0x38),
+                     guestFloat(object + 0x40), guestFloat(object + 0x44), guestFloat(object + 0x48));
+    }
+    std::fprintf(stderr, " tid=%llu\n", static_cast<unsigned long long>(hostThreadId()));
+}
 // UpdateCameraVehicle reads the mode through the pointer at +0x1C before
 // dispatch to UpdateFinalChaseCamera. Save the arguments before r3/r4 change.
 void motorstorm_observe_chase_update(ppu_context* context) {
@@ -628,6 +672,18 @@ void motorstorm_observe_chase_update(ppu_context* context) {
     }
     game_original_chase_update(context, liveTicks, nullptr);
     if (!trace) return;
+    // The frame line of the previous frame, before this frame changes the camera.
+    if (finalCamera.calls && finalCamera.frame != trajectoryFrame) {
+        logFinalCamera();
+        finalCamera = {};
+    }
+    if (!finalCamera.calls) {
+        finalCamera.frame = trajectoryFrame;
+        finalCamera.firstTick = trajectoryTick;
+        ++cameraFrames;
+    }
+    finalCamera.lastTick = trajectoryTick;
+    ++finalCamera.calls;
     std::fprintf(stderr,
                  "[vcam] f=%llu k=%llu cam=%08X id=%08X mode=%u span=%u "
                  "spring1=%.3f,%.3f,%.3f spring2=%.3f,%.3f,%.3f tid=%llu\n",
@@ -635,6 +691,106 @@ void motorstorm_observe_chase_update(ppu_context* context) {
                  static_cast<unsigned long long>(trajectoryTick), camera, vehicle, mode, span,
                  guestFloat(camera + 0x390), guestFloat(camera + 0x394), guestFloat(camera + 0x398),
                  guestFloat(camera + 0x3D0), guestFloat(camera + 0x3D4), guestFloat(camera + 0x3D8),
+                 static_cast<unsigned long long>(hostThreadId()));
+    for (unsigned i = 0; i != 3; ++i) {
+        finalCamera.spring1[i] = guestFloat(camera + springOffset + 4 * i);
+        finalCamera.spring2[i] = guestFloat(camera + spring2Offset + 4 * i);
+        finalCamera.look[i] = guestFloat(camera + lookOffset + 4 * i);
+    }
+}
+
+void game_original_apply_damage(ppu_context*);
+void game_original_level_damage(ppu_context*);
+void game_original_kill_driver(ppu_context*);
+
+
+// The rider release of a vehicle (issue 333). Guest addresses of the debug
+// ELF. The observers read guest memory and write none.
+// g_pGlobalSettings keeps the damage scale at +0x24.
+constexpr std::uint32_t globalSettings = 0x10138E48;
+constexpr std::uint32_t lowHealth = 0x10063BEC, highHealth = 0x10063BF0;
+constexpr std::uint32_t onlineInterface = 0x10138D20;
+
+// VehicleComponent::ApplyDamage 0x338474: r3 is the component, r4 the
+// damage_info_struct. WorldCollisionListener::contactPointConfirmedCallback
+// 0x4E6B9C builds the struct: +0x28 the body, +0x40 |computeImpulse|
+// (0x4E4000). ApplyDamage computes level = 100 * impulse * scale /
+// (LowHealth + (HighHealth - LowHealth) * damage + 0.01) and stores it at
+// +0x490. One [vdmg] line per call.
+void motorstorm_observe_apply_damage(ppu_context* context) {
+    const bool trace = trajectory();
+    const auto component = static_cast<std::uint32_t>(context->gpr[3]);
+    const auto info = static_cast<std::uint32_t>(context->gpr[4]);
+    const auto caller = static_cast<unsigned>(context->lr);
+    const bool damage = trace && info && vm_read32(info + 0x28) != 0;
+    const float impulse = damage ? guestFloat(info + 0x40) : 0.0f;
+    const float scale = damage ? guestFloat(vm_read32(globalSettings) + 0x24) : 0.0f;
+    const float before = trace ? guestFloat(component + 0x21C) : 0.0f;
+    game_original_apply_damage(context);
+    if (!trace) return;
+    std::fprintf(stderr,
+                 "[vdmg] f=%llu k=%llu id=%08X lr=%08X guard=%u body=%08X impulse=%.6g scale=%.6g "
+                 "damage0=%.6g low=%.6g high=%.6g level=%.6g damage1=%.6g exploded=%u tid=%llu\n",
+                 static_cast<unsigned long long>(trajectoryFrame),
+                 static_cast<unsigned long long>(trajectoryTick),
+                 vm_read32(component + 0x2C), caller, static_cast<unsigned>(vm_read8(component + 0x10C)),
+                 damage ? vm_read32(info + 0x28) : 0u, static_cast<double>(impulse),
+                 static_cast<double>(scale), static_cast<double>(before),
+                 static_cast<double>(guestFloat(lowHealth)), static_cast<double>(guestFloat(highHealth)),
+                 static_cast<double>(guestFloat(component + 0x490)),
+                 static_cast<double>(guestFloat(component + 0x21C)),
+                 static_cast<unsigned>(vm_read8(component + 0x22C)),
+                 static_cast<unsigned long long>(hostThreadId()));
+}
+
+// VehicleComponent::DoLevelDamage 0x335058: f1 is the level. The decision is
+// at 0x33528C: a level of 100 or more releases the rider when the component
+// is not exploded (+0x22C) and the vehicle is not remote (cr4 at 0x33527C).
+// ApplyDamage returns to 0x3385C8. Render 0x336668 and onMsgSimulateHit
+// 0x337360 call the function for each visual damage level.
+void motorstorm_observe_level_damage(ppu_context* context) {
+    const bool trace = trajectory();
+    const auto component = static_cast<std::uint32_t>(context->gpr[3]);
+    const auto caller = static_cast<unsigned>(context->lr);
+    const float level = static_cast<float>(context->fpr[1]);
+    const bool before = trace && vm_read8(component + 0x22C) != 0;
+    game_original_level_damage(context);
+    if (!trace) return;
+    const bool after = vm_read8(component + 0x22C) != 0;
+    if (caller != 0x003385C8 && before == after) return;
+    std::fprintf(stderr,
+                 "[vlevel] f=%llu k=%llu id=%08X lr=%08X level=%.6g damage=%.6g exploded0=%u "
+                 "exploded1=%u tid=%llu\n",
+                 static_cast<unsigned long long>(trajectoryFrame),
+                 static_cast<unsigned long long>(trajectoryTick),
+                 vm_read32(component + 0x2C), caller, static_cast<double>(level),
+                 static_cast<double>(guestFloat(component + 0x21C)), before ? 1u : 0u, after ? 1u : 0u,
+                 static_cast<unsigned long long>(hostThreadId()));
+}
+
+// AIRACEMANAGER::KillDriver 0x152DB0: r4 is the AIDriverState. Its byte +5 is
+// the dead flag. DRIVER = *(AIDriverState) keeps the character at +0x78 and
+// the vehicle at +0x7C. CharacterSystem::SetRagdollDying (call 0x152E70)
+// releases the rider. One [vkill] line per call.
+void motorstorm_observe_kill_driver(ppu_context* context) {
+    const bool trace = trajectory();
+    const auto state = static_cast<std::uint32_t>(context->gpr[4]);
+    const auto caller = static_cast<unsigned>(context->lr);
+    const auto driver = trace && state ? vm_read32(state) : 0;
+    const bool before = trace && state && vm_read8(state + 5) != 0;
+    game_original_kill_driver(context);
+    if (!trace) return;
+    const bool after = state && vm_read8(state + 5) != 0;
+    std::fprintf(stderr,
+                 "[vkill] f=%llu k=%llu lr=%08X state=%08X vehicle=%08X character=%08X dead0=%u "
+                 "dead1=%u flag258=%u online=%08X remote=%08X wait=%.6g tid=%llu\n",
+                 static_cast<unsigned long long>(trajectoryFrame),
+                 static_cast<unsigned long long>(trajectoryTick), caller, state,
+                 driver ? vm_read32(driver + 0x7C) : 0u, driver ? vm_read32(driver + 0x78) : 0u,
+                 before ? 1u : 0u, after ? 1u : 0u,
+                 driver ? static_cast<unsigned>(vm_read8(driver + 0x258)) : 0u,
+                 vm_read32(onlineInterface), driver ? vm_read32(driver + 0x338) : 0u,
+                 static_cast<double>(state ? guestFloat(state + 8) : 0.0f),
                  static_cast<unsigned long long>(hostThreadId()));
 }
 

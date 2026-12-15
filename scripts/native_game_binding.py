@@ -817,3 +817,22 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+# Observers of the rider release (issue 333: the dismount of the player bike).
+# VehicleComponent::ApplyDamage 0x338474, VehicleComponent::DoLevelDamage
+# 0x335058 and AIRACEMANAGER::KillDriver 0x152DB0. They print the inputs of the
+# decision under MS_VEHICLE_TRAJECTORY=1 and bind with the vehicle step log.
+# The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
+# The block stands after main(): docs/reference/SWITCHES.md pins the line
+# numbers of the options in main().
+DISMOUNT_APPLY_DAMAGE = Contract(PRODUCTION.elf_sha256,
+    '941f9678a037ff2e453c544bcfe9e6503f1752e7c9b622e011b26f328514a23f',
+    'func_00338474', 'game_original_apply_damage', 'motorstorm_observe_apply_damage')
+DISMOUNT_LEVEL_DAMAGE = Contract(PRODUCTION.elf_sha256,
+    'e2b76f7a35cdc88883e22a1da481dd97eacbd241d28425817fe1d30ba1deaf1b',
+    'func_00335058', 'game_original_level_damage', 'motorstorm_observe_level_damage')
+DISMOUNT_KILL_DRIVER = Contract(PRODUCTION.elf_sha256,
+    '3f883c3c16cc49da8c75bf4cac736e175c8e6968bf248ab84174a59af5c42fa7',
+    'func_00152DB0', 'game_original_kill_driver', 'motorstorm_observe_kill_driver')
+VEHICLE_STEP_OBSERVERS += (DISMOUNT_APPLY_DAMAGE, DISMOUNT_LEVEL_DAMAGE, DISMOUNT_KILL_DRIVER)
