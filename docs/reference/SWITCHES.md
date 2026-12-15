@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1113 switch names in 4 tables.
-411 rows have a complete mention. 702 rows have none.
+Scan result: 1116 switch names in 4 tables.
+411 rows have a complete mention. 705 rows have none.
 
 Exclusions of the scan:
 
@@ -224,7 +224,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-spu-simd` | flag | scripts/project.py:75 | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py:18 | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
 | `--observer-mutants` | flag | scripts/check_spurs_scheduler.py:19 | `Reject specific observer faults (requires --observe)` | `docs/VENDOR.md` |
-| `--only` | flag | scripts/check_ppu_fastmem3.py:1462 | `commas: the mutants with one of these texts in the name` |  |
+| `--only` | flag | scripts/check_lock_wait.py:664 | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` |  |
 | `--optimize` | flag | scripts/project.py:71 | `Enable native O1 optimization with symbols and assertions retained` | `docs/BUILDING.md` |
 | `--optimize-guest` | flag | scripts/project.py:73 | `Use checked O2/automatic inlining for the lifted guest units; requires --optimize` | `docs/BUILDING.md` |
 | `--optimize-native-game` | flag | scripts/project.py:78 | `Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize` | `docs/BUILDING.md` |
@@ -293,6 +293,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py:256 | `only the audit and the actual adapter` |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
+| `--source-root` | flag | scripts/check_lock_wait.py:663 | `read each production file below this directory when it exists there` |  |
 | `--spu-dma-fast` | flag | scripts/run.py:146 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py:118 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py:557 | `Second generated tree that holds the lifted SPU images` |  |
@@ -466,7 +467,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:629 |  | `docs/VENDOR.md` |
 | `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9992 |  |  |
 | `IDX_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3023 |  | `docs/VENDOR.md` |
-| `LBP_HLE_JOBDONE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4717 |  |  |
+| `LBP_HLE_JOBDONE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4720 |  |  |
 | `LBP_NO_TASKSET` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1175 |  |  |
 | `LBP_NO_TASKSET_LS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:976 |  |  |
 | `LBP_PERSIST_LS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:595 |  |  |
@@ -574,7 +575,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:785 |  |  |
 | `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:800 |  |  |
 | `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:701 |  | `docs/OPERATIONS.md` |
-| `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3058 |  |  |
+| `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3061 |  |  |
 | `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:129 |  |  |
 | `POKESEM` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:91 |  |  |
 | `POLLSITE` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:345 |  |  |
@@ -893,7 +894,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:381 |  |  |
 | `SPURS_EF_FORCE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2539 |  |  |
 | `SPURS_EF_OBJ_DELIVER` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:444 |  |  |
-| `SPURS_EF_SPU_REPLY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3278 |  |  |
+| `SPURS_EF_SPU_REPLY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3281 |  |  |
 | `SPURS_EF_STATS` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2491 |  |  |
 | `SPURS_EF_WAKE_PARKED` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:455 |  |  |
 | `SPURS_EVENT_D3` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3108 |  |  |
@@ -911,7 +912,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPURS_PM_FLOW_ALL` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:455 |  |  |
 | `SPURS_PM_FRESH` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:261 |  |  |
 | `SPURS_PM_PIPE` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:485 |  | `docs/VENDOR.md` |
-| `SPURS_PM_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4012 |  |  |
+| `SPURS_PM_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4015 |  |  |
 | `SPURS_QUEUE_PUSH` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3435 |  |  |
 | `SPURS_SELF_PICK` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1928 |  | `docs/VENDOR.md` |
 | `SPURS_TASKATTR_DESC` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1450 |  |  |
@@ -927,14 +928,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_ATOM_FULL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1108 |  |  |
 | `SPU_BOUNDARY_DIR` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:559 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `SPU_CALLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:560 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `SPU_CHHIST` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1478 |  | `docs/VENDOR.md` |
-| `SPU_CH_BLOCK` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1609 |  |  |
+| `SPU_CHHIST` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1481 |  | `docs/VENDOR.md` |
+| `SPU_CH_BLOCK` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1612 |  |  |
 | `SPU_CMDDUMP` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1972 |  |  |
 | `SPU_CMDHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1281 |  |  |
 | `SPU_CTX_LOG` | env | vendor/ps3recomp/runtime/spu/spu_lifted_job.h:60 |  | `docs/research/PARKED_MSTREAM.md` |
-| `SPU_DBG_MBOX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1547 |  |  |
+| `SPU_DBG_MBOX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1550 |  |  |
 | `SPU_DEBUG_PRINTS` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2274 |  |  |
-| `SPU_DISPATCH_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2069 |  | `docs/VENDOR.md` |
+| `SPU_DISPATCH_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2072 |  | `docs/VENDOR.md` |
 | `SPU_DMACHK` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:399 |  |  |
 | `SPU_DMATRACE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1675 |  |  |
 | `SPU_DMATRACE_ALL` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:589 |  |  |
@@ -946,21 +947,22 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_DMA_REPEAT_LIMIT` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1607 |  |  |
 | `SPU_DMA_SKIP_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:549 |  |  |
 | `SPU_DMA_WATCH` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:205 |  |  |
-| `SPU_DSPDESC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4898 |  |  |
+| `SPU_DSPDESC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4901 |  |  |
 | `SPU_DSP_IMAGE_EA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:657 |  |  |
 | `SPU_DUMP_GET` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:630 |  |  |
 | `SPU_DUMP_IMPORT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:2025 |  |  |
 | `SPU_DUMP_MISS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1510 |  |  |
-| `SPU_DUMP_OVL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2569 |  |  |
+| `SPU_DUMP_OVL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2572 |  |  |
 | `SPU_EXITTRACE` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:108 |  | `docs/VENDOR.md` |
 | `SPU_FINGERPRINT_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:164 |  | `docs/OPERATIONS.md` |
 | `SPU_FINGERPRINT_STATS` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:181 |  | `docs/VENDOR.md` |
 | `SPU_GETHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:413 |  |  |
+| `SPU_GETLLAR_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:220 |  |  |
 | `SPU_GREAD_RING` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:53 |  | `docs/VENDOR.md` |
 | `SPU_H2LSRC` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1475 |  |  |
 | `SPU_HOST_DEPTH_MAX` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:451 |  | `docs/VENDOR.md` |
 | `SPU_HOST_STACK_BIG` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:649 |  |  |
-| `SPU_IBCOV` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4161 |  |  |
+| `SPU_IBCOV` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4164 |  |  |
 | `SPU_IMAGE_DIAG` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:810 |  |  |
 | `SPU_IMG_DUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:602 |  |  |
 | `SPU_INPLACE_MERGE` | env | vendor/ps3recomp/runtime/spu/spu_inplace_merge_runtime.inc:21 |  | `docs/OPERATIONS.md` |
@@ -968,37 +970,38 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_INTERP_PC_HIST` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:542 |  | `docs/VENDOR.md` |
 | `SPU_INTERP_PC_HIST_WRITE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:565 |  | `docs/VENDOR.md` |
 | `SPU_INTERP_STATS` | env | src/motorstorm/pcm_cubic_adapter.cpp:98 |  | `docs/VENDOR.md` |
-| `SPU_INTERP_UNLIFTED` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4526 |  | `docs/research/NATIVE_JOB_TIMELINE.md` |
-| `SPU_IRQTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3993 |  |  |
+| `SPU_INTERP_UNLIFTED` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4529 |  | `docs/research/NATIVE_JOB_TIMELINE.md` |
+| `SPU_IRQTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3996 |  |  |
 | `SPU_JOBDRAIN` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:121 |  | `docs/VENDOR.md` |
-| `SPU_JOBEXEC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4738 |  |  |
-| `SPU_JOBEXEC_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4749 |  |  |
-| `SPU_JOBMOD_DISPATCH_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4253 |  | `docs/OPERATIONS.md` |
+| `SPU_JOBEXEC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4741 |  |  |
+| `SPU_JOBEXEC_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4752 |  |  |
+| `SPU_JOBMOD_DISPATCH_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4256 |  | `docs/OPERATIONS.md` |
 | `SPU_JOBMOD_HEADER_FNV` | env | vendor/ps3recomp/runtime/spu/spu_jobmod_identity.h:21 |  | `docs/OPERATIONS.md` |
-| `SPU_JOBMOD_STAGE_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3014 |  | `docs/VENDOR.md` |
-| `SPU_JOBTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4668 |  |  |
+| `SPU_JOBMOD_STAGE_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3017 |  | `docs/VENDOR.md` |
+| `SPU_JOBTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4671 |  |  |
 | `SPU_JOB_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_job_dump.inc:270 |  | `docs/OPERATIONS.md` |
 | `SPU_KH_MAX` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:1168 |  |  |
 | `SPU_KH_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:601 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `SPU_LANE_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_context.h:668 |  | `docs/BUILDING.md` |
 | `SPU_LAUNCH_QUIET_IMAGES` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:124 |  | `docs/VENDOR.md` |
-| `SPU_LLARWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1222 |  |  |
-| `SPU_LOCKGUARD` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2598 |  |  |
+| `SPU_LLARWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1225 |  |  |
+| `SPU_LOCKGUARD` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2601 |  |  |
+| `SPU_LOCKLINE_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:91 |  |  |
 | `SPU_LOCKSTEP` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:88 |  | `docs/VENDOR.md` |
 | `SPU_LOCKSTEP_QUANTUM` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:91 |  |  |
-| `SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1826 |  |  |
+| `SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1829 |  |  |
 | `SPU_LSREAD_TRACE` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1792 |  |  |
 | `SPU_LS_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1338 |  |  |
 | `SPU_LS_LOWREAD` | env | src/motorstorm/particle_bind.h:58 |  | `docs/NATIVE_GAME.md` |
 | `SPU_LS_WATCH` | env | src/motorstorm/particle_bind.h:58 |  | `docs/NATIVE_GAME.md` |
-| `SPU_MBOXTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1551 |  |  |
+| `SPU_MBOXTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1554 |  |  |
 | `SPU_MBOX_CHAIN` | env | vendor/ps3recomp/runtime/spu/spu_raw.c:379 |  |  |
 | `SPU_MFCLIST_CAP` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1915 |  |  |
 | `SPU_MFC_OKLOG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:938 |  | `docs/VENDOR.md` |
 | `SPU_MFC_REJLOG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:300 |  |  |
 | `SPU_MFC_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:465 |  |  |
-| `SPU_MISS_DUMP_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4911 |  |  |
-| `SPU_MISS_DUMP_PCMIN` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4912 |  |  |
+| `SPU_MISS_DUMP_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4914 |  |  |
+| `SPU_MISS_DUMP_PCMIN` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4915 |  |  |
 | `SPU_NATIVE_OWNED_IMAGE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:576 |  | `docs/OPERATIONS.md` |
 | `SPU_NATIVE_OWNED_JOBS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:542 |  | `docs/OPERATIONS.md` |
 | `SPU_NATIVE_OWNED_MISS_LOG` | env | vendor/ps3recomp/runtime/spu/spu_native_owned.h:356 |  | `docs/VENDOR.md` |
@@ -1006,20 +1009,20 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_NO_LS0_END` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:115 |  | `docs/VENDOR.md` |
 | `SPU_OVL_DIAG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:696 |  |  |
 | `SPU_PCHIST` | env | src/motorstorm/particle_bind.h:58 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `SPU_PM_CLM` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4760 |  |  |
+| `SPU_PM_CLM` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4763 |  |  |
 | `SPU_PM_CLM_MAX` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:770 |  |  |
 | `SPU_PM_FLOW_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:728 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_GATE_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:679 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_HALT_FORENSIC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:396 |  |  |
 | `SPU_PM_HOME_PASS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:604 |  | `docs/VENDOR.md` |
 | `SPU_PM_INTERP` | env | src/motorstorm/threshold_adapter.cpp:20 |  | `docs/OPERATIONS.md` |
-| `SPU_PM_NATIVE_SVC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3632 |  | `docs/OPERATIONS.md` |
+| `SPU_PM_NATIVE_SVC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3635 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_PC_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:725 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_RETIRE_GUARD` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:790 |  | `docs/OPERATIONS.md` |
-| `SPU_PM_SVC_VERIFY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3633 |  | `docs/OPERATIONS.md` |
+| `SPU_PM_SVC_VERIFY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3636 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_YIELD_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:731 |  | `docs/OPERATIONS.md` |
 | `SPU_POLLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1020 |  |  |
-| `SPU_PROBE_INTERP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4373 |  |  |
+| `SPU_PROBE_INTERP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4376 |  |  |
 | `SPU_PUTEA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1503 |  |  |
 | `SPU_PUTHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:423 |  |  |
 | `SPU_PUTLLC_WHY` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1210 |  |  |
@@ -1035,28 +1038,28 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_SN_DEFER` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:276 |  | `docs/research/PARKED_MSTREAM.md` |
 | `SPU_SPEED` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:884 |  |  |
 | `SPU_STACKEA_WATCH` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:569 |  |  |
-| `SPU_STAGED_MISS_DIR` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4469 |  |  |
+| `SPU_STAGED_MISS_DIR` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4472 |  |  |
 | `SPU_STEPCAP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `SPU_STEPTRACE` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:117 |  | `docs/VENDOR.md` |
 | `SPU_STEPTRACE_FROM` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:119 |  |  |
-| `SPU_SYSCALL_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3220 |  |  |
+| `SPU_SYSCALL_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3223 |  |  |
 | `SPU_TAGPROBE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:2383 |  |  |
 | `SPU_TAILRET` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:504 |  |  |
 | `SPU_TASK_LIFECYCLE_IMAGE` | env | vendor/ps3recomp/runtime/spu/spu_task_lifecycle_trace.h:31 |  |  |
 | `SPU_TASK_LIFECYCLE_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_task_lifecycle_trace.h:27 |  |  |
 | `SPU_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/OPERATIONS.md` |
-| `SPU_TRACE_AT_WALL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5002 |  |  |
+| `SPU_TRACE_AT_WALL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5005 |  |  |
 | `SPU_TRACE_CALLS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:559 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `SPU_TRACE_FILE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5020 |  |  |
-| `SPU_TRACE_FLOWCTX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5009 |  |  |
-| `SPU_TRACE_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5014 |  |  |
-| `SPU_TRACE_MAX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5023 |  |  |
+| `SPU_TRACE_FILE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5023 |  |  |
+| `SPU_TRACE_FLOWCTX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5012 |  |  |
+| `SPU_TRACE_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5017 |  |  |
+| `SPU_TRACE_MAX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5026 |  |  |
 | `SPU_VRAMPC` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1418 |  |  |
 | `SPU_WALKIN_NATIVE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:944 |  |  |
 | `SPU_WATCHEA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1311 |  |  |
 | `SPU_WATCHEA_EVERY` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1321 |  |  |
 | `SPU_WATCHLSA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1347 |  |  |
-| `SPU_WHOPOLLS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1804 |  |  |
+| `SPU_WHOPOLLS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1807 |  |  |
 | `SPU_WORKDESC_DUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:858 |  |  |
 | `SPU_WORKDESC_HDR` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:867 |  |  |
 | `SPU_WORKER_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_lifted_job.h:314 |  |  |
@@ -1064,7 +1067,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SUBVP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:670 |  |  |
 | `SUBVP_RTT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:623 |  |  |
 | `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:142 |  |  |
-| `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:427 |  |  |
+| `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:476 |  |  |
 | `SYNC_TRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:62 |  |  |
 | `SYNC_WATCH` | env | vendor/ps3recomp/libs/sync/cellSync.c:71 |  |  |
 | `SYS_HEAP_DBG` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:897 |  |  |
@@ -1150,12 +1153,12 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_NOEXIT` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:187 |  |  |
 | `YDKJ_NOHDLR` | env | vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c:641 |  |  |
 | `YDKJ_NO_CRI_CTX` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1072 |  |  |
-| `YDKJ_NO_CRI_R4` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4140 |  |  |
+| `YDKJ_NO_CRI_R4` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4143 |  |  |
 | `YDKJ_NO_PORTROUTE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:43 |  | `docs/VENDOR.md` |
 | `YDKJ_NO_REENTRY_ISO` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:499 |  |  |
 | `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:585 |  |  |
 | `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:586 |  |  |
-| `YDKJ_POLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4185 |  |  |
+| `YDKJ_POLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4188 |  |  |
 | `YDKJ_Q23STACK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:41 |  | `docs/VENDOR.md` |
 | `YDKJ_RDY_D2` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:49 |  | `docs/VENDOR.md` |
 | `YDKJ_RWATCH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2181 |  |  |
@@ -1164,11 +1167,11 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_SPURSKERNEL` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:595 |  |  |
 | `YDKJ_SPURS_READY` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:420 |  |  |
 | `YDKJ_SPUTASK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:398 |  |  |
-| `YDKJ_SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4929 |  |  |
+| `YDKJ_SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4932 |  |  |
 | `YDKJ_SPU_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `YDKJ_STOP_HALT` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:530 |  |  |
 | `YDKJ_SYNCLOG` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:140 |  |  |
-| `YDKJ_SYSCALL_ARG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3229 |  |  |
+| `YDKJ_SYSCALL_ARG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3232 |  |  |
 | `YDKJ_TUNERFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:562 |  |  |
 
 ## Vendor tool environment switches
