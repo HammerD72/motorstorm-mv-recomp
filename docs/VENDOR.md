@@ -328,7 +328,12 @@ Checks:
 
 - `python scripts/check_lock_wait.py` compiles the production
   `spu_coherency.c` and `cellSync.c`, runs the waits with hooks and with the
-  switches at 0, and rejects six source mutants.
+  switches at 0, and rejects six source mutants. The contention test counts
+  the parks that end by the safety timeout and not by a wake. With the test
+  hooks the timeout is one second, so no park may end so. With the
+  production timeout of 1 ms for a mutex, fewer than 5 of 100 parks may end
+  so: a holder that the host preempts can let a park time out, and the
+  waiter then re-reads its word and parks again.
 - `python scripts/check_spu_coherency.py` runs its fixture with the parks on.
 - `python scripts/check_runtime_profile.py` tests the two launcher flags.
 

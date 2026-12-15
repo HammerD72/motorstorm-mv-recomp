@@ -9,7 +9,11 @@ vendor/ps3recomp/libs/sync/cellSync.c with an embedded game-free fixture and pro
 - a parked waiter uses no CPU while the lock is held (thread CPU time);
 - a release before the waiter counts itself, before its wait call, with a re-lock
   between the two, and before the ticket wait, is not lost (the waiter acquires
-  in a short time, and no park ends by the safety timeout);
+  in a short time);
+- under contention a park ends by a wake and not by the safety timeout (with the
+  test hooks no park ends by the timeout; with the production timeout of 1 ms for
+  a mutex fewer than 5 of 100 parks, because a preempted holder can let a park
+  time out and the waiter then re-reads its word);
 - with SPU_LOCKLINE_WAIT=0 and SPU_GETLLAR_WAIT=0 the old spin path is taken
   (yields are counted, no park happens) and every wait still ends;
 - seven source mutants fail.
@@ -298,6 +302,7 @@ static void test_contention(void)
     HANDLE th[CONTEND_THREADS];
     int i;
     spu_coh_wait_stat s0 = stat_now();
+    long long sync_parks0 = (long long)atomic_load(&g_sync_wait_parks);
     long long sync_timeouts0 = (long long)atomic_load(&g_sync_wait_timeouts);
 
     TEST("spu_lockline_lock/unlock: 4 threads x 5000 = 20000");
@@ -317,10 +322,29 @@ static void test_contention(void)
     CHECK(g_mutex_counter == CONTEND_THREADS * CONTEND_ITERS);
 
     if (spu_coh_wait_on()) {
-        TEST("contention: no park ends by the safety timeout");
+        /* Under contention a park ends by a wake, not by the safety timeout.
+         * With the hooks the timeout is one second (spu_coh_wait_test_ms), so one
+         * timeout is a lost wake-up. With the production timeouts (1 ms for a
+         * mutex ticket, 50 ms for a lock line) a holder that the host preempts
+         * can let a park end by the timeout; the waiter then re-reads its word
+         * and parks again. A lost wake-up ends each park by the timeout, so the
+         * share of the parks that end so stays below 5 of 100. */
+        TEST("contention: parks end by a wake, not by the safety timeout");
         spu_coh_wait_stat s1 = stat_now();
-        CHECK(s1.lock_timeouts == s0.lock_timeouts);
-        CHECK((long long)atomic_load(&g_sync_wait_timeouts) == sync_timeouts0);
+        long long lock_timeouts = (long long)(s1.lock_timeouts - s0.lock_timeouts);
+        long long sync_parks = (long long)atomic_load(&g_sync_wait_parks) - sync_parks0;
+        long long sync_timeouts = (long long)atomic_load(&g_sync_wait_timeouts) - sync_timeouts0;
+        if (lock_timeouts || sync_timeouts) {
+            fprintf(stderr, "note: %lld lock-line parks and %lld of %lld mutex parks ended by the timeout\n",
+                    lock_timeouts, sync_timeouts, sync_parks);
+        }
+#ifdef SPU_COH_WAIT_TEST_HOOKS
+        /* The lock-line statistics exist only with the hooks. */
+        CHECK(lock_timeouts == 0);
+        CHECK(sync_timeouts == 0);
+#else
+        CHECK(sync_timeouts * 20 <= sync_parks);
+#endif
     }
 }
 
