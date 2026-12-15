@@ -29,8 +29,16 @@ static u32 native_depth_debug(void)
     return (u32)mode;
 }
 
+/* The entry fields of a unit are written only together with the mask bit of
+ * that unit (depth_alias_prepare, native_depth_prepare). The record array
+ * starts zeroed, and this function is the only writer of zero into these
+ * fields. Both masks zero therefore means every entry field is already zero.
+ * The test saves a 744 byte store into a record. The clear runs at the record
+ * of a record and again at its batch prepare; a mask is set only after the
+ * prepare of the batch before it resolved a depth entry of that slot. */
 static void native_depth_clear(D3D12DrawRecord* dr)
 {
+    if (!(dr->depth_sample_mask | dr->depth_alias_mask)) return;
     memset(dr->depth_view, 0, sizeof(dr->depth_view));
     memset(dr->depth_sampled_slot, 0, sizeof(dr->depth_sampled_slot));
     dr->depth_sample_mask = 0;

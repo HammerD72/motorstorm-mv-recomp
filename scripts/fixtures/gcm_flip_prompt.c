@@ -63,6 +63,7 @@ uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
 /* The read sync transport (vm_read_sync_pages, vm_read_sync_any,
  * vm_read_sync_dispatch) comes from runtime/memory/guest_read_sync.c. */
 void rsx_fps_stats_on_flip(void) {}
+void lv2_sync_wake(void) {}   /* GCM sync wait: sys_timer.c is not part of this fixture */
 u32 g_rsx_last_reference;
 void rsx_d3d12_composite_from_offscreen(u32 raw_off) { (void)raw_off; }
 int rsx_draw_engine_enabled(void) { return 0; }
@@ -77,6 +78,9 @@ int rsx_live_draw_resolve_blit(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, 
 { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)x; (void)y; (void)w; (void)hh; return 0; }
 void rsx_state_init(rsx_state* state) { (void)state; }
 int rsx_process_method(rsx_state* state, u32 method, u32 data) { (void)state; (void)method; (void)data; return 0; }
+/* Refused: the FIFO runs the per-word path (the stub above). */
+int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count)
+{ (void)state; (void)method; (void)words; (void)count; return 0; }
 void rsx_raise_user_cmd(u32 arg) { (void)arg; }
 ps3_guest_caller_fn g_ps3_guest_caller;
 PPU_THREAD_LOCAL ppu_context* g_active_ctx;

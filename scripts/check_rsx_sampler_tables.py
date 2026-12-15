@@ -77,6 +77,7 @@ def main():
             shutil.copy(FIX / 'rsx_sampler_d3d12_mock.h', include / 'd3d12.h')
             shutil.copy(VIDEO / 'rsx_d3d12_guest_sampler.h', include / 'rsx_d3d12_guest_sampler.h')
             shutil.copy(VIDEO / 'rsx_depth_sample.h', include / 'rsx_depth_sample.h')
+            shutil.copy(VIDEO / 'rsx_bytes.h', include / 'rsx_bytes.h')
             (include / INC).write_text(inc_text, encoding='utf-8')
             unit = include / 'test.c'
             unit.write_text(unit_text, encoding='utf-8')
@@ -119,14 +120,16 @@ def main():
              '            if (h->heap) h->heap->lpVtbl->Release(h->heap);', ['shutdown-failed'],
              'failed shutdown retirement never releases heaps'),
             ('memo-ignores-depth',
-             '        (!mask || !memcmp(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))) {',
+             '        (!mask || (s_sampler_memo.depth_mask == dmask &&\n'
+             '                   (!dmask || rsx_bytes_equal(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))))) {',
              '        1) {', [], 'a changed depth view is not served from the memo'),
+
             ('memo-ignores-mask', 's_sampler_memo.valid && s_sampler_memo.mask == mask &&', 's_sampler_memo.valid &&',
              [], 'the fallback mask is not served from the memo'),
-            ('memo-ignores-set', '        !memcmp(s_sampler_memo.set, set, sizeof set) &&\n', '', [],
+            ('memo-ignores-set', '        rsx_bytes_equal(s_sampler_memo.set, set, sizeof set) &&\n', '', [],
              'a cleared unit is not served from the memo'),
             ('memo-ignores-registers',
-             '        !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&\n', '', [],
+             '        rsx_bytes_equal(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&\n', '', [],
              'sampled unit change is kept'),
             ('memo-outlives-retirement', '    s_sampler_memo.valid = 0;   /* the base heap can restart at slot 0 */\n',
              '', [], 'the table is created again at slot 0 after a retirement'),

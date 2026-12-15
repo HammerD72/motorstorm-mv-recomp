@@ -140,16 +140,22 @@ static void detect(D3D12DrawRecord* dr, int* fb, unsigned* fb_units) {
     *fb_units = _fb_units;
 }
 static int s_fb;
+static void fixture_target_slots(const D3D12DrawRecord* dr, int targets[4]) {
+    targets[0] = off_rt_find(dr->rt_off);
+    for (int i = 0; i < 3; i++) targets[i + 1] = off_rt_find(dr->rt_mrt[i]);
+}
 /* The per-unit block of the pre-pass, for one unit that resolves to OffRT slot rt. */
 static ID3D12Resource* use_run(D3D12DrawRecord* dr, int u) {
-    const int _u = u, rt = dr->tex_rt[u];
+    const int _u = u, rt = dr->tex_rt[u], _d = 0;
+    int s_batch_color_slots[1][4];
+    fixture_target_slots(dr, s_batch_color_slots[0]);
     const u32 wslot = 64;
     int _fb;
     unsigned _fb_units;
     detect(dr, &_fb, &_fb_units);
     s_fb = _fb;
 @USE@
-    (void)rt; (void)_u; (void)wslot; (void)_fb; (void)_fb_units;   /* a mutant can drop their last use in the block */
+    (void)rt; (void)_u; (void)_d; (void)wslot; (void)_fb; (void)_fb_units;
     return _src;
 }
 /* The miss check of the replay loop, for the targets that are bound. */
@@ -200,27 +206,24 @@ static const char* st_switch_on(void) { return switch_is(1); }
 static const char* st_switch_0(void) { return switch_is(0); }
 static const char* st_switch_1(void) { return switch_is(1); }
 static const char* st_target_rt_off(void) {
-    D3D12DrawRecord dr;
-    record(&dr, OFFS(2), 0, 0, 0);
-    CHECK(off_rt_is_draw_target(&dr, 2) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 3) == 0);
+    const int targets[4] = {2, -1, -1, -1};
+    CHECK(off_rt_is_draw_target(targets, 2) == 1);
+    CHECK(off_rt_is_draw_target(targets, 3) == 0);
     return NULL;
 }
 static const char* st_target_mrt(void) {
-    D3D12DrawRecord dr;
-    record(&dr, OFFS(1), OFFS(2), OFFS(3), OFFS(4));
-    CHECK(off_rt_is_draw_target(&dr, 1) == 1 && off_rt_is_draw_target(&dr, 2) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 3) == 1 && off_rt_is_draw_target(&dr, 4) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 0) == 0);
-    record(&dr, 0, OFFS(0), 0, OFFS(5));
-    CHECK(off_rt_is_draw_target(&dr, 0) == 1 && off_rt_is_draw_target(&dr, 5) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 2) == 0);
+    const int dense[4] = {1, 2, 3, 4};
+    const int sparse[4] = {-1, 0, -1, 5};
+    CHECK(off_rt_is_draw_target(dense, 1) && off_rt_is_draw_target(dense, 2));
+    CHECK(off_rt_is_draw_target(dense, 3) && off_rt_is_draw_target(dense, 4));
+    CHECK(!off_rt_is_draw_target(dense, 0));
+    CHECK(off_rt_is_draw_target(sparse, 0) && off_rt_is_draw_target(sparse, 5));
+    CHECK(!off_rt_is_draw_target(sparse, 2));
     return NULL;
 }
 static const char* st_target_none(void) {
-    D3D12DrawRecord dr;
-    record(&dr, 0, 0, 0, 0);
-    for (int k = 0; k < POOL; k++) CHECK(off_rt_is_draw_target(&dr, k) == 0);
+    const int targets[4] = {-1, -1, -1, -1};
+    for (int k = 0; k < POOL; k++) CHECK(!off_rt_is_draw_target(targets, k));
     return NULL;
 }
 /* The detection block keeps the program mask in the record whatever it decides. */
@@ -628,7 +631,7 @@ STATES = {
 MUTANTS = (
     ('default off', "on = !(e && e[0] == '0');", "on = (e && e[0] != '0');", 'switch on by default'),
     ('is-draw-target without the MRT entries',
-     '    for (int m = 0; m < 3; m++)\n        if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;\n',
+     '    for (int m = 1; m < 4; m++)\n        if (targets[m] == slot) return 1;\n',
      '', 'MRT entries are draw targets'),
     ('failed creation returns a resource', '        r->snap = NULL;\n', '        return r->snap;\n',
      'snapshot creation failed'),
@@ -637,9 +640,10 @@ MUTANTS = (
     ('detection without the program mask', '(_fb_units & (1u << _u)) && dr->tex[_u].set', 'dr->tex[_u].set',
      'detect unsampled unit'),
     ('unit use without the program mask',
-     'if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(dr, rt)) {', 'if (_fb && off_rt_is_draw_target(dr, rt)) {',
+     'if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(s_batch_color_slots[_d], rt)) {',
+     'if (_fb && off_rt_is_draw_target(s_batch_color_slots[_d], rt)) {',
      'use unsampled unit keeps direct binding'),
-    ('unit use without the draw-target test', ' && off_rt_is_draw_target(dr, rt)) {', ') {',
+    ('unit use without the draw-target test', ' && off_rt_is_draw_target(s_batch_color_slots[_d], rt)) {', ') {',
      'use other target keeps direct binding'),
     ('miss check without the program mask', '(dr->fb_units & (1u << _u)) && ', '', 'miss silent outside the record mask'),
     ('miss check without the pipeline mask', '(!dpso || (dsampler_mask & (1u << _u))) &&', '1 &&',
