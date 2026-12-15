@@ -2,7 +2,6 @@
 import argparse
 from dataclasses import dataclass, replace
 import hashlib
-import itertools
 import json
 from pathlib import Path
 import re
@@ -660,22 +659,29 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
     selected_symbols = {entry.symbol: entry for entry in selected}
     for relative, symbols in grouped.items():
-        if len(symbols) > 8:
+        # Each function adds its recipes to every text of the functions before
+        # it (none, or one recipe): the texts double per function.
+        if len(symbols) > 12:
             raise ValueError('Too many bindings in one translation unit')
         source = (source_root(roots, relative)/relative).read_bytes()
         # Legacy and current recipes for the same symbol are alternatives.
         # Each combination applies at most one verified recipe per function.
+        # The combinations share their prefixes: the text that holds the first
+        # recipes is transformed once per recipe of the next function, in the
+        # order of the functions.
         choices = [(None, *recipes) for recipes in symbols.values()]
         wanted = tuple(selected_symbols.get(symbol) for symbol in symbols)
-        for combination in itertools.product(*choices):
-            changed = source
-            for entry in combination:
-                if entry is not None:
-                    changed = transform(changed, entry, read_windows(elf, entry))
-            sha = hashlib.sha256(changed).hexdigest()
+
+        def combine(combination, text, depth):
+            if depth < len(choices):
+                for entry in choices[depth]:
+                    combine(combination + (entry,),
+                            text if entry is None else transform(text, entry, read_windows(elf, entry)), depth + 1)
+                return
+            sha = hashlib.sha256(text).hexdigest()
             allowed.setdefault(relative, set()).add(sha)
             if combination == wanted and any(wanted):
-                changes[relative] = changed
+                changes[relative] = text
                 for entry in combination:
                     if entry is None:
                         continue
@@ -691,6 +697,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                             {'symbol': symbol, 'body_sha256': body_sha}
                             for symbol, body_sha in entry.companions]
                     bindings.append(binding)
+
+        combine((), source, 0)
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
     if not output.exists():
@@ -815,10 +823,6 @@ def main():
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))
 
 
-if __name__ == '__main__':
-    main()
-
-
 # Observers of the rider release (issue 333: the dismount of the player bike).
 # VehicleComponent::ApplyDamage 0x338474, VehicleComponent::DoLevelDamage
 # 0x335058 and AIRACEMANAGER::KillDriver 0x152DB0. They print the inputs of the
@@ -836,3 +840,8 @@ DISMOUNT_KILL_DRIVER = Contract(PRODUCTION.elf_sha256,
     '3f883c3c16cc49da8c75bf4cac736e175c8e6968bf248ab84174a59af5c42fa7',
     'func_00152DB0', 'game_original_kill_driver', 'motorstorm_observe_kill_driver')
 VEHICLE_STEP_OBSERVERS += (DISMOUNT_APPLY_DAMAGE, DISMOUNT_LEVEL_DAMAGE, DISMOUNT_KILL_DRIVER)
+
+# The program entry stands after the last contract: the configure runs this
+# file as a program, and a contract that stands after the entry is not bound.
+if __name__ == '__main__':
+    main()
