@@ -867,6 +867,31 @@ class MenuReplayTests(unittest.TestCase):
             self.assertEqual(result['retry_receipt_missing'], 1)
             self.assertTrue(result['target_observed'])
 
+    def test_restart_rejects_ambiguous_pause_selection_and_long_throttle(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            def screen(name, left):
+                image = root / (name + '.bmp')
+                synthetic_bmp(image, left)
+                return dict(label=name, reference=str(image), roi=[0, 0, 80, 40], mode='contrast')
+            play = dict(screen('play', 10), mask=0x4000, polls=4)
+            route = dict(schema=1, elf_sha256='test', steps=[play], target=screen('hud', 20))
+            plan = {'count': 2, 'continue': screen('resume', 30), 'restart': screen('restart', 50)}
+            path = root / 'route.json'
+            path.write_text(json.dumps(dict(route, race_restart=plan)))
+            for key, other in [('continue', 'restart'), ('restart', 'continue')]:
+                gates = load_profile(path)['race_restart']
+                self.assertTrue(matches(plan[key]['reference'], gates[key]))
+                self.assertFalse(matches(plan[key]['reference'], gates[other]))
+            for invalid in [dict(plan, restart=plan['continue']), dict(plan, restart=None),
+                            dict(plan, count=True), dict(plan, count=0), dict(plan, count=3)]:
+                path.write_text(json.dumps(dict(route, race_restart=invalid)))
+                with self.assertRaises(ValueError):
+                    load_profile(path)
+            path.write_text(json.dumps(dict(route, race_restart=plan, gameplay_hold=dict(mask=512, polls=60000))))
+            with self.assertRaisesRegex(ValueError, 'blocks the pause'):
+                load_profile(path)
+
     def test_gameplay_hold_key_loads_and_rejects_invalid_forms(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
