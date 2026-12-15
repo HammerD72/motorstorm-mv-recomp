@@ -185,7 +185,11 @@ The preset gives a value to an option only where the command line leaves that op
 default. An option that you pass keeps your value, also a value that equals the default. Without
 `--preset` the launcher changes nothing.
 
-The set has four groups. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
+The preset also sets `RSX_DEFORM_TARGETS=00A80500`, `RSX_DEFORM_BUFFER=1` and `RSX_VP_COMPACT=1`.
+Use `--rsx-switch KEY=VALUE` to override one of these values. For example, use
+`--rsx-switch RSX_DEFORM_BUFFER=0` to keep the original GPU read path for the terrain.
+
+Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
 `--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
 and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
 `--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
@@ -300,6 +304,24 @@ required step succeeds, including after a stalled-screen continuation of that st
 records it as `gameplay_hold` in `menu-replay.json`. The vehicle rides the throttle until
 it hits something; the replay has no steering. Frame times from a run with the hold are
 not comparable with runs without it, because the race now drives deep gameplay.
+
+### Repeat a loaded race
+
+Use a private menu replay profile with a race HUD target. Check both LAP and
+POS. Remove `gameplay_hold`. Add `race_restart` with `count` (1 or 2),
+`continue` and `restart`. The last two fields are screen gates. Use different
+internal BMPs of the pause menu with the two selections. Use `mode: "contrast"`
+and a region that includes the selection highlight. At 1280×720 the tested
+region is `[500, 262, 278, 98]`.
+
+Run with `--vehicle-step-log 1 --physics-hz 30 --replay-screen-stride 45`
+and the matching build. Allow time for normal PLAY and about 12 seconds per
+cycle within the 155-second limit. Each cycle checks the HUD, opens Pause,
+selects Restart and waits for a new countdown and racing mode. It then
+applies R2 for 32 polls and observes five seconds of driving. Check
+`restarts.jsonl` and the grid and end captures. A short repeat does not
+replace a cold start, a full drive or a wreck test. Start a new process
+after changing the executable.
 
 ### Native menu boot
 
@@ -418,6 +440,21 @@ to the guest code. The rule for such code is one tracked folder:
 `MS_FRAME_TIME=0` calls only the original function in each wrapper. One
 executable then holds both arms of an A/B test.
 
+Whole ticks are the default with the 30 Hz physics clock (`--physics-hz 30`).
+`MS_FRAME_TICKS=1` (launcher `--frame-ticks 1`, the default) gives one source
+of the tick count. The frame wrapper plans the whole 30 Hz ticks of each frame,
+T1 gets the time of these ticks, and the Havok wrapper runs the same count.
+The cap is 8 ticks per frame. Above 30 presents per second, a frame without a
+tick gives T1 the step 0. The race countdown keeps the measured time.
+`docs/NATIVE_GAME.md` holds the rule once, in the section
+[Frame time with whole ticks](NATIVE_GAME.md#frame-time-with-whole-ticks).
+
+`MS_FRAME_TICKS=0` (`--frame-ticks 0`) is the measured path. T1 holds the time
+between two frames, and the Havok wrapper owns an accumulator. The bullets
+below describe that path. With whole ticks two of them change: T1 gets the
+time of the ticks, and the three 1/30 s words hold the time of the ticks.
+Without `--physics-hz 30` the switch has no effect.
+
 - Measured game step. Before the original runs, the wrapper sets the step mode
   of the time mode of T1 to 1. `Timer + 0x18` holds the `TimeMode` and
   `TimeMode + 0x1C` holds the step mode, 32 bit. `Timer::Step` (0x673704) then
@@ -465,6 +502,9 @@ executable then holds both arms of an A/B test.
   A fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) writes
   `min(rate x n x step, 0.05084746)`: the time of T1 holds the rate on a
   grid too.
+  With whole ticks (`MS_FRAME_TICKS=1`, the default with `--physics-hz 30`)
+  `frame` is the time of the ticks of the frame, so the word holds the time
+  of T1.
   - At 30 FPS the word is the guest constant `0x3D088889` up to a difference
     of 1e-5.
   - At another frame time each site gets the time of its frame. The angle and
@@ -475,17 +515,11 @@ executable then holds both arms of an A/B test.
     (time rate 0.2) the blur angle is the game time of the frame: one fifth of
     the angle at the rate 1.0. The ELF uses the constant 1/30 s at the six
     sites, so the console shows the larger angle in the death cam.
-- Accelerator ramp. A third 1/30 s word holds the same value as the two words
-  above. `evo::gamevehicle::GameVehicleSystem::ApplyInputs` (`0x651A60`) reads
-  GOT `0xE8E314` with `lfs` at `0x651ABC`. When the accelerator of the input
-  request is above the accelerator of the vehicle, the vehicle gets its value
-  plus the word (`fadds` at `0x651AC0`, `stfs` at `0x651AC4`). The call runs
-  once per frame (`GameManager::ApplyInputs`) for the player and for each AI
-  vehicle. The behaviour at 30 FPS is the reference: the pedal goes from 0 to
-  1 in 30 frames, that is 1.0 s. With the constant 1/30 s of the ELF the ramp
-  takes 0.67 s at 45 FPS and 0.5 s at 60 FPS. With the frame time in the word
-  the ramp takes 1.0 s of game time at each frame rate, plus less than one
-  frame.
+- Accelerator word. The debug ELF reads GOT `0xE8E314` in
+  `GameVehicleSystem::ApplyInputs` (`0x651A60`). The function adds the word
+  to the stored pedal value at `0x651AC0`. It then reloads the requested
+  pedal value from the input at `0x651AD0` and overwrites that result.
+  The word does not control the effective pedal or correct the grip.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
@@ -495,7 +529,10 @@ measured countdown.
 `ApplicationProcessing`:
 `[dt5] t1 wall_us=<W> t1_us=<S> frames=<N> steps=<K> dropped_us=<D> pace_us=<P> substep_k=<n> tid=<id>`.
 `W` is the wall time of the second in microseconds. `S` is the sum of the steps
-of the main game timer T1 in the same time. `N` is the number of calls. `K`,
+of the main game timer T1 in the same time. The first call sets the start
+time. Each report starts where the previous report ended. `N` counts the
+completed intervals. Older logs counted one extra T1 step per report.
+Do not compare their `S / W` ratios with new runs. `K`,
 `D` and `P` belong to the fixed step. `n` is the multiplier of the vehicle
 sub-steps that the wrapper stores, or `-`. `id` is the last field: the
 identifier of the host thread. Windows gives the thread identifier of the
@@ -588,12 +625,13 @@ the frame time is higher. Runs `ph31` and `ph32` (preset, 60 FPS limit,
 with a step of T1 in the window run 8 iterations. The other half steps run 6 or
 10 iterations. The unit changes between 1.04 ms and 1.39 ms. The p50 of the last
 1800 frames of the preset arm is `+3.01 ms` and `+1.64 ms` higher than the p50
-of the measured arm at the same limit (two runs per arm). The wrapper writes the
-multiplier and the step of T1 of one frame together. `[INFERENCE]` The cause is
-that the thread of `HavokUpdate` is not the frame thread: `HavokUpdate` reads
-the step of T1 at its start and the multiplier later, so the two values come
-from two frames. The `tid` field of the `[dt5]` and `[vstep]` lines names the
-threads of a run. See `docs/research/FRAME_RATE.md`.
+of the measured arm at the same limit (two runs per arm). Deck run
+`play-20261213T151924Z` shows all 118 `[dt5]` timer lines and all 67 `[vstep]`
+lines on thread 352. The wrapper writes the new multiplier before
+`ApplicationProcessing` uses the previous step of T1. `Timer::Step` runs at
+`0x112DC`, after the update. The multiplier and the step of T1 can therefore
+come from two frames on one thread. The 30 Hz world clock (`--physics-hz 30`)
+rejects this combination. See `docs/research/FRAME_RATE.md`.
 
 `MS_VEHICLE_SUBSTEP_UNCAP` removes the 8-sub-step cap below 30 FPS. The default
 is off (`0` or unset, or `1` when `MS_DYNAMIC_FPS=1` and unset). With
@@ -609,7 +647,8 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 240 Hz grid becomes a default only after the visual check of the owner.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
-the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
+the five words, the three 1/30 s words, the whole ticks of T1 with one clock
+for all, the UI step rule
 with forced frame times at both baselines, the base arm, the T1 log, the
 fixed step with its frame pacing and the vehicle sub-step word with its log
 line. Mutants of each rule must fail. The command
@@ -781,7 +820,23 @@ records it in `launch.json`. The value 1 needs a build with the identity flag
 `vehicle_step_log`. Without that build, the launcher stops and starts no
 process. An unset value or 0 prints nothing.
 
-The hook `src/motorstorm/vehicle_step_log.cpp` wraps six lifted functions:
+With this build, `--physics-hz 30` selects the 30 Hz physics clock
+(`MS_PHYSICS_HZ=30`). It runs zero or more complete world updates per frame.
+A 200 ms frame runs six updates at full speed. Slow motion scales each
+update. Pause clears the partial tick. The clock limits each frame to eight
+ticks and reports discarded time as `[physics] dropped_us`. On each path the
+clock keeps the partial tick of the previous frame. With whole ticks
+(`--frame-ticks 1`, the default) the frame wrapper plans the ticks of each
+frame, and the hook runs the count of the plan. With `--frame-ticks 0` the
+clock is the accumulator of the hook, and T1 holds the measured time. See
+[Native frame time](#native-frame-time).
+The UI and accelerator use up to eight ticks of elapsed time instead of the
+single-step limit of 50.85 ms. Slow motion scales the accelerator, not the
+pause menu. This mode does not interpolate vehicle poses. It cannot run with a fixed timer
+grid, the dynamic FPS preset or vehicle step overrides. The default `0`
+keeps the original frame-based update. Logging is optional in either mode.
+
+The hook `src/motorstorm/vehicle_step_log.cpp` wraps six physics functions:
 `HavokUpdate`, `HavokSystem::Update`, `applyActionPreUpdate`,
 `applyActionPostPostUpdate`, `applyCarAction` and `applyBikeAction`. It reads
 the float argument and two words of the action: the count at `+0x0C` and the
@@ -819,6 +874,98 @@ the measured table of `docs/research/FRAME_RATE.md`.
 `python scripts/check_vehicle_step_log.py` checks the launcher lines, the
 registration, the hook and the lifted bodies.
 
+### Vehicle trajectory log
+
+With the `--vehicle-step-log` build and `--physics-hz 30`,
+`--vehicle-trajectory 1` enables the vehicle trajectory log
+(`MS_VEHICLE_TRAJECTORY=1`). The default is `0`.
+
+The launcher requires `--physics-hz 30` and a matching executable whose
+`build_identity.json` matches the executable and ELF hashes and explicitly sets
+`vehicle_step_log`, `frame_time`, `physics_clock`, and `vehicle_trajectory` to
+`true`. Missing, `false`, or non-boolean capability fields are rejected,
+including older executables that record `physics_clock` without
+`vehicle_trajectory`. The 30 Hz clock also rejects `--dynamic-fps 1`,
+`--vehicle-substeps 8`, `--vehicle-substep-uncap 1`, `MS_FRAME_TIME` other than
+`1`, and `MS_FIXED_STEP` other than `0`. The launcher always writes
+`MS_VEHICLE_TRAJECTORY` (`0` or `1`) to the child environment, overrides any
+inherited value, and records it in `launch.json` and `final.json`.
+`--vehicle-step-log 1` is optional when `--vehicle-trajectory 1` is on.
+
+When `MS_VEHICLE_TRAJECTORY=0` or unset, the hook prints nothing and reads no
+guest vehicle memory. A value other than `0` or `1` stops the run with
+`MS_VEHICLE_TRAJECTORY must be 0 or 1`. `MS_VEHICLE_TRAJECTORY=1` without
+`MS_PHYSICS_HZ=30` stops the run with
+`MS_VEHICLE_TRAJECTORY needs MS_PHYSICS_HZ=30`.
+
+After each complete 30 Hz physics clock step, the hook writes one `[vtraj]` line
+to `native.err` with one write:
+
+`[vtraj] f=<frame> k=<tick> step_ms=<ms> pl=<hex8> n=<count> [id=<hex8> p=<0|1> ty=<type> pos=<x,y,z> rot=<xx,xy,xz,yx,yy,yz,zx,zy,zz> lin=<vx,vy,vz> ang=<wx,wy,wz>]... tid=<id>`
+
+- `f` is the 1-based count of `HavokUpdate` calls on the thread that enter the
+  30 Hz clock with active positive time. Frames that run zero ticks increment `f`
+  and print no `[vtraj]` line. Frames that run multiple ticks print one line per tick with
+  the same `f`.
+- `k` is the 1-based count of completed 30 Hz ticks on the thread.
+- `step_ms` is the game time of the tick in milliseconds (`33.333` at full
+  speed, scaled during slow motion).
+- `pl` is the 8-digit hex `vehicleID` of the player from `g_pAIRaceManager`
+  (`00000000` when the vehicle system, race manager, or player slot is absent).
+- `n` is the count of active vehicle slots with both a `GameVehicleAction` and
+  an `hkRigidBody`.
+- Each active vehicle entry prints in slot order (`0` to `15`):
+  - `id` is the 8-digit hex `vehicleID` (`00F0C0FF + slot`).
+  - `p` is `1` when `id` matches `pl`, and `0` otherwise.
+  - `ty` is the signed vehicle type word from `VehicleState`, or `-1` when
+    absent.
+  - `pos` is the world-frame position `(x, y, z)` in meters.
+  - `rot` is the nine floats of rotation columns `X`, `Y`, and `Z` in the world
+    frame.
+  - `lin` is the linear velocity `(vx, vy, vz)` in m/s.
+  - `ang` is the angular velocity `(wx, wy, wz)` in rad/s.
+- `tid` is the identifier of the host thread.
+
+A crash and its reset move a vehicle in one step:
+
+- `[vrespawn]` comes before the `[vtraj]` line of a step that moves one
+  vehicle by more than 5 m from its position in the previous step of the
+  same thread. It gives the vehicle ID, the step, the positions before and
+  after, and the distance in meters.
+
+The same option also records the final chase camera:
+
+- `[vcam]` gives the
+  camera address, vehicle ID, mode, `span` and both spring positions after
+  each update. These positions are not the final view. With `--physics-hz 30`,
+  the chase camera divides target velocity by the number of completed ticks
+  between consecutive updates of the same view. This applies to the reset
+  test and spring damping even when tracing is off. `span` is the divisor.
+  It stays at one on a cut, a pause, a target change or a frame without a tick.
+- `[vcam-init]` gives the
+  return address of each initialisation. Only `lr=0020B998` reports the
+  comparison `value` and `limit`. Other callers report zeros. `lr=0020B978`
+  is the flag reset. Match rows by thread, camera and the latest `f` and `k`.
+  An update can occur without a new physics tick.
+
+Limits:
+
+- The observers read vehicle and camera state. They write no guest memory.
+- It requires the production ELF and `--physics-hz 30`; it does not run on the
+  per-frame physics update.
+- It scans at most 16 vehicle slots. Inactive slots or slots without an action
+  or rigid body are omitted (before race load, `n=0`).
+- Each `[vtraj]` line uses a fixed 16,384-byte buffer and throws
+  `Vehicle trajectory does not fit its line` if a line overflows it.
+- The hook inherits the 30 Hz clock cap of 8 ticks per frame; dropped stall time
+  appears as `[physics] dropped_us`, and pause clears the partial tick and
+  prints no `[vtraj]` line.
+- Logging writes one line per 30 Hz tick (30 lines per second at full speed, up
+  to 16 vehicles per line) to `native.err`. Use it for physics trajectory checks
+  and not for clean frame-time measurements.
+- Readings show post-tick rigid-body state only; wheel forces, sub-step
+  intermediates, and render interpolation poses are not logged.
+
 ### Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main
@@ -849,10 +996,10 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
-### Native vehicle batch verify
+### Native vehicle batch execution
 
-`--vehicle-batch {0,verify}` enables shadow verification of standalone host
-vehicle physics execution against the live SPU path. The default is `0` (off).
+`--vehicle-batch {0,verify,direct}` selects how to run vehicle physics.
+The default is `0` (original batch submission).
 
 Build with `python scripts/project.py build --native-vehicle-batch`. This binds
 `func_008A5F38` (`ProcessAllVehiclesSPU`) and `func_008A5F78`
@@ -873,6 +1020,14 @@ lines (`batches`, `jobs`, `mask1`, `mask7`, `other`, `ok`, `mismatch`, `bails`,
 `fallbacks`, `mask1_us`, `mask7_us`) to `native.err`. The first four mismatches
 write `mismatch_<count>.bin` under `temp/vehicle-batch-shadow/`. See
 [Native vehicle batch shadow verification](NATIVE_GAME.md#native-vehicle-batch-shadow-verification).
+
+Use `--vehicle-batch direct` only with a build that records
+`vehicle_batch_direct=true`. An older verification build cannot run this mode.
+The first batch supplies the vehicle template. For supported batches, the host
+runs the vehicle jobs instead of SPURS. Check `direct_batches` and `direct_jobs`
+in `native.err`. Both must increase during driving. Check `fallbacks` and
+`bails` before comparing frame times. Do not time `verify` as a replacement:
+it runs both paths.
 
 `python scripts/check_native_vehicle_batch.py` checks the launcher lines,
 registration, adapter fixture, and mutants.
@@ -902,13 +1057,74 @@ digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
 `--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
 present. The lifted part also compiles the adapter with the real header.
 
+### Native render pose interpolation
+
+`--pose-interp 1` shows each vehicle and rider between the last two 30 Hz
+physics ticks on the frames that have no tick. The build must use
+`python scripts/project.py build --pose-interp 1`. The launcher needs
+`--physics-hz 30` and `--frame-ticks 1` with it. The module
+`src/motorstorm/pose_interpolation.cpp` binds nine lifted guests: the pose
+sync, the two hierarchy setters, the character and the camera update, the
+world transform evaluation and the render. It writes the interpolated pose
+before each window and restores the true bytes after the window.
+
+The module turns on when two of the last four frame plans have no tick and
+the mean plan interval is below 25 ms. It turns off after eight plans with a
+tick, or when the mean plan interval is 30 ms or more. So it stays off at 30
+frames per second.
+
+`--pose-interp-log 1` prints one `[pose]` line for each vehicle and each
+present, and the `[pose-facts]` lines of the first four syncs with a member.
+The log also runs with `--pose-interp 0`; the module then writes no guest
+byte. The launcher sets `MS_POSE_INTERPOLATION` and
+`MS_POSE_INTERPOLATION_LOG` from the two switches.
+
+`MS_POSE_INTERPOLATION_DEBUG=1` adds the `[pose-debug]` lines: the guest
+values that the guards of each vehicle sync read. The launcher does not set
+it. Its default is `0`.
+
+`python scripts/check_pose_interpolation.py` audits the launcher lines, the
+registration lines, the module with its fixture, and the identity of the nine
+lifted bodies. It needs no game run.
+
+### Native shadow pass
+
+`src/motorstorm/shadow_pass.cpp` compiles the packets of the shadow map
+pass into a native draw list. Build with
+`python scripts/project.py build --native-shadow-pass 1`. The default `0`
+binds nothing and adds no source. Then start with
+`--native-shadow-pass native` or `--native-shadow-pass compare`. The
+default is `--native-shadow-pass off`. The launcher sets
+`MS_NATIVE_SHADOW_PASS` and records it in `launch.json`. `native` or
+`compare` requires a build whose identity records `native_shadow_pass` and
+matches the executable SHA-256. Otherwise the launcher stops without
+starting the game.
+
+`compare` keeps the guest FIFO. The consumer compares each replayed draw
+with the list. Use it first. `native` replaces the packets of the pass
+with one sideband word. The producer prints `[native-shadow] mode=<mode>`
+on first use and one line with the pass, draw, group and fallback counts at
+exit. The rules are in
+[Native shadow pass producer](NATIVE_GAME.md#native-shadow-pass-producer).
+
+In `native` mode, `RSX_NATIVE_JOIN=1` (the default) joins the draws after
+the first of a group to the record of the first draw. Each joined draw keeps
+its own constants. A draw that cannot join makes its own record.
+`RSX_NATIVE_JOIN=0` gives every draw its own record. The
+`[native-shadow] consumer` line ends with `joined=<n>`. The compare line
+ends with the pass totals of the producer.
+
+`python scripts/check_native_shadow_pass.py` checks the wiring, the
+producer text, the fixture and mutants. Add `--lifted <tree>/ppu` locally
+when the generated PPU tree is present.
+
 ### Present limit (issue 481)
 
-The game takes the frame delta of the vehicle physics from real time (issue
-#481). At 30 FPS and at 60 FPS the physics pipeline is the pipeline of the
-console. `scripts/run.py --fps-limit N`, with N from 1 to 240, holds the game
-at a fixed rate. Use it to compare the tyre grip at 30 FPS and at 60 FPS with
-the same replay. The limit presents at most N guest frames a second: a flip
+The console runs at 30 FPS. Without the experimental physics clock, the
+game takes a world step for each frame. At 60 FPS it takes twice as many
+world steps with half the time per step. Use `scripts/run.py --fps-limit N`
+with N from 1 to 240 to compare tyre grip at different rates with the same
+replay. The limit presents at most N guest frames a second: a flip
 that comes early waits until `1 / N` s passed from the start of the previous
 present.
 
@@ -929,10 +1145,18 @@ The launcher sets `GCM_FLIP_LIMIT_FPS=N` and records it in `launch.json`.
 frame clock writes `[FPSLIMIT] fps=<N> prompt=1` to `native.err` at the first
 held flip. A value outside 1 to 240 keeps the limit off.
 
-`python scripts/check_flip_limit.py` checks the hold, the beat rule and the
-launcher lines.
+To test rate changes during a ride, use `--fps-limit 240 --prompt-flip`.
+This holds each requested flip until the frame clock takes it. Set
+`MS_TEST_FLIP_SEQUENCE=1` and `MS_TEST_FLIP_ARM` to the path of a new file
+under the worktree's `temp` directory. Create the file after the race
+countdown. The limit changes to 30, 5, 60 and 30 FPS for ten seconds each.
+It then returns to the configured limit. The sequence runs once. Each
+`[FLIPSEQ]` line in `native.err` gives the new limit, time and frame count.
+Use the differences between lines to measure the actual rate. A 60 FPS
+limit does not prove that the game delivers 60 FPS.
 
-Measured result: none. No run yet.
+`python scripts/check_flip_limit.py` checks the hold, the beat rule, the
+rate sequence and the launcher settings.
 
 ## Capture discipline
 
@@ -1160,7 +1384,8 @@ from the stored conversion instead of converting it again. Stored output
 lives in two upload-heap arenas of `RSX_VC_CACHE_MB` MiB each (default 256).
 `verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
 and compared, and a difference is counted as `BAD=` in the stats line.
-`RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents. The
+`RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents.
+`RSX_VCACHE_EVERY=<n>` sets the number of presents between two lines. The
 launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
@@ -1251,6 +1476,43 @@ readback of a row is ready at the start of the next batch, and the timestamps
 add overhead. Game-free coverage:
 [check_rsx_draw_profile.py](../scripts/check_rsx_draw_profile.py).
 
+`--profile-renderer` also writes `rsx_pass.csv` next to `rsx_phases.csv`: one
+row per render pass and batch. A pass is the target set of the records: the
+colour targets `rt0` to `rt3`, the depth target `zeta`, and the size `w` x
+`h`. `guest_draws` counts the draw and clear callbacks of the pass. `draws`
+and `verts` count the GPU draws. `merged_draws` counts the guest draws that
+`RSX_DRAW_MERGE` added to the record of an earlier draw. `cb_reused` counts
+the records that `RSX_CB_REUSE` gave the constant slots of the previous
+record. `capture_ms` is the FIFO decode and record time. `prep_ms` is the SRV
+window and PSO lookup time. `replay_ms` is the command record time.
+`cpu_ms` is their sum. `mr1` to `mr11` count the guest draws that
+`RSX_DRAW_MERGE` refused, by rule: 1 record kind or index buffer, 2 vertex
+count not a multiple of 3, 3 vertex layout, 4 the place of the vertices
+(`RSX_SEG_MERGE=0`, or the range pool is full), 5 program control, 6 raster,
+blend and depth, 7 targets and viewport, 8 textures and samplers, 9 CPU surface
+read or CPU deformation, 10 read of a surface that the record writes, 11
+programs and constants. `prim_triangles`, `prim_quads`, `prim_strips`,
+`prim_fans` and `prim_other` count the guest draws by guest primitive. The
+`[RSXPASS]` log lines repeat the sums each second: the 12 passes with the
+largest capture, preparation and replay cost, then one `overflow` line for
+all other passes. `rsx_pass.csv` has every pass. `RSX_PASS_PROFILE=0` stops
+the timer. `RSX_PASS_CSV` gives another path. `RSX_DRAW_MERGE=1` (the default)
+merges a draw with the whole GPU state of the previous record, for every guest
+primitive that expands to a triangle list. `RSX_SEG_MERGE=1` (the default) lets
+a merged draw start a new range of the record when its vertices do not follow
+the last range. `RSX_SEG_INDIRECT=1` (the default) replays the ranges of a
+record with one `ExecuteIndirect` per vertex buffer. The
+timer adds two clock reads per draw. Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py). Design:
+[VENDOR.md](VENDOR.md#pass-timer-constant-slot-reuse-and-draw-merge-333).
+
+For a diagnostic launch, set `RSX_PHASE_DRAW_ARM_FILE` to an absolute marker
+path in the game process. The renderer records batch timings before the
+marker. When the marker file appears, it adds per-draw timestamps to the next
+16 submitted batches. This includes batches without a Present. It flushes
+the draw CSV after the last batch. Use a new marker path for each run. Do
+not use a draw trace to measure frame rate.
+
 Four more columns tell whether a draw has the GPU state of the previous
 draw of the batch. `cmd` is a bit sum. Bit 1: the mid-batch snapshot sits
 before the draw. Bit 2: a clear record sits before the draw. Bit 4: the
@@ -1264,6 +1526,16 @@ the file. The first row of a batch has `state_eq` 0. `barriers` is not
 part of `state_eq`. Two draws with `state_eq` 1 differ only in the vertex
 data that they read. The record reads the b0 slot (8224 bytes) and the b1
 constants of each draw for the signatures.
+
+Four more columns name the vertex source of each draw. `vtx_ea` is the
+guest offset of the first enabled vertex attribute with a stride.
+`vtx_layout` is the mask of the enabled attributes with a stride. `vtx_off`
+is a FNV-1a signature of the 16 attribute descriptors (offset, stride,
+size, type, frequency). `vtx_imm` is a FNV-1a signature of the 16 immediate
+attribute vectors. The four words are 0 when the backend has no guest state
+for the draw. Use them to tell why a draw that repeats from one frame to
+the next has another vertex cache key: another address, another layout, or
+other content.
 
 `--spurs-kernel-notify 0|1` (default `0`) selects `SPURS_KERNEL_NOTIFY=1`.
 The SPURS coordinator thread looks for new job demand once per period. With
@@ -1574,6 +1846,31 @@ and 4 MiB per thread). See
 [VENDOR.md](VENDOR.md#exact-spu-fingerprint-cache-issue-172) for design details.
 Game-free coverage:
 [check_spu_fingerprint_cache.py](../scripts/check_spu_fingerprint_cache.py).
+
+`--spu-lockline-wait 0|1` (default `1`) parks a host thread that waits for the
+SPU lock-line lock or for a `cellSync` mutex ticket after its spin budget
+(`WaitOnAddress`). Before, the thread span and yielded. On a host with more
+runnable threads than logical CPUs, each yield gave its CPU to a spinner for
+1 to 3 ms (Steam Deck, issue 333: one PPU worker of Havok was runnable for
+73 % of each long physics step). The value `0` sets `SPU_LOCKLINE_WAIT=0` and
+keeps the spin and yield. The launch record names the key when it is set.
+`--spu-getllar-wait 0|1` (default `1`) parks an SPU task thread after 1024
+`GETLLAR` reads of one unchanged 128-byte line, until a writer of the line
+wakes it. A SPURS policy module never parks. The value `0` sets
+`SPU_GETLLAR_WAIT=0` and keeps the busy loop. Game-free coverage:
+[check_lock_wait.py](../scripts/check_lock_wait.py). Design:
+[VENDOR.md](VENDOR.md#blocking-waits-issue-333).
+
+`--gcm-sync-wait 0|1` (default `1`) makes the main game thread wait for the
+reference publish of the renderer (`lv2_sync_wake`) instead of spinning in
+`sys_timer_usleep(30)` in `GcKernel::SyncPreviousFrameInternal`. The value `0`
+sets `GCM_SYNC_WAIT=0` and keeps the spin. The default removes an inherited
+`GCM_SYNC_WAIT`. The launch record names the key when it is set. The wait
+needs a build with the native game binding of the production ELF. On the
+Steam Deck the wait cut the main thread CPU from 40.71 to 26.31 ms per fresh
+frame (A/B of build 3). Game-free coverage:
+[check_gcm_sync_wait.py](../scripts/check_gcm_sync_wait.py). Design:
+[NATIVE_GAME.md](NATIVE_GAME.md#gcm-sync-wait).
 
 `--spu-inplace-merge 0|1` defaults to `0`. The launcher clears inherited
 `SPU_INPLACE_MERGE*` values. Explicit `1` sets `SPU_INPLACE_MERGE=1` and

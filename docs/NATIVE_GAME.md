@@ -394,6 +394,12 @@ comparisons cover architectural state rather than host accounting fields.
 Unknown captured host FP state and atomic external-state equivalence remain
 outside that replay proof.
 
+The admission accepts the context status of the lifted job runner
+(`SPU_STATUS_STOPPED`) as well as `SPU_STATUS_RUNNING`. A halted, stopped or
+channel-waiting context stays refused. A context whose local store is not its
+private one stays refused. `python scripts/check_pcm_cubic.py` holds these
+cases and one mutant for each wrong admission.
+
 In a separate unsuspended CPU replay executable, five alternating windows per
 side used one captured input, 50,000 operations, 32 warmups and consistent owned
 thread affinity. Reference median was 133.501 microseconds (132.223–135.296);
@@ -978,20 +984,75 @@ bodies and compiles the adapter with the real generated header.
 
 Measured result: none. No run yet.
 
+## Native render pose interpolation
+
+Issue 333, fix A. `src/motorstorm/pose_interpolation.cpp` binds nine lifted
+bodies of the production ELF: `MotorStormRender::SyncWorldTransforms`
+(0x0026C4F8), `VehicleComponent::onMsgSyncTransforms` (0x003304E8),
+`Character::UpdatePosition` (0x002340CC), `Hierarchy::SetLocalToWorld`
+(0x0085CB10), `Hierarchy::SetLocalToParent` (0x0085BCA0),
+`CharacterSystem::Update` (0x005BB7A4), `CameraSystem::Update` (0x00217168),
+`ModuleManager::EvaluateWorldTransforms` (0x00268724) and
+`MotorStormRender::Render` (0x00284564). The contracts `POSE_SYNC` to
+`POSE_RENDER` in `scripts/native_game_binding.py` hold the body identity of
+each. `POSE_SYNC` and the two setters pin the companions that the module
+reads, among them `evo::sceneresources::Hierarchy::Evaluate` (0x0085BEE0).
+
+The CMake option is `PORT_NATIVE_POSE_INTERPOLATION`. It needs
+`PORT_NATIVE_FRAME_TIME`. `python scripts/project.py build --pose-interp 1`
+sets it for the production ELF and writes `pose_interpolation` into the build
+identity.
+
+Check: `python scripts/check_pose_interpolation.py`. It audits the launcher
+lines, the registration lines of the CMake module, of the build wrapper and
+of the binding script, the module with its fixture, and the identity of the
+nine lifted bodies with a lifted tree.
+
+### Guest proof of the model of the pose module
+
+The first host run of the module printed no `[pose]` line while the fixture
+passed (issue 333, run `20261215T111235Z`). Two fields of the model were
+wrong. The fixture now takes each field below from a guest instruction, and
+its case `live samples` holds the live words of host run `20261215T112758Z`.
+The mutants `hierarchy-vtable-word` and `vehicle-id-as-slot` of the check
+must fail. The lifted C lines are in `ppu_recomp.cpp_001.cpp` (the vehicle
+sync), `ppu_recomp.cpp_003.cpp` and `ppu_recomp.cpp_004.cpp` of the generated
+tree. A call site is the address that the lifted line assigns to `lr`, less
+4. An address with "count" comes from the count of the lifted lines after a
+`loc_` label.
+
+| Field | Module constant | Guest proof | Lifted C line | Live sample |
+| --- | --- | --- | --- | --- |
+| Component to vehicle | `component_vehicle = 0x130` | `VehicleComponent::onMsgSyncTransforms` 0x003304E8: `lwz r0, 0x130(r3)` at 0x00330518 (count) | `ctx->gpr[0] = vm_read32(ctx->gpr[3] + 0x130);` | component 403B7500, vehicle 4D284F70 |
+| Vehicle to hierarchy | `vehicle_hierarchy = 0x314`, `scene_hierarchy = 0xC` | the getter 0x006D73FC of `evo::motorstorm::Vehicle`: `lwz r3, 0x314(r3)` at 0x006D73FC, `addi r3, r3, 0xC` at 0x006D7400 | `ctx->gpr[3] = vm_read32(ctx->gpr[3] + 0x314); ctx->gpr[3] = ctx->gpr[3] + (int64_t)(0xC);` (`_003.cpp:182081`) | scene 4D28B7D0, setter `r3` 4D28B7DC. The first word of the embedded Hierarchy is the vtable pointer 1006A200 |
+| Vehicle ID | `component_vehicle_id = 0xEC`, `vehicle_id_base = 0x00F0C0FF` | 0x003304E8: `lwz r4, 0xEC(r26)` at 0x00330604 (count). The ID is the `r4` of `GetState` | `ctx->gpr[4] = vm_read32(ctx->gpr[26] + 0xEC);` (`_001.cpp:310889`) | 00F0C0FF at 403B7500, 00F0C103 at 403BB500 |
+| State lookup | `toc_vehicle_owner = 0x1888`, `state_stride = 0x58`, `state_bias = 0xAD3DA860` | `GameVehicleSystem::GetState` 0x0064DFDC: `mulli r4, r4, 0x58` at 0x0064DFDC, `addis r4, r4, 0xAD3E` at 0x0064DFE0, `add r4, r4, r3` at 0x0064DFE4, `addi r4, r4, -22432` at 0x0064DFE8, `lwz r3, 0(r4)` at 0x0064DFEC. Call at 0x00330618 with `this = *(*(TOC - 0x1888))` | `ctx->lr = 0x0033061C; func_0064DFDC(ctx);` (`_001.cpp:310901`) | `*(TOC - 0x1888)` is 10138E80. `0x00F0C0FF * 0x58 + 0xAD3DA860` is `0x29`, so the slot of an ID is `ID - 0x00F0C0FF` |
+| Node that the sync reads first | `component_node = 0x220` | 0x003304E8: `lwz r5, 0x220(r26)` at 0x003305BC (count) | `ctx->gpr[5] = vm_read32(ctx->gpr[26] + 0x220);` (`_001.cpp:310881`) | last node 44 and last node 122 |
+| Node matrix and dirty flag | `hierarchy_local = 0xC`, `matrix_bytes = 64`, `hierarchy_flag = 0x1C` | `Hierarchy::SetLocalToWorld` 0x0085CB10 and `Hierarchy::SetLocalToParent` 0x0085BCA0: 64 bytes at `*(r3 + 0xC) + node * 64`, then `stb ..., 0x1C(r3)` | body at `_004.cpp:25399` | 5 and 13 setters per sync |
+| Member kinds | `kind_world = 1`, `kind_parent = 2` | call sites in 0x003304E8: `SetLocalToWorld` at 0x00330B00, 0x00330BE0, 0x00330D34, 0x0033115C, 0x003311AC; `SetLocalToParent` at 0x00330A48, 0x00330F4C, 0x00331130 | `ctx->lr = 0x00330B04; func_0085CB10(ctx);` | world 1 and parent 4 (sample 1); world 1 and parent 12 (sample 2) |
+| Node count | `resource_node_count = 0x20` of `*(hierarchy + 4)` | [INFERENCE] from the lifted `Hierarchy::Evaluate` 0x0085BEE0; no live line prints it | | |
+
 ## Native vehicle batch shadow verification
 
 `VehicleSystemBase::ProcessAllVehiclesSPU` (`func_008A5F38`) submits a batch of
 vehicle physics jobs to SPURS image 219, and
 `VehicleSystemBase::WaitForCompletionSPU` (`func_008A5F78`) waits for them and
 restores PPU vtables. The opt-in binding
-`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for shadow
-verification before any live SPURS bypass is enabled.
+`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for verification
+and direct execution.
 
 Mode switch. `MS_VEHICLE_BATCH` is `0` (or unset/empty) by default, which
 passes directly through to `game_original_vehicle_batch_process` and
 `game_original_vehicle_batch_wait`. `MS_VEHICLE_BATCH=verify` enables shadow
-verification. Any other value throws
-`MS_VEHICLE_BATCH must be 0 or verify`.
+verification. `MS_VEHICLE_BATCH=direct` runs eligible batches on the host
+instead of SPURS. The launcher rejects other values.
+
+Direct mode keeps the original order of the vehicle stages. Only independent
+vehicles in the same stage can run in parallel. Each job uses the original
+time step and iteration count. The host keeps results private until the
+matching wait. It restores the vehicle pointers and clears the job count
+after it writes all results. Unsupported batches use the original path.
+`direct_jobs` counts published jobs, not attempts or shadow comparisons.
 
 Template capture. On the first verified SPU entry into image 219 in
 `src/motorstorm/vehicle_update_adapter.cpp`, the adapter snapshots the static
@@ -1136,3 +1197,257 @@ declared output set. The stack bytes of the lifted frames are not in the
 output set: a missing native store to the stack is not caught.
 
 Measured result: no frame time is measured on this commit alone.
+
+## Native shadow pass producer
+
+Problem (issue 333). The shadow map pass of a race frame is one render
+list of the game. The lifted game writes each packet of the pass into the
+GCM command buffer. The RSX thread decodes the packets, prepares the draws
+and records them. The Deck capture of work package A
+(`temp/issue333/summary.json`, key `passcost`) gives 15.865 ms median CPU
+per frame on the starting grid (1,392 frames), and 11.91 ms CPU with 1.04 ms
+GPU for 1,736 draws of a traced driving frame. 79.7% of 6,064 traced draws
+have the same state as the draw before them.
+
+Change. `src/motorstorm/shadow_pass.cpp` compiles the packets of the pass
+into a native draw list. `src/motorstorm/native_draw_list.h` is the ABI of
+the list (ABI version 2, C11 and C++17). The consumer is in
+`vendor/ps3recomp/libs/video/cellGcmSys.c` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. The binding replaces two
+lifted functions:
+
+| Contract | Lifted TU | Symbol | Original name | Native entry | Body SHA-256 |
+|---|---|---|---|---|---|
+| `SHADOW_PASS_SCOPE` | `ppu_recomp.cpp_001.cpp` | `func_00259880` | `game_original_shadow_pass_scope` | `native_shadow_pass_scope` | `2a9a98a13191c734db296611d97d957c81fc6508bfa7a5c045060e53585df51d` |
+| `SHADOW_PASS_LIST` | `ppu_recomp.cpp_003.cpp` | `func_00778E08` | `game_original_shadow_pass_list` | `native_shadow_pass_list` | `c6a2143fd5ff1c8b14a7b7bba4832e128116b9031ed4218d34a740cd34f00c78` |
+
+Production ELF SHA-256:
+`3e68c72f8fbd6a30ef30d4535462cf70f1cc86d111f56574adb7dd2c255e0706`.
+`SHADOW_PASS_LIST` pins three lifted companions of unit 003: `func_007974F0`
+(`View::Render`) `7caba658438f8b61ca3b69c46c51fe26e8da844a432833ed0adf9c8adac7b8cb`,
+`func_00776750` (`RenderCommandExecutor::Execute`)
+`bbd86f4bc5f7555d69fad9ca54a241f0e0ccc407c61389553f8e2e124373064d`, and
+`func_0079E8A8` (`RenderSystemATG::DrawIndexed`)
+`906045f7dd19cc313c86d5ac4f47b9d4f826fcda81e98b8ea17119f3ea6135f3`.
+The build stops when the ELF, a body or a companion body has another hash.
+
+Producer steps. `native_shadow_pass_scope` calls the original
+`ShadowMapModule::GenShadowMap` and counts the depth of the scope.
+`native_shadow_pass_list` does these steps:
+
+1. It reads `begin`, `end` and `current` of `GcKernel::ms_context`
+   (`0x10276F24`) and `put` of the control block (`0x102770C0`).
+2. It calls the original `evo::renderer::RenderList::Render`. The original
+   writes the packets of the pass after `current`.
+3. It reads the four words again.
+4. It compiles the words of the span into one `MsNativeDrawPass`. A ring of
+   four slots holds the passes. One pass holds at most 4,096 draws in at
+   most 1,024 groups.
+
+A fallback leaves the guest words in the FIFO. The pass then runs as
+before. The reasons are:
+
+- `MS_NDL_FB_MODE_OFF`: the mode is `off`.
+- `MS_NDL_FB_OUT_OF_SCOPE`: the list runs outside `GenShadowMap`.
+- `MS_NDL_FB_EMPTY_SPAN`: the original wrote no word.
+- `MS_NDL_FB_WRAP_OR_JUMP`: the span holds a jump, a call or a return
+  packet, or a packet that ends past the span.
+- `MS_NDL_FB_UNSUPPORTED_METHOD`: the span holds a semaphore or timestamp
+  method (`0x1D6C`, `0x1D70`, `0x1D74`, `0x1800`), a subchannel other than
+  0, or an NV406E method.
+- `MS_NDL_FB_BAD_HEADER`: a packet header has a form that the producer
+  does not read.
+- `MS_NDL_FB_UNSUPPORTED_PRIM`: a draw has a primitive that the list does
+  not hold.
+- `MS_NDL_FB_OVERFLOW`: the pass needs more draws, groups or constant
+  words than one slot holds (65,536 constant words).
+- `MS_NDL_FB_RING_BUSY`: the consumer holds each of the four slots.
+
+Vertex constants. The list keeps each `SET_TRANSFORM_CONSTANT_LOAD` word
+and each vertex constant word of the span as one word, in the order of
+the FIFO. The walk of the consumer applies each word through
+`rsx_process_method`, the store function of the FIFO decoder. The
+decoder counts each constant word. So the write counters, the load
+cursor and the dirty range of the vertex constants are equal after the
+span on the native path and on the guest path. A constant word with the
+bytes that are already in the slot is also in the list. The other
+register families keep one delta for each register. The walk does not
+reproduce their dirty flags.
+
+Sideband word. In `native` mode the producer publishes the slot, then
+writes one word `0xFEAE0000 | slot` at the saved `current` and sets
+`current` to the saved value plus 4. Bits 31..29 of the word are 7, so the
+word is no packet of the FIFO walker. The consumer reads the slot index
+with the mask `0x7FFF`, takes the slot, submits the list and replays the
+end state of the pass onto its RSX state. `compare` mode leaves the guest
+FIFO unchanged. The producer queues the span (`fifo_start_ea`,
+`fifo_end_ea` as guest addresses, `slot_index`) for the consumer. The
+consumer then compares each replayed draw with the list.
+
+Switches. `MS_NATIVE_SHADOW_PASS` selects `off`, `native` or `compare`.
+An unknown value keeps the pass off and prints one line. The producer
+writes `[native-shadow] mode=<mode>` on first use. At exit it writes one
+line `[native-shadow] mode=<m> native_passes=<n> fallback_passes=<n>
+native_draws=<n> native_groups=<n> fallback_draws=<n> compare_passes=<n>
+compare_draws=<n> compare_mismatches=<n> end_state_mismatches=<n>
+fb_empty=<n> fb_wrap=<n> fb_method=<n> fb_header=<n> fb_overflow=<n>
+fb_ring=<n> fb_prim=<n>`.
+
+Build: `python scripts/project.py build --native-shadow-pass 1` sets
+`PORT_NATIVE_SHADOW_PASS=ON` only for the verified production ELF. The
+build adds `src/motorstorm/shadow_pass.cpp`, and defines
+`MOTORSTORM_NATIVE_SHADOW_PASS=1` with the include path of `src` for
+`cellGcmSys.c` and `rsx_d3d12_backend.c`. The default `0` adds no source
+and changes no compile command. Build identity records
+`native_shadow_pass`. The launcher option is `--native-shadow-pass
+{off,native,compare}`; see
+[Native shadow pass](OPERATIONS.md#native-shadow-pass).
+
+Check: `python scripts/check_native_shadow_pass.py`. It audits the
+producer, the header, the method addresses and the wiring, then compiles
+and runs `scripts/fixtures/native_shadow_pass.cpp` with the production
+decoder and mutants of the producer. With `--lifted <tree>/ppu`, it
+checks the body SHA-256 of the five lifted functions in that tree.
+
+Measured result: no frame time is measured on this commit alone.
+
+## GCM sync wait
+
+Problem (issue 333). The main game thread polls `ctrl->ref` in
+`GcKernel::SyncPreviousFrameInternal`. It calls `sys_timer_usleep(30)` 330 to 400
+times per frame while the renderer thread is behind. `sys_timer_usleep_untraced`
+spins for that call. That costs about 10 ms of main thread CPU per frame on the
+Steam Deck.
+
+Change:
+
+- `gcm_ref_publish_one` in `libs/video/cellGcmSys.c` calls `lv2_sync_wake()`. The
+  call stands after the write of the new reference and before the queue advance.
+- `runtime/syscalls/sys_timer.c`: a `sys_timer_usleep` call that returns to the
+  bound address waits on an event and on the waitable timer of the thread. The
+  timeout is `max(usec, 200)` us. The event ends the wait when the renderer
+  publishes a reference. A publish since the last wait of the thread ends the
+  call at once. Other callers keep the old code. The wait is on by default.
+  `GCM_SYNC_WAIT=0` turns it off. The launcher flag is `--gcm-sync-wait 0`.
+- `scripts/native_game_binding.py` reads the three words of the call site at
+  `0x00C7EFDC` from the original ELF. It does so only when the SHA-256 of the
+  ELF is `PRODUCTION.elf_sha256`. It writes `ms_sync_wait_site.h` with the
+  return address `0x00C7F7C0` into `native-world-input` of the build tree. For
+  another ELF it removes an old header.
+- `sys_timer.c` includes that header when it exists. It compares the three words
+  with the loaded guest code. Without the header, or with other words, the old
+  code runs.
+
+The guest loop still reads `ctrl->ref` and decides. The wait changes timing only.
+
+Risk:
+
+- A lost wake ends at the timeout. One call costs then `max(usec, 200)` us.
+- Wake storm: each publish of a FIFO chunk wakes one parked waiter. The waiter
+  reads `ctrl->ref` once and calls again. The wake does nothing when no thread
+  is parked.
+- A wrong return address takes the old code. The check of the three words covers
+  a loaded program that is not the bound one.
+
+Build and run. The header exists only in a build with the native game binding of
+the production ELF. The wait is on by default.
+
+Measured result (Steam Deck, A/B of build 3, exe `e035c0c57278`, arm `sync`
+with `GCM_SYNC_WAIT=1` against arm `base`): main thread CPU 40.71 to 26.31 ms
+per fresh frame (-14.40 ms), process CPU -23.40 ms, frame time 46.69 to
+45.56 ms (-1.13 ms), p90 frame time -1.86 ms, +0.53 FPS. The pixel check is
+inside the noise floor. This result made the wait the default.
+
+Check: `python scripts/check_gcm_sync_wait.py` (9 modes, 19 mutants).
+`check_runtime_profile.py` tests the launcher flag.
+
+## Frame time with whole ticks
+
+Problem (issue 333). With the measured step, two clocks give the time of a
+frame. T1 gets the time between two frames. The Havok wrapper runs 30 Hz ticks
+from its own accumulator. Animation, IK and camera then step with another time
+than the vehicle. That is the limb quiver.
+
+Change. `src/motorstorm/physics_clock.h` holds one clock for the two wrappers.
+`physics_clock::planFrame` gives the plan of a frame. `physics_clock::takePlan`
+hands the plan to the Havok wrapper. The clock is one object for each thread.
+The three source files of the change are `src/motorstorm/frame_time.cpp`,
+`src/motorstorm/physics_clock.h` and `src/motorstorm/vehicle_step_log.cpp`.
+This page is the only description of the rule.
+
+One source of the tick count. The frame wrapper measures the frame and plans
+it before the original `ApplicationProcessing` runs.
+
+- `plan.ticks` is the count of whole 1/30 s ticks of the frame. The clock keeps
+  the unfinished tick for the next frame.
+- T1 gets `plan.frameUs`: `plan.ticks` times 33,333 us. The wrapper puts that
+  time in the fixed step of the time mode of T1 for the time of the call. The
+  clock carries the third of a microsecond of each tick, so T1 takes whole
+  microseconds. The sum of the steps of T1 equals the wall time within one
+  tick, minus the time above the cap.
+- The Havok wrapper takes the plan and runs `plan.ticks` calls of
+  `HavokUpdate` with the world time of the plan. A second `HavokUpdate` in the
+  same frame, or one without a plan, runs no tick.
+- A pause (`SetGamePause` 0x38DD88) resets the clock.
+
+Switch. `MS_FRAME_TICKS` selects the path. The launcher option is
+`--frame-ticks {0,1}`. `launch.json` records the value.
+
+- `1` is the default with the clock on (`--physics-hz 30`, `MS_PHYSICS_HZ=30`).
+- `0` is the measured path. T1 holds the time between two frames. The Havok
+  wrapper owns an accumulator.
+- Without the clock (`MS_PHYSICS_HZ=0`) the switch has no effect. T1 keeps the
+  measured step.
+- Another value stops the run with `MS_FRAME_TICKS must be 0 or 1`.
+- A fixed timer grid (`MS_FIXED_STEP`) keeps its own path.
+
+Frame words with the switch on:
+
+- The five 1/60 s ticker words hold the measured frame time. The menus keep
+  their speed above 30 presents per second.
+- The three 1/30 s words (wheel blur, spray plume size, accelerator) and the
+  vehicle sub-step word hold the time of the ticks with the time rate of T1.
+
+Cap. `physics_clock::maxTicks` is 8 ticks for each path. A longer frame gives 8
+ticks (266,667 us). `plan.droppedUs` holds the time above the cap. The hook
+prints `[physics] dropped_us=<n>` when that time is 1 us or more. The `[dt5]`
+line holds it in `dropped_us`.
+
+dt = 0. Above 30 presents per second, a frame without a whole tick gives T1
+the step 0. Each reader of the step of T1 gets 0 in that frame, and Havok runs
+no tick. Static scan of the lifted tree: within two call levels below
+`MotorStorm::Update` (0x4EBD10), 20 functions receive dt in a float argument
+that they read. 2 of them have a floating point division, with 20 sites. No
+divisor comes from dt. Stores of dt into memory (16) and indirect calls with dt
+(32) are not followed. The runtime proof is part of the build 5 test plan: the
+Deck menu path passes every screen gate, and the ride has no NaN and no
+teleport in the vehicle step log.
+
+Countdown. The race countdown keeps the measured time on each path.
+`GAMEFLOWMANAGER::onMsgUpdate` (0x390BD4) steps its own timer
+(GAMEFLOWMANAGER + 0x30) with its own time mode (GAMEFLOWMANAGER + 0x08). The
+step mode of that mode is measured. The countdown does not read the time mode
+of T1. Its target stays 3.00 s at each frame rate.
+
+Hash rule. The build binds the two natives only when three hashes match: the
+production ELF SHA-256, the body SHA-256 of `func_00390BD4`
+(`e2454e8f4b4b2b7f9ff00474193212f87895a363c44a423ffa2581ecb3111bd9`) and the
+body SHA-256 of `func_00011238`
+(`566e49a0ddc80d11dc9b6e1517e456a8d4b2855a9535469a33aa61c2b57e0833`). The build
+stops at another hash. A review of the three source files holds for the
+SHA-256 of each file. `python scripts/check_frame_time.py` writes the hashes
+to `build/self-tests/frame-time/result.json`.
+
+Check: `python scripts/check_frame_time.py` builds the fixture of
+`scripts/fixtures/frame_time_fixture.cpp` with the native and with a fake
+clock. It checks the ticker words, the three 1/30 s words, the grids, and the
+whole ticks of T1 with one clock for all: 30, 60 and 20 presents per second,
+a 500 ms frame at the cap, a pause, slow motion and the switch 0.
+`python scripts/check_vehicle_step_log.py` checks that the Havok wrapper runs
+the count of the plan on each path. Mutants of each rule must fail: a T1 time
+that is not a multiple of ticks, a Havok count that differs from the frame
+words, no cap, a switch 0 that changes T1, and ticker words that follow the
+ticks.
+
+Measured result: no frame time is measured on this commit alone. See
+[Native frame time](OPERATIONS.md#native-frame-time).

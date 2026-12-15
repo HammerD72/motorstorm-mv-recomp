@@ -259,7 +259,78 @@ Checks:
 - `python scripts/check_ppu_fastmem3.py` verifies `ppu_fastmem.h` and the
   game-only `spu_coherency.c` exports and mark hook.
 
-No frame time is measured yet.
+No frame time is measured yet. On MSVC hosts the two yields are replaced by a
+park: see the next section.
+
+## Blocking waits (issue 333)
+
+Problem, measured on the Steam Deck (run `play-20261214T013241Z`, exe
+`d647531735cb`, GPU level fixed at 1040 MHz): in 42 of 45 Havok steps of
+10 ms or more, one PPU worker thread was runnable and waited for a CPU for
+73 % of the step. It ran for 20 % and was blocked for 7 %. The process had
+8.67 runnable threads per sample on 8 logical CPUs. A thread gave up its CPU
+at each yield of a spin loop and got it back after 1 to 3 ms.
+
+Change, in `runtime/spu/spu_coherency.c`, `runtime/spu/spu_coherency.h`,
+`runtime/spu/spu_channels.c` and `libs/sync/cellSync.c`:
+
+- `spu_lockline_lock` keeps the TTAS spin with its budget of 4096 pauses. On
+  MSVC the waiter then parks on `WaitOnAddress(&g_lockline)`. The unlock is a
+  locked store of 0, then a wake of one waiter when the waiter count is not 0.
+  The waiter count is a locked operation, so the unlock either sees the count
+  or stored the 0 before the count. No wake is lost. A holder that takes the
+  lock again keeps the old spin, because a park could not end, and counts the
+  event.
+- Wait keys: 64 keys for all 128-byte lines. Each key has a generation and a
+  waiter count. A waiter reads the generation, counts itself, re-reads its
+  condition under the lock-line lock, and parks on the generation. A writer
+  of a line calls `spu_coh_wake_word` after its write: one plain load when
+  nobody waits. `spu_coh_notify_write` and `spu_coh_notify_write_except` call
+  it for every coherent write (SPU `PUTLLC` and `PUTLLUC`, DMA `PUT`, PPU store
+  on a reserved line).
+- `cellSyncMutexLock` in `libs/sync/cellSync.c` keeps the pause loop and its
+  budget of 256. The thread then parks on the key of the mutex line
+  (`sync_wait_ticket`). `sync_cas` and `cellSyncMutexInitialize` call
+  `spu_coh_wake_word` after a successful write, so a mutex on a line that no
+  SPU reserved wakes its waiter too. The SPU release of the same mutex goes
+  through `PUTLLC` and the notify path.
+- `spu_mfc_atomic` in `runtime/spu/spu_channels.c` calls `spu_coh_spin_backoff`
+  after the `GETLLAR` copy and the unlock. An SPU task thread that read the
+  same first 16 bytes of the same line 1024 times again parks on the key of
+  the line. A SPURS policy module (`policy_mode`) never parks.
+- The timeouts are a safety net for a writer that passes no wake site: 50 ms
+  for the lock-line lock (its holder never sleeps), 1 ms for a mutex ticket
+  and 2 ms for a line poll. A timeout counts in the counters of
+  `spu_coh_wait_stat_get`.
+- Hosts without `WaitOnAddress` keep the spin-and-yield waits.
+
+Switches: `SPU_LOCKLINE_WAIT=0` keeps both spin-and-yield loops.
+`SPU_GETLLAR_WAIT=0` keeps the busy `GETLLAR` loop. Both default to on. The
+launcher flags are `--spu-lockline-wait` and `--spu-getllar-wait`. The GCM sync
+wait of the main thread (`GCM_SYNC_WAIT`, on by default, launcher flag
+`--gcm-sync-wait`) is in [NATIVE_GAME.md](NATIVE_GAME.md#gcm-sync-wait).
+
+Risks:
+
+- Lost wake-up. Two orders protect each wait: the generation of the key comes
+  from before the waiter counted itself, and the condition re-read comes after
+  that generation. `check_lock_wait.py` forces the release at each of the three
+  gaps of the lock wait and at the gap before the ticket wait.
+- Priority inversion. A parked waiter must get a CPU after its wake. That is
+  the job of the host scheduler; the A/B on the Deck measures it.
+- A holder that never unlocks. Before: every waiter span. Now: every waiter
+  parks and counts a timeout every 50 ms. The holder is in the counters
+  (`lock_reentry`) when it took the lock again.
+- A waiter that is not woken because its writer passes no wake site: one
+  timeout of 1 ms or 2 ms per wait.
+
+Checks:
+
+- `python scripts/check_lock_wait.py` compiles the production
+  `spu_coherency.c` and `cellSync.c`, runs the waits with hooks and with the
+  switches at 0, and rejects six source mutants.
+- `python scripts/check_spu_coherency.py` runs its fixture with the parks on.
+- `python scripts/check_runtime_profile.py` tests the two launcher flags.
 
 ## PPU fast memory step 3: inline reads and alias answer
 
@@ -654,6 +725,193 @@ fixture controls. Both pass.
 
 Measured result: none. No run yet.
 
+## Pass timer, constant slot reuse and draw merge (#333)
+
+Branch `perf/direct-vehicle-batches` of this repository, not in the fork
+yet: `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`, `rsx_commands.c`
+and `rsx_commands.h`.
+
+`RSX_PASS_PROFILE=1` (the default with `RSX_PHASE_STATS=1` or
+`RSX_PHASE_CSV`) writes `rsx_pass.csv` next to `rsx_phases.csv`: one row per
+render pass and batch. A pass is the target set of the records: the colour
+targets, the depth target and the size. `RSX_PASS_CSV` gives another path.
+The timer adds two clock reads per draw. [operations](OPERATIONS.md) names
+the columns.
+
+`RSX_CB_REUSE=1` (the default): a record whose constant bytes equal those of
+the previous record of the batch binds the constant slots of that record. It
+does not copy the 8,448 + 2,304 bytes. The bytes are equal when the vertex
+program, the fragment program snapshot, the alpha reference, the fog and the
+viewport depth lane are the same, and each guest constant written since that
+record holds the bytes of its slot. A copy of the guest bank in cached memory
+holds those bytes. The slot in the upload heap is write-combined, so a read of
+it is slow.
+
+`RSX_DRAW_MERGE=1` (the default): a draw with the whole GPU state of the
+previous record of the batch adds itself to that record. One GPU draw for
+both. The guest draws stay intact. A draw that reads a surface its record
+writes keeps its own record. A merge needs equal constant bytes, with or
+without `RSX_CB_REUSE`.
+
+The guest primitive is not a condition. TRIANGLES, QUADS, TRIANGLE_STRIP and
+TRIANGLE_FAN all expand to a triangle list in the vertex upload ring or in a
+vertex cache arena. An indexed draw does not merge (rule 1). Each record site
+sets the viewport of the new record before the merge test, because rule 7
+compares the viewport.
+
+`RSX_SEG_MERGE=1` (the default): the vertices of the merged draw do not have
+to follow those of the record without a gap. A draw at another place of the
+same buffer, or in another buffer, becomes a range of the record. A record
+keeps `seg_first`, `seg_count` and `seg_verts`; a pool of 65,536 ranges holds
+the extra ranges of a batch. A draw that reads a CPU surface, or that the CPU
+deformation paints, joins only at the end of the last range of the record
+(rule 9 refuses it as a new range). With `RSX_SEG_MERGE=0`, a draw that does
+not follow keeps its own record (rule 4).
+
+`RSX_SEG_INDIRECT=1` (the default): the replay of a record with extra ranges
+issues one `ExecuteIndirect` for each run of ranges in one vertex buffer. An
+argument is `D3D12_DRAW_ARGUMENTS` (16 bytes: vertex count, 1, start vertex,
+0). The arguments stand in an upload heap ring in `GENERIC_READ`, 131,072
+arguments per frame parity (4 MiB). The record writes them; the GPU reads
+them in the same batch. Each range must start at a vertex of the stride. With
+`RSX_SEG_INDIRECT=0`, or when the ring is full, each extra range takes one
+`DrawInstanced`. A record without extra ranges keeps its `DrawInstanced` call.
+
+The runtime reads both switches once. `RSX_CB_REUSE=0` and `RSX_DRAW_MERGE=0`
+give the original record path.
+
+`RSX_VP_CONST_EXTENT=1` (default off): `vp_record_cb` copies only the vertex
+constant range that the bound vertex program reads (`vp_hlsl_const_extent`,
+floor 16 registers; an indexed read copies all 512 registers) instead of the
+global high-water mark. Read registers hold the same bytes; registers above the
+extent are untouched.
+
+Four output-equal pipeline changes run without a switch: `native_depth_clear`
+skips zeroing when `depth_sample_mask | depth_alias_mask` is zero;
+`rsx_bytes_equal` (`vendor/ps3recomp/libs/video/rsx_bytes.h`) replaces hot CRT
+`memcmp` calls in the texture memo, sampler memo, and fragment snapshot checks;
+`guest_sampler_bind` skips the 640-byte depth-view compare and copy when no
+sampled unit has an enabled depth view; and `vp_fp_snap_take` uses a 2-way
+address directory, reuses dead snapshots from earlier batches before evicting a
+resident program, and reuses `prev_s->hash` via `rsx_fp_same_structure` when
+only inline constants changed.
+
+Check: `python scripts/check_rsx_draw_merge.py` rejects 123 mutants over 45
+mode and variant combinations. Its fixture compares the flattened draw list
+(start vertex, vertex count) of the indirect path, read from the argument
+ring, with the loop path and with the path without `RSX_SEG_MERGE`.
+`check_rsx_pso_retention.py` covers the PSO reference hold of
+`ExecuteIndirect`; `check_rsx_record_cb_extent.py` tests
+`RSX_VP_CONST_EXTENT` (12 mutants); `check_rsx_native_depth.py`,
+`check_rsx_sampler_tables.py`, `check_fp_snapshot.py`, and
+`check_rsx_fp_snap_cache.py` cover the output-equal changes.
+
+Measured results on the Steam Deck (A/B of build 3, exe `e035c0c57278`):
+
+1. `GCM_SYNC_WAIT=1` (GCM sync wait): main thread CPU 40.71 to 26.31 ms per
+   fresh frame, process CPU -23.40 ms, frame time 46.69 to 45.56 ms, +0.53
+   FPS. The pixel check is inside the noise floor. The wait is on by default
+   since build 4.
+2. `SPU_FINGERPRINT_CACHE=1`: a regression. Main thread CPU 39.95 to 47.60 ms
+   per fresh frame, frame time 49.51 to 50.31 ms. The cache stays at default 0.
+3. Draw merge: `merged_draws=0` on the shadow pass with 732 reused constant
+   slots per frame. No shadow draw reached the merge rules (`mr1` to `mr11`
+   are 0 on that pass): the first test of build 3 refused the draws of a
+   guest primitive other than TRIANGLES without a count. The merge test also
+   ran before the record got its viewport (rule 7 refused 456 to 473 draws per
+   run). The `prim_*` columns of `rsx_pass.csv` name the primitive since
+   build 4. The segment merge removes both causes. The segment merge
+   and the indirect multi-draw have no run in the game yet. Expected from the
+   draw trace of 16 batches: 1,893 saved records per fresh frame over all
+   passes (8,814 draws to 3,136 records), 1,208 of them on the shadow pass
+   (1,516 draws to 308 records).
+
+Not verified on a GPU before the Deck run of build 4: `ExecuteIndirect` on
+the upload heap argument ring through vkd3d-proton.
+
+## Transform constant packets (#333)
+
+Branch `perf/direct-vehicle-batches` of this repository, not in the fork
+yet: `vendor/ps3recomp/libs/video/rsx_commands.c`, `rsx_commands.h` and
+`cellGcmSys.c`.
+
+A race frame sends about 104,800 words of `NV4097_SET_TRANSFORM_CONSTANT` per
+fresh frame, 35 % of the FIFO words. The FIFO walker now gives one inline
+array packet of that method family to `rsx_transform_constant_packet` when
+all its words land in a slot. The function applies the words in one loop. It
+updates `vertex_constants_seq`, the sequence of the slot and the dirty range
+once. The state after the packet equals the state after `rsx_process_method`
+per word. The per-word compare of the bytes before each store is gone. It
+cost 1.8 to 2.5 ns per constant word on the host. `vp_bank_sync` computes
+the same answer from the slots written since the last update of the copy.
+
+Proof: [check_rsx_const_packets.py](../scripts/check_rsx_const_packets.py)
+holds the two paths equal on 40,000 packets (11 compiled mutants, 7 audit
+mutants). [check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py)
+holds the slot copy equal without the compare.
+
+Host, Zen 3, one `SET_TRANSFORM_CONSTANT_LOAD` word and ten constant words
+per packet: 6.4 to 7.5 ns per word on the per-word path, 1.6 to 2.0 ns per
+word on the packet path.
+
+Measured result: none. No run yet.
+
+## Group fast path of the native pass consumer (#333)
+
+Branch `perf/direct-vehicle-batches` of this repository, not in the fork
+yet: `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c` and
+`rsx_d3d12_backend.h`.
+
+In `native` mode the walk gave every draw of the pass to the draw callback,
+so each draw made a record. A group holds draws whose state is equal but for
+the constant block, and a merge needs equal constant bytes. In the traced
+shadow span 3,714 guest packets give 1,769 records for 389 groups.
+
+`RSX_NATIVE_JOIN=1` (the default): the walk gives the draws after the first
+of a group to `np_join_draw`. The first draw of the group makes its record
+through the draw callback. A joined draw becomes one more range of that
+record, with a constant slot of its own (`RsxDrawSegment.cb_slot`). The slot
+comes from the top of the constant bank. The records stop below the joined
+slots. The replay binds the constant buffer view of a range before its draw.
+`vp_seg_args` ends an argument run at a range with other constants. The join
+needs an indexed TRIANGLES draw, a record of the first draw of the group,
+the same vertex program, no CPU surface and no CPU deformation. Each other
+draw takes the draw callback. `RSX_NATIVE_JOIN=0` gives every draw to the
+callback. `compare` mode does not join. The `[native-shadow] consumer` line
+ends with `joined=<n>`.
+
+The GPU form is one `SetGraphicsRootConstantBufferView` pair for each range
+with other constants, and the draws of today. No constant buffer view stands
+in the indirect arguments.
+
+Proof: [check_rsx_native_pass.py](../scripts/check_rsx_native_pass.py) holds
+the walk: the rows of the draws that take the callback, the state that each
+joined draw sees, and the end state (2 join mutants).
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py) holds the slot
+of a range, the argument run and the replay binds (11 join mutants).
+[check_rsx_record_retire.py](../scripts/check_rsx_record_retire.py) holds the
+record limit below the joined slots.
+
+Measured result: none. No run yet.
+
+## Pass report rows and vertex cache line (#333)
+
+Same branch and file: `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`.
+
+The `[RSXPASS]` lines of the one second report printed each pass with a
+draw. They now print the 12 passes with the largest capture, preparation and
+replay cost, in table order, then one `overflow` line for all other passes.
+`rsx_pass.csv` still has every pass. The compare line of the native pass
+ends with the pass totals of the producer: `total: passes= draws= mismatched=
+end_state=`. `RSX_VCACHE_EVERY=<n>` sets the number of presents between two
+`[VCACHE]` lines (default 600).
+
+Proof: `check_rsx_draw_merge.py` (4 report mutants) and
+[check_rsx_draw_profile.py](../scripts/check_rsx_draw_profile.py) hold the
+report texts and the overflow row.
+
+Measured result: none. No run yet.
+
 ## Title counts presents (#343)
 
 Fork draft PR robbe1912/ps3recomp#10, branch `codex/rsx-title-counts-presents`
@@ -703,8 +961,14 @@ served on the calling thread from that copy. The renderer keeps one view for
 each slot of the surface pool: its guest range and whether a copy would be a
 hit.
 
-Check: `python scripts/check_cpu_surface_fast_read.py` passes. It rejects 25
-behavior mutants and 5 wiring mutants.
+Check: `python scripts/check_cpu_surface_fast_read.py` passes. It rejects 27
+behavior mutants and 8 wiring mutants. The wiring audit reads the backend as
+one translation unit: each `#include "*.inc"` line of the backend holds the
+text of that file. It pins that `render_frame` calls
+`batch_color_targets_prepare` once (`rsx_d3d12_batch_targets.inc`, which
+binds each set color target of each vertex program record) and that the
+renderer reaches `cpu_surface_bind`, `cpu_surface_written` and
+`cpu_surface_retire`.
 
 Measured result (run `20261123T220742.148077Z`, exe `714ef6f3a198`, lifted
 jobs, last 60 s): fewer than 1,024 reads served at once; the snapshot reads
@@ -988,8 +1252,11 @@ plain C fixture (off by default, refused values, scale 4 with a measured
 10 ms gives ready = submit + 40 ms, the estimate path, later-only ready
 times, a ring slot frees only at collect, a zero due wait, the two- and
 three-buffer present chain; five mutants), audits the hooks in both files
-(two removed-hook controls) and syntax-compiles the backend with
-`clang-cl /Zs`. No GPU execution or game input.
+(three audit controls: two removed hooks, and a prefetched copy packed before
+the modeled drain of `cpu_surface_prefetch_take`) and syntax-compiles the
+backend with `clang-cl /Zs`. No GPU execution or game input. The copy is
+mapped in `cpu_surface_prefetch_pack`, after the fence wait and the modeled
+drain.
 Measured result: none. No run yet.
 
 ## Image-scoped native job admission (#219)
@@ -2585,7 +2852,10 @@ atomic. Eligible sizes are 4â€“256 KiB, with 32 entries and at most 4 MiB r
 per thread. Windows FLS and POSIX key destructors release the snapshots.
 
 `SPU_FINGERPRINT_CACHE=1` enables the cache; the default makes no snapshot
-allocations or byte comparisons. Optional `SPU_FINGERPRINT_STATS=1` emits bounded
+allocations or byte comparisons. The default stays 0 after a Deck A/B of
+build 3 (exe `e035c0c57278`): with the cache on, main thread CPU rose from
+39.95 to 47.60 ms per fresh frame and the frame time from 49.51 to 50.31 ms.
+Optional `SPU_FINGERPRINT_STATS=1` emits bounded
 cumulative per-thread counters. Authored production-path checks compare hashes
 with an independent Python oracle, mutate interior and boundary bytes, exercise
 eviction and visible allocation failures, and verify independent workers and
@@ -5650,7 +5920,9 @@ calling thread before the queue of `cpu_surface_request`. The land ends with
 
 Fork test: `tools/test_cpu_surface_stale.py` covers the renderer side (10
 mutants). Game check: `check_cpu_surface_stale.py` covers both sides in the
-game file (22 compiled mutants and 9 wiring mutants). No frame time was
+game file (22 compiled mutants and 11 wiring mutants; the wiring audit reads
+the backend as one translation unit and pins the `batch_color_targets_prepare`
+call of `render_frame`). No frame time was
 measured. The riding budget of 2026-12-07 names up to 3.61 ms of main-thread
 wait in `cpu_surface_request` per riding frame for this lever.
 
@@ -6598,3 +6870,140 @@ Checks:
 - `python scripts/check_docs.py` and `python scripts/check_repository.py`.
 
 Measured result: none. The change fixes the guest-visible struct layout only.
+
+## SPU float fast forms: the SPU_FLOAT_TRUST_SCOPE switch
+
+[fork PR 42](https://github.com/robbe1912/ps3recomp/pull/42), commit `da01a9e1`
+on `combined`. The game carries the patch of `runtime/spu/spu_float_simd.h`
+into `vendor/ps3recomp` with `git apply`: 40 lines added, 0 removed. The
+vendor header differs from the fork header, so a copy of the whole file is
+wrong. The check `scripts/check_spu_float_trust_scope.py` is a port of the
+fork unit test `runtime/spu/tests/test_spu_float_trust_scope.c` against the
+vendor tree.
+
+The switch is the preprocessor macro `SPU_FLOAT_TRUST_SCOPE`. It is off by
+default: undefined or 0 compiles the code of the header before this carry.
+The value 1 sets `SPU_SF_TRUST_SCOPE` in `spu_float_simd.h`.
+
+The game build has the option `--spu-float-trust-scope {0,1}` of
+`scripts/project.py build`. The default is `0`. The option sets the CMake
+cache variable `PORT_SPU_FLOAT_TRUST_SCOPE`. The root `CMakeLists.txt`
+defines `SPU_FLOAT_TRUST_SCOPE=1` for its directory, before the first
+include, subdirectory and target, only when the option is `1`. The default
+`0` adds no definition: the headers compile the code before this carry, and
+no compile command changes. Thus the lifted SPU units, the ps3recomp runtime
+and the native sources of `src/` that use the helpers hold one definition of
+the always-inline functions of the two headers in a build with `1`. The
+build identity and the launch record hold `spu_float_trust_scope` `0` or
+`1`. The command is in
+[Building](BUILDING.md#spu-float-trust-scope).
+
+With the switch off, `spu_sf_fast_binary`, `spu_sf_fast_fused` and
+`spu_sf_in_held_spu_mode` call `spu_sf_probe()` on each call that passes the
+scope test. The probe is a live test of MXCSR: one `addps` and one `mulps`
+over denormal test vectors, then two compares. With the switch on, the three
+functions trust `g_spu_sf_simd_scope` alone. The object then holds no table
+and no body of the probe. This removes the probe from `fa`, `fs`, `fm`,
+`fma`, `fms` and `fnms` in a scope. It removes it also from
+`spu__cflt_need_slow` and `spu__cuflt_lanes` in `spu_helpers.h`, which use
+`spu_sf_in_held_spu_mode`. The result test of `spu_sf_fast_bad` and the
+`+ (+0)` behind every operation stay in place. With `SPU_FLOAT_FAST` 0 the
+fast forms are not built, so the switch has no effect.
+
+Use the switch only where no host call between two float operations can change
+MXCSR. A scope sets its mode at enter and restores the MXCSR of its caller at
+leave. Nothing keeps the mode inside the scope. With the switch on and FTZ or
+DAZ off, the fast form answers IEEE denormals and IEEE rounding. The float
+bits are then wrong, with no trap and no diagnostic.
+
+`scripts/check_spu_float_trust_scope.py` builds the vendor header with the
+switch not defined, with 0 and with 1. Each build runs the port of the fork
+unit test: every lane of the six helpers against the exact integer path, on
+the edge matrices and on 200000 random vectors per helper, the `-bad_mask` of
+each flagged vector, the return values outside a scope, in a scope without
+FMA3 and under a foreign host mode, and `cuflt`. The build with the switch
+proves under a foreign host mode that the three fast forms do not consult the
+probe. Each build reads the object of its driver for the tables of the probe.
+The check rejects 5 planted mutants in the build with the switch on: the probe
+put back, the result test of `spu_sf_fast_bad` removed for the binary family
+and for the fused family, and the `+ (+0)` fix removed for each family. The
+fork unit test has no mutant. The host must have FMA3. Measured on 2026-12-09
+(`temp/checks/spu-float-trust-scope-1796779874256544700`, Windows `clang-cl`;
+`temp/checks/spu-float-trust-scope-1796779872234690445`, Linux `clang`): the
+three builds pass with `checks=56 failures=0` on each platform, and the five
+mutants are rejected. The `audit` job and the `capture-observer` job of
+`.github/workflows/source-audit.yml` run the check.
+
+`scripts/check_spu_float_trust_scope_build.py` checks the build option
+without game inputs. It reads the root `CMakeLists.txt`: the option exists
+once, is off by default, defines `SPU_FLOAT_TRUST_SCOPE=1` before the first
+include, subdirectory and target, only when the option is `1`; the root file
+does not define `0`; and no other CMake source names the macro. A model
+with the block of the root file configures three units that include the real
+headers `spu_float_simd.h` and `spu_helpers.h`: the unit of the executable
+(the lifted SPU units), an object library of an included file (the native
+sources), and a static library of a subdirectory (the runtime). For the
+default and for `0` no compile command holds the definition. For `1` each
+compile command holds one definition of `1`. The model compiles each unit
+with that command. The check executes the two statements of
+`scripts/project.py` that use the option: the CMake command line and the
+build identity. It refuses the value `2` through `argparse` and reads the
+key of the launch record. It rejects 5 planted mutants: the default on, the
+block after the targets, the definition on one target only, the value `0`
+defined at the default, and the two values swapped. The `audit` job and the
+`capture-observer` job of `.github/workflows/source-audit.yml` run the check.
+Measured on 2026-12-14 (Windows `clang-cl`; the Linux CI image
+`mv-ci-linux:latest` with `cc`): PASS on both platforms.
+
+The port differs from the fork unit test in three points:
+
+- A scope of the vendor tree sets the mode of a scope in MXCSR at enter
+  (`spu_sf_simd_enter`). The fork keeps the MXCSR of its thread. The test sets
+  the foreign host mode after enter.
+- The build with the switch has one block more. It shows that the trust path
+  admits the fast forms under a foreign host mode.
+- The fork test asserts that `spu_cuflt` of `0xffffffff` at scale 255 gives
+  `0x7fffffff`. The vendor tree gives `0x7f7fffff` in a scope and `0x7f800000`
+  outside. That difference is older than this carry. The port does not pin the
+  value. It checks that the answer lies in the top binade, and it hashes the
+  results of the `cuflt` matrix. The three builds must give the same hash.
+
+Measured result: none. A/B pending.
+
+## Shadow pass sideband word in `cellGcmSys.c`
+
+Game-side addition (issue 333). There is no fork commit. The native shadow
+pass producer in `src/motorstorm/shadow_pass.cpp` replaces the packets of
+the shadow map pass with one word in the guest FIFO when
+`MS_NATIVE_SHADOW_PASS` is `native`. The word is `0xFEAE0000 | slot`.
+
+- Bits 31..29 of the word are 7. The word is no packet type of the FIFO
+  walker.
+- The word does not overlap the flip marker `0xFEAD0100`
+  (`GCM_FLIP_MARKER`). The mask `0xFFFF0000` selects the word, and the mask
+  `0x7FFF` gives the slot index.
+- `cellGcmSys.c`: the FIFO walker in `gcm_rsx_process_fifo_unlocked`
+  recognizes the word. It takes the slot of the producer with
+  `ms_ndl_acquire_slot`, submits the list, and releases the slot with
+  `ms_ndl_release_slot`. After the list it replays the end state of the
+  pass onto `s_state`. The next pass then reads the state that the packets
+  of the pass would have written.
+- `rsx_d3d12_backend.c`: the submit path of the list replays the state of
+  each group and its draws from `MsNativeDrawPass`
+  (`src/motorstorm/native_draw_list.h`). In `compare` mode the walker does
+  not see the word. The consumer reads the span from the compare queue of
+  the producer (`ms_ndl_compare_pop`) and compares each replayed draw with
+  the list.
+- Vertex constants (ABI version 2): the list holds each `0x1EFC` word and
+  each constant word of the span. The walk applies each word through
+  `rsx_process_method`. The write counters of the vertex constants are
+  equal on both paths after the span. `np_pass_valid` checks the word
+  ranges of the constant blocks.
+- The producer and the consumer call `ms_ndl_get_counters` for the fallback
+  reasons. The header names each reason with `ms_ndl_fallback_reason_name`.
+- The build defines `MOTORSTORM_NATIVE_SHADOW_PASS=1` and adds the include
+  path of `src` for `cellGcmSys.c` and `rsx_d3d12_backend.c` only with
+  `python scripts/project.py build --native-shadow-pass 1`. Without the
+  option the two files compile the code before this change.
+- The launcher option is `--native-shadow-pass {off,native,compare}`; see
+  [Native shadow pass](OPERATIONS.md#native-shadow-pass).
