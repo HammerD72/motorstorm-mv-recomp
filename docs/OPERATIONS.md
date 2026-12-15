@@ -1789,6 +1789,15 @@ The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
+`RSX_DECODE_TABLE=0` turns off the method table of the RSX decoder. The default
+is on. `rsx_process_method` in `vendor/ps3recomp/libs/video/rsx_commands.c`
+then reads one kind per method slot: a method of the hot list jumps to its
+handler, a method without a handler returns at once, and every other method
+goes through the ladder of method tests as before. The two paths give the same
+state. With `RSX_DECODE_TABLE=0` every word goes through the ladder. See
+[RSX decode table and cold ladder (#333)](VENDOR.md#rsx-decode-table-and-cold-ladder-333).
+Game-free coverage: [check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can

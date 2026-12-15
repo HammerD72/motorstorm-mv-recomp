@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1140 switch names in 4 tables.
-433 rows have a complete mention. 707 rows have none.
+Scan result: 1141 switch names in 4 tables.
+435 rows have a complete mention. 706 rows have none.
 
 Exclusions of the scan:
 
@@ -278,7 +278,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-observe-seconds` | flag | scripts/run.py:139 | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
 | `--replay-screen-stride` | flag | scripts/run.py:140 | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py:154 |  | `docs/RUN_RETENTION.md` |
-| `--reps` | flag | scripts/bench_spu_call_path.py:306 | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
+| `--reps` | flag | scripts/bench_spu_call_path.py:306 | `'repetitions of each build (default %d)' % REPS (source expression)` | `docs/VENDOR.md` |
 | `--require-lift-manifest` | flag | scripts/project.py:123 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py:19 | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--roi` | flag | scripts/native_pad.py:265 | `x,y,width,height of observed text` |  |
@@ -520,7 +520,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `LD_UVDBG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:6953 |  |  |
 | `LOADTIME_TRACE` | env | vendor/ps3recomp/runtime/diag/loadtime_trace.c:71 |  |  |
 | `LOADTIME_TRACE_FILE` | env | vendor/ps3recomp/runtime/diag/loadtime_trace.c:77 |  |  |
-| `LOAD_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:512 |  |  |
+| `LOAD_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:573 |  |  |
 | `LOCALAPPDATA` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h:23 |  |  |
 | `LV2_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:2603 |  |  |
 | `LWM_COUNT` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:118 |  |  |
@@ -576,7 +576,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:107 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:120 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:78 |  | `docs/OPERATIONS.md` |
-| `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:595 |  |  |
+| `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:675 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11190 |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3912 |  | `docs/VENDOR.md` |
 | `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1417 |  |  |
@@ -794,6 +794,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3427 |  | `docs/VENDOR.md` |
 | `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3541 |  |  |
 | `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3426 |  | `docs/VENDOR.md` |
+| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:426 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_BUFFER` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:196 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:194 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CHAIN` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:195 |  | `docs/VENDOR.md` |
@@ -827,7 +828,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1434 |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:1246 |  |  |
 | `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2143 |  |  |
-| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c:355 |  |  |
+| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c:366 |  |  |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9087 |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9067 |  |  |
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9086 |  |  |
@@ -870,7 +871,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_TEX_WATCH` | env | vendor/ps3recomp/libs/video/rsx_texture_watch.h:46 |  | `docs/OPERATIONS.md` |
 | `RSX_TEX_WATCH_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5759 |  | `docs/OPERATIONS.md` |
 | `RSX_TEX_WATCH_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_texture_watch.h:49 |  | `docs/OPERATIONS.md` |
-| `RSX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:406 |  |  |
+| `RSX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:467 |  |  |
 | `RSX_VALIDATION_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9181 |  |  |
 | `RSX_VALIDATION_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8948 |  |  |
 | `RSX_VCACHE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13128 |  | `docs/OPERATIONS.md` |
@@ -913,7 +914,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SEM_BADID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:205 |  |  |
 | `SEM_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:339 |  |  |
 | `SEM_WAITDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:347 |  | `docs/research/GRAPHICS_AUDIO.md` |
-| `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:407 |  |  |
+| `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:468 |  |  |
 | `SPURS_EF_FORCE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2539 |  |  |
 | `SPURS_EF_OBJ_DELIVER` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:444 |  |  |
 | `SPURS_EF_SPU_REPLY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3281 |  |  |
@@ -1088,17 +1089,17 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_WP` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2182 |  | `docs/OPERATIONS.md` |
 | `SUBVP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:710 |  |  |
 | `SUBVP_RTT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:642 |  |  |
-| `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:143 |  |  |
+| `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:154 |  |  |
 | `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:476 |  |  |
 | `SYNC_TRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:62 |  |  |
 | `SYNC_WATCH` | env | vendor/ps3recomp/libs/sync/cellSync.c:71 |  |  |
 | `SYS_HEAP_DBG` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:897 |  |  |
 | `SYS_RSX_DBG` | env | vendor/ps3recomp/libs/video/sys_rsx.c:141 |  |  |
 | `SYS_RSX_DMACTL_OFF` | env | vendor/ps3recomp/libs/video/sys_rsx.c:294 |  |  |
-| `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:485 |  |  |
-| `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:407 |  |  |
+| `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:546 |  |  |
+| `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:468 |  |  |
 | `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2135 |  |  |
-| `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:483 |  |  |
+| `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:544 |  |  |
 | `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12417 |  |  |
 | `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3074 |  |  |
 | `TEX_AVGDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5606 |  |  |
@@ -1119,7 +1120,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `TEX_SRCDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5239 |  |  |
 | `TTY_BT` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4058 |  |  |
 | `TTY_NO_DEDUPE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4023 |  |  |
-| `VDATA_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:950 |  |  |
+| `VDATA_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:1046 |  |  |
 | `VDEC_TRACE` | env | vendor/ps3recomp/libs/codec/cellVdec.c:191 |  | `docs/research/GRAPHICS_AUDIO.md` |
 | `VP_ATTRS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10675 |  |  |
 | `VP_ATTRS_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10703 |  |  |

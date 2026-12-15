@@ -7007,3 +7007,78 @@ the shadow map pass with one word in the guest FIFO when
   option the two files compile the code before this change.
 - The launcher option is `--native-shadow-pass {off,native,compare}`; see
   [Native shadow pass](OPERATIONS.md#native-shadow-pass).
+
+## RSX decode table and cold ladder (#333)
+
+Renderer cut C of [issue 333](https://github.com/robbe1912/motorstorm-mv-recomp/issues/333).
+No fork commit yet. The decoder `rsx_process_method` in
+`vendor/ps3recomp/libs/video/rsx_commands.c` tests each FIFO word against the
+blocks of its method, from the first block to the match. The race sends about
+298,700 words per fresh frame. On the Steam Deck the decode costs 10.12 ms per
+fresh frame, at a mean of 26.9 ns per word.
+
+Two changes to the one function:
+
+1. Cold half of the ladder. The method blocks after the hot methods stand in
+   `static RSX_COLD_NOINLINE int rsx_process_method_cold(...)`, after the hot
+   function. The hot function keeps the transform constant blocks, the
+   transform program blocks, the vertex attributes, the textures, begin and
+   end, and the two draw methods. Its last statement calls the cold function.
+   The one function saved eight registers and five XMM registers in its
+   prologue, and each word paid for them.
+2. Decode table. `rsx_state_init` calls `rsx_dispatch_init` first. It fills
+   one kind per method slot (`s_kind[method >> 2]`, 8192 slots). `K_LADDER`
+   (0) sends a word to the ladder, which stays the reference for each method.
+   A hot kind jumps to the same handler inside the ladder. A word that
+   reaches the end of the ladder returns -1 and writes nothing: its slot
+   becomes `K_NONE`, and the next word of that method returns at once. Each
+   block of the ladder returns, so the result does not depend on the data.
+   The FIFO thread and the renderer thread train a slot with the same value.
+   `RSX_DECODE_TABLE=0` keeps every slot at `K_LADDER`.
+
+Checks:
+- `python scripts/check_rsx_decode_table.py` (Windows `clang-cl`): the
+  fixture compiles the decoder in one unit. Each method slot runs with each
+  data value, then a walk of 40,000 words. The state bytes, the return code
+  and the backend log of the table path equal the ladder alone
+  (`RSX_DECODE_TABLE=0`). After the training pass a rejected method has the
+  slot `K_NONE` and a known method has not. 11 of 11 compiled mutants and 12
+  of 12 audit mutants are rejected. The check runs in the Windows job of
+  `.github/workflows/source-audit.yml`.
+- The 17 other checks that compile or read `rsx_commands.c` pass on the new
+  source. `scripts/check_rsx_stencil_write_mask.py` reads the decode of the
+  stencil mask from the cold function.
+
+Bench: `python scripts/bench_rsx_decode.py --against 606b872b --reps 5`
+(Windows `clang-cl`, 159 s). The fixture `scripts/fixtures/bench_rsx_decode.c`
+holds the word streams of one fresh frame of the race and stubs for the
+backend. Each value is the minimum of five runs, in ns per word. `A` is the
+decoder of `606b872b`, `B` the decoder of this change. The cases `mix` hold
+the 24 counted methods and the words without a name under one model: `low`
+puts them all at `0x1A00` (the texture block), `high` puts them all at
+`0x1714` (no handler), `wide` puts one word in two at an odd slot below
+`0x1E00`. `known` holds the 24 counted methods only. The checksum of each
+case is equal for all builds.
+
+| Case | A | B | Cut (A - B) | Of which the table |
+|---|---:|---:|---:|---:|
+| mix low | 9.39 | 8.49 | 0.90 | -0.31 |
+| mix high | 8.79 | 5.55 | 3.24 | 3.13 |
+| mix wide | 10.39 | 6.47 | 3.92 | 3.94 |
+| known | 8.69 | 7.72 | 0.97 | 0.36 |
+| one `0x1EFC` | 5.42 | 4.32 | 1.10 | 0.05 |
+| one `0x1F00` | 5.77 | 4.87 | 0.90 | 0.03 |
+| one `0x1E9C` | 8.86 | 4.60 | 4.26 | 0.82 |
+| one `0x0B80` | 7.71 | 4.50 | 3.21 | 0.82 |
+| one `0x1808` | 10.75 | 6.75 | 4.00 | 1.01 |
+| one `0x1824` | 9.04 | 6.08 | 2.96 | 1.21 |
+| one `0x1714` | 10.31 | 4.02 | 6.29 | 6.87 |
+| one `0x1A00` | 6.00 | 5.30 | 0.70 | 0.12 |
+
+Measured result: the host bench only. No case is slower. The cold half gives
+the cut for the methods with a hot handler. The table gives the cut for the
+words without a handler. The frame time of the game is not measured: the
+Steam Deck is halted for this issue. Estimate for the Deck, with 298,700 words
+per fresh frame and the decode of the Deck at 2.8 times the ns per word of
+this host: the cut is 0.7 to 3.3 ms per fresh frame, by the model of the
+words without a name (`low` 0.7, `known` 0.8, `high` 2.7, `wide` 3.3).
