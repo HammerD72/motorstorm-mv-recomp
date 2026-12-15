@@ -8,6 +8,7 @@ step of the TimeMode. The wrapper also stores three 1/30 s words with the time
 of T1 in the frame: frame x the time rate of TimeMode + 0x14, truncated to
 microseconds and stopped at the clamp after the rate. One of them is the
 accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC).
+With a 30 Hz world clock the words cover up to eight ticks per frame.
 On a fixed grid (MS_FIXED_STEP) the wrapper writes the time of the frame to
 TimeMode + 0x00, and Timer::Step copies it. The time holds the time rate of
 the mode, in the form of TimeMode::updateValues 0x672CC8: float32 rate x
@@ -3087,6 +3088,7 @@ def main():
                 "/WX",
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
+                f"/I{native.parent}",
                 *(f"/D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3101,6 +3103,8 @@ def main():
                 "-Werror",
                 "-I",
                 str(out),
+                "-I",
+                str(native.parent),
                 *(f"-D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3109,8 +3113,9 @@ def main():
             ]
         return [compiler, *flags]
 
-    on = dict(env, MS_FRAME_TIME="1")
+    on = dict(env, MS_FRAME_TIME="1", MS_PHYSICS_HZ="0")
     on.pop("MS_FIXED_STEP", None)
+    on.pop("MS_FRAME_TICKS", None)
     on.pop("MS_VEHICLE_SUBSTEPS", None)
     on.pop("MS_DYNAMIC_FPS", None)
     on.pop("MS_VEHICLE_SUBSTEP_UNCAP", None)
@@ -3130,6 +3135,8 @@ def main():
                 ("transitions", on),
                 ("frame-time", on),
                 ("step", on),
+                # One clock for all without the physics clock: no effect.
+                ("step", dict(on, MS_FRAME_TICKS="1")),
                 ("original", base),
             ),
         ),
@@ -3159,6 +3166,19 @@ def main():
                 ("substeps-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEPS="0")),
                 ("substep-uncap-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEP_UNCAP="0")),
                 ("scale", on),
+                # MS_FRAME_TICKS=0 with the clock: T1 holds the measured time and
+                # the Havok wrapper owns its accumulator, the step of before.
+                ("world-clock", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="0")),
+                # One clock for all: whole ticks of 1/30 s in T1 and in Havok. An
+                # unset MS_FRAME_TICKS is 1 with the clock.
+                ("whole-ticks", dict(measured, MS_PHYSICS_HZ="30")),
+                ("whole-ticks-one", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")),
+                # The time rate of the mode scales the step of T1, or the
+                # switch holds the rate at 1.0.
+                ("whole-ticks-slowmo",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_DEATH_CAM_SLOWMO="1")),
+                ("whole-ticks-slowmo-off",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_DEATH_CAM_SLOWMO="0")),
             ),
         ),
     }
@@ -3216,12 +3236,16 @@ def main():
         [str(executable("native", "clock")), "countdown"], env=unset, capture_output=True
     ).returncode == 0
     clock = [str(executable("native", "clock")), "countdown"]
-    invalid_env = dict(env, MS_FRAME_TIME="1")
+    invalid_env = dict(on)
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
+    whole = [str(executable("native", "fake-clock")), "whole-ticks"]
     # MS_VEHICLE_SUBSTEPS throws on a value that is not 0 or 8: the run stops
     # with the name of the switch.
     for name, value, arguments, message in (
         ("MS_FRAME_TIME", "invalid", clock, "must be 0 or 1"),
+        # The value is read with the physics clock off too: an unset value is 1
+        # only with the clock.
+        ("MS_FRAME_TICKS", "invalid", whole, "must be 0 or 1"),
         ("MS_FRAME_TIME_LOG", "invalid", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
         ("MS_DYNAMIC_FPS", "2", fake, "must be 0 or 1"),
@@ -3231,6 +3255,12 @@ def main():
             arguments, env=dict(invalid_env, **{name: value}), capture_output=True
         )
         assert invalid.returncode != 0 and f"{name} {message}".encode() in invalid.stdout
+    for name, value in (("MS_VEHICLE_SUBSTEPS", "8"), ("MS_VEHICLE_SUBSTEP_UNCAP", "1"),
+                        ("MS_FIXED_STEP", "60"), ("MS_DYNAMIC_FPS", "1"), ("MS_FRAME_TIME", "0")):
+        conflict = subprocess.run(
+            [str(executable("native", "fake-clock")), "world-clock"],
+            env=dict(on, MS_PHYSICS_HZ="30", **{name: value}), capture_output=True)
+        assert conflict.returncode != 0 and b"MS_PHYSICS_HZ requires" in conflict.stdout, name
     original = native.read_text(encoding="utf-8")
     # Each mutant must fail one case of its build.
     mutations = {
@@ -3509,22 +3539,24 @@ def main():
         "second-word-rate-after-clamp": (
             "fake-clock",
             "    const auto t1Us =\n"
-            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));\n"
+            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(t1FrameUs));\n"
             "    const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);",
-            "    const float t1 = frame * rate;",
+            "    const float t1Frame =\n"
+            "        std::min(static_cast<float>(static_cast<double>(t1FrameUs) * 1e-6), clamp);\n"
+            "    const float t1 = t1Frame * rate;",
         ),
         "second-word-without-truncation": (
             "fake-clock",
             "    const auto t1Us =\n"
-            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));\n"
+            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(t1FrameUs));\n"
             "    const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);",
             "    const float t1 = std::min(\n"
-            "        static_cast<float>(static_cast<double>(rate) * static_cast<double>(frameUs) * 1e-6), clamp);",
+            "        static_cast<float>(static_cast<double>(rate) * static_cast<double>(t1FrameUs) * 1e-6), clamp);",
         ),
         "fixed-step-words-one-step": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);",
-            "writeFrameWords(grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(grid->stepUs, grid->stepUs, mode, rate);",
         ),
         # The time of the frame on a grid holds the time rate, as the fixed
         # step of TimeMode::updateValues 0x672CC8 does. The rows at the rates
@@ -3532,8 +3564,8 @@ def main():
         # 11666.
         "fixed-step-words-without-rate": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, 1.0f);",
         ),
         # The zero factor keeps stepRate in use: the build stops on an unused
         # variable.
@@ -3557,8 +3589,8 @@ def main():
         ),
         "fixed-step-slowmo-entry-rate": (
             "fake-clock",
-            "        stepRate = rateOf(mode);",
-            "        stepRate = rate;",
+            "        stepRate = rateOf(mode);\n    }\n    // Timer::Step 0x673778 copies",
+            "        stepRate = rate;\n    }\n    // Timer::Step 0x673778 copies",
         ),
         # The accelerator ramp word on its own: the fixture reads it with the
         # other 1/30 s words and counts the frames of the ramp on the fixed
@@ -3579,8 +3611,8 @@ def main():
         # for the ramp word alone gives three different words.
         "ramp-word-fixed-step-rate-twice": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);\n"
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);\n"
             "        if (rate != 1.0f) {\n"
             "            const float scaled = std::min(\n"
             "                static_cast<float>(static_cast<double>(rate) *\n"
@@ -3695,12 +3727,16 @@ def main():
         "pause-skips-frame-words": (
             "fake-clock",
             "        accumulatorUs = 0;\n"
+            "        if (wholeTicks)\n"
+            "            physics_clock::resetFrame();\n"
             "        if (lastValid) {\n"
             "            const auto frameUs =\n"
             "                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();\n"
-            "            writeFrameWords(frameUs, mode, rate);\n"
+            "            writeFrameWords(frameUs, frameUs, mode, rate);\n"
             "        }\n",
             "        accumulatorUs = 0;\n"
+            "        if (wholeTicks)\n"
+            "            physics_clock::resetFrame();\n"
             "        if (lastValid) {\n"
             "            const auto frameUs =\n"
             "                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();\n"
@@ -3716,6 +3752,36 @@ def main():
             "                     mode);\n"
             "        return dynamicFps() ? &kFixedGrids[1] : static_cast<const FixedGrid*>(nullptr);",
         ),
+        # One clock for all (MS_FRAME_TICKS=1): the five ticker words keep the
+        # measured step, the words of T1 take the time of the ticks, T1 steps
+        # by that time, the mode is measured again after the call, and a pause
+        # clears the clock.
+        "whole-ticks-ticker-words-follow-ticks": (
+            "fake-clock",
+            "writeFrameWords(frameUs, plan.frameUs, mode, stepRate);",
+            "writeFrameWords(plan.frameUs, plan.frameUs, mode, stepRate);",
+        ),
+        "whole-ticks-t1-words-follow-wall": (
+            "fake-clock",
+            "writeFrameWords(frameUs, plan.frameUs, mode, stepRate);",
+            "writeFrameWords(frameUs, frameUs, mode, stepRate);",
+        ),
+        "whole-ticks-other-t1-step": (
+            "fake-clock",
+            "fixedStepUs(plan.frameUs, stepRate)",
+            "fixedStepUs(plan.frameUs + 1000, stepRate)",
+        ),
+        "whole-ticks-no-pause-reset": (
+            "fake-clock",
+            "        if (wholeTicks)\n            physics_clock::resetFrame();\n",
+            "",
+        ),
+        "whole-ticks-step-mode-stays-fixed": (
+            "fake-clock",
+            "            // mode measured), so it keeps the measured time.\n"
+            "            forceMeasuredStep(mode);\n",
+            "            // mode measured), so it keeps the measured time.\n",
+        ),
     }
     rejected = []
     for name, (variant, before, after) in mutations.items():
@@ -3725,13 +3791,48 @@ def main():
         failures, _, _ = check(mutant, variant, name)
         assert any(failures), name
         rejected.append(name)
+    # Mutants of the header. A copy of the native in the output directory
+    # includes the mutated copy of the header that lies beside it.
+    header = native.with_name("physics_clock.h")
+    header_text = header.read_text(encoding="utf-8")
+    for name, before, after in (
+        # The cap: a frame above eight ticks keeps eight and drops the rest.
+        ("whole-ticks-no-cap", "constexpr double limit = maxTicks * tick;",
+         "constexpr double limit = 64 * tick;"),
+        # MS_FRAME_TICKS=0 gives the measured T1 of the build without the fix.
+        ("whole-ticks-switch-ignored",
+         '        return mode ? std::strcmp(mode, "0") != 0 : enabled();\n',
+         "        return enabled();\n"),
+        # The sum of T1 follows the wall time: the partial tick carries.
+        ("whole-ticks-drops-partial-tick", "    c.phase += remaining;\n", ""),
+        # T1 is a whole multiple of the tick time.
+        ("whole-ticks-frame-time-not-ticks",
+         "    plan.frameUs = static_cast<std::int64_t>(plan.ticks) * tickUs;\n",
+         "    plan.frameUs = static_cast<std::int64_t>(plan.ticks) * (tickUs + 1);\n"),
+        ("whole-ticks-no-microsecond-carry",
+         "    c.micro += plan.ticks * (tick / hz - tickUs);\n",
+         "    c.micro += 0;\n"),
+        ("whole-ticks-no-slack",
+         "while (needed <= remaining + hz && plan.ticks < maxTicks)",
+         "while (needed <= remaining && plan.ticks < maxTicks)"),
+    ):
+        assert header_text.count(before) == 1, name
+        mutant = out / f"{name}.cpp"
+        mutant.write_text(original, encoding="utf-8")
+        (out / "physics_clock.h").write_text(header_text.replace(before, after), encoding="utf-8")
+        try:
+            failures, _, _ = check(mutant, "fake-clock", name)
+        finally:
+            (out / "physics_clock.h").unlink()
+        assert any(failures), name
+        rejected.append(name)
     report = dict(
         commands=commands,
         cases=results,
         mutants=rejected,
         sources={
             str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (native, fixture)
+            for p in (native, header, fixture)
         },
     )
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -3746,7 +3847,8 @@ def main():
     print(
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
         f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
-        f"the grids of 60 Hz and 240 Hz with the time rate and {len(rejected)} mutants"
+        "the grids of 60 Hz and 240 Hz with the time rate, whole ticks of T1 with "
+        f"one clock for all, and {len(rejected)} mutants"
     )
 
 

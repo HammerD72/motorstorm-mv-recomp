@@ -13,6 +13,10 @@
 void motorstorm_countdown_time(ppu_context *);
 void motorstorm_frame_time(ppu_context *);
 
+// The plan of the frame for the whole-tick mode (MS_FRAME_TICKS=1).
+#include "physics_clock.h"
+#include <vector>
+
 // Sparse guest memory: one byte per address. A byte that was never written is 0.
 static std::map<std::uint64_t, std::uint8_t> memory;
 // Writes and reads of the native under test. Stores and loads of the fake
@@ -49,6 +53,12 @@ static const std::uint64_t modeStepMode = mode + 0x1C;
 // The measured frame time: the step of the fake Timer::Step in a step mode that
 // is not 0. 0 is a paused timer.
 static std::uint64_t t1StepUs = 16667;
+// Whole ticks: the plan that the fake HavokUpdate takes inside the frame
+// function, one entry per frame: ticks, their time in microseconds, and the
+// time that the cap dropped.
+static bool takePlanInCall = false;
+static std::vector<unsigned> planTicks;
+static std::vector<std::int64_t> planUs, planDropped;
 // Addresses of the stores of the native under test.
 static std::set<std::uint64_t> written;
 
@@ -125,6 +135,13 @@ void game_original_game_flow_update(ppu_context *) {
         guestStartUs = load<8>(timerTotal);
 }
 static std::int64_t appWorkUs = 0;
+// Timer::Step on T1 (0x673768): step mode 0 gives the fixed step of the
+// mode, another value gives the measured time. A paused timer steps 0.
+static std::uint64_t guestStep() {
+    const std::uint64_t currentMode = load<4>(mainTimerMode);
+    return load<1>(mainTimerPaused) ? 0
+         : (load<4>(currentMode + 0x1C) ? t1StepUs : load<8>(currentMode));
+}
 void game_original_application_processing(ppu_context *) {
     ++appCalls;
     if (appWorkUs > 0)
@@ -136,10 +153,16 @@ void game_original_application_processing(ppu_context *) {
     const std::uint64_t vars = load<4>(globalVarsPointer);
     const std::uint64_t currentMode = vars ? load<4>(mainTimerMode) : 0;
     if (stepMainTimer && currentMode) {
-        const std::uint64_t step = load<1>(mainTimerPaused) ? 0
-                                 : (load<4>(currentMode + 0x1C) ? t1StepUs : load<8>(currentMode));
+        const std::uint64_t step = guestStep();
         store<8>(mainTimerStep, step);
         store<8>(mainTimerTotal, load<8>(mainTimerTotal) + step);
+    }
+    // The Havok hook takes the plan of the frame inside the frame function.
+    if (takePlanInCall) {
+        const auto plan = physics_clock::takePlan();
+        planTicks.push_back(plan.ticks);
+        planUs.push_back(plan.frameUs);
+        planDropped.push_back(plan.droppedUs);
     }
 }
 std::chrono::steady_clock::time_point motorstorm_frame_time_fixture_now() { return fakeTime; }
@@ -373,28 +396,28 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     };
     if (!std::freopen(capture, "w", stderr))
         std::exit(3);
-    // 60 wall steps of 16667 us and 61 calls with one T1 step each.
+    // The first call sets the start time. Each later call completes one interval.
     const char *fixedEnv = std::getenv("MS_FIXED_STEP");
     const bool fixedOn = words && fixedEnv && std::strcmp(fixedEnv, "1") == 0;
     const std::string line = "[dt5] t1 wall_us=" + std::to_string(60 * 16667) + " t1_us=" +
-                             std::to_string(61 * 16667) + " frames=61 steps=" +
-                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0 pace_us=0 substep_k=- tid=N\n";
+                             std::to_string(60 * 16667) + " frames=60 steps=" +
+                             std::to_string(fixedOn ? 60 : 0) + " dropped_us=0 pace_us=0 substep_k=- tid=N\n";
     for (unsigned n = 1; n <= 60; ++n)
         call();
     check(captureText(capture).empty(), "no line before the first full second");
     call();
     if (logged)
-        check(captureText(capture) == line, "the first line: 61 calls and 61 x 16667 us");
-    for (unsigned n = 62; n <= 122; ++n)
+        check(captureText(capture) == line, "the first line covers exactly 60 T1 steps");
+    for (unsigned n = 62; n <= 121; ++n)
         call();
     if (logged)
         check(captureText(capture) == line + line, "the second line counts its second only");
     else
         check(captureText(capture).empty(), "MS_FRAME_TIME_LOG absent: no line");
-    check(appCalls == 122, "each call reaches the original");
+    check(appCalls == 121, "each call reaches the original");
     if (words) {
         // The log adds no write and does not change the time of the words.
-        check(fixedOn || writes == 121 * 8, "the log adds no write");
+        check(fixedOn || writes == 120 * 8, "the log adds no write");
         check(load<4>(frameWords[0]) == 0x3C888889u, "the log does not change the value of the words");
     } else {
         check(writes == 0, "MS_FRAME_TIME=0: the wrapper logs and writes no word");
@@ -418,7 +441,7 @@ static void checkT1PaceLog(const char *capture) {
         call();
     check(captureText(capture).empty(), "no line before the first full second");
     call();
-    const std::string line = "[dt5] t1 wall_us=1000020 t1_us=1016687 frames=61 steps=61 dropped_us=0 "
+    const std::string line = "[dt5] t1 wall_us=1000020 t1_us=1000020 frames=60 steps=60 dropped_us=0 "
                              "pace_us=400020 substep_k=- tid=N\n";
     check(captureText(capture) == line, "the line counts the waits of 60 frames of 10 ms");
     check(appCalls == 61, "each call reaches the original");
@@ -516,6 +539,194 @@ static void checkScale(char **argv) {
     callApplication();
     check(load<8>(mainTimerStep) == 0 && load<4>(frameWords[0]) == 0x3C888889u,
           "a paused T1 does not stop the words");
+}
+
+static void checkWorldClock() {
+    resetFrame(33333);
+    stepMainTimer = true;
+    callApplication();
+    for (const int fps : {30, 5, 60, 30}) {
+        double pedal = 0, ticker = 0;
+        for (int i = 1; i <= fps; ++i) {
+            t1StepUs = i * 1000000 / fps - (i - 1) * 1000000 / fps;
+            fakeTime += std::chrono::microseconds(t1StepUs);
+            callApplication();
+            pedal += decode(0xE8E314);
+            ticker += decode(frameWords[0]);
+            const double wall = static_cast<double>(i * 1000000 / fps) * 1e-6;
+            check(std::abs(pedal - wall) < 0.000002, "pedal must follow elapsed game time");
+            check(std::abs(ticker - wall / (60 * 0.033333)) < 0.000002,
+                  "UI must keep its speed across changes of presentation rate");
+        }
+    }
+    store<4>(mode + 0x14, 0x3E4CCCCDu);
+    fakeTime += std::chrono::milliseconds(200);
+    callApplication();
+    check(std::abs(decode(0xE8E314) - 0.04) < 0.000001, "slow motion scales the pedal once");
+    fakeTime += std::chrono::milliseconds(500);
+    callApplication();
+    check(std::abs(decode(0xE8E314) - 0.2 * 8 / 30) < 0.000001,
+          "stall recovery limits wall time before slow motion");
+    store<1>(mainTimerPaused, 1);
+    fakeTime += std::chrono::milliseconds(200);
+    callApplication();
+    check(load<8>(mainTimerStep) == 0 && std::abs(decode(frameWords[0]) - .2 / (60 * .033333)) < .000002,
+          "the pause menu keeps the measured UI speed");
+    check(written == timeWords(), "the world clock must not write vehicle overrides");
+}
+
+// One clock for all (MS_FRAME_TICKS=1). The frame wrapper plans whole ticks
+// of 1/30 s, T1 steps by their time, and the plan that the Havok hook takes
+// inside the frame holds the same count. The sum of T1 follows the wall time
+// within one tick. The 1/30 s words hold the time of the ticks. The five UI
+// ticker words keep the measured step of each frame (DT5).
+// The part of the case that changes the time rate of the mode: none, the
+// time rate of the mode (MS_DEATH_CAM_SLOWMO unset or 1), or the rate 1.0
+// that the wrapper sets with MS_DEATH_CAM_SLOWMO=0.
+enum class RateMode { Skip, Scaled, Full };
+
+static void checkWholeTicks(RateMode rateMode) {
+    resetFrame(33333);
+    stepMainTimer = true;
+    takePlanInCall = true;
+    planTicks.clear();
+    planUs.clear();
+    planDropped.clear();
+    callApplication();
+    check(planTicks == std::vector<unsigned>{0} && load<8>(mainTimerStep) == t1StepUs,
+          "the first call has no frame time: no plan, and the step of the mode");
+    const auto stepOf = [] { return static_cast<std::int64_t>(load<8>(mainTimerStep)); };
+    // The 1/30 s word for a step of T1 in microseconds: the form of the
+    // native, with the limit of the world clock (eight ticks) in place of the
+    // clamp of HavokUpdate.
+    const auto wordOf = [](std::int64_t us) {
+        return static_cast<double>(
+            std::min(static_cast<float>(static_cast<double>(us) * 1e-6), 8.0f / 30.0f));
+    };
+    // One frame of `us` microseconds: the clock moves and the frame function
+    // runs. After the call the mode holds its fixed step and the measured
+    // step mode, the plan is taken, and the three 1/30 s words hold the time.
+    const auto oneFrame = [&](std::int64_t us) {
+        fakeTime += std::chrono::microseconds(us);
+        callApplication();
+        const unsigned ticks = planTicks.back();
+        const std::int64_t step = stepOf();
+        // T1 is ticks x 33,333 us, plus the microsecond of the third tick.
+        check(step == planUs.back() && step >= ticks * 33333 && step <= ticks * 33334,
+              "T1 steps by the time of the planned ticks");
+        check(physics_clock::takePlan().ticks == 0, "the plan is taken once in a frame");
+        check(load<4>(modeStepMode) == 1 && load<8>(modeStep) == 33333,
+              "after the frame call the mode keeps its fixed step and the measured step mode");
+        check(guestStep() == t1StepUs,
+              "a timer that steps outside the frame call keeps the measured time");
+        check(oneSecondWord() && decode(0xE8E314) == wordOf(step),
+              "the 1/30 s words hold the time of T1");
+        return ticks;
+    };
+    // 30 presents per second for two seconds: one tick in each frame. The
+    // frames of 33,333 and 33,334 us end their tick with one microsecond of
+    // slack. The sum of T1 lacks only the fraction of the microsecond of the
+    // tick that the carry did not give back yet.
+    std::int64_t wall = 0, sum = 0;
+    unsigned ticks = 0;
+    double ticker = 0, pedal = 0;
+    for (int i = 0; i < 60; ++i) {
+        const std::int64_t us = (i + 1) * 1000000 / 30 - i * 1000000 / 30;
+        const unsigned found = oneFrame(us);
+        wall += us;
+        sum += stepOf();
+        ticks += found;
+        ticker += decode(frameWords[0]);
+        pedal += decode(0xE8E314);
+        check(found == 1, "30 presents per second: one tick in each frame");
+    }
+    check(ticks == 60 && wall - sum >= 0 && wall - sum <= 12,
+          "the sum of T1 follows the wall time within the fraction of a tick");
+    const double timed = static_cast<double>(wall) * 1e-6;
+    check(std::abs(ticker - timed / (60 * 0.033333)) < 0.00002,
+          "the UI step keeps its speed with whole ticks");
+    check(std::abs(pedal - timed) < 0.00002, "the 1/30 s words give the time of the ticks");
+    // 60 presents per second: zero or one tick in a frame, 30 ticks in a
+    // second. A frame without a tick gives T1 the step 0. The UI ticker
+    // words hold the measured step of each frame, and the 1/30 s words hold
+    // the time of the ticks only.
+    wall = sum = 0;
+    ticks = 0;
+    ticker = pedal = 0;
+    for (int i = 0; i < 60; ++i) {
+        const std::int64_t us = (i + 1) * 1000000 / 60 - i * 1000000 / 60;
+        const unsigned found = oneFrame(us);
+        wall += us;
+        sum += stepOf();
+        ticks += found;
+        ticker += decode(frameWords[0]);
+        pedal += decode(0xE8E314);
+        check(found <= 1, "60 presents per second: zero or one tick in a frame");
+        if (!found)
+            check(std::abs(decode(frameWords[0]) - static_cast<double>(us) * 1e-6 / (60 * 0.033333)) < 1e-9,
+                  "a frame without a tick gives the UI ticker the measured step");
+    }
+    const double timed60 = static_cast<double>(wall) * 1e-6;
+    check(ticks == 30 && wall - sum <= 33334, "60 presents per second: the sum of T1 follows the wall time");
+    check(std::abs(ticker - timed60 / (60 * 0.033333)) < 0.00002,
+          "60 presents per second: the UI step keeps the measured speed");
+    check(std::abs(pedal - static_cast<double>(sum) * 1e-6) < 0.00002,
+          "60 presents per second: the 1/30 s words give the time of the ticks only");
+    // 20 presents per second: one or two ticks in a frame, 30 ticks in the
+    // second.
+    wall = sum = 0;
+    ticks = 0;
+    for (int i = 0; i < 20; ++i) {
+        const unsigned found = oneFrame(50000);
+        wall += 50000;
+        sum += stepOf();
+        ticks += found;
+        check(found == 1 || found == 2, "20 presents per second: one or two ticks in a frame");
+    }
+    check(ticks == 30 && wall - sum <= 12,
+          "20 presents per second: the sum of T1 follows the wall time");
+    // A 500 ms frame runs eight ticks, the cap of the Havok wrapper, and drops
+    // the other time. The half tick before the stall stays.
+    check(oneFrame(500000) == 8 && planDropped.back() == (500000 * 30 - 8000000) / 30,
+          "a 500 ms frame runs eight ticks and drops the other time");
+    // Pause clears the clock. A 10 ms frame holds 30 percent of a tick. T1
+    // steps 0 in the pause. The first frames after the pause start from a
+    // clear clock: the fourth 10 ms frame holds the tick.
+    check(oneFrame(10000) == 0, "a 10 ms frame holds no tick");
+    store<1>(mainTimerPaused, 1);
+    fakeTime += std::chrono::milliseconds(200);
+    callApplication();
+    check(stepOf() == 0 && planTicks.back() == 0 && physics_clock::takePlan().ticks == 0,
+          "a paused frame plans no tick");
+    store<1>(mainTimerPaused, 0);
+    check(oneFrame(10000) == 0 && oneFrame(10000) == 0 && oneFrame(10000) == 0 &&
+              oneFrame(10000) == 1,
+          "pause clears the unfinished tick");
+    // The time rate of the mode scales the step of T1 and the 1/30 s words.
+    // One tick of 33,333 us at rate 0.2 is 6,666 us. With MS_DEATH_CAM_SLOWMO
+    // =0 the wrapper holds the rate at 1.0: T1 gets the full time of the tick.
+    if (rateMode != RateMode::Skip) {
+        store<4>(mode + 0x14, 0x3E4CCCCDu);
+        fakeTime += std::chrono::microseconds(50000);
+        callApplication();
+        check(planTicks.back() == 1 && planUs.back() >= 33333 && planUs.back() <= 33334,
+              "a frame at another time rate holds one tick");
+        const std::int64_t expected = rateMode == RateMode::Full ? planUs.back() : 6666;
+        check(stepOf() == expected, "the time rate scales the step of T1");
+        check(decode(0xE8E314) == wordOf(expected) && oneSecondWord() &&
+                  physics_clock::takePlan().ticks == 0,
+              "the time rate scales the 1/30 s words like the step of T1");
+        if (rateMode == RateMode::Full)
+            check(load<4>(mode + 0x14) == 0x3F800000u,
+                  "MS_DEATH_CAM_SLOWMO=0 holds the time rate at 1.0");
+    }
+    std::set<std::uint64_t> expected = timeWords();
+    expected.insert(modeStep);
+    expected.insert(modeStepMode);
+    // MS_DEATH_CAM_SLOWMO=0: the wrapper also writes the time rate 1.0.
+    if (rateMode == RateMode::Full)
+        expected.insert(mode + 0x14);
+    check(written == expected, "whole ticks write the time words, the step of the mode and its step mode only");
 }
 
 // DT4 at run time. The wrapper sets the step mode of the time mode of T1 to 1
@@ -927,10 +1138,9 @@ static void checkGridLog(const char *capture) {
     fakeTime += std::chrono::microseconds(100000);
     callApplication();
     std::fflush(stderr);
-    // The line holds the first call too. Each capped frame drops
-    // 100000 - 12 x 4167 = 49996 us.
+    // Each capped frame drops 100000 - 12 x 4167 = 49996 us.
     check(captureText(capture) ==
-              "[dt5] t1 wall_us=1000000 t1_us=504207 frames=11 steps=121 dropped_us=499960 "
+              "[dt5] t1 wall_us=1000000 t1_us=500040 frames=10 steps=120 dropped_us=499960 "
               "pace_us=0 substep_k=- tid=N\n",
           "grid 240: the line counts the capped steps and the dropped time");
 }
@@ -1031,13 +1241,13 @@ static void checkSubstepsLog(const char *capture) {
     };
     for (unsigned n = 0; n < 60; ++n)
         call(16667);
-    const std::string forced = "[dt5] t1 wall_us=1000020 t1_us=1016687 frames=61 steps=0 dropped_us=0 "
+    const std::string forced = "[dt5] t1 wall_us=1000020 t1_us=1000020 frames=60 steps=0 dropped_us=0 "
                                "pace_us=0 substep_k=900 tid=N\n";
     check(captureText(capture) == forced, "sub-step log: the line holds substep_k=900");
-    // The first call of a period starts the clock, so 32 calls cover 31 frames.
-    for (unsigned n = 0; n < 32; ++n)
+    // The new period starts at the end of the last one, even across a rate change.
+    for (unsigned n = 0; n < 31; ++n)
         call(33333);
-    const std::string constant = "[dt5] t1 wall_us=1033323 t1_us=1066656 frames=32 steps=0 "
+    const std::string constant = "[dt5] t1 wall_us=1033323 t1_us=1033323 frames=31 steps=0 "
                                  "dropped_us=0 pace_us=0 substep_k=- tid=N\n";
     check(captureText(capture) == forced + constant,
           "sub-step log: the line holds - for the constant of the ELF");
@@ -1086,7 +1296,7 @@ static void checkDynamicFps(const char *capture) {
     check(written.count(substepWord) && load<4>(substepWord) != substepConstant,
           "dynamic-fps: GOT 0xE915B8 holds the forced multiplier");
     const std::string text = captureText(capture);
-    check(text.find("steps=241 dropped_us=0 pace_us=0 substep_k=720") != std::string::npos,
+    check(text.find("frames=48 steps=240 dropped_us=0 pace_us=0 substep_k=720") != std::string::npos,
           "dynamic-fps: [dt5] line shows 240 Hz grid and forced substep_k=720");
 
     // Model of the guest code at 0x8A34BC (VehicleAction::applyActionPreUpdate)
@@ -1189,6 +1399,14 @@ static int runFixture(int argc, char **argv) {
         checkFrameTime();
     else if (!std::strcmp(argv[1], "scale"))
         checkScale(argv);
+    else if (!std::strcmp(argv[1], "world-clock"))
+        checkWorldClock();
+    else if (!std::strcmp(argv[1], "whole-ticks") || !std::strcmp(argv[1], "whole-ticks-one"))
+        checkWholeTicks(RateMode::Skip);
+    else if (!std::strcmp(argv[1], "whole-ticks-slowmo"))
+        checkWholeTicks(RateMode::Scaled);
+    else if (!std::strcmp(argv[1], "whole-ticks-slowmo-off"))
+        checkWholeTicks(RateMode::Full);
     else if (!std::strcmp(argv[1], "step"))
         checkStepMode();
     else if (!std::strcmp(argv[1], "original"))

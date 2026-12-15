@@ -1,8 +1,12 @@
 // DT4 of issue #341 at run time: the main game timer steps with the measured time.
-// DT5: the race countdown and the 1/60 s UI step follow measured time.
+// DT5: the 1/60 s UI step follows measured time. With MS_FRAME_TICKS=1 T1
+// steps in whole ticks of 1/30 s: its sum equals the wall time within one
+// tick, minus the time above the cap. The race countdown has its own time
+// mode and keeps the measured time.
 // DT6 scales the UI step by the fixed step of the time mode of the main timer.
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
+#include "physics_clock.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -275,6 +279,16 @@ void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
     static thread_local std::int64_t steps = 0;
     static thread_local std::int64_t droppedUs = 0;
     static thread_local std::int64_t pacedTotal = 0;
+    static thread_local bool started = false;
+    const auto now = hostTime();
+    // The first step has no observed start. Each later step ends one wall
+    // interval. Keep the end of each report as the start of the next one.
+    if (!started) {
+        started = true;
+        lineStart = now;
+        pacedUs = 0;
+        return;
+    }
     const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
     t1Us += static_cast<std::int64_t>(vm_read64(globals + kMainTimer + kTimerStep));
     ++calls;
@@ -282,9 +296,6 @@ void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
     droppedUs += frameDroppedUs;
     pacedTotal += pacedUs;
     pacedUs = 0;
-    const auto now = hostTime();
-    if (calls == 1)
-        lineStart = now;
     if (now - lineStart < std::chrono::seconds(1))
         return;
     const auto wall =
@@ -330,17 +341,10 @@ constexpr std::uint32_t kTickerStepBits = 0x3C888889u; // the five words of the 
 // field + 0x0C x wheelBlurScale x word, the blur angle of the wheel for one
 // frame. MotorStormRender::EvaluateWorldTransforms reads GOT 0xE87558
 // with lfs at 0x26DAC0: field + 0x568 x (0.01 + field + 0x558 x word) is the
-// size of one spray plume. evo::gamevehicle::GameVehicleSystem::ApplyInputs
-// 0x651A60 reads GOT 0xE8E314 with lfs at 0x651ABC: when the accelerator of
-// the request (gameVehicleInput + 0x04) is above the accelerator of the
-// vehicle, the vehicle gets its accelerator plus the word (fadds 0x651AC0,
-// stfs 0x651AC4). The call runs once per frame (GameManager::ApplyInputs),
-// so the pedal of the ELF needs 30 frames to go from 0 to 1. No other
-// instruction with the TOC as base register reaches one of the three words.
-// Each word holds the time that T1 advances in one frame, in seconds. The
-// constant of the ELF, 1/30 s, is one frame of 30 Hz at the time rate 1.0.
-// With the frame time in the word the pedal needs 1.0 s of game time at
-// each frame rate.
+// size of one spray plume. GameVehicleSystem::ApplyInputs adds GOT 0xE8E314
+// to the pedal at 0x651AC0. It reloads the requested pedal at 0x651AD0 and
+// overwrites that result. The word does not affect the effective pedal.
+// Each word holds the time that T1 advances in one frame, in seconds.
 constexpr std::uint32_t kFrameSecondWords[] = {0xE87558u, 0xE8F2B8u, 0xE8E314u};
 // Timer + 0x18 holds the TimeMode of a timer. TimeMode::updateValues 0x672CC8
 // stores the fixed step in TimeMode + 0x00, in microseconds: fixed step count
@@ -381,10 +385,21 @@ std::uint32_t mainTimerMode() {
 // floats, so the word is the guest constant.
 // rate is the time rate of T1 in the frame. The measured step and the fixed
 // grids pass the rate of the mode: the 1/30 s words hold the time that T1
-// advances in the frame, rate x frame, on each path.
-void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
+// advances in the frame, rate x frame, on each path. The five ticker words
+// hold the measured step frameUs on each path (DT5). t1FrameUs is the time of
+// T1: the measured step, the steps of a grid, or the ticks of the plan.
+void writeFrameWords(std::int64_t frameUs, std::int64_t t1FrameUs, std::uint32_t mode, float rate) {
     float clamp = 0.0f, step = 0.0f;
     std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
+    if (physics_clock::enabled()) {
+        // Havok now clamps each tick separately. At 5 FPS the UI and pedal
+        // must advance for all six ticks, not just the first 50.85 ms.
+        // Both times: the plan of a frame holds at most maxTicks ticks, so
+        // the limit does not change the time of the ticks.
+        frameUs = std::min(frameUs, physics_clock::maxFrameUs);
+        t1FrameUs = std::min(t1FrameUs, physics_clock::maxFrameUs);
+        clamp = static_cast<float>(physics_clock::maxTicks) / physics_clock::hz;
+    }
     std::memcpy(&step, &kTickerStepBits, sizeof(step));
     const float frame =
         std::min(static_cast<float>(static_cast<double>(frameUs) * 1e-6), clamp);
@@ -400,7 +415,7 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     // HavokUpdate 0x4F0C50 stops that step at the clamp: the rate comes
     // before the clamp. With the rate 1.0 the word is the frame of the host.
     const auto t1Us =
-        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));
+        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(t1FrameUs));
     const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);
     std::uint32_t t1Bits = 0;
     std::memcpy(&t1Bits, &t1, sizeof(t1Bits));
@@ -573,6 +588,11 @@ void motorstorm_countdown_time(ppu_context* context) {
 }
 
 void motorstorm_frame_time(ppu_context* context) {
+    // Direct launches can bypass the launcher's checks. Never write the
+    // shared vehicle multiplier or cap while a fixed world tick uses it.
+    if (physics_clock::enabled() && (!enabled() || fixedGrid() || dynamicFps() ||
+                                    vehicleSubsteps() || vehicleSubstepUncap()))
+        throw std::runtime_error("MS_PHYSICS_HZ requires measured time without vehicle overrides");
     const bool log = logging();
     if (!enabled()) {
         game_original_application_processing(context);
@@ -606,11 +626,14 @@ void motorstorm_frame_time(ppu_context* context) {
     static thread_local std::int64_t accumulatorUs = 0;
     const auto now = hostTime();
     const FixedGrid* grid = fixedGrid();
-    if (!grid) {
+    // MS_FRAME_TICKS=1 with the clock of MS_PHYSICS_HZ: the frame words hold
+    // whole ticks of 1/30 s and Havok runs the same count (one clock for all).
+    const bool wholeTicks = !grid && physics_clock::wholeTickFrames();
+    if (!grid && !wholeTicks) {
         if (lastValid) {
             const auto frameUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-            writeFrameWords(frameUs, mode, rate);
+            writeFrameWords(frameUs, frameUs, mode, rate);
         }
         last = now;
         lastValid = true;
@@ -629,16 +652,74 @@ void motorstorm_frame_time(ppu_context* context) {
     const bool paused = vm_read8(globals + kMainTimer + kTimerPaused) != 0;
     if (paused) {
         accumulatorUs = 0;
+        if (wholeTicks)
+            physics_clock::resetFrame();
         if (lastValid) {
             const auto frameUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-            writeFrameWords(frameUs, mode, rate);
+            writeFrameWords(frameUs, frameUs, mode, rate);
         }
         last = now;
         lastValid = true;
         game_original_application_processing(context);
         if (log)
             logMainTimer(0, 0);
+        if (deathCamLogging())
+            logDeathCam();
+        return;
+    }
+    if (wholeTicks) {
+        // The plan of the frame comes from physics_clock::planFrame: the one
+        // source of the tick count for the frame words here and for the Havok
+        // wrapper. The first call of a thread has no frame time: it plans
+        // nothing and stores no word.
+        const bool timed = lastValid;
+        std::int64_t frameUs = 0;
+        if (timed)
+            frameUs = std::max<std::int64_t>(
+                0, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
+        last = now;
+        lastValid = true;
+        // The death cam cannot hold the game in slow motion. With the switch
+        // the wrapper sets the rate to 1.0 before the original, and the
+        // ticks and the step of T1 use that rate.
+        float stepRate = rate;
+        if (deathCamSlowMotionOff()) {
+            forceFullRate();
+            stepRate = rateOf(mode);
+        }
+        physics_clock::FramePlan plan;
+        const auto savedModeStep = vm_read64(mode + kTimeModeStep);
+        if (timed) {
+            plan = physics_clock::planFrame(frameUs, stepRate);
+            // The ticker words take the measured step: the UI keeps its speed
+            // above 30 presents per second. Only the words of T1 take the
+            // time of the ticks, with the time rate of the step of T1.
+            writeFrameWords(frameUs, plan.frameUs, mode, stepRate);
+            // Timer::Step 0x673778 copies TimeMode + 0x00 to Timer + 0x10 in
+            // the step mode 0. The wrapper puts the time of the ticks there:
+            // ticks of the clock with the time rate, in the form of
+            // TimeMode::updateValues. A frame without a tick gives 0.
+            if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
+                vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
+            vm_write64(mode + kTimeModeStep,
+                       static_cast<std::uint64_t>(fixedStepUs(plan.frameUs, stepRate)));
+        } else {
+            forceMeasuredStep(mode);
+        }
+        game_original_application_processing(context);
+        if (timed) {
+            vm_write64(mode + kTimeModeStep, savedModeStep);
+            // The mode keeps the measured step outside this call. A timer on
+            // the mode that steps inside the call, after Timer::Step, takes
+            // the time of the ticks too. The race countdown does not:
+            // GAMEFLOWMANAGER::onMsgUpdate 0x390BD4 steps its timer at
+            // 0x390D50 with its own time mode (GAMEFLOWMANAGER + 0x08, step
+            // mode measured), so it keeps the measured time.
+            forceMeasuredStep(mode);
+        }
+        if (log)
+            logMainTimer(static_cast<std::int64_t>(plan.ticks), plan.droppedUs);
         if (deathCamLogging())
             logDeathCam();
         return;
@@ -662,7 +743,7 @@ void motorstorm_frame_time(ppu_context* context) {
             accumulatorUs -= steps * grid->stepUs;
             pacing = grid->pacing && steps == 1 && accumulatorUs < 0;
         }
-        writeFrameWords(steps * grid->stepUs, mode, rate);
+        writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);
     }
     last = now;
     lastValid = true;

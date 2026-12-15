@@ -124,6 +124,7 @@ def main():
                 "/WX",
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
+                f"/I{native.parent}",
                 "/DMOTORSTORM_FRAME_TIME_FIXTURE",
                 str(source),
                 str(fixture),
@@ -138,6 +139,8 @@ def main():
                 "-Werror",
                 "-I",
                 str(out),
+                "-I",
+                str(native.parent),
                 "-DMOTORSTORM_FRAME_TIME_FIXTURE",
                 str(source),
                 str(fixture),
@@ -146,7 +149,7 @@ def main():
             ]
         return [compiler, *flags]
 
-    base = dict(env, MS_FRAME_TIME="1", MS_FIXED_STEP="0")
+    base = dict(env, MS_FRAME_TIME="1", MS_FIXED_STEP="0", MS_PHYSICS_HZ="0")
     for name in ("MS_FRAME_TIME_LOG", "MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
         base.pop(name, None)
     keep = base
