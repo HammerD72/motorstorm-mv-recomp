@@ -59,7 +59,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py:20 |  |  |
-| `--against` | flag | scripts/bench_spu_call_path.py:303 | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
+| `--against` | flag | scripts/bench_rsx_decode.py:122 | `measure the worktree decoder against this Git revision` | `docs/VENDOR.md` |
 | `--all` | flag | scripts/gen_hle_nids.py:65 | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
 | `--allow-stale-lift` | flag | scripts/project.py:122 | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py:156 |  | `docs/RUN_RETENTION.md` |
@@ -278,7 +278,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-observe-seconds` | flag | scripts/run.py:139 | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
 | `--replay-screen-stride` | flag | scripts/run.py:140 | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py:154 |  | `docs/RUN_RETENTION.md` |
-| `--reps` | flag | scripts/bench_spu_call_path.py:306 | `'repetitions of each build (default %d)' % REPS (source expression)` | `docs/VENDOR.md` |
+| `--reps` | flag | scripts/bench_rsx_decode.py:123 | `runs of each build and case (default 3)` | `docs/VENDOR.md` |
 | `--require-lift-manifest` | flag | scripts/project.py:123 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py:19 | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--roi` | flag | scripts/native_pad.py:265 | `x,y,width,height of observed text` |  |
