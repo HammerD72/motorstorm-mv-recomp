@@ -275,7 +275,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--require-lift-manifest` | flag | scripts/project.py:120 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py:19 | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--roi` | flag | scripts/native_pad.py:265 | `x,y,width,height of observed text` |  |
-| `--rounds` | flag | scripts/check_ppu_vmx_float.py:190 |  |  |
+| `--rounds` | flag | scripts/check_ppu_vmx_float.py:195 |  |  |
 | `--rsx-switch` | flag | scripts/run.py:110 | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
 | `--run` | flag | scripts/native_pad.py:263 |  |  |
 | `--runs` | flag | scripts/check_spu_dma_fast.py:318 | `comma list of run names` |  |
@@ -307,7 +307,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--stage` | flag | scripts/project.py:122 |  | `docs/BUILDING.md` |
 | `--stamp-existing` | flag | scripts/project.py:123 | `Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)` | `docs/BUILDING.md` |
 | `--steps` | flag | scripts/bench_spu_call_path.py:310 | `measure one variant for each step of the path` |  |
-| `--strict-nan` | flag | scripts/check_ppu_vmx_float.py:191 | `fail the -O1 SSE2 build on NaN-choice lanes too` | `docs/VENDOR.md` |
+| `--strict-nan` | flag | scripts/check_ppu_vmx_float.py:196 | `fail the -O1 SSE2 build on NaN-choice lanes too` | `docs/VENDOR.md` |
 | `--submit-draws` | flag | scripts/run.py:114 | `Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)` | `docs/OPERATIONS.md` |
 | `--surface-prefetch` | flag | scripts/run.py:96 | `Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)` | `docs/OPERATIONS.md` |
 | `--syntax` | flag | scripts/check_native_atomic_observer.py:17 | `Also compile the full production SPU translation unit` | `docs/VENDOR.md` |
@@ -1172,7 +1172,7 @@ Literal `os.environ` and `os.getenv` reads in the Python tools under
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `JT_DEBUG` | env tool | vendor/ps3recomp/tools/ppu_lifter.py:3783 |  |  |
+| `JT_DEBUG` | env tool | vendor/ps3recomp/tools/ppu_lifter.py:3911 |  |  |
 | `LBP_JOBMOD_EXTRA_FUNCS` | env tool | vendor/ps3recomp/tools/lift_jobmods.py:58 |  |  |
 | `PS3_KEYS_FILE` | env tool | vendor/ps3recomp/tools/private_keys.py:8 |  | `docs/BUILDING.md` |
 | `PS3_USRDIR` | env tool | vendor/ps3recomp/tools/extract_jobmods.py:121 |  |  |
@@ -1187,10 +1187,10 @@ switches of the game.
 |---|---|---|---|---|
 | `CC` | env host | scripts/check_compressor_block.py:48 |  | `docs/BUILDING.md` |
 | `CXX` | env host | scripts/check_deformation_depth.py:64 |  | `docs/NATIVE_GAME.md` |
-| `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
-| `LIB` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
+| `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
+| `LIB` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
-| `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
+| `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:194 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py:51 |  |  |
 | `VCINSTALLDIR` | env host | scripts/check_spu_stage_probe.py:619 |  |  |
