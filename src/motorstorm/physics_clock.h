@@ -85,6 +85,13 @@ inline Clock& clock() {
 // unfinished tick and the plan.
 inline void resetFrame() { clock() = Clock{}; }
 
+// The number of plans of the thread. The hook entries of one frame share it.
+// A pause does not change it.
+inline unsigned& planCount() {
+    static thread_local unsigned value = 0;
+    return value;
+}
+
 // Plans a frame of `wallUs` microseconds at the time rate `rate`. The frame
 // wrapper calls this once per frame, before it writes the frame words. The
 // plan replaces a plan that HavokUpdate did not take: a frame without a world
@@ -93,6 +100,7 @@ inline FramePlan planFrame(std::int64_t wallUs, double rate) {
     constexpr double tick = 1000000.0;
     constexpr double limit = maxTicks * tick;
     Clock& c = clock();
+    ++planCount();
     FramePlan plan;
     // Limit this frame, not the partial tick saved before the stall.
     double remaining = static_cast<double>(std::max<std::int64_t>(0, wallUs)) * hz;

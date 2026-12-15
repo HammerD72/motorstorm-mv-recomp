@@ -506,17 +506,75 @@ void print(std::int64_t elapsedUs) {
 }
 } // namespace
 
+// The facts of one hook entry, read before the guest body runs: it overwrites
+// f1, lr and r3.
+struct Entry {
+    std::uint64_t f1 = 0, lr = 0, toc = 0, construct = 0;
+    std::int64_t frameUs = 0;
+    unsigned planned = 0, serial = 0, number = 0;
+};
+
+// A hook entry that ran no HavokSystem::Update prints its inputs under
+// MS_VEHICLE_STEP_LOG. The plan is the plan of the frame wrapper at the entry
+// and after the hook. The guest body HavokUpdate 0x4F0BF0 reads the step of T1
+// (g_pGlobalVars + 0x60, an int64 count of microseconds), the time scale at
+// TOC + 0x3FD8, the time rate at TimeMode + 0x14 and the flag object at TOC +
+// 0x1A0C: its byte selects the branch. A step without the clock prints the
+// same line.
+void logSkippedEntry(const Entry& entry, unsigned left) {
+    const auto globals = vm_read32(vm_read32(entry.toc + 0x19C8));
+    const auto mode = globals ? vm_read32(globals + 0x68) : 0;
+    const auto scale = bitsToFloat(vm_read32(entry.toc + 0x3FD8));
+    const auto step = globals ? static_cast<std::int64_t>(vm_read64(globals + 0x60)) : 0;
+    const float seconds = static_cast<float>(static_cast<double>(step) * static_cast<double>(scale));
+    const float rate = mode ? bitsToFloat(vm_read32(mode + 0x14)) : 1.0f;
+    const auto modeStep = mode ? static_cast<std::int64_t>(vm_read64(mode)) : 0;
+    const auto stepMode = mode ? vm_read32(mode + 0x1C) : 0;
+    const auto flagObject = vm_read32(entry.toc + 0x1A0C);
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &entry.f1, sizeof(bits));
+    std::fprintf(stderr,
+                 "[vskip] entry=%u serial=%u plan=%u left=%u frame_us=%lld t1_us=%lld t1_s=%.9g "
+                 "paused=%u mode=%08X rate=%.6f mode_step=%lld step_mode=%u flag_object=%08X "
+                 "flag=%u lr=%08X f1=%016llx f1_f=%.9g construct=%08X tid=%llu\n",
+                 entry.number, entry.serial, entry.planned, left, static_cast<long long>(entry.frameUs),
+                 static_cast<long long>(step), static_cast<double>(seconds),
+                 globals ? static_cast<unsigned>(vm_read8(globals + 0x6C)) : 0u,
+                 static_cast<unsigned>(mode), static_cast<double>(rate),
+                 static_cast<long long>(modeStep), static_cast<unsigned>(stepMode),
+                 static_cast<unsigned>(flagObject),
+                 flagObject ? static_cast<unsigned>(vm_read8(flagObject)) : 0u,
+                 static_cast<unsigned>(entry.lr), static_cast<unsigned long long>(bits),
+                 static_cast<double>(static_cast<float>(entry.f1)),
+                 static_cast<unsigned>(entry.construct),
+                 static_cast<unsigned long long>(hostThreadId()));
+}
+
 // HavokUpdate(Construct*) 0x4F0BF0: one game frame of physics.
 void motorstorm_observe_havok_update(ppu_context* context) {
     const bool trace = trajectory();
+    const bool log = logging();
+    static thread_local unsigned entries = 0;
+    Entry entry;
+    if (log) {
+        entry.f1 = context->fpr[1];
+        entry.lr = context->lr;
+        entry.toc = context->gpr[2];
+        entry.construct = context->gpr[3];
+        entry.planned = physics_clock::clock().plan.ticks;
+        entry.frameUs = physics_clock::clock().plan.frameUs;
+        entry.serial = physics_clock::planCount();
+        entry.number = ++entries;
+    }
     if (physics_clock::enabled())
         advanceWorld(context, trace);
     else
         game_original_havok_update(context, 0);
-    if (!logging()) return;
-    if (frame.substeps == 0)
+    if (!log) return;
+    if (frame.substeps == 0) {
         counts.skipped.fetch_add(1, relaxed);
-    else
+        logSkippedEntry(entry, physics_clock::clock().plan.ticks);
+    } else
         counts.frames.fetch_add(1, relaxed);
     add(counts.substeps, buckets, frame.substeps);
     raiseMax(counts.chassis_max, frame.chassis);

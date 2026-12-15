@@ -445,6 +445,11 @@ std::uint32_t vm_read32(std::uint64_t address) {
     // The entries of the global offset table of HavokUpdate.
     if (address == 0x19BC) return 0x204;
     if (address == static_cast<std::uint64_t>(-0x6178)) return 0x208;
+    // The step mode of the time mode, the flag object of HavokUpdate (TOC +
+    // 0x1A0C) and the time scale (TOC + 0x3FD8, 1e-6f) of the [vskip] line.
+    if (address == 0x101C) return 0;
+    if (address == 0x1A0C) return 0x5000;
+    if (address == 0x3FD8) return 0x358637BD;
     if (guestMapped && address == 0x204) return 0x3000;
     if (guestMapped && address == 0x208) return 0x4000;
     if (guestMapped && address >= 0x3000u && address < 0xC000u) return guest[address / 4];
@@ -463,11 +468,15 @@ std::uint32_t vm_read32(std::uint64_t address) {
 
 std::uint64_t vm_read64(std::uint64_t address) {
     if (address == 0x1050) return sample;
+    // The fixed step of the time mode, in microseconds.
+    if (address == 0x1000) return 33333;
     if (address != 0x1060) std::abort();
     return delta;
 }
 std::uint8_t vm_read8(std::uint64_t address) {
     if (address == 0x106C) return paused;
+    // The flag byte of HavokUpdate is not 0: the branch with one step.
+    if (address == 0x5000) return 1;
     if (guestMapped && address >= 0x3000u && address < 0xC000u)
         return static_cast<std::uint8_t>(guest[address / 4] & 0xFF);
     std::abort();
@@ -725,6 +734,11 @@ LINE = ("[vstep] wall_us=1200000 frames=3 skip=1 substeps=1/1/0/1/0/0/0/1 pre=6 
         "n=0/0/0/0/1/2/0/0/0/2/0/0/1/0 vel=6 chassis=5 car=2 bike=3 chassis_max_frame=3 "
         "pre_dt_ms=12.555/16.700 unit_ms=1.759/2.032 tid=N\n")
 # Frames 5..7: A, A and B. The counters of the first line are reset.
+# The entry without a step of the first line: frame C, the third entry. Its
+# step of T1 is 0. The clock is off, so there is no plan.
+SKIPPED = ("[vskip] entry=3 serial=0 plan=0 left=0 frame_us=0 t1_us=0 t1_s=0 paused=0 "
+           "mode=00001000 rate=1.000000 mode_step=33333 step_mode=0 flag_object=00005000 "
+           "flag=1 lr=00000000 f1=0000000000000000 f1_f=0 construct=00000000 tid=N\n")
 NEXT = ("[vstep] wall_us=1200000 frames=3 skip=0 substeps=0/2/0/1/0/0/0/0 pre=8 fixed=4 "
         "n=0/0/0/0/2/2/0/0/0/4/0/0/0/0 vel=8 chassis=8 car=4 bike=4 chassis_max_frame=3 "
         "pre_dt_ms=12.520/16.700 unit_ms=1.863/2.032 tid=N\n")
@@ -757,7 +771,7 @@ CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
     "unset": (None, CALLED, "", {}),
     "zero": ("0", CALLED, "", {}),
-    "one": ("1", OBSERVED, LINE + NEXT, {}),
+    "one": ("1", OBSERVED, SKIPPED + LINE + NEXT, {}),
     # MS_FRAME_TICKS=0: the hook owns the accumulator, the step of before.
     "clock, trajectory unset": (None, *CLOCK, {"MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "0"}),
     "clock, trajectory zero": (None, *CLOCK,
@@ -776,7 +790,7 @@ CASES = {
 for label, value in (("two", "2"), ("true", "true"), ("empty", "")):
     CASES[f"reject {label}"] = (value, REJECTED, "", {})
     CASES[f"reject trajectory {label}"] = (None, TRAJECTORY_REJECTED, "", {TRAJECTORY_VARIABLE: value})
-OFF_UPDATE = "    if (!logging()) return;\n"
+OFF_UPDATE = "    if (!log) return;\n"
 OFF_PRE = ("    if (!logging()) {\n        game_original_action_pre_update(context);\n"
            "        return;\n    }\n")
 HOOK_MUTANTS = {
@@ -850,6 +864,14 @@ HOOK_MUTANTS = {
          "    ++trajectoryFrame;\n", "    // A frame without a tick is a frame too.\n")],
     "one clock copy after the last tick": [("        if (tick + 1 < plan.ticks)\n            saveChaseInput(context);",
                                             "        if (tick < plan.ticks)\n            saveChaseInput(context);")],
+    "skipped entry line dropped": [("        logSkippedEntry(entry, physics_clock::clock().plan.ticks);\n",
+                                   "")],
+    "skipped entry line behind a count": [
+        ("    if (frame.substeps == 0) {\n        counts.skipped.fetch_add(1, relaxed);\n"
+         "        logSkippedEntry(entry, physics_clock::clock().plan.ticks);\n",
+         "    if (frame.substeps == 0) {\n        counts.skipped.fetch_add(1, relaxed);\n"
+         "        if (counts.skipped.load(relaxed) == 2) "
+         "logSkippedEntry(entry, physics_clock::clock().plan.ticks);\n")],
     "one clock first tick at the later rate": [("        const float seconds = tick ? plan.tickSeconds : plan.firstSeconds;\n"
                                                "        // The guest function returns void",
                                                "        const float seconds = plan.tickSeconds;\n"

@@ -440,16 +440,16 @@ to the guest code. The rule for such code is one tracked folder:
 `MS_FRAME_TIME=0` calls only the original function in each wrapper. One
 executable then holds both arms of an A/B test.
 
-Whole ticks are the default with the 30 Hz physics clock (`--physics-hz 30`).
-`MS_FRAME_TICKS=1` (launcher `--frame-ticks 1`, the default) gives one source
-of the tick count. The frame wrapper plans the whole 30 Hz ticks of each frame,
+The measured time is the default with the 30 Hz physics clock (`--physics-hz 30`).
+`MS_FRAME_TICKS=1` (launcher `--frame-ticks 1`) gives one source of the tick
+count. The frame wrapper plans the whole 30 Hz ticks of each frame,
 T1 gets the time of these ticks, and the Havok wrapper runs the same count.
 The cap is 8 ticks per frame. Above 30 presents per second, a frame without a
 tick gives T1 the step 0. The race countdown keeps the measured time.
 `docs/NATIVE_GAME.md` holds the rule once, in the section
 [Frame time with whole ticks](NATIVE_GAME.md#frame-time-with-whole-ticks).
 
-`MS_FRAME_TICKS=0` (`--frame-ticks 0`) is the measured path. T1 holds the time
+`MS_FRAME_TICKS=0` (`--frame-ticks 0`, the default) is the measured path. T1 holds the time
 between two frames, and the Havok wrapper owns an accumulator. The bullets
 below describe that path. With whole ticks two of them change: T1 gets the
 time of the ticks, and the three 1/30 s words hold the time of the ticks.
@@ -826,8 +826,8 @@ A 200 ms frame runs six updates at full speed. Slow motion scales each
 update. Pause clears the partial tick. The clock limits each frame to eight
 ticks and reports discarded time as `[physics] dropped_us`. On each path the
 clock keeps the partial tick of the previous frame. With whole ticks
-(`--frame-ticks 1`, the default) the frame wrapper plans the ticks of each
-frame, and the hook runs the count of the plan. With `--frame-ticks 0` the
+(`--frame-ticks 1`) the frame wrapper plans the ticks of each frame, and the
+hook runs the count of the plan. With `--frame-ticks 0` (the default) the
 clock is the accumulator of the hook, and T1 holds the measured time. See
 [Native frame time](#native-frame-time).
 The UI and accelerator use up to eight ticks of elapsed time instead of the
@@ -863,6 +863,24 @@ holds the counts of all threads since the previous line of any thread:
 - The `substeps` histogram has 8 buckets. Buckets 0 to 6 hold exact counts.
   Bucket 7 holds 7 and more. The `n` histogram has 14 buckets. Buckets 0 to 12
   hold exact counts. Bucket 13 holds 13 and more.
+
+Each `HavokUpdate` call without a step prints one more line with the same
+switch. The line holds the inputs that decided the step:
+
+`[vskip] entry=<n> serial=<n> plan=<n> left=<n> frame_us=<n> t1_us=<n> t1_s=<f> paused=<n> mode=<hex> rate=<f> mode_step=<n> step_mode=<n> flag_object=<hex> flag=<n> lr=<hex> f1=<hex16> f1_f=<f> construct=<hex> tid=<id>`
+
+- `entry` is the count of the calls on the thread. `serial` is the count of
+  the plans of the frame wrapper. The calls of one frame share it.
+- `plan` is the tick count of the plan at the call. `left` is the count after
+  the call. `frame_us` is the time of the plan.
+- `t1_us` and `t1_s` are the step of T1 in microseconds and in seconds, as
+  `HavokUpdate` reads it. `paused` is the pause byte of T1.
+- `mode`, `rate`, `mode_step` and `step_mode` are the time mode of T1, its
+  time rate, its fixed step in microseconds and its step mode.
+- `flag_object` and `flag` are the object at TOC + 0x1A0C and its byte. The
+  byte 0 selects the branch with substeps.
+- `lr`, `f1` and `construct` are the return address, the time argument and the
+  first argument of the call. `f1_f` is `f1` as float32.
 
 The runs of 2026-12-13 give these values. At 30 FPS with the measured step:
 `substeps` in bucket 1, `n` in bucket 8, and a `pre_dt_ms` maximum near 16.67.
@@ -1062,7 +1080,8 @@ present. The lifted part also compiles the adapter with the real header.
 `--pose-interp 1` shows each vehicle and rider between the last two 30 Hz
 physics ticks on the frames that have no tick. The build must use
 `python scripts/project.py build --pose-interp 1`. The launcher needs
-`--physics-hz 30` and `--frame-ticks 1` with it. The module
+`--physics-hz 30` and `--frame-ticks 1` with it; the default of the launcher is
+`--frame-ticks 0`. The module
 `src/motorstorm/pose_interpolation.cpp` binds nine lifted guests: the pose
 sync, the two hierarchy setters, the character and the camera update, the
 world transform evaluation and the render. It writes the interpolated pose
@@ -1079,9 +1098,22 @@ The log also runs with `--pose-interp 0`; the module then writes no guest
 byte. The launcher sets `MS_POSE_INTERPOLATION` and
 `MS_POSE_INTERPOLATION_LOG` from the two switches.
 
+The log also prints one `[pose-nodes]` line per present for the vehicle of
+slot 0. It holds the live matrices that the present shows: `vr` is the
+transform of the state block, `hw` the world matrix of node 0 of the vehicle
+hierarchy, `rr` and `rs` the two matrices of the first rider, and one
+`node:matrix` pair for each member. `eval` is the count of evaluate windows
+that ended after the previous line, and `eval_open` the count that started
+and did not end. `eval_seq` and `char_seq` are the sequence numbers of the
+last evaluate window and the last character update window that ended. The
+module counts its own windows; it has no sequence number of the game.
+
 `MS_POSE_INTERPOLATION_DEBUG=1` adds the `[pose-debug]` lines: the guest
-values that the guards of each vehicle sync read. The launcher does not set
-it. Its default is `0`.
+values that the guards of each vehicle sync read. It adds the
+`[pose-debug-members]` lines: each member with its setter kind and the return
+address of the setter in `site` (the call address is `site` less 4), then the
+node entries and the four attachment nodes of the component. The launcher
+does not set it. Its default is `0`.
 
 `python scripts/check_pose_interpolation.py` audits the launcher lines, the
 registration lines, the module with its fixture, and the identity of the nine
