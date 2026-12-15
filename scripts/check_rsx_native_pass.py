@@ -303,7 +303,10 @@ def run(exe, out, rows):
     target = out / 'native_shadow_compare.csv'
     if target.exists():
         target.unlink()
-    done = subprocess.run([exe, str(target), str(rows)], cwd=out, env=os.environ.copy(),
+    # The traced rows are a private capture. Without the file (a clean checkout) the
+    # fixture generates rows with the counts of the traced frame.
+    command = [exe, str(target)] + ([str(rows)] if rows.exists() else [])
+    done = subprocess.run(command, cwd=out, env=os.environ.copy(),
                           capture_output=True, text=True, errors='replace', timeout=600)
     text = (done.stdout + done.stderr).strip()
     ok = done.returncode == 0 and PASS in text and target.exists()

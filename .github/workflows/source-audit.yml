@@ -479,6 +479,12 @@ jobs:
         run: python scripts/check_rsx_stencil_write_mask.py
       - name: RSX decode table and the cold half of the method ladder
         run: python scripts/check_rsx_decode_table.py
+      - name: Attachment slots after allocation failure and replacement
+        run: python scripts/check_rsx_batch_targets.py
+      - name: Transform constant packet against the per-word decoder path
+        run: python scripts/check_rsx_const_packets.py
+      - name: Native shadow pass consumer, FIFO walk and compare mode
+        run: python scripts/check_rsx_native_pass.py
       - name: Depth admission, explicit clears and compatible fallbacks (WARP)
         run: python scripts/check_rsx_depth_admission.py --warp-only
       - name: Vertex homogeneous clipping pixel regression (WARP)
