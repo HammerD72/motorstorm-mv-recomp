@@ -3,10 +3,11 @@
 Parts:
 1. Registration lines of the binding script, the CMake module, the build
    wrapper and the launcher. Mutants change one line.
-2. The hook with an inline fixture. The six lifted functions stand in as
-   authored stubs and the fixture owns the clock. Mutants change the hook
-   source.
-3. The identity of the six hooked lifted bodies, and a syntax-only pass of the
+2. The hook with an inline fixture. The eight lifted functions stand in as
+   authored stubs and the fixture owns the clock. The cases cover the [vstep]
+   counters, the 30 Hz clock and the [vtraj] trajectory line of
+   MS_VEHICLE_TRAJECTORY. Mutants change the hook source.
+3. The identity of the eight hooked lifted bodies, and a syntax-only pass of the
    hook with the real generated header. Both need a lifted tree.
 
 Run: python scripts/check_vehicle_step_log.py [--generated <lifted tree>/ppu]
@@ -15,6 +16,7 @@ No game runs.
 """
 
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -49,9 +51,14 @@ FUNCTIONS = (
      "6821016593f54f09ef57dfe4da0169da1d359fbd44453a97c663b01aa5f6a50a"),
     ("func_00655B2C", "game_original_apply_bike_action", "motorstorm_observe_apply_bike_action",
      "b8a763810be6b30ca011505f1eedd67e87bcc523b908a9db4e9db5fc2a0f504c"),
+    ("func_0020AD84", "game_original_chase_update", "motorstorm_observe_chase_update",
+     "e75586e7991912a0a3f072a7072f47381470071c9558cb3919e6c9ccc5987f50"),
+    ("func_001F3060", "game_original_chase_init", "motorstorm_observe_chase_init",
+     "97a0be1ef48aee7b45cbb1e38150d2ef979921dc8ece9f4ba1904976a10dfca9"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
+TRAJECTORY_VARIABLE = "MS_VEHICLE_TRAJECTORY"
 
 # 1. Launcher lines.
 ARGUMENT = "    ap.add_argument('--vehicle-step-log',choices=('0','1'),default='0',"
@@ -117,7 +124,7 @@ def audit_launcher(text):
 
 def audit_registration(cmake, build, script, hook):
     """Each registration line occurs once. Both early returns of the CMake module
-    know the option. The six contracts keep their identity."""
+    know the option. The eight contracts keep their identity."""
     for name, text, line in (
         ("cmake option", cmake, CMAKE_OPTION),
         ("cmake binding option", cmake, CMAKE_BINDING_OPTION),
@@ -137,7 +144,9 @@ def audit_registration(cmake, build, script, hook):
     assert tuple((c.symbol, c.original, c.native, c.body_sha256, c.elf_sha256)
                  for c in observers) == tuple(f + (binding.PRODUCTION.elf_sha256,) for f in FUNCTIONS)
     for _symbol, original, native, _sha in FUNCTIONS:
-        assert hook.count(f"void {original}(ppu_context*);") == 1, original
+        extra = {"game_original_havok_update": ", float tick_seconds",
+                 "game_original_chase_update": ", unsigned chase_ticks, const physics_clock::ChaseInput* past"}.get(original, "")
+        assert hook.count(f"void {original}(ppu_context*{extra});") == 1, original
         assert hook.count(f"void {native}(ppu_context* context) {{") == 1, native
 
 
@@ -168,9 +177,14 @@ def rejects(texts, audit, mutants):
 
 # 2. The hook with the fixture.
 HEADER = ("#pragma once\n#include <cstdint>\n"
-          "struct ppu_context { std::uint64_t gpr[32]{}; double fpr[32]{}; std::uint64_t lr{}; };\n"
-          "std::uint32_t vm_read32(std::uint64_t address);\n")
+          "struct Vector { float lanes[4]{}; };\n"
+          "struct ppu_context { std::uint64_t gpr[32]{}; double fpr[32]{}; std::uint64_t lr{}; Vector vr[32]{}; };\n"
+          "extern unsigned char* vm_base;\n"
+          "std::uint32_t vm_read32(std::uint64_t address);\n"
+          "std::uint64_t vm_read64(std::uint64_t address);\n"
+          "std::uint8_t vm_read8(std::uint64_t address);\n")
 FIXTURE = r'''#include "ppu_recomp.h"
+#include "physics_clock.h"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -185,6 +199,8 @@ void motorstorm_observe_action_pre_update(ppu_context*);
 void motorstorm_observe_action_post_post_update(ppu_context*);
 void motorstorm_observe_apply_car_action(ppu_context*);
 void motorstorm_observe_apply_bike_action(ppu_context*);
+void motorstorm_observe_chase_update(ppu_context*);
+void motorstorm_observe_chase_init(ppu_context*);
 
 namespace {
 // One VehicleAction. The lifted applyActionPreUpdate writes the count at +0x0C.
@@ -214,12 +230,59 @@ const Frame frames[] = {{1, 3, 2, 1, a, an}, {3, 2, 0, 2, b, bn}, {0, 0, 0, 0, n
                         {3, 2, 0, 2, b, bn}};
 // The frame that game_original_havok_update plays.
 const Frame* current;
+std::int64_t delta;
+std::uint64_t sample = 10000000;
+float rate = 1;
+bool paused;
+double integrated;
+int ticks;
+// The guest memory of the trajectory test: g_pGameVehicleSystem at 0x3000, the
+// race manager at 0x4000, the actions at 0x5000, the vehicle states at 0x6000
+// and the bodies at 0x7000. Only the trajectory test maps it: the other tests
+// stop on a read of this range.
+std::uint32_t guest[0xC000 / 4];
+bool guestMapped;
+void put(std::uint64_t address, std::uint32_t value) { guest[address / 4] = value; }
+void putFloat(std::uint64_t address, float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    put(address, bits);
+}
 }
 
-// The stand-ins of the six lifted functions count the calls. The stand-in of
+unsigned char* vm_base = reinterpret_cast<unsigned char*>(guest);
+constexpr unsigned chassis = 0xA000;
+int views, boost, fov;
+int updates;
+float lastVelocity;
+void vm_write32(unsigned offset, float value) {
+    if (!offset) {
+        ++updates;
+        lastVelocity = value;
+    } else if (value != lastVelocity + offset) {
+        std::abort();
+    }
+}
+
+// The stand-ins of the six physics functions count the calls. The stand-in of
 // HavokUpdate plays the events of the frame. r3 and f1 are volatile: the
 // stand-in of applyActionPreUpdate clears them, as a real callee can.
-void game_original_havok_update(ppu_context*) {
+void game_original_havok_update(ppu_context* ctx, float seconds) {
+    if (!current) {
+        if (ctx->gpr[3] != 123 || !(seconds > 0 && seconds < .033334f)) std::abort();
+        integrated += seconds;
+        ++ticks;
+        if (guestMapped) {
+            putFloat(chassis + 0x10, static_cast<float>(ticks));
+            putFloat(chassis + 0x20, static_cast<float>(ticks + 1));
+            putFloat(chassis + 0xD0, static_cast<float>(ticks + 2));
+            putFloat(chassis + 0x100, static_cast<float>(ticks + 3));
+        }
+        motorstorm_observe_havok_system_update(ctx);
+        ctx->gpr[3] = 0;
+        return;
+    }
+    if (seconds != 0) std::abort();
     calls[0] += 1;
     for (int index = 0; index != current->steps; index += 1) {
         ppu_context context{};
@@ -259,7 +322,132 @@ void game_original_action_post_post_update(ppu_context*) { calls[3] += 1; }
 void game_original_apply_car_action(ppu_context*) { calls[4] += 1; }
 void game_original_apply_bike_action(ppu_context*) { calls[5] += 1; }
 
+void game_original_chase_init(ppu_context* ctx) {
+    if (ctx->gpr[3] != 0x8000 || ctx->fpr[13] != 235.5 || ctx->fpr[0] != 200) std::abort();
+    ctx->gpr[3] = ctx->lr = 0;
+    ctx->fpr[13] = ctx->fpr[0] = 0;
+}
+void ppu_vldf4(Vector* v, float* values) { std::memcpy(values, v->lanes, sizeof(v->lanes)); }
+void ppu_vstf4(Vector* v, const float* values) { std::memcpy(v->lanes, values, sizeof(v->lanes)); }
+void ppu_vx_madd(Vector* dst, Vector* a, Vector* b, Vector* c) {
+    for (int i = 0; i < 4; ++i) dst->lanes[i] = a->lanes[i] * c->lanes[i] + b->lanes[i];
+}
+void func_0020AD84(ppu_context* ctx) {
+    // The camera uses a different value from each field of the same tick.
+    // A historical pass can change the filter but cannot present a view.
+    if (ctx->gpr[5] == 42) {
+        if (ctx->gpr[3] != 0x8000 || ctx->gpr[4] != 0x00F0C104 || ctx->lr != 99) std::abort();
+        goto loc_0020AE4C;
+loc_0020AE4C:
+        std::memcpy(&ctx->vr[0], vm_base + chassis + 0x10, 16);
+        if (lastVelocity && ctx->vr[0].lanes[0] != lastVelocity + 1) std::abort();
+        goto loc_0020AEDC;
+loc_0020AEDC:
+        ctx->fpr[0] = ctx->vr[0].lanes[0];
+        goto loc_0020AEE4;
+loc_0020AEE4:
+        vm_write32(0, ctx->vr[0].lanes[0]);
+        goto loc_0020AE70;
+loc_0020AE70:
+        std::memcpy(&ctx->vr[0], vm_base + chassis + 0x20, 16);
+        goto loc_0020AF28;
+loc_0020AF28:
+        vm_write32(1, ctx->vr[0].lanes[0]);
+        goto loc_0020BB64;
+loc_0020BB64:
+        ++boost;
+        goto loc_0020BC3C;
+loc_0020BC3C:
+        ctx->gpr[6] = 1;
+        goto loc_0020BD7C;
+loc_0020BD7C:
+        ++fov;
+loc_0020AFD4:
+        if (!ctx->gpr[6]) std::abort();
+        goto loc_0020B2CC;
+loc_0020B2CC:
+        std::memcpy(&ctx->vr[9], vm_base + chassis + 0xD0, 16);
+        goto loc_0020AF34;
+loc_0020AF34:
+        vm_write32(2, ctx->vr[9].lanes[0]);
+        goto loc_0020B3A8;
+loc_0020B3A8:
+        { auto bits = vm_read32(chassis + 0x100); float v; std::memcpy(&v, &bits, 4); ctx->fpr[0] = v; }
+        goto loc_0020B1C4;
+loc_0020B1C4:
+        vm_write32(3, static_cast<float>(ctx->fpr[0]));
+        goto loc_0020B1D4;
+loc_0020B1D4:
+        vm_write32(1, ctx->vr[0].lanes[0]);
+        goto loc_0020B290;
+loc_0020B290:
+        vm_write32(2, ctx->vr[9].lanes[0]);
+        goto loc_0020B34C;
+loc_0020B34C:
+        vm_write32(3, static_cast<float>(ctx->fpr[0]));
+        goto loc_0020B398;
+loc_0020B398:
+        if (ctx->vr[11].lanes[0] > 200) goto loc_0020B97C;
+        goto loc_0020B488;
+loc_0020B488:
+        vm_write32(1, ctx->vr[0].lanes[0]);
+        goto loc_0020B494;
+loc_0020B494:
+        vm_write32(2, ctx->vr[9].lanes[0]);
+        goto loc_0020B4AC;
+loc_0020B4AC:
+        vm_write32(3, static_cast<float>(ctx->fpr[0]));
+        goto loc_0020B514;
+loc_0020B514:
+        vm_write32(1, ctx->vr[0].lanes[0]);
+        ++views;
+loc_0020B7AC:
+        ctx->gpr[3] = ctx->gpr[4] = ctx->gpr[5] = ctx->lr = 0;
+        return;
+loc_0020B97C:
+        std::abort();
+    }
+    ppu_vx_madd(&ctx->vr[11], &ctx->vr[11], &ctx->vr[31], &ctx->vr[7]);
+    if (!ctx->lr) {
+        if (ctx->vr[11].lanes[0] > 200) ctx->gpr[5] = 1;
+        return;
+    }
+    if (ctx->gpr[4] != 0x00F0C104) std::abort();
+    ctx->fpr[13] = 235.5;
+    ctx->fpr[0] = 200;
+    motorstorm_observe_chase_init(ctx);
+    if (ctx->gpr[3] || ctx->lr || ctx->fpr[13] || ctx->fpr[0]) std::abort();
+    ctx->gpr[4] = 0;
+    putFloat(0x8390, 1.5f);
+    putFloat(0x8394, -2.0f);
+    putFloat(0x8398, 3.5f);
+    putFloat(0x83D0, -4.25f);
+    putFloat(0x83D4, 5.0f);
+    putFloat(0x83D8, 6.125f);
+}
+void chase(unsigned caller) {
+    ppu_context ctx{};
+    ctx.gpr[3] = 0x8000;
+    ctx.gpr[4] = 0x00F0C104;
+    ctx.lr = caller;
+    motorstorm_observe_chase_update(&ctx);
+    if (ctx.gpr[4]) std::abort();
+}
+
 std::uint32_t vm_read32(std::uint64_t address) {
+    if (address == 0x19C8) return 0x200;
+    if (address == 0x200 || address == 0x1068) return 0x1000;
+    if (address == 0x1014) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &rate, sizeof(bits));
+        return bits;
+    }
+    // The entries of the global offset table of HavokUpdate.
+    if (address == 0x19BC) return 0x204;
+    if (address == static_cast<std::uint64_t>(-0x6178)) return 0x208;
+    if (guestMapped && address == 0x204) return 0x3000;
+    if (guestMapped && address == 0x208) return 0x4000;
+    if (guestMapped && address >= 0x3000u && address < 0xC000u) return guest[address / 4];
     const std::uint64_t base = reinterpret_cast<std::uint64_t>(action);
     if (address == base + 0x0C) {
         reads += 1;
@@ -273,6 +461,229 @@ std::uint32_t vm_read32(std::uint64_t address) {
     std::abort();
 }
 
+std::uint64_t vm_read64(std::uint64_t address) {
+    if (address == 0x1050) return sample;
+    if (address != 0x1060) std::abort();
+    return delta;
+}
+std::uint8_t vm_read8(std::uint64_t address) {
+    if (address == 0x106C) return paused;
+    if (guestMapped && address >= 0x3000u && address < 0xC000u)
+        return static_cast<std::uint8_t>(guest[address / 4] & 0xFF);
+    std::abort();
+}
+
+// The frame wrapper of frame_time.cpp plans the frame with the time rate that
+// produced the step of T1. Timer::Step then gives T1 the time of the plan.
+// With MS_FRAME_TICKS=1 the fixture does the same, and the hook must run
+// exactly the ticks of the plan. With MS_FRAME_TICKS=0 the hook owns the
+// accumulator and reads the step of T1.
+void advance(std::int64_t wallUs, double stepRate = 0) {
+    const double produced = stepRate ? stepRate : rate;
+    const int before = ticks;
+    ppu_context ctx{};
+    ctx.gpr[3] = 123;
+    if (physics_clock::wholeTickFrames()) {
+        const auto plan = physics_clock::planFrame(wallUs, produced);
+        const auto step = static_cast<std::int64_t>(static_cast<double>(plan.frameUs) * produced);
+        sample += step;
+        delta = step;
+        motorstorm_observe_havok_update(&ctx);
+        // A pause drops the plan of the frame.
+        if (!paused && ticks - before != static_cast<int>(plan.ticks)) std::abort();
+        return;
+    }
+    sample += wallUs;
+    delta = static_cast<std::int64_t>(static_cast<double>(wallUs) * produced);
+    motorstorm_observe_havok_update(&ctx);
+}
+void motion(unsigned vehicle, float forward, float expected) {
+    ppu_context ctx{};
+    ctx.gpr[3] = 0x8000;
+    ctx.gpr[4] = vehicle;
+    ctx.vr[11] = {{forward, -forward, 0, 0}};
+    ctx.vr[7] = {{60, 60, 60, 60}};
+    motorstorm_observe_chase_update(&ctx);
+    if (ctx.vr[11].lanes[0] != expected || ctx.vr[11].lanes[1] != -expected ||
+        ctx.gpr[5] != static_cast<unsigned>(expected > 200)) std::abort();
+}
+void clockTest() {
+    chase(0x20B998); // No guest camera memory mapped when tracing is off.
+    const int rates[] = {5, 30, 60, 5};
+    for (int fps : rates) {
+        for (int i = 1; i <= fps; ++i) {
+            const int before = ticks;
+            advance(i * 1000000 / fps - (i - 1) * 1000000 / fps);
+            if (ticks - before != (i * 30 / fps - (i - 1) * 30 / fps)) std::abort();
+        }
+        if (ticks != 30 || calls[1] != 30 || integrated < .99999 || integrated > 1.00001)
+            std::abort();
+        ticks = calls[1] = 0;
+        integrated = 0;
+    }
+    rate = .2f;
+    for (int fps : rates) {
+        for (int i = 1; i <= fps; ++i) {
+            advance(i * 1000000 / fps - (i - 1) * 1000000 / fps);
+            if (ticks != i * 30 / fps) std::abort();
+        }
+        if (integrated < .199999 || integrated > .200001) std::abort();
+        ticks = 0;
+        integrated = 0;
+    }
+    // Change the mode after the timer step, before the next world update.
+    rate = 1;
+    advance(100000, .2f);
+    if (ticks != 3 || integrated < .019999 || integrated > .020001) std::abort();
+    sample += 500000; // No world updates while the scene changes.
+    advance(30000);
+    if (ticks != 3) std::abort();
+    ticks = 0;
+    integrated = 0;
+    paused = true;
+    advance(200000);
+    paused = false;
+    advance(10000);
+    if (ticks) std::abort();
+    rate = .2f;
+    advance(100000);
+    if (ticks != 3 || integrated < .02799 || integrated > .02801) std::abort();
+    advance(0);
+    rate = 1;
+    advance(20000);
+    advance(500000);
+    if (ticks != 11) std::abort();
+    advance(13334);
+    if (ticks != 12) std::abort();
+    advance(0);
+    advance(33334);
+    motion(1, 1, 60);
+    advance(100000);
+    motion(1, 3.5f, 70);
+    advance(200000);
+    motion(1, 6, 60);
+    advance(200000);
+    motion(1, 40, 400); // A large discontinuity still resets the camera.
+    advance(100000);
+    motion(2, 4, 240); // New target.
+    advance(100000);
+    advance(100000);
+    motion(2, 4, 240); // No chase call in the previous frame.
+    advance(0);
+    advance(100000);
+    motion(2, 4, 240); // Pause.
+    advance(10000);
+    motion(2, 4, 240); // No tick.
+    guestMapped = true;
+    put(0x3000 + 5 * 0x58 + 0x0C, chassis);
+    put(0x3000 + 5 * 0x58 + 0x10, 1);
+    put(0x3000 + 5 * 0x58 + 0x18, 0x00F0C104);
+    auto view = [](int us, int expected, bool cut = false) {
+        advance(us);
+        const int before = updates, shown = views;
+        ppu_context ctx{};
+        ctx.gpr[3] = 0x8000;
+        ctx.gpr[4] = 0x00F0C104;
+        ctx.gpr[5] = 42;
+        ctx.lr = 99;
+        put(0x86C4, cut);
+        if (expected <= 1) lastVelocity = 0;
+        if (!expected) ctx.vr[11].lanes[0] = 201;
+        motorstorm_observe_chase_update(&ctx);
+        if (updates - before != expected || views != shown + 1 || boost != views || fov != views ||
+            (expected && lastVelocity != ticks)) std::abort();
+    };
+    // The views start from a new clock. A pause resets the clock of the hook
+    // (MS_FRAME_TICKS=0) and the clock of the plan (MS_FRAME_TICKS=1). A frame
+    // without time resets only the first.
+    paused = true;
+    advance(0);
+    paused = false;
+    advance(0);
+    view(33334, 1);
+    view(200000, 6);
+    view(16666, 0);
+    view(16667, 1);
+    view(266666, 8);
+    view(200000, 1, true);
+    put(0x3000 + 5 * 0x58 + 0x10, 0);
+    view(200000, 1);
+    std::puts("clock ok");
+}
+
+// Two vehicles with a body: a car in slot 0 and the bike of the player in
+// slot 5. Slot 1 is inactive and keeps the action of slot 0, slot 7 is active
+// without an action and slot 12 has an action without a body. Each value of
+// the bodies is exact in binary, so each runtime prints the same text. Frame
+// 1 holds steps 1 to 3. Frame 2 has no tick. Frame 3 holds step 4.
+void trajectoryTest() {
+    const std::uint64_t system = 0x3000, car = 0x7000, bike = 0x7200;
+    put(system + 0x08, 0x6000);
+    put(system + 0x10, 1);
+    put(system + 0x14, 0x5000);
+    put(system + 0x18, 0x00F0C0FF);
+    put(system + 0x58 + 0x14, 0x5000);
+    put(system + 5 * 0x58 + 0x08, 0x6004);
+    put(system + 5 * 0x58 + 0x10, 1);
+    put(system + 5 * 0x58 + 0x14, 0x5100);
+    put(system + 5 * 0x58 + 0x18, 0x00F0C104);
+    put(system + 7 * 0x58 + 0x10, 1);
+    put(system + 12 * 0x58 + 0x10, 1);
+    put(system + 12 * 0x58 + 0x14, 0x5200);
+    put(0x5000 + 0x08, static_cast<std::uint32_t>(car));
+    put(0x5100 + 0x08, static_cast<std::uint32_t>(bike));
+    put(0x6000, 2);
+    put(0x6004, 1);
+    // Position, the columns X, Y and Z of the rotation, linear velocity and
+    // angular velocity of each body.
+    const float carState[] = {1.5f, -2.25f, 300.125f, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+                              .5f, -.25f, 12.75f, .125f, -.5f, 2.5f};
+    const float bikeState[] = {-40.75f, 3.5f, -1200.5f, 0, 0, 1, 0, 1, 0, -1, 0, 0,
+                               1.25f, .75f, -8.5f, -.75f, .625f, -1.125f};
+    for (std::uint64_t i = 0; i != 3; ++i) {
+        putFloat(car + 0xE0 + 4 * i, carState[i]);
+        putFloat(bike + 0xE0 + 4 * i, bikeState[i]);
+        putFloat(car + 0x180 + 4 * i, carState[12 + i]);
+        putFloat(bike + 0x180 + 4 * i, bikeState[12 + i]);
+        putFloat(car + 0x190 + 4 * i, carState[15 + i]);
+        putFloat(bike + 0x190 + 4 * i, bikeState[15 + i]);
+        for (std::uint64_t column = 0; column != 3; ++column) {
+            putFloat(car + 0xB0 + 0x10 * column + 4 * i, carState[3 + 3 * column + i]);
+            putFloat(bike + 0xB0 + 0x10 * column + 4 * i, bikeState[3 + 3 * column + i]);
+        }
+    }
+    // Two drivers. The player is the second.
+    put(0x4000 + 4, 2);
+    put(0x4000 + 0x66E0, 1);
+    put(0x4000 + 0x10 + 0x450 + 0x7C, 0x00F0C104);
+    put(0x801C, 0x9000);
+    put(0x91C4, 17);
+    guestMapped = true;
+    advance(100000);
+    chase(0x20B998);
+    advance(10000);
+    chase(0x20B978);
+    advance(23334);
+    if (ticks != 4 || calls[1] != 4) std::abort();
+    std::puts("trajectory ok");
+}
+
+// One clock for all (MS_FRAME_TICKS=1): the hook takes the plan of the frame.
+// A second HavokUpdate in the same frame runs no tick.
+void secondUpdateTest() {
+    physics_clock::resetFrame();
+    const int before = ticks;
+    ppu_context ctx{};
+    ctx.gpr[3] = 123;
+    advance(100000);
+    const int planned = ticks;
+    if (planned - before != 3) std::abort();
+    motorstorm_observe_havok_update(&ctx);
+    motorstorm_observe_havok_update(&ctx);
+    if (ticks != planned) std::abort();
+    std::puts("one clock ok");
+}
+
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
     fixtureClock += std::chrono::milliseconds(400);
     return std::chrono::steady_clock::time_point(fixtureClock);
@@ -280,6 +691,17 @@ std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
 
 int main() {
     try {
+        // The other values of MS_VEHICLE_TRAJECTORY go through the hook.
+        const char* trajectory = std::getenv("MS_VEHICLE_TRAJECTORY");
+        if (trajectory && std::strcmp(trajectory, "1") == 0) {
+            trajectoryTest();
+            return 0;
+        }
+        if (std::getenv("MS_PHYSICS_HZ")) {
+            clockTest();
+            if (physics_clock::wholeTickFrames()) secondUpdateTest();
+            return 0;
+        }
         for (const Frame& frame : frames) {
             current = &frame;
             ppu_context context{};
@@ -307,16 +729,54 @@ NEXT = ("[vstep] wall_us=1200000 frames=3 skip=0 substeps=0/2/0/1/0/0/0/0 pre=8 
         "n=0/0/0/0/2/2/0/0/0/4/0/0/0/0 vel=8 chassis=8 car=4 bike=4 chassis_max_frame=3 "
         "pre_dt_ms=12.520/16.700 unit_ms=1.863/2.032 tid=N\n")
 REJECTED = f"message={MESSAGE}\n"
+# The clock of MS_PHYSICS_HZ=30: one line for the steps that the limit drops.
+CLOCK = ("clock ok\n", "[physics] dropped_us=233333\n")
+# One clock for all (MS_FRAME_TICKS unset or 1 with the clock): the same
+# lines, then the second HavokUpdate of a frame.
+ONE_CLOCK = ("clock ok\none clock ok\n", "[physics] dropped_us=233333\n")
+# One step of the trajectory of MS_VEHICLE_TRAJECTORY=1 with the clock of
+# 30 Hz. The identifier of the host thread is N.
+STEP = ("[vtraj] f=%d k=%d step_ms=33.333 pl=00F0C104 n=2 "
+        "id=00F0C0FF p=0 ty=2 pos=1.500,-2.250,300.125 "
+        "rot=1.000,0.000,0.000,0.000,1.000,0.000,0.000,0.000,1.000 "
+        "lin=0.500,-0.250,12.750 ang=0.125,-0.500,2.500 "
+        "id=00F0C104 p=1 ty=1 pos=-40.750,3.500,-1200.500 "
+        "rot=0.000,0.000,1.000,0.000,1.000,0.000,-1.000,0.000,0.000 "
+        "lin=1.250,0.750,-8.500 ang=-0.750,0.625,-1.125 tid=N\n")
+# Frame 2 has a camera update but no new physics tick.
+CAMERA = ("[vcam] f=%d k=3 cam=00008000 id=00F0C104 mode=17 span=1 "
+          "spring1=1.500,-2.000,3.500 spring2=-4.250,5.000,6.125 tid=N\n")
+TRAJECTORY = ("".join(STEP % (1, k) for k in range(1, 4))
+              + "[vcam-init] f=1 k=3 cam=00008000 lr=0020B998 value=235.500 limit=200.000 tid=N\n"
+              + CAMERA % 1
+              + "[vcam-init] f=2 k=3 cam=00008000 lr=0020B978 value=0.000 limit=0.000 tid=N\n"
+              + CAMERA % 2 + STEP % (3, 4))
+TRAJECTORY_REJECTED = f"message={TRAJECTORY_VARIABLE} must be 0 or 1\n"
+TRAJECTORY_CLOCK = f"message={TRAJECTORY_VARIABLE} needs MS_PHYSICS_HZ=30\n"
 CASES = {
-    # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr)
-    "unset": (None, CALLED, ""),
-    "zero": ("0", CALLED, ""),
-    "one": ("1", OBSERVED, LINE + NEXT),
+    # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
+    "unset": (None, CALLED, "", {}),
+    "zero": ("0", CALLED, "", {}),
+    "one": ("1", OBSERVED, LINE + NEXT, {}),
+    # MS_FRAME_TICKS=0: the hook owns the accumulator, the step of before.
+    "clock, trajectory unset": (None, *CLOCK, {"MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "0"}),
+    "clock, trajectory zero": (None, *CLOCK,
+                               {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "0", "MS_FRAME_TICKS": "0"}),
+    "trajectory": (None, "trajectory ok\n", TRAJECTORY,
+                   {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "1", "MS_FRAME_TICKS": "0"}),
+    # One clock for all: MS_FRAME_TICKS is unset (1 with the clock) or 1.
+    "one clock, switch unset": (None, *ONE_CLOCK, {"MS_PHYSICS_HZ": "30"}),
+    "one clock, switch one": (None, *ONE_CLOCK, {"MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    "one clock, trajectory zero": (None, *ONE_CLOCK,
+                                   {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "0"}),
+    "one clock, trajectory": (None, "trajectory ok\n", TRAJECTORY,
+                              {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "1"}),
+    "trajectory without the clock": (None, TRAJECTORY_CLOCK, "", {TRAJECTORY_VARIABLE: "1"}),
 }
 for label, value in (("two", "2"), ("true", "true"), ("empty", "")):
-    CASES[f"reject {label}"] = (value, REJECTED, "")
-OFF_UPDATE = ("    if (!logging()) {\n        game_original_havok_update(context);\n"
-              "        return;\n    }\n")
+    CASES[f"reject {label}"] = (value, REJECTED, "", {})
+    CASES[f"reject trajectory {label}"] = (None, TRAJECTORY_REJECTED, "", {TRAJECTORY_VARIABLE: value})
+OFF_UPDATE = "    if (!logging()) return;\n"
 OFF_PRE = ("    if (!logging()) {\n        game_original_action_pre_update(context);\n"
            "        return;\n    }\n")
 HOOK_MUTANTS = {
@@ -340,6 +800,60 @@ HOOK_MUTANTS = {
     "mean over another count": [("dtSum / static_cast<double>(pre)", "dtSum / 4.0")],
     "update observed when off": [(OFF_UPDATE, "")],
     "count read when off": [(OFF_PRE, "")],
+    "trajectory on when off": [("    const bool trace = trajectory();",
+                               "    const bool trace = true;\n"
+                               "    [[maybe_unused]] const bool switch_ = trajectory();")],
+    "trajectory switch ignored": [('std::getenv("MS_VEHICLE_TRAJECTORY");',
+                                   'std::getenv("MS_VEHICLE_TRAJECTORY_X");')],
+    "trajectory accepts two": [('std::strcmp(mode, "1"))\n'
+                               '            throw std::runtime_error("MS_VEHICLE_TRAJECTORY must be 0 or 1");',
+                               'std::strcmp(mode, "2"))\n'
+                               '            throw std::runtime_error("MS_VEHICLE_TRAJECTORY must be 0 or 1");')],
+    "trajectory without the clock": [('        if (on && !physics_clock::enabled())\n'
+                                      '            throw std::runtime_error("MS_VEHICLE_TRAJECTORY needs MS_PHYSICS_HZ=30");\n',
+                                      '')],
+    "trajectory frame not counted": [("++trajectoryFrame;", "trajectoryFrame += 0;")],
+    "trajectory step not counted": [("++trajectoryTick;", "trajectoryTick += 0;")],
+    "trajectory line on stdout": [("std::fwrite(line, 1, used, stderr);",
+                                   "std::fwrite(line, 1, used, stdout);")],
+    "trajectory reads an inactive slot": [("vm_read8(state + activeOffset) ? vm_read32(state + actionOffset) : 0;",
+                                          "vm_read8(state + activeOffset) + 1 ? vm_read32(state + actionOffset) : 0;")],
+    "trajectory reads a missing body": [("bodies[slot] = action ? vm_read32(action + actionBodyOffset) : 0;",
+                                        "bodies[slot] = action ? vm_read32(action + actionBodyOffset) | 1 : 0;")],
+    "trajectory stride moved": [("constexpr std::uint64_t slotStride = 0x58;",
+                                 "constexpr std::uint64_t slotStride = 0x50;")],
+    "trajectory race manager entry moved": [("constexpr std::uint64_t raceManagerSlot = 0x6178;",
+                                            "constexpr std::uint64_t raceManagerSlot = 0x617C;")],
+    "trajectory position moved": [("bodyRotation = 0xB0, bodyPosition = 0xE0;",
+                                   "bodyRotation = 0xB0, bodyPosition = 0xE4;")],
+    "trajectory rotation moved": [("bodyRotation = 0xB0, bodyPosition = 0xE0;",
+                                   "bodyRotation = 0xB4, bodyPosition = 0xE0;")],
+    "trajectory velocity moved": [("bodyLinear = 0x180, bodyAngular = 0x190;",
+                                   "bodyLinear = 0x184, bodyAngular = 0x190;")],
+    "trajectory angular velocity moved": [("bodyLinear = 0x180, bodyAngular = 0x190;",
+                                          "bodyLinear = 0x180, bodyAngular = 0x194;")],
+    "trajectory type moved": [("static_cast<std::int32_t>(vm_read32(vehicleState))",
+                               "static_cast<std::int32_t>(vm_read32(vehicleState + 4))")],
+    "trajectory player not marked": [("static_cast<unsigned>(id == playerId)",
+                                      "static_cast<unsigned>(id == 0)")],
+    # One clock for all: the hook runs the plan of the frame.
+    "one clock runs one tick more": [("    for (unsigned tick = 0; tick < plan.ticks; ++tick) {",
+                                      "    for (unsigned tick = 0; tick <= plan.ticks; ++tick) {")],
+    "one clock runs no tick": [("    for (unsigned tick = 0; tick < plan.ticks; ++tick) {",
+                                "    for (unsigned tick = 0; tick < 0; ++tick) {")],
+    "one clock pause keeps the clock": [
+        ("        physics_clock::resetFrame();\n        lastChase = {};\n        return;\n"
+         "    }\n    const auto plan = physics_clock::takePlan();",
+         "        lastChase = {};\n        return;\n    }\n    const auto plan = physics_clock::takePlan();")],
+    "one clock frame without a tick not counted": [
+        ("    // A frame without a tick is a frame too: the camera reads a span of zero.\n"
+         "    ++trajectoryFrame;\n", "    // A frame without a tick is a frame too.\n")],
+    "one clock copy after the last tick": [("        if (tick + 1 < plan.ticks)\n            saveChaseInput(context);",
+                                            "        if (tick < plan.ticks)\n            saveChaseInput(context);")],
+    "one clock first tick at the later rate": [("        const float seconds = tick ? plan.tickSeconds : plan.firstSeconds;\n"
+                                               "        // The guest function returns void",
+                                               "        const float seconds = plan.tickSeconds;\n"
+                                               "        // The guest function returns void")],
 }
 
 
@@ -349,6 +863,9 @@ def toolchain():
         import project
         environment.update(project.build_environment())
     environment.pop(VARIABLE, None)
+    environment.pop(TRAJECTORY_VARIABLE, None)
+    environment.pop("MS_PHYSICS_HZ", None)
+    environment.pop("MS_FRAME_TICKS", None)
     compiler = environment.get("MV_CLANG") or environment.get("CXX") or "c++"
     name = Path(compiler).name.lower()
     return environment, compiler, name in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
@@ -361,7 +878,7 @@ def compile_command(compiler, msvc, work, exe, include, sources, syntax_only):
     else:
         command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror"]
         command += ["-fsyntax-only"] if syntax_only else ["-o", str(exe), "-DMOTORSTORM_VEHICLE_STEP_FIXTURE=1"]
-    for directory in include:
+    for directory in [*include, HOOK.parent, ROOT / "src"]:
         command += [f"/I{directory}"] if msvc else ["-I", str(directory)]
     return [*command, *map(str, sources)]
 
@@ -370,11 +887,15 @@ def failing_cases(exe, environment):
     """Return the names of the cases that fail. The identifier of the host
     thread changes with each run: the comparison reads it as N."""
     failed = []
-    for name, (value, out, err) in CASES.items():
+    for name, (value, out, err, other) in CASES.items():
         child = dict(environment)
         child.pop(VARIABLE, None)
+        child.pop(TRAJECTORY_VARIABLE, None)
+        child.pop("MS_PHYSICS_HZ", None)
+        child.pop("MS_FRAME_TICKS", None)
         if value is not None:
             child[VARIABLE] = value
+        child.update(other)
         run = subprocess.run([str(exe)], env=child, capture_output=True, text=True, timeout=30)
         error = re.sub(r" tid=\d+", " tid=N", run.stderr)
         if (run.returncode, run.stdout, error) != (0, out, err):
@@ -431,7 +952,10 @@ def main():
     environment, compiler, msvc = toolchain()
     (out / "ppu_recomp.h").write_text(HEADER, encoding="utf-8")
     fixture = out / "fixture.cpp"
-    fixture.write_text(FIXTURE, encoding="utf-8")
+    source = FIXTURE.encode()
+    match, end = binding.definition(source, binding.CHASE_UPDATE.symbol)
+    contract = replace(binding.CHASE_UPDATE, body_sha256=hashlib.sha256(source[match.start():end]).hexdigest())
+    fixture.write_bytes(binding.transform(source, contract))
     exe = out / ("fixture.exe" if os.name == "nt" else "fixture")
     command = compile_command(compiler, msvc, out, exe, [out], [HOOK, fixture], False)
     build = subprocess.run(command, env=environment, capture_output=True, text=True)

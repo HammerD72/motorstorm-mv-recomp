@@ -1,4 +1,6 @@
 #include "ppu_recomp.h"
+#include "physics_clock.h"
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -16,12 +18,14 @@
 #include <thread>
 #endif
 
-void game_original_havok_update(ppu_context*);
+void game_original_havok_update(ppu_context*, float tick_seconds);
 void game_original_havok_system_update(ppu_context*);
 void game_original_action_pre_update(ppu_context*);
 void game_original_action_post_post_update(ppu_context*);
 void game_original_apply_car_action(ppu_context*);
 void game_original_apply_bike_action(ppu_context*);
+void game_original_chase_update(ppu_context*, unsigned chase_ticks, const physics_clock::ChaseInput* past);
+void game_original_chase_init(ppu_context*);
 
 #ifdef MOTORSTORM_VEHICLE_STEP_FIXTURE
 // scripts/check_vehicle_step_log.py compiles this file with the clock of its
@@ -64,6 +68,24 @@ bool logging() {
     return value;
 }
 
+// MS_VEHICLE_TRAJECTORY=1 prints one [vtraj] line after each complete world
+// step of the physics clock: the world state of each vehicle with an action.
+// An unset value or 0 prints nothing and reads no guest memory. The line
+// needs the complete step of MS_PHYSICS_HZ=30: the game clock without it
+// steps the world by the length of each frame.
+bool trajectory() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_VEHICLE_TRAJECTORY");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_VEHICLE_TRAJECTORY must be 0 or 1");
+        const bool on = mode && std::strcmp(mode, "0") != 0;
+        if (on && !physics_clock::enabled())
+            throw std::runtime_error("MS_VEHICLE_TRAJECTORY needs MS_PHYSICS_HZ=30");
+        return on;
+    }();
+    return value;
+}
+
 // VehicleAction::applyActionPreUpdate(float) 0x8A34BC stores the iteration
 // count of Vehicle::update at this + 0x0C (stw at 0x8A3558 and 0x8A36FC) and
 // the step unit in seconds at this + 0x10.
@@ -80,6 +102,312 @@ float bitsToFloat(std::uint32_t bits) {
     float value = 0.0f;
     std::memcpy(&value, &bits, sizeof(value));
     return value;
+}
+
+// The trajectory reads words that the game reads in the same HavokUpdate
+// call on the same thread after the step: GameVehicleSystem::VisualUpdate
+// (0x64F3B4) reads active, the action, the vehicle and the body, then
+// ChassisState::setDynamics (0x89C88C) copies the state of the body. The
+// entries of the global offset table use the TOC of HavokUpdate (0xE8A6C0
+// in the debug ELF).
+constexpr std::uint64_t vehicleSystemSlot = 0x19BC;  // g_pGameVehicleSystem 0x10138E80
+constexpr std::uint64_t raceManagerSlot = 0x6178;    // g_pAIRaceManager 0x10138DA8, at TOC - 0x6178
+// GameVehicleSystem: 16 slots of 0x58 bytes (CreateVehicle 0x6507BC, DeleteVehicle
+// 0x651CF8). DeleteVehicle clears active and the action.
+constexpr unsigned vehicleSlots = 16;
+constexpr std::uint64_t slotStride = 0x58;
+constexpr std::uint64_t stateOffset = 0x08;   // VehicleState*: GetType 0x64F2E0 reads its first word
+constexpr std::uint64_t activeOffset = 0x10;  // uint8_t
+constexpr std::uint64_t actionOffset = 0x14;  // GameVehicleAction*
+constexpr std::uint64_t idOffset = 0x18;      // int32_t vehicleID = 0x00F0C0FF + slot
+// GameVehicleAction (0x6550F8) keeps its rigid body at +0x08.
+constexpr std::uint64_t actionBodyOffset = 0x08;
+// hkRigidBody: GetPosition 0x64EF58 reads the translation at +0xE0,
+// GetLinearVelocity 0x64F1CC reads +0x180 and GetAngularVelocity 0x64F214
+// reads +0x190. The columns X, Y and Z of the rotation start at +0xB0.
+constexpr std::uint64_t bodyRotation = 0xB0, bodyPosition = 0xE0;
+constexpr std::uint64_t bodyLinear = 0x180, bodyAngular = 0x190;
+// AIRACEMANAGER: GetPlayer 0x151174 reads the player index at +0x66E0 and the
+// driver count at +0x04, and returns this + 0x10 + index * 0x450. The driver
+// entry keeps its vehicleID at +0x7C: IsVehicleTouchingOther 0x15374C passes
+// that word to GameVehicleSystem::GetTransform (0x652154).
+constexpr std::uint64_t managerDrivers = 0x04;
+constexpr std::uint64_t managerPlayer = 0x66E0;
+constexpr std::uint64_t driverStride = 0x450, driverVehicle = 0x10 + 0x7C;
+
+float guestFloat(std::uint64_t address) {
+    return bitsToFloat(vm_read32(address));
+}
+
+// The vehicleID of the player: 0 without a race manager or without a player.
+std::uint32_t playerVehicle(ppu_context* context) {
+    const std::uint64_t manager = vm_read32(vm_read32(context->gpr[2] - raceManagerSlot));
+    if (!manager) return 0;
+    const std::int32_t index = static_cast<std::int32_t>(vm_read32(manager + managerPlayer));
+    const std::int32_t drivers = static_cast<std::int32_t>(vm_read32(manager + managerDrivers));
+    if (index < 0 || index >= drivers) return 0;
+    return vm_read32(manager + driverVehicle + static_cast<std::uint64_t>(index) * driverStride);
+}
+
+// Adds the result of snprintf to `used`. Throws when the text does not fit.
+void appended(std::size_t& used, int written, std::size_t capacity) {
+    if (written < 0 || static_cast<std::size_t>(written) >= capacity - used)
+        throw std::runtime_error("Vehicle trajectory does not fit its line");
+    used += static_cast<std::size_t>(written);
+}
+
+// One [vtraj] line after each complete step of a thread: the frame and the
+// number of the step on the thread, the step in milliseconds, the vehicleID
+// of the player, and each active vehicle with an action and a body. The
+// position is in meters in the world frame, the linear velocity in m/s and
+// the angular velocity in rad/s. rot holds the columns X, Y and Z of the
+// body in the world frame. The line goes out with one write.
+// A crash and its reset move a vehicle in one step. A move of more than
+// respawnMetres between two steps of a thread prints one [vrespawn] line
+// before the [vtraj] line: the vehicle, the step, the positions before and
+// after, and the distance in meters.
+constexpr float respawnMetres = 5.0f;
+void printTrajectory(ppu_context* context, std::uint64_t frame, unsigned tick, float seconds) {
+    const std::uint64_t system = vm_read32(vm_read32(context->gpr[2] + vehicleSystemSlot));
+    std::uint64_t bodies[vehicleSlots] = {};
+    unsigned vehicles = 0;
+    if (system) {
+        for (unsigned slot = 0; slot != vehicleSlots; ++slot) {
+            const std::uint64_t state = system + slot * slotStride;
+            const std::uint64_t action = vm_read8(state + activeOffset) ? vm_read32(state + actionOffset) : 0;
+            bodies[slot] = action ? vm_read32(action + actionBodyOffset) : 0;
+            if (bodies[slot]) ++vehicles;
+        }
+    }
+    const std::uint32_t playerId = system ? playerVehicle(context) : 0;
+    static thread_local float lastPosition[vehicleSlots][3];
+    static thread_local bool seen[vehicleSlots] = {};
+    for (unsigned slot = 0; system && slot != vehicleSlots; ++slot) {
+        if (!bodies[slot]) continue;
+        const std::uint64_t body = bodies[slot];
+        const float x = guestFloat(body + bodyPosition), y = guestFloat(body + bodyPosition + 4),
+                    z = guestFloat(body + bodyPosition + 8);
+        const float dx = x - lastPosition[slot][0], dy = y - lastPosition[slot][1],
+                    dz = z - lastPosition[slot][2];
+        const float square = dx * dx + dy * dy + dz * dz;
+        if (seen[slot] && square > respawnMetres * respawnMetres) {
+            char marker[256];
+            const int n = std::snprintf(marker, sizeof(marker),
+                                        "[vrespawn] f=%llu k=%u id=%08X from=%.3f,%.3f,%.3f to=%.3f,%.3f,%.3f dist=%.1f\n",
+                                        static_cast<unsigned long long>(frame), tick,
+                                        static_cast<unsigned>(vm_read32(system + slot * slotStride + idOffset)),
+                                        lastPosition[slot][0], lastPosition[slot][1], lastPosition[slot][2],
+                                        x, y, z, static_cast<double>(std::sqrt(square)));
+            if (n > 0) std::fwrite(marker, 1, static_cast<std::size_t>(n), stderr);
+        }
+        lastPosition[slot][0] = x;
+        lastPosition[slot][1] = y;
+        lastPosition[slot][2] = z;
+        seen[slot] = true;
+    }
+    char line[16384];
+    std::size_t used = 0;
+    appended(used, std::snprintf(line, sizeof(line), "[vtraj] f=%llu k=%u step_ms=%.3f pl=%08X n=%u",
+                                 static_cast<unsigned long long>(frame), tick,
+                                 static_cast<double>(seconds) * 1000.0, static_cast<unsigned>(playerId),
+                                 vehicles), sizeof(line));
+    for (unsigned slot = 0; system && slot != vehicleSlots; ++slot) {
+        if (!bodies[slot]) continue;
+        const std::uint64_t state = system + slot * slotStride, body = bodies[slot];
+        const std::uint32_t id = vm_read32(state + idOffset);
+        const std::uint64_t vehicleState = vm_read32(state + stateOffset);
+        appended(used, std::snprintf(line + used, sizeof(line) - used,
+                                     " id=%08X p=%u ty=%d pos=%.3f,%.3f,%.3f "
+                                     "rot=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f "
+                                     "lin=%.3f,%.3f,%.3f ang=%.3f,%.3f,%.3f",
+                                     static_cast<unsigned>(id), static_cast<unsigned>(id == playerId),
+                                     vehicleState ? static_cast<int>(static_cast<std::int32_t>(vm_read32(vehicleState))) : -1,
+                                     guestFloat(body + bodyPosition), guestFloat(body + bodyPosition + 4),
+                                     guestFloat(body + bodyPosition + 8), guestFloat(body + bodyRotation),
+                                     guestFloat(body + bodyRotation + 4), guestFloat(body + bodyRotation + 8),
+                                     guestFloat(body + bodyRotation + 0x10), guestFloat(body + bodyRotation + 0x14),
+                                     guestFloat(body + bodyRotation + 0x18), guestFloat(body + bodyRotation + 0x20),
+                                     guestFloat(body + bodyRotation + 0x24), guestFloat(body + bodyRotation + 0x28),
+                                     guestFloat(body + bodyLinear), guestFloat(body + bodyLinear + 4),
+                                     guestFloat(body + bodyLinear + 8), guestFloat(body + bodyAngular),
+                                     guestFloat(body + bodyAngular + 4), guestFloat(body + bodyAngular + 8)),
+                 sizeof(line));
+    }
+    appended(used, std::snprintf(line + used, sizeof(line) - used, " tid=%llu\n",
+                                 static_cast<unsigned long long>(hostThreadId())), sizeof(line));
+    std::fwrite(line, 1, used, stderr);
+}
+
+// Accumulate 30 times the elapsed microseconds. One tick costs 1,000,000
+// units. Keep the scaled part of an unfinished tick across a time-rate change.
+struct WorldClock {
+    std::uint64_t construct = 0;
+    std::uint32_t globals = 0;
+    double phase = 0;
+    double scaled = 0;
+    std::uint64_t sample = 0;
+    double lastRate = 0;
+};
+
+// The chase update follows HavokUpdate on the same thread. A frame can
+// complete zero or more ticks before the camera reads the vehicle state.
+thread_local std::uint64_t trajectoryFrame = 0, trajectoryTick = 0;
+struct ChaseSample {
+    std::uint64_t frame = 0, tick = 0;
+    std::uint32_t camera = 0, vehicle = 0, component = 0;
+};
+thread_local ChaseSample lastChase;
+
+struct ChaseHistory {
+    physics_clock::ChaseInput inputs[physics_clock::maxTicks - 1];
+    unsigned count = 0;
+    std::uint32_t chassis = 0;
+};
+thread_local ChaseHistory history;
+
+// GetVehicleState (0x64DFDC) returns slot + 8. The chase camera reads
+// the chassis at +4 from that address. Never retain a guest pointer to read later.
+std::uint32_t chaseChassis(ppu_context* context, std::uint32_t vehicle) {
+    const unsigned slot = vehicle - 0x00F0C0FFu;
+    if (slot >= vehicleSlots) return 0;
+    const auto system = vm_read32(vm_read32(context->gpr[2] + vehicleSystemSlot));
+    const auto entry = system + slot * slotStride;
+    if (!system || !vm_read8(entry + activeOffset) || vm_read32(entry + idOffset) != vehicle)
+        return 0;
+    return vm_read32(entry + stateOffset + 4);
+}
+
+void saveChaseInput(ppu_context* context) {
+    if (!lastChase.frame || lastChase.frame + 1 != trajectoryFrame) return;
+    const auto chassis = chaseChassis(context, lastChase.vehicle);
+    if (!chassis || (history.count && chassis != history.chassis)) return;
+    history.chassis = chassis;
+    auto& input = history.inputs[history.count++];
+    std::memcpy(input.velocity, vm_base + chassis + 0x10, 16);
+    std::memcpy(input.position, vm_base + chassis + 0x20, 16);
+    std::memcpy(input.direction, vm_base + chassis + 0xD0, 16);
+    input.forward = guestFloat(chassis + 0x100);
+}
+
+void advancePlannedWorld(ppu_context*, std::uint64_t construct, std::uint32_t globals, bool trace);
+
+void advanceWorld(ppu_context* context, bool trace) {
+    static thread_local WorldClock clock;
+    const auto construct = context->gpr[3];
+    // HavokUpdate reads g_pGlobalVars at TOC + 0x19C8. T1 starts at +0x50.
+    const auto globals = vm_read32(vm_read32(context->gpr[2] + 0x19C8));
+    // The first call, or another Havok system, starts the accumulator. The
+    // clock of the plan belongs to the frame wrapper of the thread: a first
+    // call after a plan keeps that plan.
+    if (clock.construct != construct || clock.globals != globals) {
+        clock = WorldClock{construct, globals};
+        lastChase = {};
+    }
+    if (!globals) {
+        game_original_havok_update(context, 0);
+        return;
+    }
+    if (physics_clock::wholeTickFrames()) {
+        advancePlannedWorld(context, construct, globals, trace);
+        return;
+    }
+    // Timer::Step (0x673704) saves the unscaled system time at T1 + 0.
+    // The step at +0x10 loses up to 5 us of wall time at the death camera rate.
+    const auto sample = vm_read64(globals + 0x50);
+    const auto us = static_cast<std::int64_t>(vm_read64(globals + 0x60));
+    const auto mode = vm_read32(globals + 0x68);
+    const double currentRate = mode ? bitsToFloat(vm_read32(mode + 0x14)) : 1.0;
+    const auto previous = clock.sample;
+    const double lastRate = clock.lastRate;
+    clock.sample = sample;
+    clock.lastRate = currentRate;
+    if (us <= 0 || vm_read8(globals + 0x6C) || !(currentRate > 0)) {
+        clock.phase = clock.scaled = 0;
+        lastChase = {};
+        return;
+    }
+    // A mode change can follow Timer::Step. Use the rate that produced the
+    // recorded step. Do not count time from a frame with no world update.
+    double rate = currentRate;
+    double wallUs = static_cast<double>(us) / rate;
+    if (previous && sample > previous) {
+        const double elapsed = static_cast<double>(sample - previous);
+        const auto matches = [elapsed, us](double candidate) {
+            const double fraction = elapsed * candidate - static_cast<double>(us);
+            return fraction >= 0 && fraction < 1;
+        };
+        if (matches(currentRate)) {
+            wallUs = elapsed;
+        } else if (matches(lastRate)) {
+            wallUs = elapsed;
+            rate = lastRate;
+        }
+    }
+    // A 200 ms frame needs six complete pre/world/post/construct sequences.
+    // Limit recovery from a long stall. Do not feed a large step to the world.
+    constexpr double tick = 1000000.0;
+    constexpr double limit = physics_clock::maxTicks * tick;
+    double remaining = wallUs * physics_clock::hz;
+    // Limit this frame, not the partial tick saved before the stall.
+    if (remaining > limit) {
+        const double droppedUs = (remaining - limit) / physics_clock::hz;
+        if (droppedUs >= 1.0)
+            std::fprintf(stderr, "[physics] dropped_us=%.0f\n", droppedUs);
+        remaining = limit;
+    }
+    ++trajectoryFrame;
+    history.count = 0;
+    // Carry the rounding debt instead of alternating zero and two ticks
+    // at a 33,333 / 33,334 us boundary.
+    while (clock.phase + remaining + physics_clock::hz >= tick) {
+        const double needed = tick - clock.phase;
+        const float seconds = static_cast<float>((clock.scaled + needed * rate) / (physics_clock::hz * tick));
+        remaining -= needed;
+        clock.phase = clock.scaled = 0;
+        // The guest function returns void and can overwrite its r3 argument.
+        context->gpr[3] = construct;
+        game_original_havok_update(context, seconds);
+        ++trajectoryTick;
+        // Only intermediate ticks need a copy. The view reads the last one live.
+        if (remaining + physics_clock::hz >= tick)
+            saveChaseInput(context);
+        if (trace)
+            printTrajectory(context, trajectoryFrame, static_cast<unsigned>(trajectoryTick), seconds);
+    }
+    clock.phase += remaining;
+    clock.scaled += remaining * rate;
+}
+
+// One clock for all (MS_FRAME_TICKS=1). The frame wrapper planned the ticks
+// of the frame in physics_clock (frame_time.cpp); the step of T1 in the same
+// frame is their time. This wrapper runs exactly that count: animation, IK,
+// camera and Havok step with one time, as on the console.
+void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uint32_t globals,
+                         bool trace) {
+    const auto mode = vm_read32(globals + 0x68);
+    const double currentRate = mode ? bitsToFloat(vm_read32(mode + 0x14)) : 1.0;
+    if (vm_read8(globals + 0x6C) || !(currentRate > 0)) {
+        physics_clock::resetFrame();
+        lastChase = {};
+        return;
+    }
+    const auto plan = physics_clock::takePlan();
+    // A frame without a tick is a frame too: the camera reads a span of zero.
+    ++trajectoryFrame;
+    history.count = 0;
+    for (unsigned tick = 0; tick < plan.ticks; ++tick) {
+        const float seconds = tick ? plan.tickSeconds : plan.firstSeconds;
+        // The guest function returns void and can overwrite its r3 argument.
+        context->gpr[3] = construct;
+        game_original_havok_update(context, seconds);
+        ++trajectoryTick;
+        // Only intermediate ticks need a copy. The view reads the last one live.
+        if (tick + 1 < plan.ticks)
+            saveChaseInput(context);
+        if (trace)
+            printTrajectory(context, trajectoryFrame, static_cast<unsigned>(trajectoryTick),
+                            seconds);
+    }
 }
 
 // The counters are atomic: two PPU threads can run a wrapped function at the
@@ -180,11 +508,12 @@ void print(std::int64_t elapsedUs) {
 
 // HavokUpdate(Construct*) 0x4F0BF0: one game frame of physics.
 void motorstorm_observe_havok_update(ppu_context* context) {
-    if (!logging()) {
-        game_original_havok_update(context);
-        return;
-    }
-    game_original_havok_update(context);
+    const bool trace = trajectory();
+    if (physics_clock::enabled())
+        advanceWorld(context, trace);
+    else
+        game_original_havok_update(context, 0);
+    if (!logging()) return;
     if (frame.substeps == 0)
         counts.skipped.fetch_add(1, relaxed);
     else
@@ -203,6 +532,70 @@ void motorstorm_observe_havok_update(ppu_context* context) {
     if (now - lineStart < std::chrono::seconds(1)) return;
     print(std::chrono::duration_cast<std::chrono::microseconds>(now - lineStart).count());
     lineStart = now;
+}
+
+// UpdateCameraVehicle reads the mode through the pointer at +0x1C before
+// dispatch to UpdateFinalChaseCamera. Save the arguments before r3/r4 change.
+void motorstorm_observe_chase_update(ppu_context* context) {
+    const auto camera = static_cast<std::uint32_t>(context->gpr[3]);
+    const auto vehicle = static_cast<unsigned>(context->gpr[4]);
+    const bool trace = trajectory();
+    const auto mode = trace ? vm_read32(vm_read32(camera + 0x1C) + 0x1C4) : 0u;
+    const auto component = static_cast<std::uint32_t>(context->gpr[5]);
+    unsigned span = 1;
+    if (physics_clock::enabled()) {
+        if (lastChase.frame && lastChase.frame + 1 == trajectoryFrame &&
+            lastChase.camera == camera && lastChase.vehicle == vehicle &&
+            lastChase.component == component)
+            span = static_cast<unsigned>(trajectoryTick - lastChase.tick);
+        lastChase = {trajectoryFrame, trajectoryTick, camera, vehicle, component};
+    }
+    // A cut needs the live pose. Use the average velocity if any sample is
+    // missing. Never combine samples from two different chassis.
+    unsigned liveTicks = span;
+    if (span != 1 && vehicle - 0x00F0C0FFu < vehicleSlots && vm_read8(camera + 0x6C4)) {
+        liveTicks = 1;
+    } else if (span > 1 && history.count == span - 1 &&
+               history.chassis == chaseChassis(context, vehicle)) {
+        const auto r3 = context->gpr[3], r4 = context->gpr[4], r5 = context->gpr[5], lr = context->lr;
+        for (unsigned i = 0; i < history.count; ++i) {
+            game_original_chase_update(context, 1, &history.inputs[i]);
+            context->gpr[3] = r3;
+            context->gpr[4] = r4;
+            context->gpr[5] = r5;
+            context->lr = lr;
+            if (!lastChase.frame) break; // The guest reset the camera.
+        }
+        liveTicks = 1;
+    }
+    game_original_chase_update(context, liveTicks, nullptr);
+    if (!trace) return;
+    std::fprintf(stderr,
+                 "[vcam] f=%llu k=%llu cam=%08X id=%08X mode=%u span=%u "
+                 "spring1=%.3f,%.3f,%.3f spring2=%.3f,%.3f,%.3f tid=%llu\n",
+                 static_cast<unsigned long long>(trajectoryFrame),
+                 static_cast<unsigned long long>(trajectoryTick), camera, vehicle, mode, span,
+                 guestFloat(camera + 0x390), guestFloat(camera + 0x394), guestFloat(camera + 0x398),
+                 guestFloat(camera + 0x3D0), guestFloat(camera + 0x3D4), guestFloat(camera + 0x3D8),
+                 static_cast<unsigned long long>(hostThreadId()));
+}
+
+// At LR 0x20B998 the greater-than branch leaves both comparison operands
+// in f13 and f0. Other callers can initialise the camera without that test.
+void motorstorm_observe_chase_init(ppu_context* context) {
+    lastChase = {};
+    if (trajectory()) {
+        const auto caller = static_cast<unsigned>(context->lr);
+        const bool threshold = caller == 0x0020B998;
+        std::fprintf(stderr,
+                     "[vcam-init] f=%llu k=%llu cam=%08X lr=%08X value=%.3f limit=%.3f tid=%llu\n",
+                     static_cast<unsigned long long>(trajectoryFrame),
+                     static_cast<unsigned long long>(trajectoryTick),
+                     static_cast<unsigned>(context->gpr[3]), caller,
+                     threshold ? context->fpr[13] : 0.0, threshold ? context->fpr[0] : 0.0,
+                     static_cast<unsigned long long>(hostThreadId()));
+    }
+    game_original_chase_init(context);
 }
 
 // HavokSystem::Update(float) 0x4F05D0: one call per step of the world.
