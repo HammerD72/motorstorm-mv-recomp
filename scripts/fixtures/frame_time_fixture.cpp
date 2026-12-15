@@ -157,9 +157,12 @@ void game_original_application_processing(ppu_context *) {
         store<8>(mainTimerStep, step);
         store<8>(mainTimerTotal, load<8>(mainTimerTotal) + step);
     }
-    // The Havok hook takes the plan of the frame inside the frame function.
+    // The Havok hook takes the plan of the frame before inside the frame
+    // function (issue 333, the lost ticks). The plan of this frame stays in
+    // the clock for the next frame. The vectors hold the plan of the frame.
     if (takePlanInCall) {
-        const auto plan = physics_clock::takePlan();
+        physics_clock::takePrevious();
+        const auto plan = physics_clock::clock().plan;
         planTicks.push_back(plan.ticks);
         planUs.push_back(plan.frameUs);
         planDropped.push_back(plan.droppedUs);
@@ -587,6 +590,7 @@ enum class RateMode { Skip, Scaled, Full };
 
 static void checkWholeTicks(RateMode rateMode) {
     resetFrame(33333);
+    physics_clock::resetFrame(); // A plan of a scenario before must not reach this one.
     stepMainTimer = true;
     takePlanInCall = true;
     planTicks.clear();
@@ -614,7 +618,7 @@ static void checkWholeTicks(RateMode rateMode) {
         // T1 is ticks x 33,333 us, plus the microsecond of the third tick.
         check(step == planUs.back() && step >= ticks * 33333 && step <= ticks * 33334,
               "T1 steps by the time of the planned ticks");
-        check(physics_clock::takePlan().ticks == 0, "the plan is taken once in a frame");
+        check(physics_clock::takePrevious().ticks == 0, "the previous plan is taken once in a frame");
         check(load<4>(modeStepMode) == 1 && load<8>(modeStep) == 33333,
               "after the frame call the mode keeps its fixed step and the measured step mode");
         check(guestStep() == t1StepUs,
@@ -696,7 +700,7 @@ static void checkWholeTicks(RateMode rateMode) {
     store<1>(mainTimerPaused, 1);
     fakeTime += std::chrono::milliseconds(200);
     callApplication();
-    check(stepOf() == 0 && planTicks.back() == 0 && physics_clock::takePlan().ticks == 0,
+    check(stepOf() == 0 && planTicks.back() == 0 && physics_clock::takePrevious().ticks == 0,
           "a paused frame plans no tick");
     store<1>(mainTimerPaused, 0);
     check(oneFrame(10000) == 0 && oneFrame(10000) == 0 && oneFrame(10000) == 0 &&
@@ -714,7 +718,7 @@ static void checkWholeTicks(RateMode rateMode) {
         const std::int64_t expected = rateMode == RateMode::Full ? planUs.back() : 6666;
         check(stepOf() == expected, "the time rate scales the step of T1");
         check(decode(0xE8E314) == wordOf(expected) && oneSecondWord() &&
-                  physics_clock::takePlan().ticks == 0,
+                  physics_clock::takePrevious().ticks == 0,
               "the time rate scales the 1/30 s words like the step of T1");
         if (rateMode == RateMode::Full)
             check(load<4>(mode + 0x14) == 0x3F800000u,

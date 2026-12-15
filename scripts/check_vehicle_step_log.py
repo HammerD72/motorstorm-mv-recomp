@@ -6,7 +6,9 @@ Parts:
 2. The hook with an inline fixture. The eight lifted functions stand in as
    authored stubs and the fixture owns the clock. The cases cover the [vstep]
    counters, the 30 Hz clock and the [vtraj] trajectory line of
-   MS_VEHICLE_TRAJECTORY. Mutants change the hook source.
+   MS_VEHICLE_TRAJECTORY. With MS_FRAME_TICKS=1, the entry of a frame runs the
+   plan of the frame before (issue 333, the lost ticks). Mutants change the
+   hook source and the header physics_clock.h.
 3. The identity of the eight hooked lifted bodies, and a syntax-only pass of the
    hook with the real generated header. Both need a lifted tree.
 
@@ -242,6 +244,9 @@ float rate = 1;
 bool paused;
 double integrated;
 int ticks;
+// The model of `previous` of physics_clock: the tick count of the plan of the
+// last frame. The entry of a frame runs it. A pause drops it.
+unsigned carried = 0;
 // The guest memory of the trajectory test: g_pGameVehicleSystem at 0x3000, the
 // race manager at 0x4000, the actions at 0x5000, the vehicle states at 0x6000
 // and the bodies at 0x7000. Only the trajectory test maps it: the other tests
@@ -270,6 +275,16 @@ void vm_write32(unsigned offset, float value) {
     }
 }
 
+// The chase body reads four fields of the chassis. Each tick writes them.
+// The views start with the values of the last tick: with one clock for all,
+// the entry of the first view frame runs no tick.
+void writeChaseFields() {
+    putFloat(chassis + 0x10, static_cast<float>(ticks));
+    putFloat(chassis + 0x20, static_cast<float>(ticks + 1));
+    putFloat(chassis + 0xD0, static_cast<float>(ticks + 2));
+    putFloat(chassis + 0x100, static_cast<float>(ticks + 3));
+}
+
 // The stand-ins of the six physics functions count the calls. The stand-in of
 // HavokUpdate plays the events of the frame. r3 and f1 are volatile: the
 // stand-in of applyActionPreUpdate clears them, as a real callee can.
@@ -278,12 +293,7 @@ void game_original_havok_update(ppu_context* ctx, float seconds) {
         if (ctx->gpr[3] != 123 || !(seconds > 0 && seconds < .033334f)) std::abort();
         integrated += seconds;
         ++ticks;
-        if (guestMapped) {
-            putFloat(chassis + 0x10, static_cast<float>(ticks));
-            putFloat(chassis + 0x20, static_cast<float>(ticks + 1));
-            putFloat(chassis + 0xD0, static_cast<float>(ticks + 2));
-            putFloat(chassis + 0x100, static_cast<float>(ticks + 3));
-        }
+        if (guestMapped) writeChaseFields();
         motorstorm_observe_havok_system_update(ctx);
         ctx->gpr[3] = 0;
         return;
@@ -502,9 +512,11 @@ std::uint8_t vm_read8(std::uint64_t address) {
 
 // The frame wrapper of frame_time.cpp plans the frame with the time rate that
 // produced the step of T1. Timer::Step then gives T1 the time of the plan.
-// With MS_FRAME_TICKS=1 the fixture does the same, and the hook must run
-// exactly the ticks of the plan. With MS_FRAME_TICKS=0 the hook owns the
-// accumulator and reads the step of T1.
+// With MS_FRAME_TICKS=1 the fixture does the same. Timer::Step runs after the
+// present, so the game reads the step of T1 of the frame before. The hook
+// must run exactly the ticks of the plan of the frame before: the entry of a
+// frame does not take the plan of its own frame. With MS_FRAME_TICKS=0 the
+// hook owns the accumulator and reads the step of T1.
 void advance(std::int64_t wallUs, double stepRate = 0) {
     const double produced = stepRate ? stepRate : rate;
     const int before = ticks;
@@ -515,9 +527,11 @@ void advance(std::int64_t wallUs, double stepRate = 0) {
         const auto step = static_cast<std::int64_t>(static_cast<double>(plan.frameUs) * produced);
         sample += step;
         delta = step;
+        const unsigned expected = carried;
+        carried = paused ? 0 : plan.ticks;
         motorstorm_observe_havok_update(&ctx);
-        // A pause drops the plan of the frame.
-        if (!paused && ticks - before != static_cast<int>(plan.ticks)) std::abort();
+        // A pause drops the plan of the frame and the plan of the frame before.
+        if (!paused && ticks - before != static_cast<int>(expected)) std::abort();
         return;
     }
     sample += wallUs;
@@ -536,13 +550,22 @@ void motion(unsigned vehicle, float forward, float expected) {
 }
 void clockTest() {
     chase(0x20B998); // No guest camera memory mapped when tracing is off.
+    // With one clock for all, the entry of each frame runs the plan of the
+    // frame before: the first frame of a loop runs nothing, and a frame
+    // without a tick at the end of a loop runs the plan of the last frame.
+    // With the measured step, each frame runs its own time at once.
+    const bool planned = physics_clock::wholeTickFrames();
     const int rates[] = {5, 30, 60, 5};
     for (int fps : rates) {
+        int last = 0;
         for (int i = 1; i <= fps; ++i) {
             const int before = ticks;
+            const int count = i * 30 / fps - (i - 1) * 30 / fps;
             advance(i * 1000000 / fps - (i - 1) * 1000000 / fps);
-            if (ticks - before != (i * 30 / fps - (i - 1) * 30 / fps)) std::abort();
+            if (ticks - before != (planned ? last : count)) std::abort();
+            last = count;
         }
+        if (planned) advance(0);
         if (ticks != 30 || calls[1] != 30 || integrated < .99999 || integrated > 1.00001)
             std::abort();
         ticks = calls[1] = 0;
@@ -552,56 +575,72 @@ void clockTest() {
     for (int fps : rates) {
         for (int i = 1; i <= fps; ++i) {
             advance(i * 1000000 / fps - (i - 1) * 1000000 / fps);
-            if (ticks != i * 30 / fps) std::abort();
+            if (ticks != (planned ? i - 1 : i) * 30 / fps) std::abort();
         }
-        if (integrated < .199999 || integrated > .200001) std::abort();
+        if (planned) advance(0);
+        if (ticks != 30 || integrated < .199999 || integrated > .200001) std::abort();
         ticks = 0;
         integrated = 0;
     }
     // Change the mode after the timer step, before the next world update.
+    // The frame plans three ticks at the rate .2.
     rate = 1;
     advance(100000, .2f);
-    if (ticks != 3 || integrated < .019999 || integrated > .020001) std::abort();
     sample += 500000; // No world updates while the scene changes.
+    // With the measured step, the three ticks ran in their frame. With one
+    // clock for all, the entry of this frame runs them with the rate of
+    // their plan.
     advance(30000);
-    if (ticks != 3) std::abort();
+    if (ticks != 3 || integrated < .019999 || integrated > .020001) std::abort();
     ticks = 0;
     integrated = 0;
+    if (planned) {
+        advance(100000); // The plan of three ticks of this frame is pending at the pause.
+        if (ticks || integrated) std::abort();
+    }
     paused = true;
     advance(200000);
     paused = false;
     advance(10000);
-    if (ticks) std::abort();
+    if (ticks) std::abort(); // The pause dropped the plan of the frame before it.
     rate = .2f;
     advance(100000);
+    advance(0); // With one clock for all, this entry runs the three ticks at the rate .2.
     if (ticks != 3 || integrated < .02799 || integrated > .02801) std::abort();
-    advance(0);
     rate = 1;
     advance(20000);
     advance(500000);
-    if (ticks != 11) std::abort();
-    advance(13334);
+    advance(13334); // With one clock for all, this entry runs the eight ticks of the frame before.
+    advance(0);
     if (ticks != 12) std::abort();
-    advance(0);
     advance(33334);
+    // The chase calls come at the end of consecutive frames. The frames run
+    // 1, 3, 6, 6, 3, 3, 3, 0, 3 and 0 ticks. With one clock for all, a frame
+    // runs the plan of the frame before: the frame times move one frame up.
+    const std::int64_t chaseFrames[] = {planned ? 100000 : 33334, planned ? 200000 : 100000,
+                                        200000, planned ? 100000 : 200000, 100000, 100000,
+                                        planned ? 0 : 100000, planned ? 100000 : 0,
+                                        planned ? 10000 : 100000, 0};
+    advance(chaseFrames[0]);
     motion(1, 1, 60);
-    advance(100000);
+    advance(chaseFrames[1]);
     motion(1, 3.5f, 70);
-    advance(200000);
+    advance(chaseFrames[2]);
     motion(1, 6, 60);
-    advance(200000);
+    advance(chaseFrames[3]);
     motion(1, 40, 400); // A large discontinuity still resets the camera.
-    advance(100000);
+    advance(chaseFrames[4]);
     motion(2, 4, 240); // New target.
-    advance(100000);
-    advance(100000);
+    advance(chaseFrames[5]);
+    advance(chaseFrames[6]);
     motion(2, 4, 240); // No chase call in the previous frame.
-    advance(0);
-    advance(100000);
+    advance(chaseFrames[7]);
+    advance(chaseFrames[8]);
     motion(2, 4, 240); // Pause.
-    advance(10000);
+    advance(chaseFrames[9]);
     motion(2, 4, 240); // No tick.
     guestMapped = true;
+    writeChaseFields();
     put(0x3000 + 5 * 0x58 + 0x0C, chassis);
     put(0x3000 + 5 * 0x58 + 0x10, 1);
     put(0x3000 + 5 * 0x58 + 0x18, 0x00F0C104);
@@ -622,19 +661,25 @@ void clockTest() {
     };
     // The views start from a new clock. A pause resets the clock of the hook
     // (MS_FRAME_TICKS=0) and the clock of the plan (MS_FRAME_TICKS=1). A frame
-    // without time resets only the first.
+    // without time resets only the first. The view of a frame sees the ticks
+    // of its frame with the measured step. With one clock for all, it sees
+    // the ticks that the entry of the frame ran: the plan of the frame
+    // before. The frames plan 1, 6, 0, 1, 8, 6 and 6 ticks. The pause leaves
+    // no last chase call, so the first view after it sees one tick.
     paused = true;
     advance(0);
     paused = false;
     advance(0);
-    view(33334, 1);
-    view(200000, 6);
-    view(16666, 0);
-    view(16667, 1);
-    view(266666, 8);
-    view(200000, 1, true);
+    const int measured[] = {1, 6, 0, 1, 8, 1, 1}, entered[] = {1, 1, 6, 0, 1, 1, 1};
+    const int* seen = planned ? entered : measured;
+    view(33334, seen[0]);
+    view(200000, seen[1]);
+    view(16666, seen[2]);
+    view(16667, seen[3]);
+    view(266666, seen[4]);
+    view(200000, seen[5], true);
     put(0x3000 + 5 * 0x58 + 0x10, 0);
-    view(200000, 1);
+    view(200000, seen[6]);
     std::puts("clock ok");
 }
 
@@ -642,7 +687,8 @@ void clockTest() {
 // slot 5. Slot 1 is inactive and keeps the action of slot 0, slot 7 is active
 // without an action and slot 12 has an action without a body. Each value of
 // the bodies is exact in binary, so each runtime prints the same text. Frame
-// 1 holds steps 1 to 3. Frame 2 has no tick. Frame 3 holds step 4.
+// 1 holds steps 1 to 3. Frame 2 has no tick. Frame 3 holds step 4. With one
+// clock for all, frame 2 holds steps 1 to 3 and frame 4 holds step 4.
 void trajectoryTest() {
     const std::uint64_t system = 0x3000, car = 0x7000, bike = 0x7200;
     put(system + 0x08, 0x6000);
@@ -691,23 +737,33 @@ void trajectoryTest() {
     advance(10000);
     chase(0x20B978);
     advance(23334);
+    // One clock for all: each frame runs the plan of the frame before. Frame 4
+    // plans nothing and runs the tick of frame 3.
+    if (physics_clock::wholeTickFrames()) advance(0);
     if (ticks != 4 || calls[1] != 4) std::abort();
     std::puts("trajectory ok");
 }
 
-// One clock for all (MS_FRAME_TICKS=1): the hook takes the plan of the frame.
-// A second HavokUpdate in the same frame runs no tick.
+// One clock for all (MS_FRAME_TICKS=1): the hook takes the plan of the frame
+// before. Frame 1 plans one tick. Its entry has no previous plan and runs no
+// tick. Frame 2 plans nothing. Its entry runs the tick of frame 1. A second
+// HavokUpdate in frame 2 runs no tick. Frame 3 finds no previous plan: the
+// entry of frame 2 took it. Its entry runs no tick.
 void secondUpdateTest() {
     physics_clock::resetFrame();
+    carried = 0;
     const int before = ticks;
     ppu_context ctx{};
     ctx.gpr[3] = 123;
-    advance(100000);
-    const int planned = ticks;
-    if (planned - before != 3) std::abort();
+    advance(33334);
+    if (ticks != before) std::abort();
+    advance(0);
+    if (ticks != before + 1) std::abort();
     motorstorm_observe_havok_update(&ctx);
     motorstorm_observe_havok_update(&ctx);
-    if (ticks != planned) std::abort();
+    if (ticks != before + 1) std::abort();
+    advance(0);
+    if (ticks != before + 1) std::abort();
     std::puts("one clock ok");
 }
 
@@ -754,7 +810,7 @@ LINE = ("[vstep] wall_us=1200000 frames=3 skip=1 substeps=1/1/0/1/0/0/0/1 pre=6 
 # Frames 5..7: A, A and B. The counters of the first line are reset.
 # The entry without a step of the first line: frame C, the third entry. Its
 # step of T1 is 0. The clock is off, so there is no plan.
-SKIPPED = ("[vskip] entry=3 serial=0 plan=0 left=0 frame_us=0 t1_us=0 t1_s=0 paused=0 "
+SKIPPED = ("[vskip] entry=3 serial=0 plan=0 prev=0 left=0 frame_us=0 t1_us=0 t1_s=0 paused=0 "
            "mode=00001000 rate=1.000000 mode_step=33333 step_mode=0 flag_object=00005000 "
            "flag=1 lr=00000000 f1=0000000000000000 f1_f=0 construct=00000000 tid=N\n")
 NEXT = ("[vstep] wall_us=1200000 frames=3 skip=0 substeps=0/2/0/1/0/0/0/0 pre=8 fixed=4 "
@@ -787,6 +843,19 @@ TRAJECTORY = ("".join(STEP % (1, k) for k in range(1, 4))
               + CAMERA % 1
               + "[vcam-init] f=2 k=3 cam=00008000 lr=0020B978 value=0.000 limit=0.000 tid=N\n"
               + FRAME_CAMERA + CAMERA % 2 + STEP % (3, 4))
+# One clock for all: the entry of frame 1 has no previous plan and runs no
+# tick. The entry of frame 2 runs the three ticks of frame 1. The chase init
+# in the chase body of the fixture resets the last chase call, so the span of
+# frame 2 is 1. The entry of frame 4 runs the tick of frame 3.
+ONE_CLOCK_FIRST_CAMERA = ("[vcam] f=1 k=0 cam=00008000 id=00F0C104 mode=17 span=1 "
+                          "spring1=1.500,-2.000,3.500 spring2=-4.250,5.000,6.125 tid=N\n")
+ONE_CLOCK_FRAME_CAMERA = ("[vcamf] n=1 f=1 k0=0 k=0 calls=1 spring1=1.500,-2.000,3.500 "
+                          "spring2=-4.250,5.000,6.125 look=7.250,-8.500,9.125 tid=N\n")
+ONE_CLOCK_TRAJECTORY = ("[vcam-init] f=1 k=0 cam=00008000 lr=0020B998 value=235.500 limit=200.000 tid=N\n"
+                        + ONE_CLOCK_FIRST_CAMERA
+                        + "".join(STEP % (2, k) for k in range(1, 4))
+                        + "[vcam-init] f=2 k=3 cam=00008000 lr=0020B978 value=0.000 limit=0.000 tid=N\n"
+                        + ONE_CLOCK_FRAME_CAMERA + CAMERA % 2 + STEP % (4, 4))
 TRAJECTORY_REJECTED = f"message={TRAJECTORY_VARIABLE} must be 0 or 1\n"
 TRAJECTORY_CLOCK = f"message={TRAJECTORY_VARIABLE} needs MS_PHYSICS_HZ=30\n"
 CASES = {
@@ -805,7 +874,7 @@ CASES = {
     "one clock, switch one": (None, *ONE_CLOCK, {"MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
     "one clock, trajectory zero": (None, *ONE_CLOCK,
                                    {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "0"}),
-    "one clock, trajectory": (None, "trajectory ok\n", TRAJECTORY,
+    "one clock, trajectory": (None, "trajectory ok\n", ONE_CLOCK_TRAJECTORY,
                               {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "1"}),
     "trajectory without the clock": (None, TRAJECTORY_CLOCK, "", {TRAJECTORY_VARIABLE: "1"}),
 }
@@ -880,26 +949,39 @@ HOOK_MUTANTS = {
     "one clock runs no tick": [("    for (unsigned tick = 0; tick < plan.ticks; ++tick) {",
                                 "    for (unsigned tick = 0; tick < plan.ticks / 1000000u; ++tick) {")],
     "one clock pause keeps the clock": [
-        ("        physics_clock::resetFrame();\n        lastChase = {};\n        return;\n"
-         "    }\n    const auto plan = physics_clock::takePlan();",
-         "        lastChase = {};\n        return;\n    }\n    const auto plan = physics_clock::takePlan();")],
+         ("        physics_clock::resetFrame();\n        lastChase = {};\n        return;\n"
+          "    }\n    const auto plan = physics_clock::takePrevious();",
+         "        lastChase = {};\n        return;\n    }\n    const auto plan = physics_clock::takePrevious();")],
     "one clock frame without a tick not counted": [
         ("    // A frame without a tick is a frame too: the camera reads a span of zero.\n"
          "    ++trajectoryFrame;\n", "    // A frame without a tick is a frame too.\n")],
     "one clock copy after the last tick": [("        if (tick + 1 < plan.ticks)\n            saveChaseInput(context);",
                                             "        if (tick < plan.ticks)\n            saveChaseInput(context);")],
-    "skipped entry line dropped": [("        logSkippedEntry(entry, physics_clock::clock().plan.ticks);\n",
+    # The entry of a frame runs the plan of the frame before (issue 333, the
+    # lost ticks). The entry of its own frame must not run that plan.
+    "hook reads the current plan": [("    const auto plan = physics_clock::takePrevious();",
+                                    "    const auto plan = physics_clock::clock().plan;")],
+    "skipped entry line dropped": [("        logSkippedEntry(entry, physics_clock::clock().previous.ticks);\n",
                                    "")],
     "skipped entry line behind a count": [
         ("    if (frame.substeps == 0) {\n        counts.skipped.fetch_add(1, relaxed);\n"
-         "        logSkippedEntry(entry, physics_clock::clock().plan.ticks);\n",
+         "        logSkippedEntry(entry, physics_clock::clock().previous.ticks);\n",
          "    if (frame.substeps == 0) {\n        counts.skipped.fetch_add(1, relaxed);\n"
          "        if (counts.skipped.load(relaxed) == 2) "
-         "logSkippedEntry(entry, physics_clock::clock().plan.ticks);\n")],
+         "logSkippedEntry(entry, physics_clock::clock().previous.ticks);\n")],
     "one clock first tick at the later rate": [("        const float seconds = tick ? plan.tickSeconds : plan.firstSeconds;\n"
                                                "        // The guest function returns void",
                                                "        const float seconds = plan.tickSeconds;\n"
                                                "        // The guest function returns void")],
+}
+
+
+# The plan of the frame before lives in physics_clock.h. Each mutant must
+# make at least one case fail.
+CLOCK_MUTANTS = {
+    "plan of the frame before not kept": [("    c.previous = c.plan;\n", "")],
+    "entry takes the plan of the frame": [("    c.previous = c.plan;\n", "    c.previous = plan;\n")],
+    "plan of the frame before not cleared": [("    clock().previous = FramePlan{};\n", "")],
 }
 
 
@@ -1019,6 +1101,26 @@ def main():
         assert failing_cases(exe, environment), f"mutant survived: {name}"
         hook_mutants.append(name)
 
+    # The plan of the frame before lives in physics_clock.h. A clock mutant
+    # builds the hook, the header and the fixture from one directory: the
+    # quoted include of each of the three finds the mutant header.
+    clock = (HOOK.parent / "physics_clock.h").read_text(encoding="utf-8")
+    clock_out = out / "clock"
+    clock_out.mkdir(exist_ok=True)
+    (clock_out / "fixture.cpp").write_bytes(
+        fixture.read_bytes().replace(b'#include "motorstorm/physics_clock.h"\n', b''))
+    clock_mutants = []
+    for name, replacements in CLOCK_MUTANTS.items():
+        (clock_out / "physics_clock.h").write_text(changed(clock, replacements), encoding="utf-8")
+        (clock_out / "mutant.cpp").write_text(texts["hook"], encoding="utf-8")
+        built = subprocess.run(compile_command(compiler, msvc, clock_out, exe, [out],
+                                               [clock_out / "mutant.cpp", clock_out / "fixture.cpp"], False),
+                               env=environment, capture_output=True, text=True)
+        assert built.returncode == 0, f"{name}: {built.stdout + built.stderr}"
+        assert failing_cases(exe, environment), f"clock mutant survived: {name}"
+        clock_mutants.append(name)
+    (clock_out / "physics_clock.h").unlink()
+
     trees = lifted_trees(argument)
     units = [audit_body(tree) for tree in trees]
     for tree in trees:
@@ -1030,13 +1132,14 @@ def main():
     (out / "result.json").write_text(json.dumps(dict(
         commands=[command], cases=CASES, launcher_mutants=launcher_mutants,
         registration_mutants=registration_mutants, hook_mutants=hook_mutants,
+        clock_mutants=clock_mutants,
         lifted_units=[[str(unit) for unit in group] for group in units]), indent=2),
         encoding="utf-8")
     lifted = (f"lifted body and real-header syntax pass in {len(trees)} tree(s)"
               if trees else "no lifted tree: body identity and real-header syntax pass not run")
     print(f"PASS vehicle step rate observers: {len(CASES)} cases, {len(LAUNCHER_MUTANTS)} launcher "
           f"mutants, {len(REGISTRATION_MUTANTS)} registration mutants, {len(HOOK_MUTANTS)} hook "
-          f"mutants; {lifted}")
+          f"mutants, {len(CLOCK_MUTANTS)} clock mutants; {lifted}")
 
 
 if __name__ == "__main__":

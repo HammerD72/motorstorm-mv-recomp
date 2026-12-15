@@ -34,10 +34,11 @@ inline bool enabled() {
 // One clock for all (issue 333, the limb quiver). With MS_FRAME_TICKS=1 the
 // frame wrapper of frame_time.cpp plans the whole ticks of a frame here, T1
 // gets the time of these ticks, and the Havok wrapper of
-// vehicle_step_log.cpp runs the same count. Animation, IK, camera and Havok
-// then step with one time, as on the console. 0 keeps the step of before: T1
-// holds the measured time and the Havok wrapper owns an accumulator. An unset
-// value is 1 with the clock of MS_PHYSICS_HZ, and has no effect without it.
+// vehicle_step_log.cpp runs the same count one frame later (takePrevious).
+// Animation, IK, camera and Havok then step with one time, as on the console.
+// 0 keeps the step of before: T1 holds the measured time and the Havok
+// wrapper owns an accumulator. An unset value is 1 with the clock of
+// MS_PHYSICS_HZ, and has no effect without it.
 inline bool wholeTickFrames() {
     static const bool value = [] {
         const char* mode = std::getenv("MS_FRAME_TICKS");
@@ -66,12 +67,17 @@ struct FramePlan {
 // world time, for a change of the time rate inside a tick (the death cam).
 // `micro` is the fraction of a microsecond that T1 did not get: a tick is
 // 33,333.33 us and T1 takes whole microseconds.
+// `plan` is the plan of the current frame. `previous` is the plan of the
+// frame before, as the entry of the Havok wrapper of that frame left it: the
+// entry takes `previous`, never `plan`, so an entry leaves the plan of its
+// own frame whole for the next frame.
 struct Clock {
     double phase = 0;
     double scaled = 0;
     double micro = 0;
     FramePlan plan;
-    unsigned plannedTicks = 0;  // ticks of the last plan; takePlan() keeps this count
+    FramePlan previous;
+    unsigned plannedTicks = 0;  // ticks of the last plan; takePrevious() keeps this count
 };
 
 // One clock for each thread. The function is inline: both wrappers of one
@@ -82,7 +88,7 @@ inline Clock& clock() {
 }
 
 // A pause, a scene change or a time rate that is not positive drops the
-// unfinished tick and the plan.
+// unfinished tick, the plan and the plan of the frame before.
 inline void resetFrame() { clock() = Clock{}; }
 
 // The number of plans of the thread. The hook entries of one frame share it.
@@ -94,8 +100,8 @@ inline unsigned& planCount() {
 
 // Plans a frame of `wallUs` microseconds at the time rate `rate`. The frame
 // wrapper calls this once per frame, before it writes the frame words. The
-// plan replaces a plan that HavokUpdate did not take: a frame without a world
-// update does not count its time.
+// plan of the frame before moves to `previous`: the entry of the Havok
+// wrapper in this frame runs that plan.
 inline FramePlan planFrame(std::int64_t wallUs, double rate) {
     constexpr double tick = 1000000.0;
     constexpr double limit = maxTicks * tick;
@@ -139,16 +145,25 @@ inline FramePlan planFrame(std::int64_t wallUs, double rate) {
         ++plan.frameUs;
         c.micro -= 1.0;
     }
+    // Timer::Step runs after the present, so the game reads the step of T1 of
+    // the frame before. Its gate of HavokUpdate passes when that step holds a
+    // tick. The entry of a frame therefore runs the plan of the frame before:
+    // an entry never takes the plan of its own frame, and the plan keeps its
+    // ticks for the next frame.
+    c.previous = c.plan;
     c.plan = plan;
     c.plannedTicks = plan.ticks;
     return plan;
 }
 
-// The Havok wrapper takes the plan of the frame. A second HavokUpdate in the
-// same frame, or one without a plan, runs no tick.
-inline FramePlan takePlan() {
-    const FramePlan plan = clock().plan;
-    clock().plan = FramePlan{};
+// The Havok wrapper takes the plan of the frame before. An entry in a frame
+// whose previous plan is empty runs no tick: the frame before planned no
+// tick, or its entry took the plan of the frame before it. A second
+// HavokUpdate in the same frame runs no tick. The plan of the current frame
+// stays in the clock for the next frame.
+inline FramePlan takePrevious() {
+    const FramePlan plan = clock().previous;
+    clock().previous = FramePlan{};
     return plan;
 }
 } // namespace physics_clock

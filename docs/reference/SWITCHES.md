@@ -537,7 +537,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:71 |  | `docs/OPERATIONS.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:85 |  | `docs/NATIVE_GAME.md` |
-| `MS_FRAME_TICKS` | env | src/motorstorm/physics_clock.h:43 |  | `docs/NATIVE_GAME.md` |
+| `MS_FRAME_TICKS` | env | src/motorstorm/physics_clock.h:44 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:43 |  | `docs/BUILDING.md` |
 | `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:154 |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
@@ -567,7 +567,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:322 |  | `docs/OPERATIONS.md` |
 | `MS_PHYSICS_HZ` | env | src/motorstorm/physics_clock.h:26 |  | `docs/NATIVE_GAME.md` |
 | `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:166 |  | `docs/OPERATIONS.md` |
-| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:180 |  | `docs/OPERATIONS.md` |
+| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:180 |  | `docs/NATIVE_GAME.md` |
 | `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:175 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |

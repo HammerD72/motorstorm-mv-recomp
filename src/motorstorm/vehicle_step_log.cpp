@@ -379,8 +379,11 @@ void advanceWorld(ppu_context* context, bool trace) {
 }
 
 // One clock for all (MS_FRAME_TICKS=1). The frame wrapper planned the ticks
-// of the frame in physics_clock (frame_time.cpp); the step of T1 in the same
-// frame is their time. This wrapper runs exactly that count: animation, IK,
+// of the frame in physics_clock (frame_time.cpp); the step of T1 is their
+// time. Timer::Step runs after the present, so the game reads the step of T1
+// of the frame before, and its gate of HavokUpdate passes when that step
+// holds a tick (issue 333, the lost ticks). This wrapper runs the plan of the
+// frame before: exactly the ticks whose time the game read. Animation, IK,
 // camera and Havok step with one time, as on the console.
 void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uint32_t globals,
                          bool trace) {
@@ -391,7 +394,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         lastChase = {};
         return;
     }
-    const auto plan = physics_clock::takePlan();
+    const auto plan = physics_clock::takePrevious();
     // A frame without a tick is a frame too: the camera reads a span of zero.
     ++trajectoryFrame;
     history.count = 0;
@@ -511,12 +514,14 @@ void print(std::int64_t elapsedUs) {
 struct Entry {
     std::uint64_t f1 = 0, lr = 0, toc = 0, construct = 0;
     std::int64_t frameUs = 0;
-    unsigned planned = 0, serial = 0, number = 0;
+    unsigned planned = 0, previous = 0, serial = 0, number = 0;
 };
 
 // A hook entry that ran no HavokSystem::Update prints its inputs under
-// MS_VEHICLE_STEP_LOG. The plan is the plan of the frame wrapper at the entry
-// and after the hook. The guest body HavokUpdate 0x4F0BF0 reads the step of T1
+// MS_VEHICLE_STEP_LOG. `plan` is the tick count of the plan of the frame at
+// the entry. `prev` and `left` are the tick counts of the plan of the frame
+// before, at the entry and after the hook: the entry runs `prev` ticks. The
+// guest body HavokUpdate 0x4F0BF0 reads the step of T1
 // (g_pGlobalVars + 0x60, an int64 count of microseconds), the time scale at
 // TOC + 0x3FD8, the time rate at TimeMode + 0x14 and the flag object at TOC +
 // 0x1A0C: its byte selects the branch. A step without the clock prints the
@@ -534,10 +539,11 @@ void logSkippedEntry(const Entry& entry, unsigned left) {
     std::uint64_t bits = 0;
     std::memcpy(&bits, &entry.f1, sizeof(bits));
     std::fprintf(stderr,
-                 "[vskip] entry=%u serial=%u plan=%u left=%u frame_us=%lld t1_us=%lld t1_s=%.9g "
+                 "[vskip] entry=%u serial=%u plan=%u prev=%u left=%u frame_us=%lld t1_us=%lld t1_s=%.9g "
                  "paused=%u mode=%08X rate=%.6f mode_step=%lld step_mode=%u flag_object=%08X "
                  "flag=%u lr=%08X f1=%016llx f1_f=%.9g construct=%08X tid=%llu\n",
-                 entry.number, entry.serial, entry.planned, left, static_cast<long long>(entry.frameUs),
+                 entry.number, entry.serial, entry.planned, entry.previous, left,
+                 static_cast<long long>(entry.frameUs),
                  static_cast<long long>(step), static_cast<double>(seconds),
                  globals ? static_cast<unsigned>(vm_read8(globals + 0x6C)) : 0u,
                  static_cast<unsigned>(mode), static_cast<double>(rate),
@@ -562,6 +568,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
         entry.toc = context->gpr[2];
         entry.construct = context->gpr[3];
         entry.planned = physics_clock::clock().plan.ticks;
+        entry.previous = physics_clock::clock().previous.ticks;
         entry.frameUs = physics_clock::clock().plan.frameUs;
         entry.serial = physics_clock::planCount();
         entry.number = ++entries;
@@ -573,7 +580,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
     if (!log) return;
     if (frame.substeps == 0) {
         counts.skipped.fetch_add(1, relaxed);
-        logSkippedEntry(entry, physics_clock::clock().plan.ticks);
+        logSkippedEntry(entry, physics_clock::clock().previous.ticks);
     } else
         counts.frames.fetch_add(1, relaxed);
     add(counts.substeps, buckets, frame.substeps);

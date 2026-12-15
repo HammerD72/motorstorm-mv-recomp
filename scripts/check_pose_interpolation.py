@@ -154,7 +154,7 @@ GUEST_LIST = ("POSE_INTERPOLATION = (POSE_SYNC, POSE_VEHICLE_SYNC, POSE_RIDER_SY
               "    POSE_SET_LOCAL_TO_PARENT, POSE_CHARACTER, POSE_CAMERA, POSE_EVALUATE, POSE_RENDER)")
 SCRIPT_OPTION = "parser.add_argument('--pose-interpolation', action='store_true'"
 SCRIPT_SELECT = "        selected.extend(POSE_INTERPOLATION)"
-CLOCK_FIELD = "    unsigned plannedTicks = 0;  // ticks of the last plan; takePlan() keeps this count"
+CLOCK_FIELD = "    unsigned plannedTicks = 0;  // ticks of the last plan; takePrevious() keeps this count"
 CLOCK_SET = "    c.plannedTicks = plan.ticks;"
 EVALUATE = "void func_0085BEE0(ppu_context* ctx);"
 REGISTRATION_LINES = (
