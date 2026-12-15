@@ -352,6 +352,64 @@ VEHICLE = re.compile(re.escape("[pose-facts]") + r" sync=([0-9]+) i=([0-9]+) hie
                      r" object=([0-9A-Fa-f]+) members=([0-9]+) world_setter=([0-9]+)"
                      r" parent_setter=([0-9]+) dropped=([0-9]+) node=([0-9]+) node_kind=([0-9]+)")
 MODE = re.compile(re.escape("[pose-facts]") + r" evaluate_mode=([0-9]+)")
+# One [pose-nodes] line per present for the vehicle of slot 0. The four matrix
+# tokens are vr, hw, rr and rs; the tail holds one "node:matrix" per member.
+NODES = (re.compile(re.escape("[pose-nodes]") + r" f=([0-9]+) i=([0-9]+) present_us=([0-9]+) ticks=([0-9]+)"
+                     r" eval=([0-9]+) eval_open=([0-9]+) eval_seq=([0-9]+) char_seq=([0-9]+) riders=([0-9]+)"
+                     r" vr=(\S+) hw=(\S+) rr=(\S+) rs=(\S+) n=([0-9]+)(.*)"))
+NODES_NAMES = ("f", "i", "present_us", "ticks", "eval", "eval_open", "eval_seq", "char_seq", "riders")
+MEMBER = re.compile(r" ([0-9]+):(\S+)")
+
+
+def matrix(token):
+    """The 16 floats of one matrix token, or None for a missing matrix."""
+    if token == "-":
+        return None
+    values = [float(value) for value in token.split(",")]
+    return values if len(values) == 16 else None
+
+
+def nodes_rows(text):
+    """One dictionary for each [pose-nodes] line."""
+    table = []
+    for match in NODES.finditer(text):
+        row = dict(zip(NODES_NAMES, (int(value) for value in match.groups()[:len(NODES_NAMES)])))
+        row["vr"], row["hw"], row["rr"], row["rs"] = (matrix(token) for token in match.groups()[9:13])
+        row["n"] = int(match.group(14))
+        row["members"] = [(int(node), matrix(token)) for node, token in MEMBER.findall(match.group(15))]
+        table.append(row)
+    return table
+
+
+def identity(x):
+    """An identity matrix with the translation x, in the order of the guest bytes."""
+    values = [0.0] * 16
+    for i in range(4):
+        values[i * 4 + i] = 1.0
+    values[12] = x
+    return values
+
+
+def matrices_differ(got, wanted):
+    if got is None or wanted is None:
+        return got is not wanted
+    return any(abs(a - b) > 2e-4 for a, b in zip(got, wanted))
+
+
+def nodes_problem(got, row):
+    """The first difference of one [pose-nodes] row, or None."""
+    for name in NODES_NAMES + ("n",):
+        if got[name] != row[name]:
+            return f"{name} is {got[name]}, expected {row[name]}"
+    for name in ("vr", "hw", "rr", "rs"):
+        if matrices_differ(got[name], row[name]):
+            return f"{name} is {got[name]}, expected {row[name]}"
+    if len(got["members"]) != len(row["members"]):
+        return f"{len(got['members'])} members, expected {len(row['members'])}"
+    for (node, got_matrix), (wanted_node, wanted_matrix) in zip(got["members"], row["members"]):
+        if node != wanted_node or matrices_differ(got_matrix, wanted_matrix):
+            return f"member {node} is {got_matrix}, expected node {wanted_node} {wanted_matrix}"
+    return None
 
 
 def model(walls, frames, interpolate, log):
@@ -370,7 +428,7 @@ def model(walls, frames, interpolate, log):
     p0 = p1 = 0.0
     history, intervals = [], []
     rule = False
-    expected_frames, poses, facts, vehicles = [], [], [], []
+    expected_frames, poses, facts, vehicles, nodes = [], [], [], [], []
     for k, (wall, frame) in enumerate(zip(walls, frames)):
         ticks, alpha = frame["t"], frame["a"]
         tick_total += ticks
@@ -402,13 +460,20 @@ def model(walls, frames, interpolate, log):
         poses.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=ticks, span=span, alpha=alpha,
                           active=int(active), w=15 if active else 0, n=4 if active else 0,
                           px=x, py=0.0, pz=0.0))
+        # The fixture sets node 0 never: its world matrix stays zero. The
+        # setters write node 2, node 3 and node 1, in this order. One evaluate
+        # window and one character update window end in each frame.
+        nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=ticks, eval=1, eval_open=0,
+                          eval_seq=k + 1, char_seq=k + 1, riders=1, n=3, vr=identity(x), hw=[0.0] * 16,
+                          rr=identity(x), rs=identity(2 * x),
+                          members=[(2, identity(x)), (3, identity(x)), (1, identity(x))]))
         if k < 4:
             facts.append(dict(sync=k + 1, rule=int(rule), active=int(active), ticks=ticks, span=span,
                               vehicles=1, riders=1, vehicle_dropped=0, rider_dropped=0,
                               evaluate_calls=calls, restore_us_last=0, restore_us_max=0))
             vehicles.append(dict(sync=k + 1, i=0, hierarchy=0x10140C, object=0x106200, members=3,
                                  world_setter=1, parent_setter=2, dropped=0, node=1, node_kind=1))
-    return expected_frames, poses, facts, vehicles
+    return expected_frames, poses, facts, vehicles, nodes
 
 
 def model_live(frames):
@@ -428,7 +493,12 @@ def model_live(frames):
                      parent_setter=4, dropped=0, node=44, node_kind=1),
                 dict(sync=1, i=4, hierarchy=0x534B15CC, object=0x106900, members=13, world_setter=1,
                      parent_setter=12, dropped=0, node=122, node_kind=1)]
-    return expected, poses, facts, vehicles
+    # Only the vehicle of slot 0 prints. Its setters write node 40 to node 43
+    # with SetLocalToParent, then node 44 with SetLocalToWorld.
+    nodes = [dict(f=1, i=0, present_us=0, ticks=t, eval=1, eval_open=0, eval_seq=1, char_seq=1, riders=0,
+                  n=5, vr=identity(x), hw=[0.0] * 16, rr=None, rs=None,
+                  members=[(node, identity(x)) for node in (40, 41, 42, 43, 44)])]
+    return expected, poses, facts, vehicles, nodes
 
 
 def difference(actual, expected):
@@ -473,14 +543,21 @@ def case_problems(exe, environment, name):
     facts = lines(FACTS, FACT_NAMES, run.stderr)
     vehicles = lines(VEHICLE, VEHICLE_NAMES, run.stderr, ("hierarchy", "object"))
     modes = lines(MODE, ("evaluate_mode",), run.stderr)
+    nodes = nodes_rows(run.stderr)
     if len(frames) != len(FRAMES[scenario]):
         problems.append(f"{len(frames)} frames, expected {len(FRAMES[scenario])}")
     interpolate, log = kind == "model", kind != "off"
     expected = model_live(frames) if scenario == "live" else model(FRAMES[scenario], frames, interpolate, log)
-    for label, actual, wanted in zip(("frame", "pose", "facts", "vehicle"), (frames, poses, facts, vehicles), expected):
+    for label, actual, wanted in zip(("frame", "pose", "facts", "vehicle", "nodes"),
+                                     (frames, poses, facts, vehicles, nodes), expected):
         if len(actual) != len(wanted):
             problems.append(f"{label}: {len(actual)} lines, expected {len(wanted)}")
         for index, (got, row) in enumerate(zip(actual, wanted)):
+            if label == "nodes":
+                field = nodes_problem(got, row)
+                if field:
+                    problems.append(f"nodes {index}: {field}")
+                continue
             field = difference(got, row)
             if field:
                 problems.append(f"{label} {index}: {field} is {got[field]}, expected {row[field]}")
@@ -518,6 +595,10 @@ MODULE_MUTANTS = {
                             "    (void)message;")],
     "facts-not-logged": [("    if (logging()) log_facts(s, ctx);",
                           "    if (logging() && s.syncs == 0) log_facts(s, ctx);")],
+    "nodes-eval-counted-at-start": [("    if (track) evaluate_done.fetch_add(1, std::memory_order_relaxed);",
+                                     "    if (track) evaluate_started.fetch_add(1, std::memory_order_relaxed);")],
+    "nodes-members-skipped": [("    for (unsigned k = 0; k < root->members && k < max_members; ++k) {",
+                               "    for (unsigned k = 0; k < 0u * root->members && k < max_members; ++k) {")],
     "log-mode-interpolates": [("    s.frame_active = enabled() && s.rule_active && has_pair(s);",
                                "    s.frame_active = s.rule_active && has_pair(s);")],
     "state-transform-ignored": [("blend(transform, matrix_floats, v.transform_p0.v, a)", "1")],

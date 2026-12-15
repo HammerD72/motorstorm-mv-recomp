@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1138 switch names in 4 tables.
-433 rows have a complete mention. 705 rows have none.
+Scan result: 1140 switch names in 4 tables.
+433 rows have a complete mention. 707 rows have none.
 
 Exclusions of the scan:
 
@@ -98,6 +98,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--d3d12-debug` | flag | scripts/run.py:92 | `Explicit API validation selection; default preserves build policy and assertions stay enabled` | `docs/OPERATIONS.md` |
 | `--dat` | flag | scripts/analysis/audit_ms1_asset_names.py:18 |  | `docs/BUILDING.md` |
 | `--days` | flag | scripts/prune_runs.py:221 |  |  |
+| `--deck-csv` | flag | scripts/check_rsx_native_pass.py:333 | `rsx_draws.csv of the Deck run` |  |
 | `--depth-observer` | flag | scripts/native_game_binding.py:747 |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py:41 | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
 | `--disc` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
@@ -223,7 +224,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-spu-simd` | flag | scripts/project.py:75 | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py:18 | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
 | `--observer-mutants` | flag | scripts/check_spurs_scheduler.py:19 | `Reject specific observer faults (requires --observe)` | `docs/VENDOR.md` |
-| `--only` | flag | scripts/check_ppu_fastmem3.py:1462 | `commas: the mutants with one of these texts in the name` |  |
+| `--only` | flag | scripts/check_lock_wait.py:640 | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` |  |
 | `--optimize` | flag | scripts/project.py:71 | `Enable native O1 optimization with symbols and assertions retained` | `docs/BUILDING.md` |
 | `--optimize-guest` | flag | scripts/project.py:73 | `Use checked O2/automatic inlining for the lifted guest units; requires --optimize` | `docs/BUILDING.md` |
 | `--optimize-native-game` | flag | scripts/project.py:79 | `Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize` | `docs/BUILDING.md` |
@@ -296,6 +297,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_native_shadow_pass.py:618 |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
+| `--source-root` | flag | scripts/check_lock_wait.py:639 | `read each production file below this directory when it exists there` |  |
 | `--spu-dma-fast` | flag | scripts/run.py:151 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py:122 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-float-trust-scope` | flag | scripts/project.py:77 | `1 defines SPU_FLOAT_TRUST_SCOPE=1 for every unit: the SPU float fast forms trust the mode of a float scope and skip the MXCSR probe; 0, the default: no definition, each call probes MXCSR` | `docs/BUILDING.md` |
@@ -564,9 +566,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:316 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:322 |  | `docs/OPERATIONS.md` |
 | `MS_PHYSICS_HZ` | env | src/motorstorm/physics_clock.h:26 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:136 |  | `docs/OPERATIONS.md` |
-| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:150 |  | `docs/OPERATIONS.md` |
-| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:145 |  | `docs/OPERATIONS.md` |
+| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:157 |  | `docs/OPERATIONS.md` |
+| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:171 |  | `docs/OPERATIONS.md` |
+| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:166 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |

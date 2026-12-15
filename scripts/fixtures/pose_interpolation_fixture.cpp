@@ -166,11 +166,11 @@ void setup(int mode) {
         put32(parents + node * 4, node == 0 ? 0 : node == 1 ? 0 : 1);
     put32(resource + 0x20, nodes);
     // GameVehicleSystem::GetState 0x0064DFDC: this = *(*(TOC - 0x1888)), and
-    // the state pointer is at this + id * 0x58 + 0xAD3DA860 with the vehicle
-    // ID as id. 0x00F0C0FF * 0x58 + 0xAD3DA860 is 0x29, so slot 0 starts at
-    // this + 0x29.
+    // the state pointer is at this + id * 0x58 - 0x52C20000 - 22432 (the addis
+    // is sign-extended). That is this + 0x8 + slot * 0x58 for the vehicle ID
+    // 0x00F0C0FF + slot, so slot 0 starts at this + 0x8.
     put32(vehicle_system_owner_pointer, vehicle_system_owner);
-    put32(vehicle_system_owner, table - (0xAD3E0000u - 22432u));
+    put32(vehicle_system_owner, table - 8);
     put32(table, state);
     put32(state + 0x14, object);
     put32(object + 4, transform - 0x12A0);  // VehicleState::m_transform

@@ -24,14 +24,19 @@
 // MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30. MS_POSE_INTERPOLATION_LOG=1 prints one
 // [pose] line per vehicle and present, with or without the interpolation, and
 // the [pose-facts] lines of step 1. The default of both is 0.
+// MS_POSE_INTERPOLATION_LOG=1 also prints one [pose-nodes] line per present for
+// the vehicle of slot 0: the live root matrices, the member world matrices and
+// the count of the evaluate windows (task 3).
 // MS_POSE_INTERPOLATION_DEBUG=1 adds the [pose-debug] lines: the guest values
-// that the guards of the vehicle sync read. Its default is 0.
+// that the guards of the vehicle sync read, the members with the call site of
+// their setter, and the node entries of the component. Its default is 0.
 // Facts of the lifted bodies: temp/issue333/producer/fixa/facts_impl.md.
 
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -73,6 +78,17 @@ constexpr std::uint32_t component_vehicle = 0x130;
 constexpr std::uint32_t component_vehicle_id = 0xEC;  // int32_t vehicle ID = base + slot
 constexpr std::uint32_t vehicle_id_base = 0x00F0C0FF;
 constexpr std::uint32_t component_node = 0x220;
+// VehicleComponent::onMsgSyncTransforms 0x003304E8 reads the nodes that its
+// setters write from two fields of the component. Entry i is at + 0x170 +
+// i * 0x18: its node at + 0 and its kind byte at - 4 (0: SetLocalToParent of a
+// wheel, not 0: SetLocalToWorld). The count is at + 0x11C. The four
+// attachment nodes are the words at + 0x1C8 (SetLocalToWorld).
+constexpr std::uint32_t component_entry_count = 0x11C;
+constexpr std::uint32_t component_entries = 0x170;
+constexpr std::uint32_t entry_stride = 0x18;
+constexpr std::int32_t entry_kind = -4;
+constexpr std::uint32_t component_attach_nodes = 0x1C8;
+constexpr unsigned attach_count = 4;
 constexpr std::uint32_t vehicle_hierarchy = 0x314;   // the scene object of the vehicle
 constexpr std::uint32_t scene_hierarchy = 0xC;       // its Hierarchy is embedded at + 0xC
 constexpr std::uint32_t hierarchy_local = 0xC;
@@ -82,7 +98,7 @@ constexpr std::uint32_t hierarchy_flag = 0x1C;
 constexpr std::uint32_t resource_node_count = 0x20;
 constexpr std::uint32_t state_object = 0x14;
 constexpr std::uint32_t state_stride = 0x58;
-constexpr std::uint32_t state_bias = 0xAD3E0000u - 22432u;
+constexpr std::uint32_t state_bias = 0x8;
 constexpr std::uint32_t object_transform = 0x4;
 constexpr std::uint32_t transform_offset = 0x12A0;
 constexpr std::uint32_t object_position = 0x8;
@@ -113,6 +129,11 @@ constexpr unsigned character_bit = 1;
 constexpr unsigned camera_bit = 2;
 constexpr unsigned evaluate_bit = 4;
 constexpr unsigned render_bit = 8;
+
+// The evaluate windows and the character update windows of all threads. A
+// window counts as done when its lifted guest returned.
+std::atomic<std::uint64_t> evaluate_started{0}, evaluate_done{0};
+std::atomic<std::uint64_t> character_started{0}, character_done{0};
 
 std::int64_t steady_us() {
 #ifdef MOTORSTORM_POSE_FIXTURE
@@ -165,6 +186,7 @@ struct Member {
     std::uint32_t hierarchy = 0;
     std::uint32_t node = 0;
     unsigned kind = 0;    // the first setter that wrote the node
+    std::uint32_t site = 0;  // the return address of the first setter (debug)
     bool has_p1 = false;  // p1 holds the pose of the last tick
     bool has_p0 = false;  // p0 holds the pose of the tick before
     Matrix p0{}, p1{};
@@ -233,6 +255,7 @@ struct State {
     unsigned window_bits = 0, last_written = 0;
     unsigned vehicles = 0, riders = 0, vehicle_dropped = 0, rider_dropped = 0;
     unsigned evaluate_calls = 0;
+    std::uint64_t evaluate_mark = 0;  // evaluate_done at the previous [pose-nodes] line
     std::uint32_t restore_us_last = 0, restore_us_max = 0;
     // The guest values that the guards of the last vehicle sync read (debug).
     std::uint64_t debug_calls = 0;
@@ -242,6 +265,7 @@ struct State {
     std::uint32_t debug_toc = 0, debug_component = 0, debug_vehicle = 0, debug_scene = 0;
     std::uint32_t debug_hierarchy = 0, debug_system = 0, debug_state = 0, debug_object = 0;
     std::uint32_t debug_last_hierarchy = 0;
+    std::uint32_t debug_site = 0;
     Vehicle vehicle[max_vehicles];
     Rider rider[max_riders];
     Vehicle* armed = nullptr;
@@ -551,6 +575,7 @@ void record(State& s, Vehicle& v, std::uint32_t hierarchy, std::uint32_t node, u
     m.hierarchy = hierarchy;
     m.node = node;
     m.kind = kind;
+    m.site = s.debug_site;
 }
 
 // The record of the vehicle of one pose sync component, or a new record.
@@ -571,9 +596,10 @@ Vehicle* arm_vehicle(State& s, const ppu_context* ctx) {
     const std::uint32_t id = vm_read32(component + component_vehicle_id);
     const std::uint32_t index = id - vehicle_id_base;
     s.debug_index = index;
-    // GameVehicleSystem::GetState 0x0064DFDC: state = *(this + index * 0x58 +
-    // 0xAD3DA860) with this = *(*(TOC - 0x1888)). Its callers pass the vehicle
-    // ID, so the slot of a vehicle is its ID without the base 0x00F0C0FF.
+    // GameVehicleSystem::GetState 0x0064DFDC: state = *(this + 0x8 + index *
+    // 0x58) with this = *(*(TOC - 0x1888)). Its addis is sign-extended, and
+    // its callers pass the vehicle ID, so the slot of a vehicle is its ID
+    // without the base 0x00F0C0FF.
     std::uint32_t object = 0;
     if (index < max_vehicles) {
         const std::uint32_t owner = vm_read32(static_cast<std::uint32_t>(ctx->gpr[2]) - toc_vehicle_owner);
@@ -719,6 +745,65 @@ void final_restore(State& s, ppu_context* ctx) {
     s.restore_us_max = std::max(s.restore_us_max, s.restore_us_last);
 }
 
+// Prints 16 guest floats of a matrix, or "-" without an address.
+void print_matrix(std::uint32_t address, bool valid) {
+    if (!valid) {
+        std::fprintf(stderr, "-");
+        return;
+    }
+    float v[matrix_floats];
+    read_floats(address, matrix_floats, v);
+    for (unsigned i = 0; i < matrix_floats; ++i) std::fprintf(stderr, "%s%.4f", i ? "," : "", v[i]);
+}
+
+std::uint32_t world_address(std::uint32_t hierarchy, std::uint32_t node) {
+    return vm_read32(hierarchy + hierarchy_world) + node * matrix_bytes;
+}
+
+// One [pose-nodes] line per present for the vehicle of slot 0 (task 3). It
+// holds the live matrices that this present shows: the transform of the state
+// block (vr), the world matrix of node 0 of the vehicle hierarchy (hw), the
+// two matrices of the first rider (rr, rs) and the world matrix of each member
+// (node:matrix). `eval` is the count of evaluate windows that ended after the
+// previous line, `eval_open` the count that started and did not end,
+// `eval_seq` and `char_seq` the sequence numbers of the last evaluate window
+// and the last character update window that ended. The module has no sequence
+// number of the game.
+void log_nodes(State& s, std::int64_t since) {
+    const Vehicle* root = nullptr;
+    for (unsigned i = 0; i < s.vehicles && !root; ++i)
+        if (s.vehicle[i].seen && s.vehicle[i].index == 0) root = &s.vehicle[i];
+    if (!root) return;
+    const Rider* rider = s.riders && s.rider[0].seen ? &s.rider[0] : nullptr;
+    const bool rider_base = rider && rider->base;
+    const std::uint64_t started = evaluate_started.load(std::memory_order_relaxed);
+    const std::uint64_t done = evaluate_done.load(std::memory_order_relaxed);
+    std::fprintf(stderr,
+        "[pose-nodes] f=%llu i=0 present_us=%lld ticks=%u eval=%llu eval_open=%llu eval_seq=%llu "
+        "char_seq=%llu riders=%u vr=",
+        static_cast<unsigned long long>(s.renders), static_cast<long long>(since), s.frame_ticks,
+        static_cast<unsigned long long>(done - s.evaluate_mark),
+        static_cast<unsigned long long>(started - done), static_cast<unsigned long long>(done),
+        static_cast<unsigned long long>(character_done.load(std::memory_order_relaxed)), s.riders);
+    s.evaluate_mark = done;
+    print_matrix(root->object ? transform_address(*root) : 0, root->object != 0);
+    const std::uint32_t resource = vm_read32(root->hierarchy + hierarchy_resource);
+    const bool nodes = root->hierarchy && resource && vm_read32(resource + resource_node_count) != 0;
+    std::fprintf(stderr, " hw=");
+    print_matrix(nodes ? world_address(root->hierarchy, 0) : 0, nodes);
+    std::fprintf(stderr, " rr=");
+    print_matrix(rider_base ? base_address(*rider) : 0, rider_base);
+    std::fprintf(stderr, " rs=");
+    print_matrix(rider ? rider->self + rider_second : 0, rider != nullptr);
+    std::fprintf(stderr, " n=%u", root->members);
+    for (unsigned k = 0; k < root->members && k < max_members; ++k) {
+        const Member& m = root->member[k];
+        std::fprintf(stderr, " %u:", m.node);
+        print_matrix(nodes ? world_address(m.hierarchy, m.node) : 0, nodes);
+    }
+    std::fprintf(stderr, "\n");
+}
+
 // One [pose] line per vehicle and present. The position is the translation of
 // the world matrix of the first node that SetLocalToWorld wrote: the position
 // that this present shows.
@@ -747,6 +832,7 @@ void log_rows(State& s) {
             s.span, alpha, s.frame_active ? 1u : 0u, s.window_bits, s.last_written, translation[0],
             translation[1], translation[2]);
     }
+    log_nodes(s, since);
     s.window_bits = 0;
 }
 
@@ -784,6 +870,29 @@ void log_arm(State& s, const Vehicle* v) {
             s.debug_system, s.debug_state, s.debug_object, v ? 1u : 0u, s.debug_reason, v ? v->members : 0u,
             s.debug_setters, s.debug_mismatch, s.debug_no_resource, s.debug_bad_node, s.debug_last_hierarchy,
             s.debug_last_node, transform, tx, position, px);
+    if (v) {
+        // The members with the call site of their setter, then the node
+        // entries and the attachment nodes of the component.
+        std::int32_t attach[attach_count] = {};
+        for (unsigned a = 0; a < attach_count; ++a)
+            attach[a] = static_cast<std::int32_t>(vm_read32(v->component + component_attach_nodes + a * 4));
+        std::fprintf(stderr, "[pose-debug-members] sync=%llu i=%u entry_count=%u attach=%d,%d,%d,%d\n",
+                     static_cast<unsigned long long>(s.syncs), v->index,
+                     vm_read32(v->component + component_entry_count), attach[0], attach[1], attach[2],
+                     attach[3]);
+        for (unsigned k = 0; k < v->members; ++k)
+            std::fprintf(stderr, "[pose-debug-members] sync=%llu i=%u k=%u node=%u kind=%u site=%08x\n",
+                         static_cast<unsigned long long>(s.syncs), v->index, k, v->member[k].node,
+                         v->member[k].kind, v->member[k].site);
+        const unsigned count = std::min(vm_read32(v->component + component_entry_count), 8u);
+        for (unsigned e = 0; e < count; ++e) {
+            const std::uint32_t entry = v->component + component_entries + e * entry_stride;
+            const std::int32_t node = static_cast<std::int32_t>(vm_read32(entry));
+            const unsigned kind = vm_read8(static_cast<std::int32_t>(entry) + entry_kind);
+            std::fprintf(stderr, "[pose-debug-entry] sync=%llu i=%u e=%u node=%d kind=%u\n",
+                         static_cast<unsigned long long>(s.syncs), v->index, e, node, kind);
+        }
+    }
     ++s.debug_calls;
 }
 
@@ -858,6 +967,7 @@ void motorstorm_pose_rider_sync(ppu_context* ctx) {
 void motorstorm_pose_set_local_to_world(ppu_context* ctx) {
     Vehicle* v = tracking() ? state().armed : nullptr;
     if (debugging()) debug_setter(state(), v, static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]));
+    if (v) state().debug_site = static_cast<std::uint32_t>(ctx->lr);
     if (v) record(state(), *v, static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]), kind_world);
     game_original_pose_set_local_to_world(ctx);
 }
@@ -866,13 +976,17 @@ void motorstorm_pose_set_local_to_world(ppu_context* ctx) {
 void motorstorm_pose_set_local_to_parent(ppu_context* ctx) {
     Vehicle* v = tracking() ? state().armed : nullptr;
     if (debugging()) debug_setter(state(), v, static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]));
+    if (v) state().debug_site = static_cast<std::uint32_t>(ctx->lr);
     if (v) record(state(), *v, static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]), kind_parent);
     game_original_pose_set_local_to_parent(ctx);
 }
 
 // CharacterSystem::Update 0x005BB7A4.
 void motorstorm_pose_character_update(ppu_context* ctx) {
+    const bool track = tracking();
+    if (track) character_started.fetch_add(1, std::memory_order_relaxed);
     run_window(ctx, character_bit, false, game_original_pose_character_update);
+    if (track) character_done.fetch_add(1, std::memory_order_relaxed);
 }
 
 // CameraSystem::Update 0x00217168.
@@ -883,7 +997,10 @@ void motorstorm_pose_camera_update(ppu_context* ctx) {
 // ModuleManager::EvaluateWorldTransforms 0x00268724. The hierarchy nodes stay
 // interpolated until the end of the render.
 void motorstorm_pose_evaluate(ppu_context* ctx) {
+    const bool track = tracking();
+    if (track) evaluate_started.fetch_add(1, std::memory_order_relaxed);
     run_window(ctx, evaluate_bit, true, game_original_pose_evaluate);
+    if (track) evaluate_done.fetch_add(1, std::memory_order_relaxed);
 }
 
 // MotorStormRender::Render 0x00284564. The last consumer of the frame.
