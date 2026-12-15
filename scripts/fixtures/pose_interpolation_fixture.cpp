@@ -56,8 +56,7 @@ constexpr std::uint32_t vehicle_system_owner_pointer = toc - 0x1888;  // GameVeh
 constexpr std::uint32_t vehicle_system_owner = memory_base + 0x3080;
 constexpr std::uint32_t evaluate_mode_pointer = toc + 0x4A40;    // ModuleManager
 constexpr std::uint32_t evaluate_mode = memory_base + 0x31000;
-constexpr std::uint32_t table = memory_base + 0x6000;            // the state pointers, stride 0x58
-constexpr std::uint32_t state = memory_base + 0x6100, state4 = memory_base + 0x6800;
+constexpr std::uint32_t table = memory_base + 0x6000;            // the slot records, stride 0x58
 constexpr std::uint32_t object = memory_base + 0x6200, object4 = memory_base + 0x6900;
 constexpr std::uint32_t transform = memory_base + 0x8000, position = memory_base + 0x9500;
 constexpr std::uint32_t transform4 = memory_base + 0x8100, position4 = memory_base + 0x9510;
@@ -166,15 +165,18 @@ void setup(int mode) {
         put32(parents + node * 4, node == 0 ? 0 : node == 1 ? 0 : 1);
     put32(resource + 0x20, nodes);
     // GameVehicleSystem::GetState 0x0064DFDC: this = *(*(TOC - 0x1888)), and
-    // the state pointer is at this + id * 0x58 - 0x52C20000 - 22432 (the addis
-    // is sign-extended). That is this + 0x8 + slot * 0x58 for the vehicle ID
-    // 0x00F0C0FF + slot, so slot 0 starts at this + 0x8.
+    // the state is the address this + id * 0x58 - 0x52C257A0 (the addis is
+    // sign-extended). For the vehicle ID 0x00F0C0FF + slot, ID * 0x58 -
+    // 0x52C257A0 is 0x8 + slot * 0x58: the state is the slot record + 8, and
+    // the slot records start at this. GetPosition 0x0064EF58 and GetTransform
+    // 0x00652154 read the action of a slot record at + 0x14. GetPosition
+    // copies 16 bytes from *(action + 8) + 0xE0. GetTransform copies 64 bytes
+    // from *(action + 4) + 0x12A0.
     put32(vehicle_system_owner_pointer, vehicle_system_owner);
-    put32(vehicle_system_owner, table - 8);
-    put32(table, state);
-    put32(state + 0x14, object);
-    put32(object + 4, transform - 0x12A0);  // VehicleState::m_transform
-    put32(object + 8, position - 0xE0);      // VehicleState::m_position
+    put32(vehicle_system_owner, table);
+    put32(table + 0x14, object);
+    put32(object + 4, transform - 0x12A0);  // the matrix of GetTransform
+    put32(object + 8, position - 0xE0);      // the position of GetPosition
     put32(rider + 0x10, base);               // Character::m_base
     put32(evaluate_mode_pointer, evaluate_mode);
     *host(evaluate_mode) = static_cast<std::uint8_t>(mode);
@@ -183,8 +185,8 @@ void setup(int mode) {
     put_float(position, 0.0f);
 }
 
-// The model, then the two live samples in their regions. Slot 0 (the model
-// state) and slot 4 have a state.
+// The model, then the two live samples in their regions. Slot 0 (the model)
+// and slot 4 have an action.
 void setup_live(int mode) {
     setup(mode);
     live = true;
@@ -192,8 +194,7 @@ void setup_live(int mode) {
     std::memset(live_a, 0, sizeof live_a);
     std::memset(live_b, 0, sizeof live_b);
     std::memset(arrays, 0, sizeof arrays);
-    put32(table + 4 * 0x58, state4);
-    put32(state4 + 0x14, object4);
+    put32(table + 4 * 0x58 + 0x14, object4);
     put32(object4 + 4, transform4 - 0x12A0);
     put32(object4 + 8, position4 - 0xE0);
     put_matrix(transform4, 0.0f);

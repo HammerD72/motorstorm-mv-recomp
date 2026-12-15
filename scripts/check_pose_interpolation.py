@@ -635,6 +635,21 @@ MODULE_MUTANTS = {
                                "(scene + scene_hierarchy) * 0u;")],
     "vehicle-id-as-slot": [("const std::uint32_t index = id - vehicle_id_base;",
                             "const std::uint32_t index = id + vehicle_id_base * 0u;")],
+    "state-loaded-word": [("const std::uint32_t state = system + id * state_stride + "
+                           "static_cast<std::uint32_t>(state_bias);",
+                           "const std::uint32_t state = vm_read32(system + id * state_stride + "
+                           "static_cast<std::uint32_t>(state_bias));")],
+    "state-bias-ignores-id-base": [("+ static_cast<std::uint32_t>(state_bias);",
+                                    "+ 0x8u + static_cast<std::uint32_t>(state_bias) * 0u;")],
+    "state-object-not-loaded": [("object = vm_read32(state + state_object);", "object = state + state_object;")],
+    "action-transform-word": [("constexpr std::uint32_t object_transform = 0x4;",
+                               "constexpr std::uint32_t object_transform = 0x8;")],
+    "action-position-word": [("constexpr std::uint32_t object_position = 0x8;",
+                              "constexpr std::uint32_t object_position = 0x4;")],
+    "transform-offset": [("constexpr std::uint32_t transform_offset = 0x12A0;",
+                          "constexpr std::uint32_t transform_offset = 0x1290;")],
+    "position-offset": [("constexpr std::uint32_t position_offset = 0xE0;",
+                         "constexpr std::uint32_t position_offset = 0xD0;")],
 }
 def toolchain():
     """The build environment, the C++ compiler, and whether it is clang-cl."""

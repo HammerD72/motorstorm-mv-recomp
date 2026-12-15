@@ -96,9 +96,18 @@ constexpr std::uint32_t hierarchy_resource = 0x4;
 constexpr std::uint32_t hierarchy_world = 0x10;
 constexpr std::uint32_t hierarchy_flag = 0x1C;
 constexpr std::uint32_t resource_node_count = 0x20;
-constexpr std::uint32_t state_object = 0x14;
+// GameVehicleSystem::GetState 0x0064DFDC returns an address. It loads no word:
+// state = (uint32)(this + ID * 0x58 - 0x52C257A0) with this = *(*(TOC -
+// 0x1888)) and the full vehicle ID. For ID = 0x00F0C0FF + slot, ID * 0x58 -
+// 0x52C257A0 is 0x8 + slot * 0x58: the state is the slot record + 8, and the
+// slot records start at this.
+// GetPosition 0x0064EF58 and GetTransform 0x00652154 use the slot record. Both
+// read the action at + 0x14. GetTransform copies 64 bytes from
+// *(action + 4) + 0x12A0. GetPosition copies 16 bytes from
+// *(action + 8) + 0xB0 + 0x30.
 constexpr std::uint32_t state_stride = 0x58;
-constexpr std::uint32_t state_bias = 0x8;
+constexpr std::int32_t state_bias = -0x52C257A0;
+constexpr std::uint32_t state_object = 0xC;  // the action at slot record + 0x14
 constexpr std::uint32_t object_transform = 0x4;
 constexpr std::uint32_t transform_offset = 0x12A0;
 constexpr std::uint32_t object_position = 0x8;
@@ -596,10 +605,8 @@ Vehicle* arm_vehicle(State& s, const ppu_context* ctx) {
     const std::uint32_t id = vm_read32(component + component_vehicle_id);
     const std::uint32_t index = id - vehicle_id_base;
     s.debug_index = index;
-    // GameVehicleSystem::GetState 0x0064DFDC: state = *(this + 0x8 + index *
-    // 0x58) with this = *(*(TOC - 0x1888)). Its addis is sign-extended, and
-    // its callers pass the vehicle ID, so the slot of a vehicle is its ID
-    // without the base 0x00F0C0FF.
+    // GameVehicleSystem::GetState 0x0064DFDC with this = *(*(TOC - 0x1888)).
+    // The callers pass the vehicle ID. The state is an address.
     std::uint32_t object = 0;
     if (index < max_vehicles) {
         const std::uint32_t owner = vm_read32(static_cast<std::uint32_t>(ctx->gpr[2]) - toc_vehicle_owner);
@@ -607,9 +614,9 @@ Vehicle* arm_vehicle(State& s, const ppu_context* ctx) {
             const std::uint32_t system = vm_read32(owner);
             s.debug_system = system;
             if (system) {
-                const std::uint32_t state = vm_read32(system + index * state_stride + state_bias);
+                const std::uint32_t state = system + id * state_stride + static_cast<std::uint32_t>(state_bias);
                 s.debug_state = state;
-                if (state) object = vm_read32(state + state_object);
+                object = vm_read32(state + state_object);
             }
         }
     }

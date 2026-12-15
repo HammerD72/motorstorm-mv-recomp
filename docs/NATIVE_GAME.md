@@ -1011,25 +1011,33 @@ nine lifted bodies with a lifted tree.
 ### Guest proof of the model of the pose module
 
 The first host run of the module printed no `[pose]` line while the fixture
-passed (issue 333, run `20261215T111235Z`). Three fields of the model were
-wrong: two stopped the members, and the third gave state 0 for each vehicle
-(run `20261215T124116Z`). The fixture now takes each field below from a guest
-instruction, and its case `live samples` holds the live words of host run
-`20261215T112758Z`. The row of the state lookup holds the live words of host
-run `20261215T124116Z`.
-The mutants `hierarchy-vtable-word` and `vehicle-id-as-slot` of the check
-must fail. The lifted C lines are in `ppu_recomp.cpp_001.cpp` (the vehicle
-sync), `ppu_recomp.cpp_003.cpp` and `ppu_recomp.cpp_004.cpp` of the generated
-tree. A call site is the address that the lifted line assigns to `lr`, less
-4. An address with "count" comes from the count of the lifted lines after a
-`loc_` label.
+passed (issue 333, run `20261215T111235Z`). Four fields of the model were
+wrong. Two stopped the members, and one gave state 0 for each vehicle (run
+`20261215T124116Z`). The fourth loaded a word at the address that `GetState`
+returns: host run `20261215T154015Z` gave the object 3E4CCCCD, the transform
+000012A0 and the position 000000E0. The fixture now takes each field below
+from a guest instruction, and its case `live samples` holds the live words of
+host run `20261215T112758Z`. The rows from the state lookup to the position
+hold the proof of the chain state, object, transform and position.
+The mutants `hierarchy-vtable-word`, `vehicle-id-as-slot`, `state-loaded-word`,
+`state-bias-ignores-id-base`, `state-object-not-loaded`,
+`action-transform-word`, `action-position-word`, `transform-offset` and
+`position-offset` of the check must fail. The lifted C lines are in
+`ppu_recomp.cpp_000.cpp` (the chase camera update), `ppu_recomp.cpp_001.cpp`
+(the vehicle sync), `ppu_recomp.cpp_003.cpp` and `ppu_recomp.cpp_004.cpp` of
+the generated tree. A call site is the address that the lifted line assigns to
+`lr`, less 4. An address with "count" comes from the count of the lifted lines
+after a `loc_` label.
 
 | Field | Module constant | Guest proof | Lifted C line | Live sample |
 | --- | --- | --- | --- | --- |
 | Component to vehicle | `component_vehicle = 0x130` | `VehicleComponent::onMsgSyncTransforms` 0x003304E8: `lwz r0, 0x130(r3)` at 0x00330518 (count) | `ctx->gpr[0] = vm_read32(ctx->gpr[3] + 0x130);` | component 403B7500, vehicle 4D284F70 |
 | Vehicle to hierarchy | `vehicle_hierarchy = 0x314`, `scene_hierarchy = 0xC` | the getter 0x006D73FC of `evo::motorstorm::Vehicle`: `lwz r3, 0x314(r3)` at 0x006D73FC, `addi r3, r3, 0xC` at 0x006D7400 | `ctx->gpr[3] = vm_read32(ctx->gpr[3] + 0x314); ctx->gpr[3] = ctx->gpr[3] + (int64_t)(0xC);` (`_003.cpp:182081`) | scene 4D28B7D0, setter `r3` 4D28B7DC. The first word of the embedded Hierarchy is the vtable pointer 1006A200 |
 | Vehicle ID | `component_vehicle_id = 0xEC`, `vehicle_id_base = 0x00F0C0FF` | 0x003304E8: `lwz r4, 0xEC(r26)` at 0x00330604 (count). The ID is the `r4` of `GetState` | `ctx->gpr[4] = vm_read32(ctx->gpr[26] + 0xEC);` (`_001.cpp:310889`) | 00F0C0FF at 403B7500, 00F0C103 at 403BB500 |
-| State lookup | `toc_vehicle_owner = 0x1888`, `state_stride = 0x58`, `state_bias = 0x8` | `GameVehicleSystem::GetState` 0x0064DFDC: `mulli r4, r4, 0x58` at 0x0064DFDC, `addis r4, r4, 0xAD3E` at 0x0064DFE0, `add r4, r4, r3` at 0x0064DFE4, `addi r4, r4, -22432` at 0x0064DFE8, `lwz r3, 0(r4)` at 0x0064DFEC. The addis is sign-extended: ID * 0x58 - 0x52C20000 - 22432 is 0x8 + slot * 0x58 for ID = 0x00F0C0FF + slot. Call at 0x00330618 with `this = *(*(TOC - 0x1888))` | `ctx->gpr[4] = ctx->gpr[4] + (int64_t)(int32_t)((uint32_t)0xAD3E << 16);` (`_003.cpp:25039`); call `ctx->lr = 0x0033061C; func_0064DFDC(ctx);` (`_001.cpp:310901`) | host run `20261215T124116Z`: this 4C9BFB60, state pointer at 4C9BFB68. The old bias read 0xF9D9A3C0 and gave state 0 |
+| State lookup | `toc_vehicle_owner = 0x1888`, `state_stride = 0x58`, `state_bias = -0x52C257A0` | `GameVehicleSystem::GetState` 0x0064DFDC: `mulli r4, r4, 0x58` at 0x0064DFDC, `addis r4, r4, 0xAD3E` at 0x0064DFE0, `add r4, r4, r3` at 0x0064DFE4, `addi r4, r4, -22432` at 0x0064DFE8, `clrldi r3, r4, 32` at 0x0064DFEC. The function loads no word. It returns the address `(uint32)(this + ID * 0x58 - 0x52C257A0)`, because the addis is sign-extended. For ID = 0x00F0C0FF + slot, ID * 0x58 - 0x52C257A0 is 0x8 + slot * 0x58: the state is the slot record + 8, and the slot records start at `this`. Call at 0x00330618 with `this = *(*(TOC - 0x1888))`. The chase camera update 0x0020AD84 calls it at 0x0020AE30 with its vehicle argument and reads the chassis at state + 4 | `ctx->gpr[4] = ctx->gpr[4] + (int64_t)(int32_t)((uint32_t)0xAD3E << 16);` (`_003.cpp:25039`); `ctx->gpr[3] = ppc_rldicl(ctx->gpr[4], 0, 32);` (`_003.cpp:25042`); call `ctx->lr = 0x0033061C; func_0064DFDC(ctx);` (`_001.cpp:310901`); call `ctx->lr = 0x0020AE34; func_0064DFDC(ctx);` (`_000.cpp:577257`) | host run `20261215T154015Z`: `this` 4DE91930 for the ID 00F0C104. The old load read 4DEA91A0 at `this` + 0x1C0, which is the state address of slot 5, and gave the object 3E4CCCCD. [INFERENCE] `*(TOC + 0x19BC)` of the `[vtraj]` reader is `this`. Pending: the `[pose-debug]` lines of a host ride with the new chain, where `px` must equal the `[vtraj]` position of the vehicle |
+| Action of a slot | `state_object = 0xC` (the state + 0xC is the slot record + 0x14) | `GameVehicleSystem::GetPosition` 0x0064EF58 and `GameVehicleSystem::GetTransform` 0x00652154: `mulli r4, r4, 0x58`, `addis r4, r4, 0xAD3E`, `addi r4, r4, -22440`, `add r4, r4, r3` (the slot record, 8 below the state), then `lwz r9, 0x14(r4)` at 0x0064EF6C and at 0x006521B4. `cmpwi cr7, r9, 0` at 0x0064EF70 and at 0x006521B8 with `bne cr7` at 0x0064EF74 and at 0x006521BC returns early when the slot has no action | `ctx->gpr[9] = vm_read32(ctx->gpr[4] + 0x14);` (`_003.cpp:26228`, `_003.cpp:29825`) | pending: the `[pose-debug]` lines of a host ride |
+| Action to transform | `object_transform = 0x4`, `transform_offset = 0x12A0` | `GetTransform` 0x00652154: `lwz r9, 4(r9)` at 0x006521C0, `addi r9, r9, 0x12A0` at 0x006521C8. It copies four rows of 16 bytes from + 0, + 0x10, + 0x20 and + 0x30 to the caller. With no action it writes the identity rows at TOC + 0x3C64, TOC + 0x3C68, TOC + 0x3C6C and TOC + 0x3C70 | `ctx->gpr[9] = vm_read32(ctx->gpr[9] + 0x4);` (`_003.cpp:29828`); `ctx->gpr[9] = ctx->gpr[9] + (int64_t)(0x12A0);` (`_003.cpp:29830`); `memcpy(vm_base + (uint32_t)ea, &ctx->vr[0], 16)` (`_003.cpp:29833`, `29836`, `29839`, `29841`) | pending: the `[pose-debug]` lines of a host ride |
+| Action to position | `object_position = 0x8`, `position_offset = 0xE0` | `GetPosition` 0x0064EF58: `lwz r9, 8(r9)` at 0x0064EF78, `li r0, 0x30` at 0x0064EF7C, `addi r9, r9, 0xB0` at 0x0064EF80. It copies 16 bytes from the rigid body + 0xB0 + 0x30 to the caller | `ctx->gpr[9] = vm_read32(ctx->gpr[9] + 0x8);` (`_003.cpp:26231`); `ctx->gpr[9] = ctx->gpr[9] + (int64_t)(0xB0);` (`_003.cpp:26233`); `memcpy(vm_base + (uint32_t)ea, &ctx->vr[0], 16)` (`_003.cpp:26236`) | pending: the `[pose-debug]` lines of a host ride |
 | Node entries of the component | `component_entry_count = 0x11C`, `component_entries = 0x170`, `entry_stride = 0x18` | 0x003304E8: `lwz r11, 0x11C(r26)`, `addi r14, r26, 0x170` then `mr r31, r14`. `lwz r4, 0(r31)` at 0x00330A6C and at 0x00330B24. `addi r9, r31, 0x18` then `mr r31, r9` at `loc_00330A54` and at `loc_00330B0C` step to the next entry while the count at + 0x11C lasts. The value -1 means no node | `ctx->gpr[31] = ppc_rldicl(ctx->gpr[14], 0, 32);` (`_001.cpp:310910`), `ctx->gpr[4] = vm_read32(ctx->gpr[31] + 0x0);` (`_001.cpp:311192`, `311241`), `ctx->gpr[9] = ctx->gpr[31] + (int64_t)(0x18);` (`_001.cpp:311186`, `311235`) | pending: the `[pose-debug-entry]` lines of a host ride |
 | Kind byte of an entry | `entry_kind = -4` | 0x003304E8: `lbz r0, -4(r31)` after each node load, at 0x00330A78 and at 0x00330B44 (count). The value 0 goes to `SetLocalToParent` at 0x00330A48 (wheel) or at 0x00331130 (steered wheel). A value not 0 goes to `SetLocalToWorld` at 0x00330B00 with a matrix of the object at entry - 8 | `ctx->gpr[9] = ctx->gpr[31] + (int64_t)(-4);`, `ctx->gpr[0] = vm_read8(ctx->gpr[9] + 0x0);` (`_001.cpp:311195`, `311197`), `ctx->gpr[0] = vm_read8(ctx->gpr[10] + 0x0);` (`_001.cpp:311249`) | pending: the `[pose-debug-entry]` lines of a host ride |
 | Attachment nodes | `component_attach_nodes = 0x1C8`, `attach_count = 4` | 0x003304E8: `addi r0, r26, 0x1C8` then `mr r28, r0`. `lwz r0, 0(r28)` at 0x00330C9C. `addi r9, r28, 4` in the loop of 4. `lwz r4, 0(r28)` at 0x00330D20 (count). Both setters are `SetLocalToWorld`: 0x00330D34 and 0x003311AC | `ctx->gpr[0] = ctx->gpr[26] + (int64_t)(0x1C8);` (`_001.cpp:310914`), `ctx->gpr[28] = ppc_rldicl(ctx->gpr[0], 0, 32);` (`_001.cpp:310917`), `ctx->gpr[0] = vm_read32(ctx->gpr[28] + 0x0);` (`_001.cpp:311340`), `ctx->gpr[4] = vm_read32(ctx->gpr[28] + 0x0);` (`_001.cpp:311377`) | pending: the `[pose-debug-members]` lines of a host ride |
