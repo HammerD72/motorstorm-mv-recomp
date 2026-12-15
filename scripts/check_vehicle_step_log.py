@@ -451,13 +451,16 @@ loc_0020B97C:
     putFloat(0x83C4, -8.5f);
     putFloat(0x83C8, 9.125f);
 }
-void chase(unsigned caller) {
+// `skipped`: with one clock for all, the call sits in a present that ran no
+// tick. The wrapper returns at once and leaves the registers.
+void chase(unsigned caller, bool skipped = false) {
     ppu_context ctx{};
     ctx.gpr[3] = 0x8000;
     ctx.gpr[4] = 0x00F0C104;
     ctx.lr = caller;
     motorstorm_observe_chase_update(&ctx);
-    if (ctx.gpr[4]) std::abort();
+    // The body clears r4.
+    if (ctx.gpr[4] != (skipped ? 0x00F0C104u : 0u)) std::abort();
 }
 
 std::uint32_t vm_read32(std::uint64_t address) {
@@ -548,8 +551,21 @@ void motion(unsigned vehicle, float forward, float expected) {
     if (ctx.vr[11].lanes[0] != expected || ctx.vr[11].lanes[1] != -expected ||
         ctx.gpr[5] != static_cast<unsigned>(expected > 200)) std::abort();
 }
+// A chase call in a present without a tick, with one clock for all: the body
+// does not run, so the registers of the body keep their values.
+void noMotion(unsigned vehicle) {
+    ppu_context ctx{};
+    ctx.gpr[3] = 0x8000;
+    ctx.gpr[4] = vehicle;
+    ctx.vr[11] = {{4, -4, 0, 0}};
+    ctx.vr[7] = {{60, 60, 60, 60}};
+    motorstorm_observe_chase_update(&ctx);
+    if (ctx.vr[11].lanes[0] != 4 || ctx.vr[11].lanes[1] != -4 || ctx.gpr[5] != 0) std::abort();
+}
 void clockTest() {
-    chase(0x20B998); // No guest camera memory mapped when tracing is off.
+    // No guest camera memory mapped when tracing is off. With one clock for
+    // all, no Havok entry ran before this call: the present holds no tick.
+    chase(0x20B998, physics_clock::wholeTickFrames());
     // With one clock for all, the entry of each frame runs the plan of the
     // frame before: the first frame of a loop runs nothing, and a frame
     // without a tick at the end of a loop runs the plan of the last frame.
@@ -622,8 +638,12 @@ void clockTest() {
                                         planned ? 0 : 100000, planned ? 100000 : 0,
                                         planned ? 10000 : 100000, 0};
     advance(chaseFrames[0]);
+    // With both steps the entry of this frame ran one tick: the chase body
+    // runs. No last chase call exists after the pause, so the span is 1.
     motion(1, 1, 60);
     advance(chaseFrames[1]);
+    // The entry ran the three ticks of the frame before with both steps: the
+    // span is 3.
     motion(1, 3.5f, 70);
     advance(chaseFrames[2]);
     motion(1, 6, 60);
@@ -638,7 +658,8 @@ void clockTest() {
     advance(chaseFrames[8]);
     motion(2, 4, 240); // Pause.
     advance(chaseFrames[9]);
-    motion(2, 4, 240); // No tick.
+    // No tick: with one clock for all, the chase body does not run.
+    if (planned) noMotion(2); else motion(2, 4, 240);
     guestMapped = true;
     writeChaseFields();
     put(0x3000 + 5 * 0x58 + 0x0C, chassis);
@@ -656,7 +677,9 @@ void clockTest() {
         if (expected <= 1) lastVelocity = 0;
         if (!expected) ctx.vr[11].lanes[0] = 201;
         motorstorm_observe_chase_update(&ctx);
-        if (updates - before != expected || views != shown + 1 || boost != views || fov != views ||
+        // With one clock for all, a present without a tick runs no chase body.
+        const int bodies = physics_clock::wholeTickFrames() && !expected ? 0 : 1;
+        if (updates - before != expected || views != shown + bodies || boost != views || fov != views ||
             (expected && lastVelocity != ticks)) std::abort();
     };
     // The views start from a new clock. A pause resets the clock of the hook
@@ -665,12 +688,14 @@ void clockTest() {
     // of its frame with the measured step. With one clock for all, it sees
     // the ticks that the entry of the frame ran: the plan of the frame
     // before. The frames plan 1, 6, 0, 1, 8, 6 and 6 ticks. The pause leaves
-    // no last chase call, so the first view after it sees one tick.
+    // no last chase call. With one clock for all, the first view after it
+    // runs no chase body: its present ran no tick. A view with 0 runs no
+    // body, and the next view sees a span of 1.
     paused = true;
     advance(0);
     paused = false;
     advance(0);
-    const int measured[] = {1, 6, 0, 1, 8, 1, 1}, entered[] = {1, 1, 6, 0, 1, 1, 1};
+    const int measured[] = {1, 6, 0, 1, 8, 1, 1}, entered[] = {0, 1, 6, 0, 1, 1, 1};
     const int* seen = planned ? entered : measured;
     view(33334, seen[0]);
     view(200000, seen[1]);
@@ -733,7 +758,9 @@ void trajectoryTest() {
     put(0x91C4, 17);
     guestMapped = true;
     advance(100000);
-    chase(0x20B998);
+    // With one clock for all, the entry of frame 1 has no previous plan: the
+    // chase call of frame 1 returns at once.
+    chase(0x20B998, physics_clock::wholeTickFrames());
     advance(10000);
     chase(0x20B978);
     advance(23334);
@@ -833,7 +860,7 @@ STEP = ("[vtraj] f=%d k=%d step_ms=33.333 pl=00F0C104 n=2 "
         "lin=1.250,0.750,-8.500 ang=-0.750,0.625,-1.125 tid=N\n")
 # Frame 2 has a camera update but no new physics tick.
 CAMERA = ("[vcam] f=%d k=3 cam=00008000 id=00F0C104 mode=17 span=1 "
-          "spring1=1.500,-2.000,3.500 spring2=-4.250,5.000,6.125 tid=N\n")
+          "spring1=1.500,-2.000,3.500 spring2=-4.250,5.000,6.125 body=run tid=N\n")
 # The line of frame 1 prints at the first chase call of frame 2. The fixture
 # has no camera object, so the line has no basis.
 FRAME_CAMERA = ("[vcamf] n=1 f=1 k0=3 k=3 calls=1 spring1=1.500,-2.000,3.500 "
@@ -844,18 +871,17 @@ TRAJECTORY = ("".join(STEP % (1, k) for k in range(1, 4))
               + "[vcam-init] f=2 k=3 cam=00008000 lr=0020B978 value=0.000 limit=0.000 tid=N\n"
               + FRAME_CAMERA + CAMERA % 2 + STEP % (3, 4))
 # One clock for all: the entry of frame 1 has no previous plan and runs no
-# tick. The entry of frame 2 runs the three ticks of frame 1. The chase init
-# in the chase body of the fixture resets the last chase call, so the span of
-# frame 2 is 1. The entry of frame 4 runs the tick of frame 3.
-ONE_CLOCK_FIRST_CAMERA = ("[vcam] f=1 k=0 cam=00008000 id=00F0C104 mode=17 span=1 "
-                          "spring1=1.500,-2.000,3.500 spring2=-4.250,5.000,6.125 tid=N\n")
-ONE_CLOCK_FRAME_CAMERA = ("[vcamf] n=1 f=1 k0=0 k=0 calls=1 spring1=1.500,-2.000,3.500 "
-                          "spring2=-4.250,5.000,6.125 look=7.250,-8.500,9.125 tid=N\n")
-ONE_CLOCK_TRAJECTORY = ("[vcam-init] f=1 k=0 cam=00008000 lr=0020B998 value=235.500 limit=200.000 tid=N\n"
-                        + ONE_CLOCK_FIRST_CAMERA
+# tick. The chase call of frame 1 runs no body: the line prints body=skip,
+# and the chase body of the fixture did not write the springs. The entry of
+# frame 2 runs the three ticks of frame 1. No last chase call exists, so the
+# span of frame 2 is 1, and frame 1 has no frame line. The entry of frame 4
+# runs the tick of frame 3.
+ONE_CLOCK_SKIP_CAMERA = ("[vcam] f=1 k=0 cam=00008000 id=00F0C104 mode=17 span=1 "
+                         "spring1=0.000,0.000,0.000 spring2=0.000,0.000,0.000 body=skip tid=N\n")
+ONE_CLOCK_TRAJECTORY = (ONE_CLOCK_SKIP_CAMERA
                         + "".join(STEP % (2, k) for k in range(1, 4))
                         + "[vcam-init] f=2 k=3 cam=00008000 lr=0020B978 value=0.000 limit=0.000 tid=N\n"
-                        + ONE_CLOCK_FRAME_CAMERA + CAMERA % 2 + STEP % (4, 4))
+                        + CAMERA % 2 + STEP % (4, 4))
 TRAJECTORY_REJECTED = f"message={TRAJECTORY_VARIABLE} must be 0 or 1\n"
 TRAJECTORY_CLOCK = f"message={TRAJECTORY_VARIABLE} needs MS_PHYSICS_HZ=30\n"
 CASES = {
@@ -973,6 +999,18 @@ HOOK_MUTANTS = {
                                                "        // The guest function returns void",
                                                "        const float seconds = plan.tickSeconds;\n"
                                                "        // The guest function returns void")],
+    # The chase body runs only in a present with a tick (one clock for all).
+    # The plan of the present is the plan of the frame before that the Havok
+    # entry took, not the plan of the frame of the call.
+    "chase body runs on 0 ticks": [
+        ("    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 1;",
+         "    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 0;")],
+    "chase body skips a present with a tick": [
+        ("    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 1;",
+         "    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 2;")],
+    "chase reads the plan of its own frame": [
+        ("    presentPlan = {trajectoryFrame, plan.ticks};",
+         "    presentPlan = {trajectoryFrame, physics_clock::clock().plan.ticks};")],
 }
 
 

@@ -258,6 +258,15 @@ struct ChaseSample {
 };
 thread_local ChaseSample lastChase;
 
+// The plan of the present that the game reads. The Havok entry of a frame
+// takes the plan of the frame before (physics_clock::takePrevious, the lost
+// ticks of docs/NATIVE_GAME.md). `frame` is the Havok frame that ran it.
+struct PresentPlan {
+    std::uint64_t frame = 0;
+    unsigned ticks = 0;
+};
+thread_local PresentPlan presentPlan;
+
 struct ChaseHistory {
     physics_clock::ChaseInput inputs[physics_clock::maxTicks - 1];
     unsigned count = 0;
@@ -390,6 +399,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
     const auto mode = vm_read32(globals + 0x68);
     const double currentRate = mode ? bitsToFloat(vm_read32(mode + 0x14)) : 1.0;
     if (vm_read8(globals + 0x6C) || !(currentRate > 0)) {
+        presentPlan = {};
         physics_clock::resetFrame();
         lastChase = {};
         return;
@@ -397,6 +407,8 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
     const auto plan = physics_clock::takePrevious();
     // A frame without a tick is a frame too: the camera reads a span of zero.
     ++trajectoryFrame;
+    // The present plan: the plan of the frame before that this entry ran.
+    presentPlan = {trajectoryFrame, plan.ticks};
     history.count = 0;
     for (unsigned tick = 0; tick < plan.ticks; ++tick) {
         const float seconds = tick ? plan.tickSeconds : plan.firstSeconds;
@@ -643,6 +655,18 @@ void logFinalCamera() {
     }
     std::fprintf(stderr, " tid=%llu\n", static_cast<unsigned long long>(hostThreadId()));
 }
+// UpdateFinalChaseCamera 0x0020AD84 steps 1/60 s per call and has no time
+// input. With one clock for all, a present without a tick runs the update
+// with dt = 0: nothing in the world moves, so the camera must not move. The
+// body runs when the plan of the present holds one tick or more. That is the
+// plan of the frame before, which the Havok entry of the present took
+// (physics_clock::takePrevious): the plan that the game reads. With the
+// measured step (MS_FRAME_TICKS=0) the body always runs.
+bool chase_body_runs() {
+    if (!physics_clock::wholeTickFrames()) return true;
+    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 1;
+}
+
 // UpdateCameraVehicle reads the mode through the pointer at +0x1C before
 // dispatch to UpdateFinalChaseCamera. Save the arguments before r3/r4 change.
 void motorstorm_observe_chase_update(ppu_context* context) {
@@ -652,13 +676,27 @@ void motorstorm_observe_chase_update(ppu_context* context) {
     const auto mode = trace ? vm_read32(vm_read32(camera + 0x1C) + 0x1C4) : 0u;
     const auto component = static_cast<std::uint32_t>(context->gpr[5]);
     unsigned span = 1;
-    if (physics_clock::enabled()) {
-        if (lastChase.frame && lastChase.frame + 1 == trajectoryFrame &&
-            lastChase.camera == camera && lastChase.vehicle == vehicle &&
-            lastChase.component == component)
-            span = static_cast<unsigned>(trajectoryTick - lastChase.tick);
-        lastChase = {trajectoryFrame, trajectoryTick, camera, vehicle, component};
+    const bool consecutive = physics_clock::enabled() && lastChase.frame &&
+                             lastChase.frame + 1 == trajectoryFrame &&
+                             lastChase.camera == camera && lastChase.vehicle == vehicle &&
+                             lastChase.component == component;
+    if (consecutive) span = static_cast<unsigned>(trajectoryTick - lastChase.tick);
+    if (!chase_body_runs()) {
+        // A present without a tick returns at once. The springs and the look
+        // target keep their values, and the call leaves no last chase call.
+        if (trace)
+            std::fprintf(stderr,
+                         "[vcam] f=%llu k=%llu cam=%08X id=%08X mode=%u span=%u "
+                         "spring1=%.3f,%.3f,%.3f spring2=%.3f,%.3f,%.3f body=skip tid=%llu\n",
+                         static_cast<unsigned long long>(trajectoryFrame),
+                         static_cast<unsigned long long>(trajectoryTick), camera, vehicle, mode, span,
+                         guestFloat(camera + 0x390), guestFloat(camera + 0x394), guestFloat(camera + 0x398),
+                         guestFloat(camera + 0x3D0), guestFloat(camera + 0x3D4), guestFloat(camera + 0x3D8),
+                         static_cast<unsigned long long>(hostThreadId()));
+        return;
     }
+    if (physics_clock::enabled())
+        lastChase = {trajectoryFrame, trajectoryTick, camera, vehicle, component};
     // A cut needs the live pose. Use the average velocity if any sample is
     // missing. Never combine samples from two different chassis.
     unsigned liveTicks = span;
@@ -693,7 +731,7 @@ void motorstorm_observe_chase_update(ppu_context* context) {
     ++finalCamera.calls;
     std::fprintf(stderr,
                  "[vcam] f=%llu k=%llu cam=%08X id=%08X mode=%u span=%u "
-                 "spring1=%.3f,%.3f,%.3f spring2=%.3f,%.3f,%.3f tid=%llu\n",
+                 "spring1=%.3f,%.3f,%.3f spring2=%.3f,%.3f,%.3f body=run tid=%llu\n",
                  static_cast<unsigned long long>(trajectoryFrame),
                  static_cast<unsigned long long>(trajectoryTick), camera, vehicle, mode, span,
                  guestFloat(camera + 0x390), guestFloat(camera + 0x394), guestFloat(camera + 0x398),

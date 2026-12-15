@@ -1440,8 +1440,25 @@ takes each plan once as well.
   the current plan for its blend. With this rule the world is one plan behind
   that phase. The module is off by default.
 
-Check: `python scripts/check_vehicle_step_log.py` (17 cases, 41 hook mutants,
-3 clock mutants). Mutant `hook reads the current plan` must fail.
+Chase camera per tick. `UpdateFinalChaseCamera` (0x0020AD84) steps 1/60 s per
+call and has no time input. With one clock for all, a present without a tick
+runs the update with dt = 0. The world does not move, but the camera stepped.
+On build 12 at 60 presents per second, 39 of 54 pairs of consecutive chase
+calls with 0 then 1 ticks showed a scenery shift. The measured step
+(`MS_FRAME_TICKS=0`) had 0 of 35. The wrapper of the chase update runs the
+body only when the plan of the present holds one tick or more. That plan is
+the plan of the frame before, which the Havok entry of the present took
+(`physics_clock::takePrevious`, the lost-tick rule above). A present without
+a tick returns at once: the springs and the look target keep their values and
+the call leaves no last chase call. With `MS_FRAME_TICKS=0` the body always
+runs. The `[vcam]` line prints `body=run` or `body=skip`. Contract
+`CHASE_UPDATE` in `scripts/native_game_binding.py` holds the body hash
+`e75586e7991912a0a3f072a7072f47381470071c9558cb3919e6c9ccc5987f50`.
+
+Check: `python scripts/check_vehicle_step_log.py` (17 cases, 44 hook mutants,
+3 clock mutants). Mutant `hook reads the current plan` must fail. Mutants
+`chase body runs on 0 ticks`, `chase body skips a present with a tick` and
+`chase reads the plan of its own frame` must fail.
 `python scripts/check_frame_time.py` runs the frame wrapper with the hook that
 takes the plan of the frame before.
 
