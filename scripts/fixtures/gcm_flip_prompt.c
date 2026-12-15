@@ -14,6 +14,8 @@ static DWORD fixture_wait(HANDLE handle, DWORD timeout);
 static void fixture_sleep(DWORD milliseconds);
 #define Sleep fixture_sleep
 #endif
+/* sys_timer.h declares lv2_sync_wake under _WIN32 only; the fixture defines it below. */
+void lv2_sync_wake(void);
 #include GCM_SOURCE
 #ifdef _WIN32
 #undef WaitForSingleObject

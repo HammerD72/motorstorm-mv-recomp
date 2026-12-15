@@ -81,7 +81,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--capture-on-pad` | flag | scripts/run.py:74 | `Arm capture burst in native code when PAD_FILE consumes a matching button mask` | `docs/OPERATIONS.md` |
 | `--capture-textures` | flag | scripts/run.py:62 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--case-index` | flag | scripts/check_native_world_properties.py:43 | `explore just one case (0..511); mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
-| `--cc` | flag | scripts/check_native_shadow_pass.py:617 |  | `docs/BUILDING.md` |
+| `--cc` | flag | scripts/check_native_shadow_pass.py:620 |  | `docs/BUILDING.md` |
 | `--check` | flag | scripts/list_switches.py:900 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
 | `--chunk` | flag | scripts/check_pvs_kernel.py:39 | `jobs per engine process` |  |
 | `--cnk` | flag | scripts/analysis/audit_ms1_asset_names.py:19 |  | `docs/BUILDING.md` |
@@ -295,7 +295,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py:115 | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py:220 | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
-| `--skip-mutants` | flag | scripts/check_native_shadow_pass.py:618 |  |  |
+| `--skip-mutants` | flag | scripts/check_native_shadow_pass.py:621 |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py:639 | `read each production file below this directory when it exists there` |  |
 | `--spu-dma-fast` | flag | scripts/run.py:151 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |

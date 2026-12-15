@@ -2609,7 +2609,7 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
 
     if (s_recdbg)
         fprintf(stderr, "[REC<] tid=%lu cur-now=%08X put=%08X get=%08X drained=%08X spins=%d\n",
-                GetCurrentThreadId(), vm_read32(ctx_ea + 0x8),
+                (unsigned long)GetCurrentThreadId(), vm_read32(ctx_ea + 0x8),
                 vm_read32(GCM_CONTROL_GUEST_ADDR + 0),
                 vm_read32(GCM_CONTROL_GUEST_ADDR + 4),
                 g_gcm_fifo_drained_ea, spins);

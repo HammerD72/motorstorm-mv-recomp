@@ -420,10 +420,13 @@ MUTANTS = (
      '                const bool known = (sc.vtex_known_gen[u] == sc.gen) && (true);'),
     ('vp-store-bound-8192', 'constexpr uint32_t kVpUcodeBytes = 1024u * 16u;',
      'constexpr uint32_t kVpUcodeBytes = 512u * 16u;'),
+    # Both branches set the flag. The right branch keeps the form of an
+    # expression: GCC 14 folds `c ? a : a` and then stops with
+    # -Wunused-but-set-variable, and clang stops at `c || !c`
+    # (-Wtautological-negation-compare). A mutant must compile.
     ('vp-upload-always-at-load',
      'u.flags = vp_load_fresh ? static_cast<uint8_t>(MS_NDL_VP_UPLOAD_AT_LOAD) : 0u;',
-     'u.flags = vp_load_fresh ? static_cast<uint8_t>(MS_NDL_VP_UPLOAD_AT_LOAD)'
-     ' : MS_NDL_VP_UPLOAD_AT_LOAD;'),
+     'u.flags = vp_load_fresh ? static_cast<uint8_t>(MS_NDL_VP_UPLOAD_AT_LOAD) : MS_NDL_VP_UPLOAD_AT_LOAD * 1u;'),
     ('load-word-not-in-list',
      '                    const_load_known = true;\n'
      '                    cur_const_load = data;\n',

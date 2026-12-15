@@ -246,7 +246,7 @@ def main():
             unit.write_text(text, encoding='utf-8')
             exe = out / (name + ('.exe' if os.name == 'nt' else ''))
             files = [str(unit)] + [str(s) for s in sources]
-            first = ['/I' + str(first_include)] if first_include else []
+            first = [('/I' if os.name == 'nt' else '-I') + str(first_include)] if first_include else []
             if os.name == 'nt':
                 command = [env['MV_CLANG'], '/nologo', *first, '/I' + str(INCLUDE), '/I' + str(VIDEO), *files,
                            '/Fe' + str(exe), '/Fo' + str(out) + os.sep]
