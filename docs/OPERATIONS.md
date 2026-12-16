@@ -1195,6 +1195,8 @@ SUPER, Resizable BAR on, 8 v 8 race A/B with `RSX_DEPTH_READ_KEEP=1`, mean fps
 over the 90 s after the race HUD): +1.17 fps (p=0.0015); the first 30 s, with
 the pack in view, +3.28 fps (p=0.0001); the last 60 s sit at the 60 Hz cap.
 An earlier 4 v 4 build of the same placement measured +1.53 and +3.69.
+Uncapped (`GCM_FLIP_MIN_INTERVAL_US=0`, `MS_DYNAMIC_FPS=1`, 4 v 4): +15.87 fps
+(69.90 to 85.77, p=0.030), +14.0 to +17.9 in each 30 s slice.
 Game-free coverage:
 [check_rsx_vc_cache_gpu_upload.py](../scripts/check_rsx_vc_cache_gpu_upload.py).
 
