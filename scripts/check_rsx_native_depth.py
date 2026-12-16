@@ -105,6 +105,7 @@ CLEAR = r'''
 typedef unsigned char u8; typedef unsigned int u32; typedef unsigned long long u64;
 typedef struct {
     rsx_depth_sample_view depth_view[16];
+    u32 depth_view_mask;   /* bit u = depth_view[u].enabled (rsx_record_masks.h) */
     u8 depth_sampled_slot[16];
     u32 depth_sample_mask;
     u8 depth_alias_index[16];
@@ -116,6 +117,7 @@ typedef struct {
 static void old_clear(D3D12DrawRecord* dr)
 {
     memset(dr->depth_view, 0, sizeof(dr->depth_view));
+    dr->depth_view_mask = 0u;   /* no view is enabled after the clear */
     memset(dr->depth_sampled_slot, 0, sizeof(dr->depth_sampled_slot)); dr->depth_sample_mask = 0u;
     memset(dr->depth_alias_index, 0, sizeof(dr->depth_alias_index));
     memset(dr->depth_alias_order, 0, sizeof(dr->depth_alias_order)); dr->depth_alias_mask = 0u;
@@ -131,6 +133,7 @@ static void make_record(D3D12DrawRecord* dr)
     dr->depth_alias_mask = rnd() & 0xFFFFu;
     /* One record in eight comes straight out of a clear or of a new record. */
     if (!(rnd() & 7u)) { dr->depth_sample_mask = 0; dr->depth_alias_mask = 0; }
+    dr->depth_view_mask = dr->depth_sample_mask;   /* the writers keep the mask of the views */
     for (u = 0; u < 16; ++u) {
         if ((dr->depth_sample_mask >> u) & 1u) {
             unsigned char* v = (unsigned char*)&dr->depth_view[u];
@@ -153,6 +156,7 @@ int main(void)
         old_clear(&a); native_depth_clear(&b);
         if (memcmp(&a, &b, sizeof a)) { printf("FAIL masks %u and %u\n", a.depth_sample_mask, a.depth_alias_mask); ++failures; }
         if (b.depth_sample_mask || b.depth_alias_mask) { puts("FAIL a mask stays set"); ++failures; }
+        if (b.depth_view_mask) { puts("FAIL the mask of the views stays set"); ++failures; }
     }
     if (clean < 100) { puts("FAIL no record without depth entries"); ++failures; }
     printf("failures=%u records=%u clean=%u\n", failures, t, clean);
@@ -198,6 +202,7 @@ CLEAR_MUTANTS = [
     ('no-slot-clear', '    memset(dr->depth_sampled_slot, 0, sizeof(dr->depth_sampled_slot));\n', '',
      'masks'),
     ('no-alias-mask-clear', '    dr->depth_alias_mask = 0;\n', '', 'a mask stays set'),
+    ('no-view-mask-clear', '    dr->depth_view_mask = 0;\n', '', 'the mask of the views stays set'),
 ]
 BYTES_MUTANTS = [
     ('block-skipped', '        if (block) return 0;\n', '        (void)block;\n', 'oracle'),
@@ -223,7 +228,7 @@ def main():
     # The binding path must use the B8 helper, and the A5 path must sit before
     # every other per-unit binding rule in the SRV fill.
     assert '(_bf == 0x81) ? rsx_remap_b8_to_d3d(dr->tex[_u].ctrl1)' in backend
-    fill = backend[backend.index('dr->tex_rt[_u] = -1;'):]
+    fill = backend[backend.index('rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, -1);'):]
     assert fill.index('native_depth_bind(dr, (unsigned)_u, wslot)') < fill.index('s_screen_copy'), \
         'depth reads bind before the display-sized screen-copy rule'
     render = backend[backend.index('static void render_frame('):]
@@ -291,6 +296,14 @@ def main():
             prepare.index('rsx_depth_sample_view_init(&dr->depth_view[u]') < \
             prepare.index('memset(&dr->depth_view[u], 0, sizeof(dr->depth_view[u]));') < \
             prepare.index('dr->depth_sample_mask |= 1u << u;'), 'a failed view is zero again before its mask bit'
+        # A depth view and its mask bit change together (rsx_record_masks.h): the
+        # clear zeroes both, a filled view sets the bit, a failed view clears it.
+        assert '    memset(dr->depth_view, 0, sizeof(dr->depth_view));\n    dr->depth_view_mask = 0;\n' in \
+            function(inc, 'static void native_depth_clear('), 'the clear zeroes the views and their mask'
+        assert 'memset(&dr->depth_view[u], 0, sizeof(dr->depth_view[u]));\n' \
+               '                rsx_record_depth_write(&dr->depth_view_mask, u, 0);\n' in prepare and \
+               'dr->depth_sample_mask |= 1u << u;\n            rsx_record_depth_write(&dr->depth_view_mask, u, 1);\n' in prepare, \
+            'a view write keeps the mask bit of its unit'
         writers = re.findall(r'^.*dr->(?:depth_view|depth_sampled_slot|depth_alias_index|depth_alias_order)'
                              r'\[[^\]]*\](?:\.\w+)?\s*=[^=].*$', inc + backend, re.M)
         assert [w.strip() for w in writers] == [

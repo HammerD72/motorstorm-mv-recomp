@@ -1837,6 +1837,22 @@ Game-free coverage: [check_rsx_decode_table.py](../scripts/check_rsx_decode_tabl
 (the blocks and the word loader) and [bench_rsx_decode.py](../scripts/bench_rsx_decode.py).
 The counter line: [check_rsx_fifo_trace.py](../scripts/check_rsx_fifo_trace.py).
 
+`RSX_RECORD_MASKS=1` makes the walks of the draw records read one mask of the
+set units in the place of the 16 flags. The default is `0`: the old loops read
+the flags. The flags stay the source of truth in both arms. Each writer of a
+flag writes the mask bit in the same step
+(`vendor/ps3recomp/libs/video/rsx_record_masks.h`). The three draw record
+creators copy the units of a record through one helper. With `RSX_RECORD_MASKS=1`
+the pin loop, the feedback test, the two render target loops of the replay and
+`guest_sampler_bind` walk the set bits of the masks only. `RSX_RECORD_PREFETCH=1`
+brings the record 8 draws ahead into the cache at the head of the three walks
+of `render_frame`. The prefetch names an address inside the record array only.
+`RSX_RECORD_MASKS_CHECK=1` compares the masks of each draw record with its
+flags once per batch and prints `[recmask] masks=<0|1> records=<n> differ=<n>`.
+`differ` must be `0` in both arms. A count above `0` names a writer of a flag
+that does not keep its mask bit. Game-free coverage:
+[check_rsx_record_masks.py](../scripts/check_rsx_record_masks.py) (both arms).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can

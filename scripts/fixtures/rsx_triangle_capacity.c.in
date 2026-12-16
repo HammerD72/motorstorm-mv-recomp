@@ -2,6 +2,7 @@
 #include "rsx_commands.h"
 #include "rsx_primitives.h"
 #include "rsx_env_once.h"
+#include "rsx_record_masks.h"
 #include "rsx_vp_layout.h"
 #include "rsx_index_strip.h"
 #include <stdio.h>

@@ -202,7 +202,12 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
     D3D12_SAMPLER_DESC desc[16];
     int set[16];
     unsigned dmask = 0;
-    for (unsigned u = 0; u < 16; ++u) {
+    if (rsx_record_masks_on()) {
+        /* RSX_RECORD_MASKS=1: the masks of the record name the set units and
+         * the depth views (issue 333); the flag arrays stay unread. */
+        for (unsigned u = 0; u < 16; ++u) set[u] = (int)((dr->tex_set_mask >> u) & 1u);
+        dmask = mask & dr->depth_view_mask;
+    } else for (unsigned u = 0; u < 16; ++u) {
         set[u] = dr->tex[u].set;
         if ((mask & (1u << u)) && dr->depth_view[u].enabled) dmask |= 1u << u;
     }

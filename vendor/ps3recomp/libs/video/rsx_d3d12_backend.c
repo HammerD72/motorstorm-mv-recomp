@@ -32,6 +32,7 @@
 #include "rsx_texture_capture.h"
 #include "rsx_env_once.h"   /* read-once debug switches on hot paths */
 #include "rsx_bytes.h"   /* byte compare without a CRT call on the renderer thread */
+#include "rsx_record_masks.h"   /* masks of the flag arrays of a draw record (issue 333) */
 #include "rsx_retire_stats.h"   /* RSX_RETIRE_STATS=1: submission reasons per batch */
 #include "rsx_texture_watch.h"   /* RSX_TEX_WATCH: skip re-hashing unwritten held textures */
 #include "rsx_record_capacity.h"   /* RSX_DRAWS=<n>: records per batch before a capacity drain */
@@ -156,6 +157,13 @@ typedef struct {
     u32 topology;       /* rsx_topology (NOT a D3D value; see topo_to_d3d) */
     int textured;       /* 1 = sample the bound font/atlas texture (dbgfont) */
     int is_vp;          /* 1 = real VP path: vb_byte_offset indexes vp_vb (float4) */
+    /* Issue 333, item 2: the set units of the three flag arrays of this
+     * record (rsx_record_masks.h). The flags stay the source of truth; the
+     * writers keep the bits. The masks sit in the first line of the record,
+     * which every walk reads for is_vp. */
+    u32 tex_set_mask;   /* bit u = tex[u].set */
+    u32 tex_rt_mask;    /* bit u = tex_rt[u] >= 0 */
+    u32 depth_view_mask;/* bit u = depth_view[u].enabled */
     /* VP path per-draw shader/texture state, captured at draw_arrays time. */
     u32 fp_addr;        /* SET_SHADER_PROGRAM value (guest FP ucode location)   */
     u32 fp_ctrl;       /* SET_SHADER_CONTROL word at draw time (0x40 = 32-bit
@@ -7986,6 +7994,50 @@ static void perf_batch_finish(double started)
 
 static void rsx_vertex_profile_finish(void);
 
+/* Issue 333, item 2. The masks of one record against its flags
+ * (rsx_record_masks.h). */
+static unsigned record_mask_diff(const D3D12DrawRecord* dr)
+{
+    rsx_record_mask_view v;
+    v.tex_set = &dr->tex[0].set;
+    v.tex_set_stride = sizeof dr->tex[0];
+    v.tex_rt = dr->tex_rt;
+    v.depth_enabled = &dr->depth_view[0].enabled;
+    v.depth_stride = sizeof dr->depth_view[0];
+    v.tex_set_mask = dr->tex_set_mask;
+    v.tex_rt_mask = dr->tex_rt_mask;
+    v.depth_view_mask = dr->depth_view_mask;
+    return rsx_record_mask_diff(&v);
+}
+
+/* RSX_RECORD_MASKS_CHECK=1: the masks of each draw record of the batch
+ * against its flags, once per batch. The line must show differ=0 with
+ * RSX_RECORD_MASKS=0 and with 1: a nonzero count names a writer of a flag
+ * that does not keep its mask bit. */
+static u64 s_recmask_records, s_recmask_differ;
+static void record_masks_check_pass(void)
+{
+    s_recmask_records = 0;
+    s_recmask_differ = 0;
+    for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
+        const D3D12DrawRecord* dr = &s_d3d.draws[d];
+        if (!dr->is_vp || dr->is_clear) continue;
+        s_recmask_records++;
+        if (record_mask_diff(dr)) s_recmask_differ++;
+    }
+    fprintf(stderr, "[recmask] masks=%d records=%llu differ=%llu\n",
+            rsx_record_masks_on(), (unsigned long long)s_recmask_records,
+            (unsigned long long)s_recmask_differ);
+}
+
+/* The render target indices of a record from another record of the batch
+ * (the memo path of the resolve loop): the array and its mask. */
+static void record_rt_copy(D3D12DrawRecord* dr, const D3D12DrawRecord* src)
+{
+    memcpy(dr->tex_rt, src->tex_rt, sizeof dr->tex_rt);
+    dr->tex_rt_mask = src->tex_rt_mask;
+}
+
 static void render_frame(void)
 {
     double _rf0 = perf_on() ? perf_now() : 0.0;
@@ -8329,6 +8381,8 @@ static void render_frame(void)
      * A later draw can still need a surface written in an earlier frame. */
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
         const D3D12DrawRecord* dr = &s_d3d.draws[_d];
+        if (rsx_record_prefetch_on())
+            rsx_record_prefetch(s_d3d.draws, sizeof(D3D12DrawRecord), s_d3d.draw_count, MAX_DRAWS, _d);
         if (!dr->is_vp) continue;
         int rt = off_rt_find(dr->rt_off);
         if (rt >= 0) s_d3d.off_rt[rt].used = 1;
@@ -8336,10 +8390,16 @@ static void render_frame(void)
             rt = off_rt_find(dr->rt_mrt[m]);
             if (rt >= 0) s_d3d.off_rt[rt].used = 1;
         }
-        if (!dr->is_clear) for (int u = 0; u < 16; u++) {
-            if (!dr->tex[u].set) continue;
-            rt = off_rt_find(dr->tex[u].raw);
-            if (rt >= 0) s_d3d.off_rt[rt].used = 1;
+        if (!dr->is_clear) {
+            /* RSX_RECORD_MASKS=1: the set units of the record only (issue 333). */
+            u32 _tm = RSX_RECORD_ALL_UNITS;
+            if (rsx_record_masks_on()) _tm = dr->tex_set_mask;
+            for (; _tm; _tm &= _tm - 1u) {
+                const int u = (int)rsx_ctz32(_tm);
+                if (!dr->tex[u].set) continue;
+                rt = off_rt_find(dr->tex[u].raw);
+                if (rt >= 0) s_d3d.off_rt[rt].used = 1;
+            }
         }
     }
     batch_color_targets_prepare(s_d3d.draw_count < MAX_DRAWS ? s_d3d.draw_count : MAX_DRAWS);
@@ -8367,6 +8427,8 @@ static void render_frame(void)
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
         D3D12DrawRecord* dr = &s_d3d.draws[_d];
         s_draw_pso[_d].resolved = 0;
+        if (rsx_record_prefetch_on())
+            rsx_record_prefetch(s_d3d.draws, sizeof(D3D12DrawRecord), s_d3d.draw_count, MAX_DRAWS, _d);
         if (!dr->is_vp || dr->is_clear) continue;
         /* Debug: RTT_VIEWRT=<hex raw offset> makes display draws sample that
          * offscreen RT at t0 (the composite blit then shows it fullscreen). */
@@ -8375,7 +8437,7 @@ static void render_frame(void)
           if (vr && dr->rt_off == 0) {
               dr->tex[0].raw = (u32)strtoul(vr, NULL, 16);
               dr->tex[0].off = 0;
-              dr->tex[0].set = 1;
+              rsx_record_flag_write(&dr->tex[0].set, &dr->tex_set_mask, 0, 1);
           } }
         /* SCREENTEX=1: report draws that sample a DISPLAY-SIZED texture. On RSX
          * a title renders a reflection/refraction into a surface and then
@@ -8460,7 +8522,11 @@ static void render_frame(void)
             /* Titles leave a unit pointing at the target while the program
              * samples nothing there; only sampled units are feedback. */
             dr->fb_units = _fb_units = guest_sampler_record_mask(dr);
-            for (int _u = 0; _u < 16 && !_fb; _u++) {
+            /* RSX_RECORD_MASKS=1: the sampled and set units of the record only. */
+            u32 _fm = RSX_RECORD_ALL_UNITS;
+            if (rsx_record_masks_on()) _fm = _fb_units & dr->tex_set_mask;
+            for (; _fm && !_fb; _fm &= _fm - 1u) {
+                const int _u = (int)rsx_ctz32(_fm);
                 const u32 _raw = dr->tex[_u].raw;
                 _fb = (_fb_units & (1u << _u)) && dr->tex[_u].set && _raw &&
                       (_raw == dr->rt_off || _raw == dr->rt_mrt[0] ||
@@ -8468,14 +8534,15 @@ static void render_frame(void)
             }
         }
         if (draw_memo_on && !_fb) {
-            for (int _u = 0; _u < 16; _u++)
+            if (rsx_record_masks_on()) _set_mask = dr->tex_set_mask;
+            else for (int _u = 0; _u < 16; _u++)
                 if (dr->tex[_u].set) _set_mask |= 1u << _u;
             if (srv_prev_d != ~0u && _set_mask == srv_prev_set_mask) {
                 const D3D12DrawRecord* _pdr = &s_d3d.draws[srv_prev_d];
                 if (dr->depth_alias_mask == _pdr->depth_alias_mask &&
                     dr->depth_sample_mask == _pdr->depth_sample_mask &&
                     srv_draw_tex_equal(dr, _pdr, _set_mask)) {
-                    memcpy(dr->tex_rt, _pdr->tex_rt, sizeof dr->tex_rt);
+                    record_rt_copy(dr, _pdr);
                     s_draw_srv_base[_d] = s_draw_srv_base[srv_prev_d];
                     s_srv_tables_reused++;
                     _srv_memo_hit = 1;
@@ -8493,7 +8560,7 @@ static void render_frame(void)
                         if (dr->depth_alias_mask == _odr->depth_alias_mask &&
                             dr->depth_sample_mask == _odr->depth_sample_mask &&
                             srv_draw_tex_equal(dr, _odr, _set_mask)) {
-                            memcpy(dr->tex_rt, _odr->tex_rt, sizeof dr->tex_rt);
+                            record_rt_copy(dr, _odr);
                             s_draw_srv_base[_d] = s_draw_srv_base[_other];
                             s_srv_tables_reused++;
                             srv_prev_d = _other;
@@ -8511,7 +8578,7 @@ static void render_frame(void)
             s_srv_collect = srv_reuse_on();
             for (int _u = 0; _u < 16; _u++) {
                 u32 wslot = DRAW_SRV_BASE + _d * 16 + (u32)_u;
-                dr->tex_rt[_u] = -1;
+                rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, -1);
                 /* A D24 read of a live depth attachment samples it natively. */
                 if (native_depth_bind(dr, (unsigned)_u, wslot)) continue;
                 if (!dr->tex[_u].set) {
@@ -8561,7 +8628,7 @@ static void render_frame(void)
                 }
                 int rt = _vol_unit ? -1 : off_rt_find(dr->tex[_u].raw);
                 if (rt >= 0) {
-                    dr->tex_rt[_u] = rt;
+                    rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, rt);
                     ID3D12Resource* _src = s_d3d.off_rt[rt].res;
                     if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(s_batch_color_slots[_d], rt)) {
                         ID3D12Resource* _snap = off_rt_snapshot_res(rt);
@@ -8919,9 +8986,12 @@ static void render_frame(void)
             /* RSX_VP_IDXBUF: the index buffer view of the command list. All
              * zero: none is bound in this pass. */
             D3D12_INDEX_BUFFER_VIEW bound_ibv = {0, 0, 0};
+            if (rsx_record_masks_check_on()) record_masks_check_pass();
             phase_draw_batch_begin();
             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
+                if (rsx_record_prefetch_on())
+                    rsx_record_prefetch(s_d3d.draws, sizeof(D3D12DrawRecord), s_d3d.draw_count, MAX_DRAWS, d);
                 if (!dr->is_vp) continue;
                 /* Draw CSV: state changes and transitions of this record. */
                 u32 row_flags = 0, row_barriers = s_rt_barriers;
@@ -9182,7 +9252,11 @@ static void render_frame(void)
                 /* Per-draw textures: bind this draw's t0-t15 SRV window.
                  * Any sampled offscreen RT transitions to PSR first (never
                  * one of the currently-bound colour targets). */
-                for (int _u = 0; _u < 16; _u++) {
+                /* RSX_RECORD_MASKS=1: the units with a target only (issue 333). */
+                u32 _rtm = RSX_RECORD_ALL_UNITS;
+                if (rsx_record_masks_on()) _rtm = dr->tex_rt_mask;
+                for (; _rtm; _rtm &= _rtm - 1u) {
+                    const int _u = (int)rsx_ctz32(_rtm);
                     int rt = dr->tex_rt[_u];
                     if (rt >= 0 && rt != cur_rt &&
                         rt != cur_m[0] && rt != cur_m[1] && rt != cur_m[2])
@@ -9193,7 +9267,11 @@ static void render_frame(void)
                  * (logged with [RTFB]). At most 4 lines per run. */
                 if (rt_feedback_copy_on()) {
                     static int _miss = 0;
-                    for (int _u = 0; _u < 16 && _miss < 4; _u++) {
+                    /* RSX_RECORD_MASKS=1: the units with a target only (issue 333). */
+                    u32 _rtm = RSX_RECORD_ALL_UNITS;
+                    if (rsx_record_masks_on()) _rtm = dr->tex_rt_mask;
+                    for (; _rtm && _miss < 4; _rtm &= _rtm - 1u) {
+                        const int _u = (int)rsx_ctz32(_rtm);
                         const int rt = dr->tex_rt[_u];
                         if (rt >= 0 && (dr->fb_units & (1u << _u)) && !(dr->fb_mask & (1u << _u)) && (!dpso || (dsampler_mask & (1u << _u))) &&
                             (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
@@ -11786,6 +11864,37 @@ static int vp_triangle_can_merge(u32 primitive, u32 first, u32 rec, u32 buf, int
          (u64)pv->vb_byte_offset + (u64)pv->vertex_count * pv->vb_stride == rec));
 }
 
+/* The texture units of a new draw record from the current texture state
+ * (s_d3d.cur_texs); the render target index of every unit starts at -1.
+ * set and tex_rt leave through the writers of rsx_record_masks.h, so the
+ * masks of the record name exactly its flags.
+ * RSX_RECORD_MASKS=1 zeroes the units and copies the set units only. The
+ * bytes of the record are those of the old path (a draw merge compares the
+ * whole array, see d3d12_draw_indexed). */
+static void record_tex_copy(D3D12DrawRecord* dr)
+{
+    const int masked = rsx_record_masks_on();
+    if (masked) {
+        memset(dr->tex, 0, sizeof dr->tex);
+        dr->tex_set_mask = 0;
+    }
+    for (int _u = 0; _u < 16; _u++) {
+        if (masked && !s_d3d.cur_texs[_u].set) continue;
+        dr->tex[_u].off = s_d3d.cur_texs[_u].off;
+        dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
+        dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
+        dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
+        dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
+        dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
+        dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
+        dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
+        dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
+        rsx_record_flag_write(&dr->tex[_u].set, &dr->tex_set_mask, (unsigned)_u, s_d3d.cur_texs[_u].set);
+    }
+    memset(dr->tex_rt, 0xFF, sizeof dr->tex_rt);   /* -1: no target */
+    dr->tex_rt_mask = 0;
+}
+
 static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
 {
     /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
@@ -11856,19 +11965,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                     dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
                     dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
                 }
-                for (int _u = 0; _u < 16; _u++) {
-                    dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-                    dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-                    dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-                    dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-                    dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                    dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                    dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
-                    dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                    dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
-                    dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-                    dr->tex_rt[_u]  = -1;
-                }
+                record_tex_copy(dr);
                 dr->tex_slot = -1;
                 dr->vs_idx = vs_idx;
                 dr->vb_stride = s_vp_layout.stride;
@@ -12014,19 +12111,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
                 dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
             }
-            for (int _u = 0; _u < 16; _u++) {
-                dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-                dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-                dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-                dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-                dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
-                dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
-                dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-                dr->tex_rt[_u]  = -1;
-            }
+            record_tex_copy(dr);
             dr->tex_slot = -1;
             dr->vs_idx = vs_idx;
             dr->vb_stride = s_vp_layout.stride;
@@ -12236,19 +12321,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
             dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
             dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
         }
-        for (int _u = 0; _u < 16; _u++) {
-            dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-            dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-            dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-            dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-            dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                    dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                    dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
-                    dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                    dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
-            dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-            dr->tex_rt[_u]  = -1;
-        }
+        record_tex_copy(dr);
         dr->tex_slot = -1;
         dr->vs_idx = vs_idx;
         dr->vb_stride = s_vp_layout.stride;
