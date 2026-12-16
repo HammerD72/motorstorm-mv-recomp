@@ -67,8 +67,6 @@ FUNCTIONS = (
      "6f50aa20e41dbd329a5ea5b0fba82c1116a6c56b54479a26ed7d2a068c7751bf"),
     ("func_0023D638", "game_original_do_arm_ik", "motorstorm_observe_do_arm_ik",
      "f49bc63b50f610e7f29286b1b3314b3238fea0455c69f0e0b8709da8b08449cc"),
-    ("func_0023D070", "game_original_do_foot_ik", "motorstorm_observe_do_foot_ik",
-     "ed2f636e765837c2924970ed8b34d59b8f5ec4f575f48d473063a76fb8bb9a4b"),
     ("func_006D73FC", "game_original_hierarchy_get", "motorstorm_observe_hierarchy_get",
      "acd5742ddc79bd1014fc1941ccc1eed1294e06b5bc5becfc4c30851bd05b9dff"),
     ("func_0085BEE0", "game_original_evaluate_hierarchy", "motorstorm_observe_evaluate_hierarchy",
@@ -839,13 +837,7 @@ void game_original_ik_fixup(ppu_context*) {
     motorstorm_observe_hierarchy_get(&call);
     if (!armPlaysArms) return;
     call.lr = 0;
-    for (int leg = 0; leg != 2; ++leg) {
-        call.gpr[3] = 0x8400;
-        call.gpr[4] = 0x8500;
-        call.gpr[5] = static_cast<std::uint64_t>(leg);
-        call.gpr[6] = 0x8C40 + 0x10 * leg;
-        motorstorm_observe_do_foot_ik(&call);
-    }
+    // DoFootIK is not bound, so its observer does not run.
     for (int arm = 0; arm != 2; ++arm) {
         call.gpr[3] = 0x8400;
         call.gpr[4] = 0x8500;
@@ -1039,7 +1031,7 @@ ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00F0C104 self=0000B000 h=0000
        " | L1=t=206.250,207.250,208.250 u=209.250,210.250,211.250 b=7,8,9,4096 w=1.000 r8=0 r9=1"
        " pre=7.500,14.000,-7.000|8.500,16.000,-8.000|9.500,18.000,-9.000|0.000,0.000,0.000"
        " post=8.000,14.000,-7.000|8.500,16.000,-8.000|9.500,18.000,-9.000|0.000,0.000,0.000"
-       " | foot=300.500,301.500,302.500|303.500,304.500,305.500"
+       " | foot=0.000,0.000,0.000|0.000,0.000,0.000"
        " | nodes=3@100.500,0.500,0.250 4@101.500,1.500,0.250 5@102.500,2.500,0.250"
        " 6@0.000,0.000,0.000 hflag=1 | m110=10.500,0.250,-1.125 m150=11.500,1.250,-2.125"
        " m1D0=12.500,2.250,-3.125 m250=13.500,3.250,-4.125 m2D0=14.500,4.250,-5.125"

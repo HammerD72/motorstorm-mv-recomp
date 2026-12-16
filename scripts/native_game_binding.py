@@ -864,7 +864,9 @@ ARM_HIERARCHY_GET = Contract(PRODUCTION.elf_sha256,
 ARM_EVALUATE = Contract(PRODUCTION.elf_sha256,
     '5a8a4cbb3f31a711e79ae7d6df9b6ad47b16c19f2e21bdc703157d54bb15a04f',
     'func_0085BEE0', 'game_original_evaluate_hierarchy', 'motorstorm_observe_evaluate_hierarchy')
-VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_DO_FOOT_IK, ARM_HIERARCHY_GET, ARM_EVALUATE)
+# ARM_DO_FOOT_IK (IKController::DoFootIK 0x23D070) is not bound: unit 001
+# holds 10 bindings and the limit is 12 (prepare() stops above 12).
+VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_HIERARCHY_GET, ARM_EVALUATE)
 
 # The program entry stands after the last contract: the configure runs this
 # file as a program, and a contract that stands after the entry is not bound.
