@@ -161,6 +161,7 @@ def main():
     ap.add_argument('--native-shadow-pass',choices=('off','native','compare'),default='off',help='Native shadow pass producer mode (default off); native or compare requires a matching --native-shadow-pass 1 build')
     ap.add_argument('--pose-interp',choices=('0','1'),default='0',help='Render pose interpolation of issue 333: 1 shows the pose between the last two 30 Hz ticks on frames without a tick; requires --physics-hz 30, --frame-ticks 1 and a matching --pose-interp 1 build')
     ap.add_argument('--pose-interp-log',choices=('0','1'),default='0',help='Pose interpolation log: 1 prints one [pose] line per vehicle and present and the [pose-facts] lines of step 1, with or without --pose-interp 1; requires a matching --pose-interp 1 build')
+    ap.add_argument('--arm-ragdoll-dt-tick',choices=('0','1'),default='0',help='Arm ragdoll dt tick: 1 gives one Havok tick as dt to the ragdoll feedback of the player rider and prints one [ardt] line per [arm] line of --vehicle-step-log 1; requires --physics-hz 30: with 0 every call keeps the frame time and the switch does nothing; does not run together with MS_ARM_RAGDOLL_PER_TICK=1')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
     target=ap.add_argument_group('target','Hardware budget of the run')
     target.add_argument('--target-profile',choices=('none','deck'),default='none',help='Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit')
@@ -370,6 +371,7 @@ def main():
     env['MS_NATIVE_SHADOW_PASS']=args.native_shadow_pass
     env['MS_POSE_INTERPOLATION']=args.pose_interp
     env['MS_POSE_INTERPOLATION_LOG']=args.pose_interp_log
+    env['MS_ARM_RAGDOLL_DT_TICK']=args.arm_ragdoll_dt_tick
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
     env.pop('LLVM_PROFILE_FILE',None)
     if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
@@ -583,6 +585,7 @@ def main():
     record['environment']['MS_NATIVE_SHADOW_PASS'] = env['MS_NATIVE_SHADOW_PASS']
     record['environment']['MS_POSE_INTERPOLATION'] = env['MS_POSE_INTERPOLATION']
     record['environment']['MS_POSE_INTERPOLATION_LOG'] = env['MS_POSE_INTERPOLATION_LOG']
+    record['environment']['MS_ARM_RAGDOLL_DT_TICK'] = env['MS_ARM_RAGDOLL_DT_TICK']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc

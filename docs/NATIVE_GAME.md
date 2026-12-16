@@ -1566,6 +1566,25 @@ the extra calls, the frames with an extra call, the ticks and the frames
 with a tick; the first line holds the gains and the limits of two bones.
 An unset value or 0 switches it off.
 
+Ragdoll drive with the tick as dt. `MS_ARM_RAGDOLL_DT_TICK=1` (launcher
+option `--arm-ragdoll-dt-tick 1`) gives the time of one Havok tick as dt to
+the natural call of `RagDollController::DoRagdollFeedback` 0x2432B0 of the
+player rider. The call gets the tick seconds that the Havok wrapper gave
+`game_original_havok_update` in the frame. A frame without a tick keeps the
+frame time. Other characters keep the frame time. The switch needs
+`MS_PHYSICS_HZ=30` (`--physics-hz 30`): with `MS_PHYSICS_HZ=0` every call
+keeps the frame time and the switch does nothing. The switch does not run
+together with `MS_ARM_RAGDOLL_PER_TICK=1`: both on throw at start-up. With
+`MS_ARM_TRACE=1` one `[ardt]` line prints after each `[arm]` line of a
+frame whose `ApplyRagdoll` called the feedback: `f`, `k`, `hk`, `ticks`,
+`frame_dt`, `tick_dt`, `err0` and `err1`. The dt values are in ms. `errN`
+is the distance of the end bone and the mid bone of arm N in the pose after
+the call, in mm.
+
+Check: the `arm dt tick` cases of
+`python scripts/check_vehicle_step_log.py`. An unset value or 0 switches it
+off.
+
 Check: the `arm per tick`, `arm per tick measured clock` and `arm per tick
 off` cases of `python scripts/check_vehicle_step_log.py`. The fixture runs
 40 frames with three characters, a frame without a tick after a frame with

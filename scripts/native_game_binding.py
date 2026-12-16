@@ -886,6 +886,14 @@ ARM_TRANSFORM_LOCAL_TO_WORLD = Contract(PRODUCTION.elf_sha256,
     'func_009C140C', 'game_original_transform_local_to_world', 'motorstorm_observe_transform_local_to_world')
 VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_DO_FOOT_IK, ARM_HIERARCHY_GET, ARM_EVALUATE,
                           ARM_APPLY_RAGDOLL, ARM_TRANSFORM_LOCAL_TO_WORLD)
+# The ragdoll drive with the tick as dt (issue 333, candidate E):
+# RagDollController::DoRagdollFeedback 0x2432B0. The observer gives the tick
+# seconds of the Havok wrapper as dt to the call of the player rider with
+# MS_ARM_RAGDOLL_DT_TICK=1. The body is in unit 001.
+ARM_RAGDOLL_FEEDBACK = Contract(PRODUCTION.elf_sha256,
+    '7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807',
+    'func_002432B0', 'game_original_ragdoll_feedback', 'motorstorm_observe_ragdoll_feedback')
+VEHICLE_STEP_OBSERVERS += (ARM_RAGDOLL_FEEDBACK,)
 
 # The program entry stands after the last contract: the configure runs this
 # file as a program, and a contract that stands after the entry is not bound.

@@ -77,6 +77,8 @@ FUNCTIONS = (
      "7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392"),
     ("func_009C140C", "game_original_transform_local_to_world", "motorstorm_observe_transform_local_to_world",
      "f57b870f1bb4487c24ed8335ea07a83b7b335bad6683acb0ae8b7b561a68e075"),
+    ("func_002432B0", "game_original_ragdoll_feedback", "motorstorm_observe_ragdoll_feedback",
+     "7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
@@ -117,6 +119,7 @@ BUILD_RECORD = "or args.native_pvs or args.vehicle_step_log or args.depth_observ
 KNOWN = "(*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT"
 SCRIPT_OPTION = "parser.add_argument('--vehicle-step-log', action='store_true',"
 SCRIPT_SELECT = "        selected.extend(VEHICLE_STEP_OBSERVERS)"
+DT_CONTRACT = "VEHICLE_STEP_OBSERVERS += (ARM_RAGDOLL_FEEDBACK,)"
 REGISTRATION_MUTANTS = (
     ("cmake option default on", "cmake", (CMAKE_OPTION, CMAKE_OPTION.replace(" OFF)", " ON)"))),
     ("cmake steps skip the option", "cmake", (CMAKE_SKIP, "if(NOT PORT_NATIVE_WORLD_TRANSFORMS")),
@@ -131,6 +134,16 @@ REGISTRATION_MUTANTS = (
     ("binding not known", "script", (KNOWN, "(*VEHICLE_STEP_PRE_UPDATE, PRODUCTION, JOB_WAIT")),
     ("binding without option", "script", (SCRIPT_OPTION, "")),
     ("binding never selected", "script", (SCRIPT_SELECT, "")),
+    # The ragdoll drive with the tick as dt (candidate E of issue 333).
+    ("ragdoll dt contract missing", "script", (DT_CONTRACT, "")),
+    ("ragdoll dt contract after the entry", "script",
+     (DT_CONTRACT, ""), ("    main()", "    main()\n" + DT_CONTRACT)),
+    ("ragdoll dt contract with another body sha", "script",
+     ("    '7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807',\n    'func_002432B0',",
+      "    '7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582808',\n    'func_002432B0',")),
+    ("ragdoll dt hook without original", "hook", (f"void {FUNCTIONS[-1][1]}(ppu_context*);", "")),
+    ("ragdoll dt hook with another entry", "hook", (f"void {FUNCTIONS[-1][2]}(ppu_context* context) {{",
+                                              "void motorstorm_count_ragdoll_feedback(ppu_context* context) {")),
     ("hook without original", "hook", (f"void {FUNCTIONS[2][1]}(ppu_context*);", "")),
     ("hook with another entry", "hook", (f"void {FUNCTIONS[2][2]}(ppu_context* context) {{",
                                      "void motorstorm_count_pre_updates(ppu_context* context) {")),
@@ -162,6 +175,14 @@ def audit_registration(cmake, build, script, hook):
     ):
         assert text.count(line) == 1, f"{name} occurs {text.count(line)} times"
     assert cmake.count(CMAKE_SKIP) == 2, f"cmake early returns: {cmake.count(CMAKE_SKIP)}"
+    # The contract of the ragdoll drive with the tick as dt stands once, with
+    # its body sha, before the program entry.
+    assert script.count(DT_CONTRACT) == 1, f"ragdoll dt contract occurs {script.count(DT_CONTRACT)} times"
+    _symbol, original, native, sha = FUNCTIONS[-1]
+    body = f"    '{sha}',\n    'func_002432B0', '{original}', '{native}')"
+    assert script.count(body) == 1, "Reference body identity changed: ragdoll dt contract"
+    assert script.find(DT_CONTRACT) < script.find("if __name__ == '__main__':"), \
+        "ragdoll dt contract stands after the program entry"
     observers = binding.VEHICLE_STEP_OBSERVERS
     assert tuple((c.symbol, c.original, c.native, c.body_sha256, c.elf_sha256)
                  for c in observers) == tuple(f + (binding.PRODUCTION.elf_sha256,) for f in FUNCTIONS)
@@ -232,6 +253,7 @@ void motorstorm_observe_hierarchy_get(ppu_context*);
 void motorstorm_observe_evaluate_hierarchy(ppu_context*);
 void motorstorm_observe_apply_ragdoll(ppu_context*);
 void motorstorm_observe_transform_local_to_world(ppu_context*);
+void motorstorm_observe_ragdoll_feedback(ppu_context*);
 
 namespace {
 // One VehicleAction. The lifted applyActionPreUpdate writes the count at +0x0C.
@@ -913,10 +935,20 @@ float guestFloatAt(std::uint32_t address) {
     std::memcpy(&value, &bits, 4);
     return value;
 }
+extern int dtRound;
 void game_original_apply_ragdoll(ppu_context* ctx) {
     for (int b = 3; b != 10; ++b) putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.75f);
     putFloat(0x8F20, 11.0f);
     if (limitRound) limitBody();
+    if (dtRound) {
+        // DoRagdollFeedback gets the controller in r3 and the dt in f1.
+        ppu_context feedback{};
+        feedback.gpr[3] = static_cast<std::uint32_t>(ctx->gpr[3]) + 0x350;
+        feedback.fpr[1] = ctx->fpr[1];
+        motorstorm_observe_ragdoll_feedback(&feedback);
+        std::printf("[fa] self=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]),
+                    static_cast<double>(static_cast<float>(ctx->fpr[1])));
+    }
     if (!perTickRound) return;
     std::printf("[fb] self=%X toc=%X b=%d dt=%.4f pose=%.1f tick=%d\n",
                 static_cast<unsigned>(ctx->gpr[3]), static_cast<unsigned>(ctx->gpr[2]),
@@ -926,6 +958,18 @@ void game_original_apply_ragdoll(ppu_context* ctx) {
     ctx->gpr[2] = ctx->gpr[3] = ctx->gpr[4] = ctx->gpr[5] = 0;
     ctx->fpr[1] = 9.0;
 }
+// The ragdoll drive with the tick as dt (MS_VEHICLE_STEP_FIXTURE_TEST=ardt).
+// dtRound makes the stand-in of ApplyRagdoll call the observer of
+// DoRagdollFeedback with the controller of the character and its dt, then
+// print the dt that ApplyRagdoll got. The test sets dtRound.
+int dtRound = 0;
+void game_original_ragdoll_feedback(ppu_context* ctx) {
+    std::printf("[fe] ctl=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]),
+                static_cast<double>(static_cast<float>(ctx->fpr[1])));
+    // A callee changes the volatile registers.
+    ctx->fpr[1] = 9.0;
+}
+
 void game_original_do_arm_ik(ppu_context* ctx) {
     const auto controller = static_cast<std::uint32_t>(ctx->gpr[3]);
     const int bone = static_cast<int>(vm_read32(controller + 4 * static_cast<std::uint32_t>(ctx->gpr[5])));
@@ -982,6 +1026,12 @@ void game_original_ik_fixup(ppu_context* outer) {
 // arm 0 in the world, the third body 3 cm from the middle of the upper arm 1.
 // The bone states: a map with the head 0x8D00, the root 0x8D20 (key 4,
 // value 1) and its right node 0x8D40 (key 9, value 0).
+// The guest memory of the arm tests: the rider of the player at 0xB000 with
+// the ragdoll, the IK controller and the pose. The tests of the tick as dt
+// of the ragdoll drive (below) use it too.
+void armGuest();
+void armTestBody();
+
 void armTest() {
     guestMapped = true;
     if (physics_clock::wholeTickFrames()) {
@@ -994,6 +1044,10 @@ void armTest() {
         ppu_context step{};
         motorstorm_observe_havok_system_update(&step);
     }
+    armTestBody();
+}
+
+void armGuest() {
     put(0x4000 + 4, 1);
     put(0x4000 + 0x66E0, 0);
     put(0x4000 + 0x10 + 0x78, 0x00020005); // Driver 0: the EID of the vehicle of the player.
@@ -1093,6 +1147,10 @@ void armTest() {
     motorstorm::jobs::native_finished.store(5);
     motorstorm::jobs::lifted_thread.store(motorstorm::jobs::thread_hash());
     motorstorm::jobs::lifted_finished.store(2);
+}
+
+void armTestBody() {
+    armGuest();
     ppu_context ctx{};
     ctx.gpr[2] = 0; // The race manager of the fixture stands at TOC - 0x6178.
     ctx.gpr[3] = 0xB000;
@@ -1258,6 +1316,55 @@ void perTickTest() {
     std::puts("armtick ok");
 }
 
+// The ragdoll drive with the tick as dt (MS_VEHICLE_STEP_FIXTURE_TEST=ardt).
+// The rider of the player at 0xB000 and another character at 0xA000 with
+// another vehicle. Each round is one frame: the Havok entry (advance), then
+// ApplyRagdoll of the rider with the frame time, IKFixUp of the rider, then
+// ApplyRagdoll of the other character. With one clock for all the entry of
+// round r runs the plan of round r - 1: the rounds have 3, 0, 1, 2, 0, 3
+// and 1 ticks; round 4 gives dt 0 to ApplyRagdoll. The IK controller holds the
+// bones start 2, mid 3, end 4 and next 5 of arm 0 and 7, 8, 9 and 4096 of
+// arm 1. The stand-ins print the dt of the feedback call and the dt of
+// ApplyRagdoll.
+// The entry of a frame runs the plan of the frame before. The first advance
+// holds the ticks of dtWall[r - 1]. The first advance warms the clock.
+const unsigned dtWall[] = {33334, 0, 33334, 66667, 0, 100000, 33334};
+const double dtFrame[] = {0.0333, 0.0667, 0.1, 0.0334, 0.0, 0.0333, 0.0667};
+void armDtTest() {
+    guestMapped = true;
+    armGuest();
+    armPlaysArms = false;
+    dtRound = 1;
+    put(0x8500 + 0x10, 0x8600);
+    for (int b = 0; b != 10; ++b) {
+        putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.5f);
+        putFloat(0x8600 + 48 * b + 4, static_cast<float>(2 * b));
+        putFloat(0x8600 + 48 * b + 8, -static_cast<float>(b));
+    }
+    put(0x8400 + 0x08, 3);
+    put(0x8400 + 0x0C, 8);
+    put(0x8400 + 0x10, 4);
+    put(0x8400 + 0x14, 9);
+    put(0xA000 + 0x310, 0x00020099); // Another vehicle: not the player.
+    ppu_context call{};
+    call.gpr[2] = 0;
+    ppu_context step{};
+    step.gpr[2] = 0;
+    step.gpr[3] = 0xB000;
+    advance(100000);
+    for (unsigned r = 0; r != 7; ++r) {
+        advance(dtWall[r]);
+        call.gpr[3] = 0xB000;
+        call.fpr[1] = dtFrame[r];
+        motorstorm_observe_apply_ragdoll(&call);
+        motorstorm_observe_ik_fixup(&step);
+        call.gpr[3] = 0xA000;
+        call.fpr[1] = dtFrame[r];
+        motorstorm_observe_apply_ragdoll(&call);
+    }
+    std::puts("ardt ok");
+}
+
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
     fixtureClock += std::chrono::milliseconds(400);
     return std::chrono::steady_clock::time_point(fixtureClock);
@@ -1271,6 +1378,8 @@ int main() {
                 armLimitTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "armtick") == 0)
                 perTickTest();
+            else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardt") == 0)
+                armDtTest();
             else
                 armTest();
             return 0;
@@ -1380,6 +1489,12 @@ ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00020005 self=0000B000 h=0000
        " bp=5.530,5.000,0.000 bv=0.250,-0.500,0.750 ap=11.000,5.000,0.000 av=0.250,-0.500,0.750"
        " | R1 -\n")
 ARM_ZERO = ARM.replace("step=0.025 after=0.800", "step=0.025 after=0.000")
+# The [ardt] lines of the fixture with MS_ARM_RAGDOLL_DT_TICK=1 and without it.
+ARDT_OUT = '[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\n[fe] ctl=B350 dt=0.1000\n[fa] self=B000 dt=0.1000\n[fe] ctl=A350 dt=0.1000\n[fa] self=A000 dt=0.1000\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0334\n[fe] ctl=A350 dt=0.0334\n[fa] self=A000 dt=0.0334\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0000\n[fe] ctl=A350 dt=0.0000\n[fa] self=A000 dt=0.0000\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\nardt ok\n'
+ARDT_OUT_OFF = '[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0667\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\n[fe] ctl=B350 dt=0.1000\n[fa] self=B000 dt=0.1000\n[fe] ctl=A350 dt=0.1000\n[fa] self=A000 dt=0.1000\n[fe] ctl=B350 dt=0.0334\n[fa] self=B000 dt=0.0334\n[fe] ctl=A350 dt=0.0334\n[fa] self=A000 dt=0.0334\n[fe] ctl=B350 dt=0.0000\n[fa] self=B000 dt=0.0000\n[fe] ctl=A350 dt=0.0000\n[fa] self=A000 dt=0.0000\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0667\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\nardt ok\n'
+ARDT = '[ardt] f=2 k=3 hk=3 ticks=3 frame_dt=33.300 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=3 k=4 hk=4 ticks=1 frame_dt=66.700 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=4 k=4 hk=4 ticks=0 frame_dt=100.000 tick_dt=100.000 err0=2449.490 err1=2449.490\n[ardt] f=5 k=5 hk=5 ticks=1 frame_dt=33.400 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=6 k=7 hk=7 ticks=2 frame_dt=0.000 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=7 k=7 hk=7 ticks=0 frame_dt=33.300 tick_dt=33.300 err0=2449.490 err1=2449.490\n[ardt] f=8 k=10 hk=10 ticks=3 frame_dt=66.700 tick_dt=33.333 err0=2449.490 err1=2449.490\n'
+ARDT_OFF = ''
+DT_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardt", "MS_ARM_TRACE": "1", "MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30"}
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
     "unset": (None, CALLED, "", {}),
@@ -1425,6 +1540,15 @@ CASES = {
     "arm per tick off": (None, '[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=1.0 tick=0\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=1.0 tick=0\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=1.0 tick=0\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=2.0 tick=1\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=2.0 tick=1\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=2.0 tick=1\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=3.0 tick=2\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=3.0 tick=2\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=3.0 tick=2\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=4.0 tick=4\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=4.0 tick=4\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=4.0 tick=4\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=5.0 tick=4\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=5.0 tick=4\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=5.0 tick=4\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=6.0 tick=6\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=6.0 tick=6\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=6.0 tick=6\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=7.0 tick=7\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=7.0 tick=7\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=8.0 tick=8\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=8.0 tick=8\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=9.0 tick=10\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=9.0 tick=10\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=9.0 tick=10\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=10.0 tick=10\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=10.0 tick=10\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=10.0 tick=10\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=11.0 tick=11\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=11.0 tick=11\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=11.0 tick=11\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=12.0 tick=13\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=12.0 tick=13\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=12.0 tick=13\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=13.0 tick=14\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=13.0 tick=14\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=13.0 tick=14\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=14.0 tick=14\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=14.0 tick=14\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=14.0 tick=14\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=15.0 tick=16\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=15.0 tick=16\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=15.0 tick=16\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=16.0 tick=17\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=16.0 tick=17\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=16.0 tick=17\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=17.0 tick=17\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=17.0 tick=17\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=17.0 tick=17\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=18.0 tick=19\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=18.0 tick=19\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=18.0 tick=19\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=19.0 tick=21\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=19.0 tick=21\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=19.0 tick=21\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=20.0 tick=23\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=20.0 tick=23\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=20.0 tick=23\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=21.0 tick=25\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=21.0 tick=25\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=21.0 tick=25\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=22.0 tick=27\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=22.0 tick=27\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=22.0 tick=27\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=23.0 tick=29\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=23.0 tick=29\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=23.0 tick=29\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=24.0 tick=31\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=24.0 tick=31\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=24.0 tick=31\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=25.0 tick=33\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=25.0 tick=33\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=25.0 tick=33\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=26.0 tick=35\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=26.0 tick=35\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=26.0 tick=35\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=27.0 tick=37\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=27.0 tick=37\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=27.0 tick=37\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=28.0 tick=39\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=28.0 tick=39\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=28.0 tick=39\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=29.0 tick=41\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=29.0 tick=41\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=29.0 tick=41\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=30.0 tick=43\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=30.0 tick=43\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=30.0 tick=43\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=31.0 tick=45\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=31.0 tick=45\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=31.0 tick=45\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=32.0 tick=47\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=32.0 tick=47\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=32.0 tick=47\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=33.0 tick=49\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=33.0 tick=49\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=33.0 tick=49\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=34.0 tick=51\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=34.0 tick=51\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=34.0 tick=51\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=35.0 tick=53\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=35.0 tick=53\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=35.0 tick=53\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=36.0 tick=55\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=36.0 tick=55\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=36.0 tick=55\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=37.0 tick=57\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=37.0 tick=57\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=37.0 tick=57\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=38.0 tick=59\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=38.0 tick=59\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=38.0 tick=59\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=39.0 tick=61\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=39.0 tick=61\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=39.0 tick=61\n[fb] self=4000 toc=20000 b=0 dt=0.0500 pose=40.0 tick=63\n[fb] self=4400 toc=10000 b=1 dt=0.0500 pose=40.0 tick=63\n[fb] self=4800 toc=30000 b=0 dt=0.0500 pose=40.0 tick=63\narmtick ok\n', "",
                       {"MS_VEHICLE_STEP_FIXTURE_TEST": "armtick",
                        "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    # The ragdoll drive with the tick as dt (MS_VEHICLE_STEP_FIXTURE_TEST=ardt).
+    "arm dt tick": (None, ARDT_OUT, ARDT, dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="1")),
+    "arm dt tick off": (None, ARDT_OUT_OFF, ARDT_OFF, dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="0")),
+    "arm dt tick unset": (None, ARDT_OUT_OFF, ARDT_OFF, DT_ENV),
+    "arm dt tick with per tick": (None, "message=MS_ARM_RAGDOLL_DT_TICK and "
+                                  "MS_ARM_RAGDOLL_PER_TICK do not run together\n", "",
+                                  dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="1", MS_ARM_RAGDOLL_PER_TICK="1")),
+    "arm dt tick two": (None, "message=MS_ARM_RAGDOLL_DT_TICK must be 0 or 1\n", "",
+                        dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="2")),
 }
 for label, value in (("two", "2"), ("true", "true"), ("empty", "")):
     CASES[f"reject {label}"] = (value, REJECTED, "", {})
@@ -1433,6 +1557,27 @@ OFF_UPDATE = "    if (!log) return;\n"
 OFF_PRE = ("    if (!logging()) {\n        game_original_action_pre_update(context);\n"
            "        return;\n    }\n")
 HOOK_MUTANTS = {
+    # The ragdoll drive with the tick as dt (MS_VEHICLE_STEP_FIXTURE_TEST=ardt).
+    "ragdoll dt passes the frame time": [("    context->fpr[1] = dt.tickDt;\n", "")],
+    "ragdoll dt reads the tick of the frame before": [
+        ("void armRagdollDtEntry() { ragdollDt.ticks = 0; }", "void armRagdollDtEntry() {}")],
+    "ragdoll dt changes a character that is not the player": [
+        ("    dt.active = player && self && vm_read32(self + characterVehicle) == player;\n    dt.self = self;",
+         "    (void)player;\n    dt.active = self != 0;\n    dt.self = self;")],
+    "ragdoll dt changes the dt of ApplyRagdoll": [
+        ("    context->fpr[1] = dt.tickDt;\n", ""),
+        ("    dt.active = player && self && vm_read32(self + characterVehicle) == player;\n",
+         "    dt.active = player && self && vm_read32(self + characterVehicle) == player;\n"
+         "    context->fpr[1] = dt.ticks ? dt.seconds : context->fpr[1];\n")],
+    "ragdoll dt with 0 ticks passes 0": [
+        ("    dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;\n", "    dt.tickDt = dt.seconds;\n")],
+    "ragdoll dt line without the frame dt": [
+        ("    dt.frameDt = static_cast<float>(context->fpr[1]);\n"
+         "    dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;\n"
+         "    context->fpr[1] = dt.tickDt;\n",
+         "    dt.tickDt = dt.ticks ? dt.seconds : static_cast<float>(context->fpr[1]);\n"
+         "    context->fpr[1] = dt.tickDt;\n"
+         "    dt.frameDt = static_cast<float>(context->fpr[1]);\n")],
     "arm trace takes the vehicleID for the EID": [
         ("    const std::uint32_t player = playerEid(context);\n    armFrame.player = player;\n",
          "    const std::uint32_t player = playerVehicle(context);\n    armFrame.player = player;\n")],

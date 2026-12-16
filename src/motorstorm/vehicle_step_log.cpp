@@ -28,7 +28,11 @@ bool armRagdollLimitOn();
 void armRagdollPerTickEntry();
 void armRagdollPerTickLine();
 void armRagdollPerTickTick(ppu_context*, float, bool);
+[[maybe_unused]] bool armRagdollDtTickOn();
+void armRagdollDtEntry();
+void armRagdollDtTick(float);
 }
+void game_original_ragdoll_feedback(ppu_context*);
 
 void game_original_havok_update(ppu_context*, float tick_seconds);
 void game_original_havok_system_update(ppu_context*);
@@ -437,6 +441,7 @@ void advanceWorld(ppu_context* context, bool trace) {
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
+        if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
         if (armRagdollPerTickOn())
             armRagdollPerTickTick(context, seconds, remaining + physics_clock::hz < tick);
         // Only intermediate ticks need a copy. The view reads the last one live.
@@ -479,6 +484,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
+        if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
         if (armRagdollPerTickOn()) armRagdollPerTickTick(context, seconds, tick + 1 == plan.ticks);
         // Only intermediate ticks need a copy. The view reads the last one live.
         if (tick + 1 < plan.ticks)
@@ -639,6 +645,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
     static thread_local unsigned entries = 0;
     Entry entry;
     if (armRagdollPerTickOn()) armRagdollPerTickEntry();
+    if (armRagdollDtTickOn()) armRagdollDtEntry();
     if (log) {
         entry.f1 = context->fpr[1];
         entry.lr = context->lr;
@@ -1071,6 +1078,18 @@ struct ArmCall {
 struct BodySample {
     float position[3]{}, velocity[3]{};
 };
+// MS_ARM_RAGDOLL_DT_TICK=1: the ticks of the Havok entry of this thread and
+// the call of the ragdoll feedback of the player rider in the frame.
+struct RagdollDtTrace {
+    float seconds = 0.0f;    // the seconds that game_original_havok_update got
+    unsigned ticks = 0;      // the ticks of the entry so far
+    bool active = false;     // the last ApplyRagdoll was the rider of the player
+    std::uint32_t self = 0;  // that Character
+    bool called = false;     // its DoRagdollFeedback ran
+    float frameDt = 0.0f, tickDt = 0.0f, error[arms]{};
+};
+thread_local RagdollDtTrace ragdollDt;
+
 struct RagdollFrame {
     bool active = false;
     std::uint32_t self = 0;
@@ -1080,6 +1099,7 @@ struct RagdollFrame {
     float blend = 0.0f, blendTarget = 0.0f, blendStep = 0.0f, blendAfter = 0.0f, distance[arms]{};
     float before[arms][3]{}, after[arms][3]{};
     BodySample bodyBefore[arms], bodyAfter[arms];
+    RagdollDtTrace dt;
 };
 
 struct ArmFrame {
@@ -1837,7 +1857,114 @@ void armRagdollPerTickLine() {
 // Character::ApplyRagdoll(float, bool) 0x237FC4: the trace keeps the state of
 // the ragdoll, the mid bone of each arm and its rigid body before and after
 // the body. MS_ARM_RAGDOLL_BLEND_ZERO=1 writes the blend weight to 0 here.
+namespace {
+
+// MS_ARM_RAGDOLL_DT_TICK=1 gives one tick as dt to the ragdoll drive of the
+// player rider (candidate E of the arm read). Character::ApplyRagdoll
+// 0x237FC4 gives the frame time to RagDollController::DoRagdollFeedback
+// 0x2432B0; its fmr f1, f31 at 0x243AC4 is the only reader of dt there,
+// before the call of driveToPose at 0x243AD8. applyKeyFrame 0x9A4D3C
+// divides the errors by dt (0x9A53A8). The observer of DoRagdollFeedback
+// sets fpr[1] to the tick seconds that game_original_havok_update got in
+// this entry, for the controller of the player rider only ([self + 0x350],
+// self kept at the entry of ApplyRagdoll). A frame without a tick keeps
+// the frame time. Other characters keep the frame time. MS_ARM_RAGDOLL_
+// PER_TICK=1 does not run together with this switch: both on throw at
+// start-up. One [ardt] line prints after each [arm] line of the trace
+// whose ApplyRagdoll called the feedback: the frame, the ticks, the frame
+// dt and the tick dt in ms, and err0, err1: the distance of the end bone
+// and the mid bone of each arm in the pose after the call, in mm. An unset
+// value or 0 switches it off.
+[[maybe_unused]] bool armRagdollDtTickOn() {
+    static const bool on = [] {
+        const char* mode = std::getenv("MS_ARM_RAGDOLL_DT_TICK");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_ARM_RAGDOLL_DT_TICK must be 0 or 1");
+        const bool value = mode && std::strcmp(mode, "0") != 0;
+        if (value && armRagdollPerTickOn())
+            throw std::runtime_error("MS_ARM_RAGDOLL_DT_TICK and MS_ARM_RAGDOLL_PER_TICK do not run together");
+        return value;
+    }();
+    return on;
+}
+
+// The entry of HavokUpdate starts: the frame has no tick yet.
+void armRagdollDtEntry() { ragdollDt.ticks = 0; }
+
+// After a tick of the entry.
+void armRagdollDtTick(float seconds) {
+    ragdollDt.seconds = seconds;
+    ++ragdollDt.ticks;
+}
+
+// The entry of ApplyRagdoll. The rider of the vehicle of the player is the
+// character of the switch.
+void armRagdollDtStart(ppu_context* context) {
+    RagdollDtTrace& dt = ragdollDt;
+    dt.called = false;
+    const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    const std::uint32_t player = playerEid(context);
+    dt.active = player && self && vm_read32(self + characterVehicle) == player;
+    dt.self = self;
+}
+
+// The entry of DoRagdollFeedback: r3 is the controller of the character.
+void armRagdollDtFeedback(ppu_context* context) {
+    RagdollDtTrace& dt = ragdollDt;
+    dt.called = false;
+    if (!dt.active || context->gpr[3] != dt.self + characterRagdoll) return;
+    dt.called = true;
+    dt.frameDt = static_cast<float>(context->fpr[1]);
+    dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;
+    context->fpr[1] = dt.tickDt;
+}
+
+// The end of ApplyRagdoll: the line state and the arm errors of the pose.
+void armRagdollDtEnd(RagdollDtTrace& out) {
+    out = ragdollDt;
+    const auto controller = vm_read32(ragdollDt.self + characterController);
+    const auto pose = vm_read32(ragdollDt.self + characterPose);
+    for (unsigned a = 0; a < arms; ++a) {
+        // start, mid, end and next of an arm: four bytes each at +0x00,
+        // +0x08, +0x10 and +0x18 of the IKController.
+        const int midBone[chainBones] = {guestInt(controller + 0x08 + 4 * a), -1, -1, -1};
+        const int endBone[chainBones] = {guestInt(controller + 0x10 + 4 * a), -1, -1, -1};
+        float midPosition[3 * chainBones]{}, endPosition[3 * chainBones]{};
+        readBones(pose, midBone, midPosition);
+        readBones(pose, endBone, endPosition);
+        float length = 0.0f;
+        for (unsigned c = 0; c < 3; ++c) {
+            const float d = endPosition[c] - midPosition[c];
+            length += d * d;
+        }
+        out.error[a] = 1000.0f * std::sqrt(length);
+    }
+}
+
+// One [ardt] line after the [arm] line: f and k as there, hk the published
+// tick at the entry of IKFixUp.
+void armRagdollDtLine(const ArmFrame& frame) {
+    const RagdollDtTrace& dt = frame.ragdoll.dt;
+    std::fprintf(stderr,
+                 "[ardt] f=%llu k=%llu hk=%llu ticks=%u frame_dt=%.3f tick_dt=%.3f err0=%.3f err1=%.3f\n",
+                 static_cast<unsigned long long>(trajectoryFrame),
+                 static_cast<unsigned long long>(trajectoryTick),
+                 static_cast<unsigned long long>(frame.publishedTick), dt.ticks,
+                 static_cast<double>(dt.frameDt) * 1000.0, static_cast<double>(dt.tickDt) * 1000.0,
+                 static_cast<double>(dt.error[0]), static_cast<double>(dt.error[1]));
+}
+
+} // namespace
+
+// RagDollController::DoRagdollFeedback 0x2432B0.
+// MS_ARM_RAGDOLL_DT_TICK=1 sets dt to one tick for the player rider.
+void motorstorm_observe_ragdoll_feedback(ppu_context* context) {
+    if (armRagdollDtTickOn()) armRagdollDtFeedback(context);
+    game_original_ragdoll_feedback(context);
+}
+
 void motorstorm_observe_apply_ragdoll(ppu_context* context) {
+    if (armRagdollDtTickOn()) armRagdollDtStart(context);
     if (armRagdollPerTickOn() && !armRagdollPerTickNatural(context)) return;
     RagdollFrame* frame = nullptr;
     if (armTrace()) {
@@ -1878,6 +2005,10 @@ void motorstorm_observe_apply_ragdoll(ppu_context* context) {
     frame->blendAfter = ragdoll ? guestFloat(ragdoll + 0xB4) : 0.0f;
     readMidBones(frame->self, frame->after);
     sampleBodies(frame->self, *frame, frame->bodyAfter);
+    if (ragdollDt.called) {
+        if (frame) armRagdollDtEnd(frame->dt);
+        ragdollDt.called = false;
+    }
 }
 
 // hkSkeletonUtils::transformLocalPoseToWorldPose 0x9C140C. The call of
@@ -1918,5 +2049,6 @@ void motorstorm_observe_ik_fixup(ppu_context* context) {
     }
     game_original_ik_fixup(context);
     if (armFrame.active && (armFrame.call[0].ran || armFrame.call[1].ran)) armTraceLine(armFrame);
+    if (armFrame.active && armFrame.ragdoll.dt.called) armRagdollDtLine(armFrame);
     armFrame = outer;
 }
