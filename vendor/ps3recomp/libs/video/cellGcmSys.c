@@ -2459,10 +2459,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
                         }
                     } else if (method != 0x50u && method != 0x1800u) {
 #ifdef MOTORSTORM_NATIVE_SHADOW_PASS
-                        if (s_fifo_block && !s_gnp.active) {
+                        const int block2 = s_fifo_block && !s_gnp.active;
 #else
-                        if (s_fifo_block) {
+                        const int block2 = s_fifo_block;
 #endif
+                        if (block2) {
                             gcm_fifo_block(&s_state, base_ea, count, method, 0u);
                             s_fifo_getoff += 4u + count * 4u;
                             continue;
