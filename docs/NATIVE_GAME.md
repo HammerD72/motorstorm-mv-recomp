@@ -1469,27 +1469,47 @@ Arm trace. `MS_ARM_TRACE=1` prints one `[arm]` line for each call of
 vehicle of the player. The line holds the present `f` and the tick `k` of the
 thread, and `hf` and `hk`, the Havok frame and the tick of the last entry of
 any thread that completed a tick (a thread that runs no Havok entry has zeros
-in `f` and `k`). The observer of `IKController::DoArmIK` (0x0023D638) keeps
-the targets and the positions of the bones of each arm before and after the
-body. `IKController::DoFootIK` (0x0023D070) is not bound: unit 001 holds 10
-bindings and the limit of `prepare()` is 12. The observer of `DoFootIK` is
-removed with its binding, so `foot=` prints zeros. The line also holds the four node
-numbers of the Character (+0xAC, +0xB4, +0xBC, +0xC0) with the
+in `f` and `k`). The observers of `IKController::DoArmIK` (0x0023D638)
+and `IKController::DoFootIK` (0x0023D070) keep the targets and the positions
+of the bones of each arm before and after the body. The line also holds the
+four node numbers of the Character (+0xAC, +0xB4, +0xBC, +0xC0) with the
 world positions from the vehicle hierarchy (`Vehicle::HierarchyGet`
 0x006D73FC), the last rows of five matrices of the Character (+0x110,
 +0x150, +0x1D0, +0x250, +0x2D0), and the counts of finished transform
 evaluations before and after the IK: the native scene evaluation
 (`transform_jobs.h`, counted in `scene_hierarchy.cpp`) and the lifted
 `Hierarchy::Evaluate` (0x0085BEE0), each with the thread of the last one.
-The observers read guest memory and write none. An unset value or 0 prints
-nothing. Contracts `ARM_IK_FIXUP`, `ARM_DO_ARM_IK`, `ARM_HIERARCHY_GET` and
-`ARM_EVALUATE` in `scripts/native_game_binding.py` hold the body hashes of
-the bound functions. `ARM_DO_FOOT_IK` holds the body hash of
-`IKController::DoFootIK` and is not in `VEHICLE_STEP_OBSERVERS`. The lifted
-bodies are in units 001 (the two arm IK functions), 003
-(`Vehicle::HierarchyGet`) and 004 (`Hierarchy::Evaluate`).
+The rider is the `Character` with the EID of the player at +0x310: the word
++0x78 of the driver entry of the player
+(`AIRACEMANAGER::GetPlayerOrFakePlayerEID` 0x001583CC), which
+`Character::SetAttachedVehicle` (0x00238AD8) stores. The EID is not the
+vehicleID at +0x7C of the same entry.
+The end of the line holds the ragdoll around the IK. `bs=` is the bone
+state of the four chain bones (`IKController::GetBoneState` 0x0023EBFC), `q=`
+the model-space rotation of the mid bone. `havok` holds the ticks, the calls
+of `HavokSystem::Update` and the frame time f1 of the last Havok entry of the
+thread. `rag` holds the flags of the `RagDollController` (+0x8D active, +0x8C
+feedback, +0x84 teleport countdown), the blend weight, target and step of the
+feedback (+0xB4, +0xB8, +0xBC), the weight after the body and the type of the
+current animation state (`StateContext::GetCurrentState` 0x005A7C90). `R0`
+and `R1` hold, for each arm, the position of the mid bone before and after
+`Character::ApplyRagdoll` (0x00237FC4), the index of the rigid body of the
+upper arm with its distance, and the position and the velocity of that body
+before and after the body. The body is the one with its center of mass
+nearest to the middle of the upper arm in the world; it keeps its index
+while the distance stays below half a metre.
+The observers read guest memory and write none, with one exception:
+`MS_ARM_RAGDOLL_BLEND_ZERO=1` makes the observer of `ApplyRagdoll` write 0
+into the blend weight, target and step before the body runs. The feedback
+then blends with weight 0 and the pose stays the animated pose
+(`RagDollController::DoRagdollFeedback` 0x002432B0, label 0x00243E14). An
+unset value or 0 prints nothing. Contracts `ARM_IK_FIXUP`, `ARM_DO_ARM_IK`,
+`ARM_DO_FOOT_IK`, `ARM_HIERARCHY_GET`, `ARM_EVALUATE` and `ARM_APPLY_RAGDOLL`
+in `scripts/native_game_binding.py` hold the body hashes of the bound
+functions. The lifted bodies are in units 001 (the three IK functions and
+`ApplyRagdoll`), 003 (`Vehicle::HierarchyGet`) and 004 (`Hierarchy::Evaluate`).
 
-Check: the `arm trace` and `arm trace off` cases of
+Check: the `arm trace`, `arm trace blend zero` and `arm trace off` cases of
 `python scripts/check_vehicle_step_log.py`. The `arm trace` case runs five
 Havok entries with one clock for all before the IK. Mutants `arm trace on
 without the switch`, `arm trace of another rider`, `arm trace prints a line
@@ -1497,8 +1517,17 @@ without an arm IK`, `arm trace keeps the hierarchy of another caller`, `arm
 trace reads the bones after the body only`, `arm trace reads the bones before
 the body only`, `arm trace drops the native evaluations before the IK`, `arm
 trace drops the lifted evaluations before the IK`, `arm trace drops the native
-job thread before the IK`, `arm trace drops the published tick` and `arm trace
-prints the tick of its thread as the published tick` must fail.
+job thread before the IK`, `arm trace drops the published tick`, `arm trace
+prints the tick of its thread as the published tick`, `arm trace drops the
+bone states`, `arm trace drops the rotation of the mid bone`, `arm trace drops
+the ticks of the entry`, `arm trace drops the sub-steps of the entry`, `arm
+trace drops the frame time of the entry`, `arm trace reads the ragdoll after
+the body only`, `arm trace reads the ragdoll before the body only`, `arm trace
+drops the blend target`, `arm trace drops the state type`, `arm trace takes
+the nearest body without the limit`, `arm blend zero without the switch` and
+`arm blend zero with the switch off`, `arm trace takes the vehicleID for the
+EID`, `arm trace reads the EID at the vehicleID` and `ragdoll trace takes the
+vehicleID for the EID` must fail.
 
 Switch. `MS_FRAME_TICKS` selects the path. The launcher option is
 `--frame-ticks {0,1}`. `launch.json` records the value.

@@ -852,8 +852,10 @@ VEHICLE_STEP_OBSERVERS += (DISMOUNT_APPLY_DAMAGE, DISMOUNT_LEVEL_DAMAGE, DISMOUN
 # Observers of the arm trace (issue 333: the arms of the rider move in
 # pulses). Character::IKFixUp 0x236920, IKController::DoArmIK 0x23D638,
 # IKController::DoFootIK 0x23D070, Vehicle::HierarchyGet 0x6D73FC and
-# Hierarchy::Evaluate 0x85BEE0 read guest memory and write none. They print
-# under MS_ARM_TRACE=1 and bind with the vehicle step log.
+# Hierarchy::Evaluate 0x85BEE0 read guest memory and write none.
+# Character::ApplyRagdoll 0x237FC4 writes the blend weight of the ragdoll
+# only with MS_ARM_RAGDOLL_BLEND_ZERO=1. They print under MS_ARM_TRACE=1 and
+# bind with the vehicle step log.
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 # The block stands after main(): docs/reference/SWITCHES.md pins the line
 # numbers of the options in main().
@@ -872,11 +874,11 @@ ARM_HIERARCHY_GET = Contract(PRODUCTION.elf_sha256,
 ARM_EVALUATE = Contract(PRODUCTION.elf_sha256,
     '5a8a4cbb3f31a711e79ae7d6df9b6ad47b16c19f2e21bdc703157d54bb15a04f',
     'func_0085BEE0', 'game_original_evaluate_hierarchy', 'motorstorm_observe_evaluate_hierarchy')
-# ARM_DO_FOOT_IK (IKController::DoFootIK 0x23D070) is not bound: unit 001
-# holds 10 bindings and the limit is 12 (prepare() stops above 12). The
-# observer of the foot is out of vehicle_step_log.cpp for the same reason:
-# it calls the lifted body under the name that only this binding makes.
-VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_HIERARCHY_GET, ARM_EVALUATE)
+ARM_APPLY_RAGDOLL = Contract(PRODUCTION.elf_sha256,
+    '7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392',
+    'func_00237FC4', 'game_original_apply_ragdoll', 'motorstorm_observe_apply_ragdoll')
+VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_DO_FOOT_IK, ARM_HIERARCHY_GET, ARM_EVALUATE,
+                          ARM_APPLY_RAGDOLL)
 
 # The program entry stands after the last contract: the configure runs this
 # file as a program, and a contract that stands after the entry is not bound.

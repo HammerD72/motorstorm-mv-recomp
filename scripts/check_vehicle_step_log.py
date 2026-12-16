@@ -67,10 +67,14 @@ FUNCTIONS = (
      "6f50aa20e41dbd329a5ea5b0fba82c1116a6c56b54479a26ed7d2a068c7751bf"),
     ("func_0023D638", "game_original_do_arm_ik", "motorstorm_observe_do_arm_ik",
      "f49bc63b50f610e7f29286b1b3314b3238fea0455c69f0e0b8709da8b08449cc"),
+    ("func_0023D070", "game_original_do_foot_ik", "motorstorm_observe_do_foot_ik",
+     "ed2f636e765837c2924970ed8b34d59b8f5ec4f575f48d473063a76fb8bb9a4b"),
     ("func_006D73FC", "game_original_hierarchy_get", "motorstorm_observe_hierarchy_get",
      "acd5742ddc79bd1014fc1941ccc1eed1294e06b5bc5becfc4c30851bd05b9dff"),
     ("func_0085BEE0", "game_original_evaluate_hierarchy", "motorstorm_observe_evaluate_hierarchy",
      "5a8a4cbb3f31a711e79ae7d6df9b6ad47b16c19f2e21bdc703157d54bb15a04f"),
+    ("func_00237FC4", "game_original_apply_ragdoll", "motorstorm_observe_apply_ragdoll",
+     "7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
@@ -198,7 +202,8 @@ HEADER = ("#pragma once\n#include <cstdint>\n"
           "extern unsigned char* vm_base;\n"
           "std::uint32_t vm_read32(std::uint64_t address);\n"
           "std::uint64_t vm_read64(std::uint64_t address);\n"
-          "std::uint8_t vm_read8(std::uint64_t address);\n")
+          "std::uint8_t vm_read8(std::uint64_t address);\n"
+          "void vm_write32(std::uint64_t address, std::uint32_t value);\n")
 FIXTURE = r'''#include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "transform_jobs.h"
@@ -220,8 +225,10 @@ void motorstorm_observe_chase_update(ppu_context*);
 void motorstorm_observe_chase_init(ppu_context*);
 void motorstorm_observe_ik_fixup(ppu_context*);
 void motorstorm_observe_do_arm_ik(ppu_context*);
+void motorstorm_observe_do_foot_ik(ppu_context*);
 void motorstorm_observe_hierarchy_get(ppu_context*);
 void motorstorm_observe_evaluate_hierarchy(ppu_context*);
+void motorstorm_observe_apply_ragdoll(ppu_context*);
 
 namespace {
 // One VehicleAction. The lifted applyActionPreUpdate writes the count at +0x0C.
@@ -287,6 +294,8 @@ void vm_write32(unsigned offset, float value) {
         std::abort();
     }
 }
+// The hook writes the blend weight of the ragdoll through the real signature.
+void vm_write32(std::uint64_t address, std::uint32_t value) { guest[address / 4] = value; }
 
 // The chase body reads four fields of the chassis. Each tick writes them.
 // The views start with the values of the last tick: with one clock for all,
@@ -533,11 +542,12 @@ std::uint8_t vm_read8(std::uint64_t address) {
 // must run exactly the ticks of the plan of the frame before: the entry of a
 // frame does not take the plan of its own frame. With MS_FRAME_TICKS=0 the
 // hook owns the accumulator and reads the step of T1.
-void advance(std::int64_t wallUs, double stepRate = 0) {
+void advance(std::int64_t wallUs, double stepRate = 0, double frameSeconds = 0) {
     const double produced = stepRate ? stepRate : rate;
     const int before = ticks;
     ppu_context ctx{};
     ctx.gpr[3] = 123;
+    ctx.fpr[1] = frameSeconds;
     if (physics_clock::wholeTickFrames()) {
         const auto plan = physics_clock::planFrame(wallUs, produced);
         const auto step = static_cast<std::int64_t>(static_cast<double>(plan.frameUs) * produced);
@@ -821,13 +831,22 @@ void game_original_hierarchy_get(ppu_context* ctx) {
     ctx->gpr[3] = hierarchyCalls++ == 0 ? 0x8800 : 0x8884;
 }
 void game_original_evaluate_hierarchy(ppu_context*) {}
+void game_original_do_foot_ik(ppu_context*) {}
+// The stand-in of ApplyRagdoll moves the bones 3 to 9 by 0.25 along x and the
+// second body to x = 11: the line prints the mid bones and the bodies before
+// and after the body.
+void game_original_apply_ragdoll(ppu_context*) {
+    for (int b = 3; b != 10; ++b) putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.75f);
+    putFloat(0x8F20, 11.0f);
+}
 void game_original_do_arm_ik(ppu_context* ctx) {
     const auto controller = static_cast<std::uint32_t>(ctx->gpr[3]);
     const int bone = static_cast<int>(vm_read32(controller + 4 * static_cast<std::uint32_t>(ctx->gpr[5])));
     putFloat(0x8600 + 48 * bone, static_cast<float>(bone) + 1.0f);
 }
-void game_original_ik_fixup(ppu_context*) {
+void game_original_ik_fixup(ppu_context* outer) {
     ppu_context call{};
+    call.gpr[2] = outer->gpr[2];
     // IKFixUp reads the hierarchy first; UpdatePosition asks for it too.
     call.lr = 0x002369F0;
     motorstorm_observe_hierarchy_get(&call);
@@ -835,7 +854,13 @@ void game_original_ik_fixup(ppu_context*) {
     motorstorm_observe_hierarchy_get(&call);
     if (!armPlaysArms) return;
     call.lr = 0;
-    // DoFootIK is not bound, so its observer does not run.
+    for (int leg = 0; leg != 2; ++leg) {
+        call.gpr[3] = 0x8400;
+        call.gpr[4] = 0x8500;
+        call.gpr[5] = static_cast<std::uint64_t>(leg);
+        call.gpr[6] = 0x8C40 + 0x10 * leg;
+        motorstorm_observe_do_foot_ik(&call);
+    }
     for (int arm = 0; arm != 2; ++arm) {
         call.gpr[3] = 0x8400;
         call.gpr[4] = 0x8500;
@@ -857,8 +882,17 @@ void game_original_ik_fixup(ppu_context*) {
 // lifted evaluations finished before the call. With one clock for all, five
 // Havok entries run before the IK: frame 1 plans three ticks and runs none;
 // frame 2 plans three and runs three; frame 3 plans one and runs three;
-// frame 4 plans none and runs one; frame 5 runs none. The thread of the IK
-// is in frame 5 at tick 7. The last entry that completed a tick is frame 4.
+// frame 4 plans none and runs one; frame 5 runs none and has the frame time
+// 16.7 ms and one HavokSystem::Update. The thread of the IK is in frame 5
+// at tick 7. The last entry that completed a tick is frame 4.
+// The ragdoll: the controller at 0x9100 (active, countdown 3, blend 0.8
+// toward 0.8 by 0.025), the instance at 0x9300 with three bodies at 0x8E00,
+// 0x8E40 and 0x8E80, and the StateContext at 0x8AC0 with the type 2. The
+// world matrix of the Character at +0x10 is the identity with the translation
+// (1.5, -2, 3.5). The second body stands 3 cm from the middle of the upper
+// arm 0 in the world, the third body 3 cm from the middle of the upper arm 1.
+// The bone states: a map with the head 0x8D00, the root 0x8D20 (key 4,
+// value 1) and its right node 0x8D40 (key 9, value 0).
 void armTest() {
     guestMapped = true;
     if (physics_clock::wholeTickFrames()) {
@@ -866,13 +900,52 @@ void armTest() {
         advance(100000);
         advance(33334);
         advance(0);
-        advance(0);
+        advance(0, 0, 0.0167);
         if (ticks != 7) std::abort();
+        ppu_context step{};
+        motorstorm_observe_havok_system_update(&step);
     }
     put(0x4000 + 4, 1);
     put(0x4000 + 0x66E0, 0);
-    put(0x4000 + 0x10 + 0x7C, 0x00F0C104); // Driver 0: the vehicle of the player.
-    put(0xB000 + 0x310, 0x00F0C104);
+    put(0x4000 + 0x10 + 0x78, 0x00020005); // Driver 0: the EID of the vehicle of the player.
+    put(0x4000 + 0x10 + 0x7C, 0x00F0C104); // Driver 0: the vehicleID of the player.
+    put(0xB000 + 0x310, 0x00020005); // Character::SetAttachedVehicle stores the EID.
+    // The ragdoll objects start at 0x9100: the world matrices end at 0x8ABC.
+    put(0xB000 + 0x5C, 0x8500);
+    put(0xB000 + 0x34C, 0x8400);
+    put(0xB000 + 0x350, 0x9100);
+    put(0xB000 + 0x360, 0x8AC0);
+    put(0x9184, 3);
+    put(0x918C, 1); // The fixture vm_read8 gives one byte for +0x8C and +0x8D.
+    putFloat(0x91B4, 0.8f);
+    putFloat(0x91B8, 0.8f);
+    putFloat(0x91BC, 0.025f);
+    put(0x9114, 0x9300);
+    put(0x9308, 0x9200);
+    put(0x9320, 0x9240);
+    put(0x9250, 3);
+    put(0x9200, 0x8E00);
+    put(0x9204, 0x8E40);
+    put(0x9208, 0x8E80);
+    put(0x8AC4, 0x8AD0);
+    put(0x8AD0, 2);
+    for (unsigned r = 0; r != 3; ++r) putFloat(0xB000 + 0x10 + 0x10 * r + 4 * r, 1.0f);
+    putFloat(0xB000 + 0x10 + 0x30, 1.5f);
+    putFloat(0xB000 + 0x10 + 0x34, -2.0f);
+    putFloat(0xB000 + 0x10 + 0x38, 3.5f);
+    put(0x84F4, 0x8D00);
+    put(0x8D14, 1);
+    put(0x8D04, 0x8D20);
+    put(0x8D20, 0x8D00);
+    put(0x8D24, 0x8D00);
+    put(0x8D28, 0x8D40);
+    put(0x8D2C, 4);
+    put(0x8D30, 1);
+    put(0x8D40, 0x8D00);
+    put(0x8D44, 0x8D20);
+    put(0x8D48, 0x8D00);
+    put(0x8D4C, 9);
+    put(0x8D50, 0);
     put(0x8800 + 0x08, 6);
     put(0x8800 + 0x10, 0x8900);
     put(0x8800 + 0x1C, 1);
@@ -899,6 +972,9 @@ void armTest() {
         putFloat(0x8600 + 48 * b + 4, static_cast<float>(2 * b));
         putFloat(0x8600 + 48 * b + 8, -static_cast<float>(b));
     }
+    // The rotations of the mid bones 3 and 8.
+    putFloat(0x8600 + 48 * 3 + 0x10, 0.5f);
+    putFloat(0x8600 + 48 * 8 + 0x10, 0.25f);
     // Three guest floats x, x + 1 and x + 2 at an address.
     const auto vector = [](std::uint32_t address, float x) {
         for (unsigned c = 0; c != 3; ++c) putFloat(address + 4 * c, x + static_cast<float>(c));
@@ -909,6 +985,21 @@ void armTest() {
     vector(0x8C30, 209.25f);
     vector(0x8C40, 300.5f);
     vector(0x8C50, 303.5f);
+    // Body 1: 3 cm from the middle of the upper arm 0 (4, 7, -3.5) in the world.
+    // Body 2: 20 m from the middle of the upper arm 1 (9, 17, -8.5) in the world,
+    // so no body is within half a metre of arm 1 and its line shows rb=-1.
+    putFloat(0x8F20, 5.53f);
+    putFloat(0x8F24, 5.0f);
+    putFloat(0x8F28, 0.0f);
+    putFloat(0x8FC0, 0.25f);
+    putFloat(0x8FC4, -0.5f);
+    putFloat(0x8FC8, 0.75f);
+    putFloat(0x8F60, 30.53f);
+    putFloat(0x8F64, 15.0f);
+    putFloat(0x8F68, -5.0f);
+    putFloat(0x9000, -1.0f);
+    putFloat(0x9004, 2.0f);
+    putFloat(0x9008, -3.0f);
     motorstorm::jobs::native_thread.store(motorstorm::jobs::thread_hash());
     motorstorm::jobs::native_finished.store(5);
     motorstorm::jobs::lifted_thread.store(motorstorm::jobs::thread_hash());
@@ -916,12 +1007,20 @@ void armTest() {
     ppu_context ctx{};
     ctx.gpr[2] = 0; // The race manager of the fixture stands at TOC - 0x6178.
     ctx.gpr[3] = 0xB000;
+    // ApplyRagdoll runs in Character::Update before IKFixUp.
+    ppu_context ragdollCall{};
+    ragdollCall.gpr[3] = 0xB000;
+    motorstorm_observe_apply_ragdoll(&ragdollCall);
     motorstorm_observe_ik_fixup(&ctx);
-    put(0xB000 + 0x310, 0x00F0C999);
+    put(0xB000 + 0x310, 0x00020099);
     motorstorm_observe_ik_fixup(&ctx);
-    put(0xB000 + 0x310, 0x00F0C104);
+    put(0xB000 + 0x310, 0x00020005);
     armPlaysArms = false;
     motorstorm_observe_ik_fixup(&ctx);
+    // MS_ARM_RAGDOLL_BLEND_ZERO=1 wrote the three floats of the blend to 0.
+    const char* zero = std::getenv("MS_ARM_RAGDOLL_BLEND_ZERO");
+    const bool blend = vm_read32(0x91B4) == 0 && vm_read32(0x91B8) == 0 && vm_read32(0x91BC) == 0;
+    if (blend != (zero && std::strcmp(zero, "1") == 0)) std::abort();
     std::puts("arm ok");
 }
 
@@ -1022,18 +1121,26 @@ TRAJECTORY_REJECTED = f"message={TRAJECTORY_VARIABLE} must be 0 or 1\n"
 TRAJECTORY_CLOCK = f"message={TRAJECTORY_VARIABLE} needs MS_PHYSICS_HZ=30\n"
 # The arm trace of the fixture: one line for the rider of the player. Each
 # thread hash (st, nt, lt) reads as T1, T2 and so on, in order of value.
-ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00F0C104 self=0000B000 h=00008800"
+ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00020005 self=0000B000 h=00008800"
        " | L0=t=200.250,201.250,202.250 u=203.250,204.250,205.250 b=2,3,4,5 w=0.750 r8=1 r9=0"
-       " pre=2.500,4.000,-2.000|3.500,6.000,-3.000|4.500,8.000,-4.000|5.500,10.000,-5.000"
-       " post=3.000,4.000,-2.000|3.500,6.000,-3.000|4.500,8.000,-4.000|5.500,10.000,-5.000"
+       " pre=2.500,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+       " post=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+       " bs=-1,-1,1,-1 q=0.500,0.000,0.000,0.000"
        " | L1=t=206.250,207.250,208.250 u=209.250,210.250,211.250 b=7,8,9,4096 w=1.000 r8=0 r9=1"
-       " pre=7.500,14.000,-7.000|8.500,16.000,-8.000|9.500,18.000,-9.000|0.000,0.000,0.000"
-       " post=8.000,14.000,-7.000|8.500,16.000,-8.000|9.500,18.000,-9.000|0.000,0.000,0.000"
-       " | foot=0.000,0.000,0.000|0.000,0.000,0.000"
+       " pre=7.750,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+       " post=8.000,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+       " bs=-1,-1,0,-1 q=0.250,0.000,0.000,0.000"
+       " | foot=300.500,301.500,302.500|303.500,304.500,305.500"
        " | nodes=3@100.500,0.500,0.250 4@101.500,1.500,0.250 5@102.500,2.500,0.250"
        " 6@0.000,0.000,0.000 hflag=1 | m110=10.500,0.250,-1.125 m150=11.500,1.250,-2.125"
        " m1D0=12.500,2.250,-3.125 m250=13.500,3.250,-4.125 m2D0=14.500,4.250,-5.125"
-       " | jobs native=5 nt=T1 lifted=2 lt=T1 -> native=6 nt=T1 lifted=3 lt=T1\n")
+       " | jobs native=5 nt=T1 lifted=2 lt=T1 -> native=6 nt=T1 lifted=3 lt=T1"
+       " | havok t=0 s=1 dtms=16.700"
+       " | rag a=1 fb=1 cd=3 w=0.800 target=0.800 step=0.025 after=0.800 state=2"
+       " | R0 pre=3.500,6.000,-3.000 post=3.750,6.000,-3.000 rb=1 d=0.030"
+       " bp=5.530,5.000,0.000 bv=0.250,-0.500,0.750 ap=11.000,5.000,0.000 av=0.250,-0.500,0.750"
+       " | R1 -\n")
+ARM_ZERO = ARM.replace("step=0.025 after=0.800", "step=0.025 after=0.000")
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
     "unset": (None, CALLED, "", {}),
@@ -1056,6 +1163,10 @@ CASES = {
     # The arm trace of the fixture (MS_VEHICLE_STEP_FIXTURE_TEST=arm).
     "arm trace": (None, "arm ok\n", ARM, {"MS_VEHICLE_STEP_FIXTURE_TEST": "arm", "MS_ARM_TRACE": "1",
                                           "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    "arm trace blend zero": (None, "arm ok\n", ARM_ZERO,
+                             {"MS_VEHICLE_STEP_FIXTURE_TEST": "arm", "MS_ARM_TRACE": "1",
+                              "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1",
+                              "MS_ARM_RAGDOLL_BLEND_ZERO": "1"}),
     "arm trace off": (None, "arm ok\n", "", {"MS_VEHICLE_STEP_FIXTURE_TEST": "arm",
                                              "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
 }
@@ -1066,6 +1177,46 @@ OFF_UPDATE = "    if (!log) return;\n"
 OFF_PRE = ("    if (!logging()) {\n        game_original_action_pre_update(context);\n"
            "        return;\n    }\n")
 HOOK_MUTANTS = {
+    "arm trace takes the vehicleID for the EID": [
+        ("    const std::uint32_t player = playerEid(context);\n    armFrame.player = player;\n",
+         "    const std::uint32_t player = playerVehicle(context);\n    armFrame.player = player;\n")],
+    "arm trace reads the EID at the vehicleID": [
+        ("driverEid = 0x10 + 0x78;", "driverEid = 0x10 + 0x7C;")],
+    "ragdoll trace takes the vehicleID for the EID": [
+        ("        const std::uint32_t player = playerEid(context);\n"
+         "        if (player && self && vm_read32(self + characterVehicle) == player) {\n"
+         "            frame = &ragdollFrame;\n",
+         "        const std::uint32_t player = playerVehicle(context);\n"
+         "        if (player && self && vm_read32(self + characterVehicle) == player) {\n"
+         "            frame = &ragdollFrame;\n")],
+    "arm trace reads the state of bone 0": [
+        ("call->state[i] = boneState(controller, call->bone[i]);", "call->state[i] = boneState(controller, 0);")],
+    "arm trace drops the rotation of the mid bone": [
+        ("boneRotation + 4 * c);", "0 * (boneRotation + 4 * c));")],
+    "arm trace drops the ticks of the entry": [
+        ("entryFact.ticks = static_cast<unsigned>(trajectoryTick - entryFact.tickAtEntry);", "")],
+    "arm trace drops the sub-steps of the entry": [
+        ("    if (armTrace()) ++entryFact.substeps;\n", "")],
+    "arm trace drops the frame time of the entry": [
+        ("entryFact.dt = static_cast<float>(context->fpr[1]);", "entryFact.dt = 0.0f;")],
+    "arm trace reads the ragdoll after the body only": [
+        ("            readMidBones(self, ragdollFrame.before);\n"
+         "            matchBodies(self, ragdollFrame);\n"
+         "            sampleBodies(self, ragdollFrame, ragdollFrame.bodyBefore);\n", "")],
+    "arm trace reads the ragdoll before the body only": [
+        ("    readMidBones(frame->self, frame->after);\n"
+         "    sampleBodies(frame->self, *frame, frame->bodyAfter);\n", "")],
+    "arm trace drops the blend target": [
+        ("ragdollFrame.blendTarget = guestFloat(ragdoll + 0xB8);", "ragdollFrame.blendTarget = 0.0f;")],
+    "arm trace reads another word of the state type": [
+        ("ragdollFrame.type = current ? guestInt(current) : -1;", "ragdollFrame.type = current ? guestInt(current + 4) : -1;")],
+    "arm trace takes the nearest body without the limit": [
+        ("        int best = -1;\n        float bestDistance = 0.5f;\n",
+         "        int best = -1;\n        float bestDistance = 1e9f;\n"
+         "        if (!armBody[0] && !armBody[1]) return;\n")],
+    "arm blend zero without the switch": [("                if (armBlendZero())\n", "                if (true)\n")],
+    "arm blend zero with the switch off": [
+        ('std::getenv("MS_ARM_RAGDOLL_BLEND_ZERO");', '"1";')],
     "arm trace on without the switch": [
         ("        return mode && *mode && std::strcmp(mode, \"0\") != 0;\n",
          "        return mode != nullptr || true;\n")],

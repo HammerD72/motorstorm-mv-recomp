@@ -1,6 +1,7 @@
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "transform_jobs.h"
+#include <algorithm>
 #include <cmath>
 #include <atomic>
 #include <cstdarg>
@@ -30,8 +31,10 @@ void game_original_chase_update(ppu_context*, unsigned chase_ticks, const physic
 void game_original_chase_init(ppu_context*);
 void game_original_ik_fixup(ppu_context*);
 void game_original_do_arm_ik(ppu_context*);
+void game_original_do_foot_ik(ppu_context*);
 void game_original_hierarchy_get(ppu_context*);
 void game_original_evaluate_hierarchy(ppu_context*);
+void game_original_apply_ragdoll(ppu_context*);
 
 #ifdef MOTORSTORM_VEHICLE_STEP_FIXTURE
 // scripts/check_vehicle_step_log.py compiles this file with the clock of its
@@ -139,20 +142,40 @@ constexpr std::uint64_t bodyLinear = 0x180, bodyAngular = 0x190;
 // that word to GameVehicleSystem::GetTransform (0x652154).
 constexpr std::uint64_t managerDrivers = 0x04;
 constexpr std::uint64_t managerPlayer = 0x66E0;
-constexpr std::uint64_t driverStride = 0x450, driverVehicle = 0x10 + 0x7C;
+constexpr std::uint64_t driverStride = 0x450, driverVehicle = 0x10 + 0x7C, driverEid = 0x10 + 0x78;
 
 float guestFloat(std::uint64_t address) {
     return bitsToFloat(vm_read32(address));
 }
 
-// The vehicleID of the player: 0 without a race manager or without a player.
-std::uint32_t playerVehicle(ppu_context* context) {
+// A word of the driver entry of the player. The driver entries of
+// AIRACEMANAGER start at +0x10 and are 0x450 bytes apart; the player index is
+// at +0x66E0 and the driver count at +0x04. 0 without a race manager or
+// without a player.
+std::uint32_t playerDriverWord(ppu_context* context, std::uint64_t offset) {
     const std::uint64_t manager = vm_read32(vm_read32(context->gpr[2] - raceManagerSlot));
     if (!manager) return 0;
     const std::int32_t index = static_cast<std::int32_t>(vm_read32(manager + managerPlayer));
     const std::int32_t drivers = static_cast<std::int32_t>(vm_read32(manager + managerDrivers));
     if (index < 0 || index >= drivers) return 0;
-    return vm_read32(manager + driverVehicle + static_cast<std::uint64_t>(index) * driverStride);
+    return vm_read32(manager + offset + static_cast<std::uint64_t>(index) * driverStride);
+}
+
+// The vehicleID of the player: the word +0x7C of its driver entry.
+std::uint32_t playerVehicle(ppu_context* context) {
+    return playerDriverWord(context, driverVehicle);
+}
+
+// The EID of the vehicle of the player: the word +0x78 of its driver entry, the
+// result of AIRACEMANAGER::GetPlayerOrFakePlayerEID (0x1583CC). The rider is
+// the Character with this EID at +0x310: Character::SetAttachedVehicle(int)
+// (0x238AD8) stores it there, and Character::ApplyRagdoll (0x237FC4) finds the
+// driver entry with it (AIRACEMANAGER::GetDriverPtrFromEID 0x15161C compares
+// the word +0x78). The EID is not the vehicleID: Supervisor::ResolveEntityID
+// (0x629048) reads the type in the upper half of an EID and the index in the
+// lower half.
+std::uint32_t playerEid(ppu_context* context) {
+    return playerDriverWord(context, driverEid);
 }
 
 // Adds the result of snprintf to `used`. Throws when the text does not fit.
@@ -273,6 +296,16 @@ void publishTick() {
     publishedTick.store(trajectoryTick, relaxed);
     publishedFrame.store(trajectoryFrame, relaxed);
 }
+
+// The facts of the last Havok entry of a thread, for the arm trace: the frame
+// time f1 at the entry, the ticks it ran and its calls of HavokSystem::Update
+// (the sub-steps).
+struct HavokEntry {
+    float dt = 0.0f;
+    unsigned ticks = 0, substeps = 0;
+    std::uint64_t tickAtEntry = 0;
+};
+thread_local HavokEntry entryFact;
 
 // The plan of the present that the game reads. The Havok entry of a frame
 // takes the plan of the frame before (physics_clock::takePrevious, the lost
@@ -603,10 +636,16 @@ void motorstorm_observe_havok_update(ppu_context* context) {
         entry.serial = physics_clock::planCount();
         entry.number = ++entries;
     }
+    if (armTrace()) {
+        entryFact = HavokEntry{};
+        entryFact.dt = static_cast<float>(context->fpr[1]);
+        entryFact.tickAtEntry = trajectoryTick;
+    }
     if (physics_clock::enabled())
         advanceWorld(context, trace);
     else
-        game_original_havok_update(context, 0);
+    game_original_havok_update(context, 0);
+    if (armTrace()) entryFact.ticks = static_cast<unsigned>(trajectoryTick - entryFact.tickAtEntry);
     if (!log) return;
     if (frame.substeps == 0) {
         counts.skipped.fetch_add(1, relaxed);
@@ -878,6 +917,7 @@ void motorstorm_observe_chase_init(ppu_context* context) {
 // HavokSystem::Update(float) 0x4F05D0: one call per step of the world.
 void motorstorm_observe_havok_system_update(ppu_context* context) {
     if (logging()) ++frame.substeps;
+    if (armTrace()) ++entryFact.substeps;
     game_original_havok_system_update(context);
 }
 
@@ -927,8 +967,10 @@ void motorstorm_observe_apply_bike_action(ppu_context* context) {
     game_original_apply_bike_action(context);
 }
 
-// Arm trace of the rider (issue 333). Observers only: they read guest memory
-// and write none. MS_ARM_TRACE=1 prints one [arm] line for each call of
+// Arm trace of the rider (issue 333). Observers: they read guest memory and
+// write none, with one exception: MS_ARM_RAGDOLL_BLEND_ZERO=1 makes the
+// observer of ApplyRagdoll write the blend weight of the ragdoll. MS_ARM_TRACE=1
+// prints one [arm] line for each call of
 // Character::IKFixUp 0x236920 that runs an arm IK for the rider of the
 // vehicle of the player. An unset value or 0 prints nothing, and each
 // observer calls the lifted body at once.
@@ -941,11 +983,22 @@ void motorstorm_observe_apply_bike_action(ppu_context* context) {
 //     r8 and r9 two arguments. The IKController holds four bone numbers of
 //     an arm at +0x00, +0x08, +0x10 and +0x18 and a weight at +0x20, each
 //     four bytes for each arm.
-//   IKController::DoFootIK 0x23D070 is not bound: unit 001 is at the limit
-//     of 12 bindings. The line prints zeros in foot=.
+//   IKController::DoFootIK 0x23D070: r5 the leg, r6 the target (float4).
 //   Vehicle::HierarchyGet 0x6D73FC returns the hierarchy of the vehicle.
 //     IKFixUp reads it first: the call returns to 0x2369F0.
 //   Hierarchy::Evaluate 0x85BEE0 is one lifted evaluation.
+//   Character::ApplyRagdoll 0x237FC4 runs before IKFixUp in Character::Update.
+//     The Character holds its pose at +0x5C, its IKController at +0x34C, its
+//     RagDollController at +0x350 and its StateContext at +0x360. The controller
+//     holds its active flag at +0x8D, +0x8C, a teleport countdown at +0x84 and
+//     the blend weight, target and step of the feedback at +0xB4, +0xB8, +0xBC.
+//     Its word +0x14 is the hkRagdollInstance: the body pointers at +8 of the
+//     instance, the count at +0x10 of the data at +0x20.
+//   IKController::GetBoneState 0x23EBFC reads the std::map at +0xF0 of the
+//     controller: a node holds the key at +0xC, the value at +0x10 and a byte
+//     at +0x15 that is not 0 for the head node.
+//   StateContext::GetCurrentState 0x5A7C90 returns the first word of the
+//     state at +4 of the StateContext.
 // The hkPose holds an array with 48 bytes per bone at +0x10. The first 16
 // bytes of a bone are its position in the pose. The Character holds the
 // entity id of its vehicle at +0x310, four node numbers at +0xAC, +0xB4,
@@ -959,6 +1012,10 @@ constexpr std::uint32_t hierarchyCount = 0x08, hierarchyWorld = 0x10, hierarchyF
 constexpr std::uint32_t matrixRow = 0x30, matrixBytes = 0x40, boneBytes = 48, boneLimit = 4096;
 constexpr unsigned arms = 2, chainBones = 4, nodes = 4;
 constexpr std::size_t armLineBytes = 4096;
+constexpr std::uint32_t characterWorld = 0x10, characterPose = 0x5C, characterController = 0x34C,
+                     characterRagdoll = 0x350, characterStates = 0x360;
+constexpr std::uint32_t controllerStates = 0xF0, boneRotation = 0x10;
+constexpr unsigned stateSteps = 64, ragdollBodyLimit = 64;
 
 bool armTrace() {
     static const bool on = [] {
@@ -968,11 +1025,46 @@ bool armTrace() {
     return on;
 }
 
+// MS_ARM_RAGDOLL_BLEND_ZERO=1 holds the blend weight of the ragdoll feedback
+// at 0 (test 3 of the arm read): before the body of Character::ApplyRagdoll
+// runs, the observer writes 0 into +0xB4, +0xB8 and +0xBC of the
+// RagDollController (weight, target and step). RagDollController::
+// DoRagdollFeedback 0x2432B0 blends the local pose of the animation with the
+// local pose of the bodies with this weight (label 0x243E14): weight 0 leaves
+// the animated pose. An unset value or 0 writes nothing.
+[[maybe_unused]] bool armBlendZero() {
+    static const bool on = [] {
+        const char* mode = std::getenv("MS_ARM_RAGDOLL_BLEND_ZERO");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_ARM_RAGDOLL_BLEND_ZERO must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return on;
+}
+
 struct ArmCall {
     bool ran = false;
     int bone[chainBones] = {-1, -1, -1, -1};
-    int argument8 = 0, argument9 = 0;
-    float weight = 0.0f, target[3]{}, second[3]{}, before[chainBones][3]{}, after[chainBones][3]{};
+    int argument8 = 0, argument9 = 0, state[chainBones] = {-1, -1, -1, -1};
+    float weight = 0.0f, target[3]{}, second[3]{}, before[chainBones][3]{}, after[chainBones][3]{},
+          rotation[4]{};
+};
+
+// The state of the ragdoll around Character::ApplyRagdoll, and one rigid
+// body for each arm: the body with its center of mass nearest to the middle
+// of the upper arm.
+struct BodySample {
+    float position[3]{}, velocity[3]{};
+};
+struct RagdollFrame {
+    bool active = false;
+    std::uint32_t self = 0;
+    std::uint64_t frame = 0, tick = 0;
+    int type = -1, countdown = 0, body[arms] = {-1, -1};
+    unsigned activeFlag = 0, feedback = 0;
+    float blend = 0.0f, blendTarget = 0.0f, blendStep = 0.0f, blendAfter = 0.0f, distance[arms]{};
+    float before[arms][3]{}, after[arms][3]{};
+    BodySample bodyBefore[arms], bodyAfter[arms];
 };
 
 struct ArmFrame {
@@ -981,11 +1073,15 @@ struct ArmFrame {
     int node[nodes] = {-1, -1, -1, -1};
     float matrix[5][3]{}, foot[arms][3]{}, nodePosition[nodes][3]{};
     ArmCall call[arms];
+    HavokEntry entry;
+    RagdollFrame ragdoll;
     std::uint64_t nativeBefore = 0, liftedBefore = 0;
     std::uint32_t nativeThreadBefore = 0, liftedThreadBefore = 0;
     std::uint64_t publishedFrame = 0, publishedTick = 0;
 };
 thread_local ArmFrame armFrame;
+thread_local RagdollFrame ragdollFrame;
+int armBody[arms] = {-1, -1};
 
 int guestInt(std::uint32_t address) {
     return static_cast<std::int32_t>(vm_read32(address));
@@ -1004,6 +1100,123 @@ void readBones(std::uint32_t pose, const int* bone, float* out) {
         const bool valid = transforms && bone[i] >= 0 && static_cast<std::uint32_t>(bone[i]) < boneLimit;
         if (valid)
             readPosition(transforms + boneBytes * static_cast<std::uint32_t>(bone[i]), out + 3 * i);
+    }
+}
+
+// IKController::GetBoneState 0x23EBFC: the std::map at +0xF0 of the
+// controller holds the head node at +4, the root at head + 4, and a node
+// holds its left child at +0, its right child at +8, its key at +0xC, its
+// value at +0x10 and a byte at +0x15 that is not 0 for the head node. The
+// walk of the lifted body: a key not below the wanted key keeps the node and
+// goes left, a lower key goes right. -1 when the key is not in the map.
+[[maybe_unused]] int boneState(std::uint32_t controller, int bone) {
+    if (bone < 0 || static_cast<std::uint32_t>(bone) >= boneLimit) return -1;
+    const std::uint32_t head = vm_read32(controller + controllerStates + 4);
+    std::uint32_t node = vm_read32(head + 4), kept = head;
+    for (unsigned steps = 0; steps < stateSteps && vm_read8(node + 0x15) == 0; ++steps) {
+        if (guestInt(node + 0xC) >= bone) {
+            kept = node;
+            node = vm_read32(node);
+        } else
+            node = vm_read32(node + 8);
+    }
+    return kept != head && guestInt(kept + 0xC) <= bone ? guestInt(kept + 0x10) : -1;
+}
+
+// A point of the model space of the Character in the world: the matrix at
+// +0x10 of the Character holds four rows, and a row vector times the matrix.
+void worldPosition(std::uint32_t self, const float* model, float* out) {
+    for (unsigned c = 0; c < 3; ++c) {
+        float sum = guestFloat(self + characterWorld + matrixRow + 4 * c);
+        for (unsigned r = 0; r < 3; ++r) sum += model[r] * guestFloat(self + characterWorld + 16 * r + 4 * c);
+        out[c] = sum;
+    }
+}
+
+// The position of the mid bone of each arm in the pose.
+void readMidBones(std::uint32_t self, float (*position)[3]) {
+    const auto controller = vm_read32(self + characterController);
+    const auto pose = vm_read32(self + characterPose);
+    const std::uint32_t transforms = pose ? vm_read32(pose + 0x10) : 0;
+    for (unsigned a = 0; a < arms; ++a) {
+        const int mid = controller ? guestInt(controller + 8 + 4 * a) : -1;
+        if (transforms && mid >= 0 && static_cast<std::uint32_t>(mid) < boneLimit)
+            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(mid), position[a]);
+    }
+}
+
+// The hkRagdollInstance of the character. RagDollController keeps it at +0x14
+// (DoRagdollFeedback 0x2432B0 reads it there). The instance keeps the array
+// of its rigid bodies at +0x08 and the ragdoll data at +0x20; the data keeps
+// the bone count at +0x10.
+[[maybe_unused]] std::uint32_t ragdollInstance(std::uint32_t self) {
+    const auto controller = vm_read32(self + characterRagdoll);
+    return controller ? vm_read32(controller + 0x14) : 0;
+}
+
+// The rigid body of each upper arm: the body with its center of mass nearest
+// to the middle of the bone between the mid bone and the end bone, in the
+// world. The bodies of a ride keep their index while the distance stays
+// below half a metre.
+[[maybe_unused]] void matchBodies(std::uint32_t self, RagdollFrame& frame) {
+    const auto controller = vm_read32(self + characterController);
+    const auto ragdoll = ragdollInstance(self);
+    const auto pose = vm_read32(self + characterPose);
+    const std::uint32_t transforms = pose ? vm_read32(pose + 0x10) : 0;
+    const std::uint32_t data = ragdoll ? vm_read32(ragdoll + 0x20) : 0;
+    const auto count = data ? std::min<std::uint32_t>(vm_read32(data + 0x10), ragdollBodyLimit) : 0u;
+    const std::uint32_t bodies = count ? vm_read32(ragdoll + 8) : 0;
+    for (unsigned a = 0; a < arms; ++a) {
+        frame.body[a] = -1;
+        const int mid = controller ? guestInt(controller + 8 + 4 * a) : -1;
+        const int end = controller ? guestInt(controller + 0x10 + 4 * a) : -1;
+        const bool bones = transforms && mid >= 0 && end >= 0 && static_cast<std::uint32_t>(mid) < boneLimit &&
+                           static_cast<std::uint32_t>(end) < boneLimit;
+        if (!bones || !bodies) continue;
+        float middle[3], world[3];
+        for (unsigned c = 0; c < 3; ++c)
+            middle[c] = 0.5f * (guestFloat(transforms + boneBytes * static_cast<std::uint32_t>(mid) + 4 * c) +
+                               guestFloat(transforms + boneBytes * static_cast<std::uint32_t>(end) + 4 * c));
+        worldPosition(self, middle, world);
+        const auto distanceOf = [&](unsigned index) {
+            const std::uint32_t body = vm_read32(bodies + 4 * index);
+            float sum = 0.0f;
+            for (unsigned c = 0; c < 3; ++c) {
+                const float e = guestFloat(body + bodyPosition + 4 * c) - world[c];
+                sum += e * e;
+            }
+            return std::sqrt(sum);
+        };
+        int best = -1;
+        float bestDistance = 0.5f;
+        if (armBody[a] >= 0 && static_cast<unsigned>(armBody[a]) < count) {
+            const float known = distanceOf(static_cast<unsigned>(armBody[a]));
+            if (known < bestDistance) {
+                best = armBody[a];
+                bestDistance = known;
+            }
+        }
+        for (unsigned index = 0; index < count; ++index) {
+            const float distance = distanceOf(index);
+            if (distance < bestDistance) {
+                best = static_cast<int>(index);
+                bestDistance = distance;
+            }
+        }
+        armBody[a] = frame.body[a] = best;
+        frame.distance[a] = bestDistance;
+    }
+}
+
+// The position and the velocity of the matched bodies.
+void sampleBodies(std::uint32_t self, const RagdollFrame& frame, BodySample* sample) {
+    const auto ragdoll = ragdollInstance(self);
+    const std::uint32_t bodies = ragdoll ? vm_read32(ragdoll + 8) : 0;
+    for (unsigned a = 0; a < arms; ++a) {
+        if (frame.body[a] < 0 || !bodies) continue;
+        const std::uint32_t body = vm_read32(bodies + 4 * static_cast<std::uint32_t>(frame.body[a]));
+        readPosition(body + bodyPosition, sample[a].position);
+        readPosition(body + bodyLinear, sample[a].velocity);
     }
 }
 
@@ -1068,6 +1281,10 @@ void armTraceLine(const ArmFrame& frame) {
             if (i) appendText(line, used, armLineBytes, "|");
             appendPosition(line, used, call.after[i]);
         }
+        appendText(line, used, armLineBytes, " bs=%d,%d,%d,%d q=%.3f,%.3f,%.3f,%.3f", call.state[0],
+                   call.state[1], call.state[2], call.state[3], static_cast<double>(call.rotation[0]),
+                   static_cast<double>(call.rotation[1]), static_cast<double>(call.rotation[2]),
+                   static_cast<double>(call.rotation[3]));
     }
     appendText(line, used, armLineBytes, " | foot=");
     for (unsigned a = 0; a < arms; ++a) {
@@ -1091,7 +1308,38 @@ void armTraceLine(const ArmFrame& frame) {
                static_cast<unsigned long long>(motorstorm::jobs::native_finished.load(relaxed)),
                motorstorm::jobs::native_thread.load(relaxed),
                static_cast<unsigned long long>(motorstorm::jobs::lifted_finished.load(relaxed)),
-               motorstorm::jobs::lifted_thread.load(relaxed));
+               static_cast<unsigned long long>(motorstorm::jobs::lifted_thread.load(relaxed)));
+    appendText(line, used, armLineBytes, " | havok t=%u s=%u dtms=%.3f", frame.entry.ticks,
+               frame.entry.substeps, static_cast<double>(frame.entry.dt) * 1000.0);
+    const RagdollFrame& ragdoll = frame.ragdoll;
+    if (!ragdoll.active) {
+        appendText(line, used, armLineBytes, " | rag -");
+    } else {
+        appendText(line, used, armLineBytes,
+                   " | rag a=%u fb=%u cd=%d w=%.3f target=%.3f step=%.3f after=%.3f state=%d",
+                   ragdoll.activeFlag, ragdoll.feedback, ragdoll.countdown, static_cast<double>(ragdoll.blend),
+                   static_cast<double>(ragdoll.blendTarget), static_cast<double>(ragdoll.blendStep),
+                   static_cast<double>(ragdoll.blendAfter), ragdoll.type);
+    }
+    for (unsigned a = 0; a < arms; ++a) {
+        if (!ragdoll.active || ragdoll.body[a] < 0) {
+            appendText(line, used, armLineBytes, " | R%u -", a);
+            continue;
+        }
+        appendText(line, used, armLineBytes, " | R%u pre=", a);
+        appendPosition(line, used, ragdoll.before[a]);
+        appendText(line, used, armLineBytes, " post=");
+        appendPosition(line, used, ragdoll.after[a]);
+        appendText(line, used, armLineBytes, " rb=%d d=%.3f bp=", ragdoll.body[a],
+                   static_cast<double>(ragdoll.distance[a]));
+        appendPosition(line, used, ragdoll.bodyBefore[a].position);
+        appendText(line, used, armLineBytes, " bv=");
+        appendPosition(line, used, ragdoll.bodyBefore[a].velocity);
+        appendText(line, used, armLineBytes, " ap=");
+        appendPosition(line, used, ragdoll.bodyAfter[a].position);
+        appendText(line, used, armLineBytes, " av=");
+        appendPosition(line, used, ragdoll.bodyAfter[a].velocity);
+    }
     std::fprintf(stderr, "%s\n", line);
     std::fflush(stderr);
 }
@@ -1114,6 +1362,15 @@ void motorstorm_observe_evaluate_hierarchy(ppu_context* context) {
     }
 }
 
+// IKController::DoFootIK 0x23D070: the trace keeps the target of the leg.
+void motorstorm_observe_do_foot_ik(ppu_context* context) {
+    if (armTrace() && armFrame.active) {
+        const auto leg = static_cast<std::uint32_t>(context->gpr[5]);
+        if (leg < arms) readPosition(static_cast<std::uint32_t>(context->gpr[6]), armFrame.foot[leg]);
+    }
+    game_original_do_foot_ik(context);
+}
+
 // IKController::DoArmIK 0x23D638: the trace keeps the arguments and the
 // positions of the bones of the arm before and after the body.
 void motorstorm_observe_do_arm_ik(ppu_context* context) {
@@ -1134,9 +1391,59 @@ void motorstorm_observe_do_arm_ik(ppu_context* context) {
         readPosition(static_cast<std::uint32_t>(context->gpr[6]), call->target);
         readPosition(static_cast<std::uint32_t>(context->gpr[7]), call->second);
         readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->before[0]);
+        for (unsigned i = 0; i < chainBones; ++i) call->state[i] = boneState(controller, call->bone[i]);
+        const auto pose = static_cast<std::uint32_t>(context->gpr[4]);
+        const std::uint32_t transforms = pose ? vm_read32(pose + 0x10) : 0;
+        if (transforms && call->bone[1] >= 0 && static_cast<std::uint32_t>(call->bone[1]) < boneLimit)
+            for (unsigned c = 0; c < 4; ++c)
+                call->rotation[c] = guestFloat(transforms + boneBytes * static_cast<std::uint32_t>(call->bone[1]) +
+                                               boneRotation + 4 * c);
     }
     game_original_do_arm_ik(context);
     if (call) readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->after[0]);
+}
+
+// Character::ApplyRagdoll(float, bool) 0x237FC4: the trace keeps the state of
+// the ragdoll, the mid bone of each arm and its rigid body before and after
+// the body. MS_ARM_RAGDOLL_BLEND_ZERO=1 writes the blend weight to 0 here.
+void motorstorm_observe_apply_ragdoll(ppu_context* context) {
+    RagdollFrame* frame = nullptr;
+    if (armTrace()) {
+        const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+        const std::uint32_t player = playerEid(context);
+        if (player && self && vm_read32(self + characterVehicle) == player) {
+            frame = &ragdollFrame;
+            ragdollFrame = RagdollFrame{};
+            ragdollFrame.active = true;
+            ragdollFrame.self = self;
+            ragdollFrame.frame = trajectoryFrame;
+            ragdollFrame.tick = trajectoryTick;
+            const auto ragdoll = vm_read32(self + characterRagdoll);
+            if (ragdoll) {
+                ragdollFrame.activeFlag = vm_read8(ragdoll + 0x8D);
+                ragdollFrame.feedback = vm_read8(ragdoll + 0x8C);
+                ragdollFrame.countdown = guestInt(ragdoll + 0x84);
+                ragdollFrame.blend = guestFloat(ragdoll + 0xB4);
+                ragdollFrame.blendTarget = guestFloat(ragdoll + 0xB8);
+                ragdollFrame.blendStep = guestFloat(ragdoll + 0xBC);
+                if (armBlendZero())
+                    for (const std::uint64_t field : {0xB4ull, 0xB8ull, 0xBCull})
+                        vm_write32(std::uint64_t(ragdoll) + field, 0);
+            }
+            const auto states = vm_read32(self + characterStates);
+            const auto current = states ? vm_read32(states + 4) : 0;
+            ragdollFrame.type = current ? guestInt(current) : -1;
+            readMidBones(self, ragdollFrame.before);
+            matchBodies(self, ragdollFrame);
+            sampleBodies(self, ragdollFrame, ragdollFrame.bodyBefore);
+        }
+    }
+    game_original_apply_ragdoll(context);
+    if (!frame) return;
+    const auto ragdoll = vm_read32(frame->self + characterRagdoll);
+    frame->blendAfter = ragdoll ? guestFloat(ragdoll + 0xB4) : 0.0f;
+    readMidBones(frame->self, frame->after);
+    sampleBodies(frame->self, *frame, frame->bodyAfter);
 }
 
 // Character::IKFixUp 0x236920. The line prints for the rider of the vehicle
@@ -1149,7 +1456,7 @@ void motorstorm_observe_ik_fixup(ppu_context* context) {
     const ArmFrame outer = armFrame;
     armFrame = ArmFrame{};
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
-    const std::uint32_t player = playerVehicle(context);
+    const std::uint32_t player = playerEid(context);
     armFrame.player = player;
     armFrame.self = self;
     armFrame.active = player && self && vm_read32(self + characterVehicle) == player;
@@ -1162,6 +1469,10 @@ void motorstorm_observe_ik_fixup(ppu_context* context) {
         armFrame.liftedThreadBefore = motorstorm::jobs::lifted_thread.load(relaxed);
         armFrame.publishedFrame = publishedFrame.load(relaxed);
         armFrame.publishedTick = publishedTick.load(relaxed);
+        armFrame.entry = entryFact;
+        if (ragdollFrame.active && ragdollFrame.self == self && ragdollFrame.frame == trajectoryFrame &&
+            ragdollFrame.tick == trajectoryTick)
+            armFrame.ragdoll = ragdollFrame;
     }
     game_original_ik_fixup(context);
     if (armFrame.active && (armFrame.call[0].ran || armFrame.call[1].ran)) armTraceLine(armFrame);
