@@ -15,6 +15,7 @@
  */
 
 #include "rsx_commands.h"
+#include "rsx_fifo_block.h"     /* rsx_process_block -- the FIFO block decode (issue 333) */
 #include "ps3emu/milestone.h"   /* ps3_ms -- boot milestone log */
 #include <time.h>               /* time -- one histogram line per wall second */
 #include <stdio.h>
@@ -505,6 +506,47 @@ int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words
     }
     if (slot_last > state->vertex_constants_hi) state->vertex_constants_hi = slot_last;
     return 1;
+}
+
+/* The kind table of the methods for the counter line of the FIFO (issue 333).
+ * The table itself, not a copy: rsx_dispatch_init clears it, and the ladder
+ * trains its slots while the game runs. */
+const unsigned char* rsx_method_kinds(void)
+{
+    return s_kind;
+}
+
+/* The value of the kind that rsx_process_block does not pass. */
+u32 rsx_method_none_kind(void)
+{
+    return K_NONE;
+}
+
+/* FIFO block decode (issue 333): the words of one packet of the FIFO, read
+ * by the caller per IO page. The method increases by step for each word
+ * (type 0), or stays (type 2, step 0). rsx_process_method returns -1 at
+ * once for a word whose slot is K_NONE, before it writes anything, so the
+ * block path does not call it for that word. The per-word path gives the
+ * same state. RSX_TRACE and RSX_METHOD_STATS count or print each word
+ * inside rsx_process_method: when one is set, every word goes there.
+ * *none is the number of words with the slot K_NONE, in both modes. The
+ * answer is the number of calls of rsx_process_method. */
+u32 rsx_process_block(rsx_state* state, u32 method, u32 step, const unsigned char* words, u32 count, u32* none)
+{
+    static int s_trace = -1;
+    const unsigned char* kind = s_kind;
+    u32 skipped = 0;
+    if (s_trace < 0) s_trace = getenv("RSX_TRACE") ? 1 : 0;
+    for (u32 i = 0; i < count; i++, method += step, words += 4u) {
+        if (kind[method >> 2] != K_NONE) {
+            rsx_process_method(state, method, rsx_fifo_block_word(words));
+        } else {
+            skipped++;
+            if (s_trace || s_method_stats) rsx_process_method(state, method, rsx_fifo_block_word(words));
+        }
+    }
+    *none = skipped;
+    return (s_trace || s_method_stats) ? count : count - skipped;
 }
 
 int rsx_process_method(rsx_state* state, u32 method, u32 data)

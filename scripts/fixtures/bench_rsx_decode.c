@@ -16,7 +16,15 @@
  * Usage: bench_rsx_decode <mix low|high|wide> | <known> | <one 0xMETHOD DATA>
  * Output, one line: ns per word, ms per fresh frame (298,700 words) and a
  * checksum of the return codes and of the stubs. The checksum must be equal
- * for two builds of the decoder on the same case. */
+ * for two builds of the decoder on the same case.
+ *
+ * The same exe also runs the drain of the FIFO on the same words, in
+ * packets (issue 333): one address, one read and one call for each word
+ * against rsx_fifo_block_read and rsx_process_block. The output line then
+ * holds drain_word_ns, drain_word_ms, drain_block_ns, drain_block_ms,
+ * block_calls and block_none. A decoder without rsx_process_block (a
+ * revision before issue 333) builds with BENCH_NO_BLOCK and has no block
+ * fields. */
 #include "rsx_commands.h"
 
 #include <stdint.h>
@@ -53,6 +61,48 @@ static void stub_bind(void* userdata, uint32_t unit, const rsx_texture_state* te
 }
 
 #include "bench_rsx_words.h"
+#include "ps3emu/endian.h"
+#include "rsx_fifo_block.h"
+
+/* The drain of the FIFO on the same words, in packets. A packet is a run of
+ * words with increasing methods (step 4) or with one method (step 0), of at
+ * most 2047 words; each other word is a packet of one word. The data words
+ * stand in guest memory in the byte order of the guest. The read sync is
+ * off, as in the game: one load of its flag for each read. */
+typedef struct { u32 start, count, step; } packet;
+static packet* g_packets;
+static u32 g_packet_count;
+static uint32_t* g_guest;
+static volatile long g_sync_any = 0;
+#define IO_BASE 0x70000000u
+
+static void build_packets(void)
+{
+    g_packets = (packet*)malloc(g_count * sizeof(packet));
+    g_guest = (uint32_t*)malloc(g_count * 4u);
+    if (!g_packets || !g_guest) exit(3);
+    for (u32 i = 0; i < g_count;) {
+        u32 j = i + 1, step = 4u;
+        if (j >= g_count || g_words[j].method != g_words[i].method + 4u)
+            step = (j < g_count && g_words[j].method == g_words[i].method) ? 0u : 4u;
+        while (j < g_count && j - i < 2047u && g_words[j].method == g_words[i].method + step * (j - i)) j++;
+        g_packets[g_packet_count].start = i;
+        g_packets[g_packet_count].count = j - i;
+        g_packets[g_packet_count].step = step;
+        g_packet_count++;
+        i = j;
+    }
+    for (u32 i = 0; i < g_count; i++) g_guest[i] = ps3_bswap32(g_words[i].data);
+}
+
+static uint32_t guest_read32(uint32_t index)
+{
+    uint32_t raw;
+    if (g_sync_any) exit(4);
+    memcpy(&raw, g_guest + index, 4);
+    return ps3_bswap32(raw);
+}
+
 
 static double now_ms(void)
 {
@@ -97,6 +147,7 @@ int main(int argc, char** argv)
         for (u32 i = 0; i < g_count; i++) { g_words[i].method = m; g_words[i].data = d + i; }
     } else return 2;
 
+    build_packets();
     u64 sum = 0;
     double best = 1e300;
     /* 20 passes: the minimum is stable to about 0.5 ns when the host is quiet */
@@ -109,10 +160,52 @@ int main(int argc, char** argv)
         sum = s;
         if (ms < best) best = ms;
     }
+    /* The drain of the FIFO on the same words: one read for each word
+     * against the block path. The minimum of 20 passes, as above. */
+    double best_word = 1e300, best_block = 1e300;
+    u64 calls = 0, nones = 0;
+    for (int pass = 0; pass < 20; pass++) {
+        const double t0 = now_ms();
+        u64 s = 0;
+        for (u32 p = 0; p < g_packet_count; p++) {
+            const packet* k = &g_packets[p];
+            for (u32 i = 0; i < k->count; i++)
+                s += (u64)(unsigned)rsx_process_method(&state, g_words[k->start + i].method,
+                                                       guest_read32(k->start + i));
+        }
+        const double ms = now_ms() - t0;
+        sum = s;
+        if (ms < best_word) best_word = ms;
+    }
+#ifndef BENCH_NO_BLOCK
+    for (int pass = 0; pass < 20; pass++) {
+        const double t0 = now_ms();
+        u64 c = 0, total_none = 0;
+        for (u32 p = 0; p < g_packet_count; p++) {
+            const packet* k = &g_packets[p];
+            u32 none;
+            c += rsx_process_block(&state, g_words[k->start].method, k->step,
+                                   (const unsigned char*)g_guest + k->start * 4u, k->count, &none);
+            total_none += none;
+        }
+        const double ms = now_ms() - t0;
+        if (ms < best_block) best_block = ms;
+        calls = c;
+        nones = total_none;
+    }
+#endif
     const double words = (double)g_count;
-    printf("%-6s words=%u frames=%u ns_per_word=%.2f ms_per_frame=%.3f sink=%llu\n",
+    printf("%-6s words=%u frames=%u ns_per_word=%.2f ms_per_frame=%.3f sink=%llu",
            argv[1], g_count / frames, frames,
            best * 1e6 / words, best * (double)WORDS_PER_FRAME / words, (unsigned long long)sum);
+    printf(" drain_word_ns=%.2f drain_word_ms=%.3f",
+           best_word * 1e6 / words, best_word * (double)WORDS_PER_FRAME / words);
+#ifndef BENCH_NO_BLOCK
+    printf(" drain_block_ns=%.2f drain_block_ms=%.3f block_calls=%llu block_none=%llu",
+           best_block * 1e6 / words, best_block * (double)WORDS_PER_FRAME / words,
+           (unsigned long long)calls, (unsigned long long)nones);
+#endif
+    printf("\n");
     free(g_words);
     return 0;
 }

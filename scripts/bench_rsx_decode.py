@@ -26,6 +26,12 @@ Columns, in ns per word:
 - stats call form: A minus A-nostats;
 - stats flag form: B minus B-nostats.
 
+The fixture also runs the drain of the FIFO on the same words, in packets
+(issue 333): one address, one read and one call for each word against
+rsx_fifo_block_read and rsx_process_block. The second table holds the build B
+with RSX_DECODE_TABLE at its default: drain word, drain block, the gain per
+fresh frame, and the counts of the block path.
+
 The numbers are for one build on one host. They are not a frame time of the
 game. No game input.
 """
@@ -62,6 +68,8 @@ CASES = [('mix', 'low'), ('mix', 'high'), ('mix', 'wide'), ('known',),
          ('one', '0x1714', '0'), ('one', '0x1A00', '0')]
 RUNS = ('default', 'off')    # RSX_DECODE_TABLE at its default, and 0
 RESULT = re.compile(r'ns_per_word=([0-9.]+) ms_per_frame=([0-9.]+) sink=([0-9]+)')
+DRAIN = re.compile(r'drain_word_ns=([0-9.]+) drain_word_ms=([0-9.]+)'
+                   r'(?: drain_block_ns=([0-9.]+) drain_block_ms=([0-9.]+) block_calls=([0-9]+) block_none=([0-9]+))?')
 
 
 def source_of(revision):
@@ -86,10 +94,13 @@ def build(env, out, name, text):
     folder = out / name
     folder.mkdir()
     (folder / 'rsx_commands.c').write_bytes(text)
+    # A decoder without rsx_process_block (a revision before issue 333) has no block path.
+    defines = [] if b'rsx_process_block' in text else ['/DBENCH_NO_BLOCK']
     objects = []
     for label, source in (('commands', folder / 'rsx_commands.c'), ('bench', FIXTURE)):
         obj = folder / (label + '.obj')
-        command = ([env['MV_CLANG'], '/nologo', *FLAGS, *['-I' + str(path) for path in INCLUDES],
+        command = ([env['MV_CLANG'], '/nologo', *FLAGS, *(defines if label == 'bench' else []),
+                    *['-I' + str(path) for path in INCLUDES],
                     '/c', str(source), '/Fo' + str(obj)])
         result = subprocess.run(command, capture_output=True, text=True, errors='replace')
         # The MSVC tools print their errors on stdout.
@@ -112,7 +123,12 @@ def run(env, exe, case, table):
     assert result.returncode == 0, '%s %s: exit %d' % (exe.name, ' '.join(case), result.returncode)
     found = RESULT.search(result.stdout)
     assert found, '%s %s: no result line' % (exe.name, ' '.join(case))
-    return dict(ns=float(found[1]), ms=float(found[2]), sink=int(found[3]))
+    drain = DRAIN.search(result.stdout)
+    assert drain, '%s %s: no drain fields' % (exe.name, ' '.join(case))
+    return dict(ns=float(found[1]), ms=float(found[2]), sink=int(found[3]),
+                word_ns=float(drain[1]), word_ms=float(drain[2]),
+                block_ns=float(drain[3]) if drain[3] else None, block_ms=float(drain[4]) if drain[4] else None,
+                calls=int(drain[5] or 0), none=int(drain[6] or 0))
 
 
 def main():
@@ -176,6 +192,26 @@ def main():
         shown = ['%.2f' % value[side] if side in value else '' for side in ('A', 'B')]
         shown += ['%+.2f' % row[name] if row.get(name) is not None else '' for name in columns[2:]]
         print('| %s | %s | %s |' % (row['case'], ' | '.join(shown), row['sink']))
+    # The drain of the FIFO on the same words (issue 333): one read for each
+    # word against the block path, on the worktree decoder with the table on.
+    block_rows = []
+    for case in CASES:
+        got = best[('B', 'default', case)]
+        if got['block_ms'] is not None:
+            row = dict(case=' '.join(case), word_ns=got['word_ns'], block_ns=got['block_ns'],
+                       word_ms=got['word_ms'], block_ms=got['block_ms'], calls=got['calls'], none=got['none'])
+            row['gain_ms'] = row['word_ms'] - row['block_ms']
+            block_rows.append(row)
+    if block_rows:
+        columns = ['drain word ns', 'drain block ns', 'drain word ms/frame', 'drain block ms/frame', 'gain ms',
+                   'calls', 'none']
+        print('| case | ' + ' | '.join(columns) + ' |')
+        print('|---|' + '---:|' * len(columns) + '---|')
+        for row in block_rows:
+            print('| %s | %.2f | %.2f | %.3f | %.3f | %+.3f | %d | %d |' % (
+                row['case'], row['word_ns'], row['block_ns'], row['word_ms'], row['block_ms'], row['gain_ms'],
+                row['calls'], row['none']))
+    result['drain'] = block_rows
     (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print('result: %s' % (out / 'result.json'))
     if result['failed']:

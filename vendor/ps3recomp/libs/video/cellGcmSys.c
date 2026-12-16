@@ -17,6 +17,8 @@
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
 #include "../../runtime/syscalls/sys_timer.h"   /* lv2_sync_wake (GCM sync wait) */
 #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
+#include "rsx_fifo_block.h"                   /* rsx_fifo_block_read -- the FIFO block decode */
+#include "ps3emu/endian.h"                     /* ps3_bswap32 */
 #ifdef MOTORSTORM_NATIVE_SHADOW_PASS
 #include "rsx_d3d12_backend.h"               /* rsx_d3d12_submit_native_pass, compare mode (issue 333) */
 #include "motorstorm/native_draw_list.h"    /* the producer -> consumer ABI of the native shadow pass */
@@ -1150,6 +1152,60 @@ static u32 gcm_io2ea(u32 io)
     return ((u32)ea_page << 20) | (io & 0xFFFFFu);
 }
 
+/* FIFO block decode (issue 333). The drain reads the words of one packet of
+ * subchannel 0 in parts of one IO page, then rsx_process_block gives each
+ * word with a method to rsx_process_method. RSX_FIFO_BLOCK=0 keeps the path
+ * of one address and one read for each word, and one call for each word.
+ * The compare producer of the native shadow pass keeps that path too. */
+/* The big-endian words of one block of the FIFO at ea: n words in host
+ * order in out. One read for the block. */
+static void gcm_fifo_read(u32 ea, u32* out, u32 n)
+{
+    const u8* p = vm_read_pointer(ea, n * 4u);
+    for (u32 i = 0; i < n; i++) out[i] = rsx_fifo_block_word(p + i * 4u);
+}
+
+/* Counter line [fifocnt] (issue 333), one per flip word, for the A/B of the
+ * Deck. words: the words that reach a method of the drain. passed: the words
+ * with a method (the slot of the method is not K_NONE). unknown: the words
+ * without one. calls: the calls of rsx_process_method. The per-word path
+ * calls rsx_process_method for every word; the block path does not call it
+ * for an unknown word. Only the thread of the FIFO touches the counters. */
+static unsigned long long s_fc_words, s_fc_passed, s_fc_unknown, s_fc_calls;
+
+/* The per-word path counts one word before its call. */
+static void gcm_fc_word(u32 method)
+{
+    static u32 none = 0;
+    ++s_fc_words;
+    ++s_fc_calls;
+    if (!none) none = rsx_method_none_kind();
+    if (rsx_method_kinds()[method >> 2] == none) ++s_fc_unknown;
+    else ++s_fc_passed;
+}
+
+static void gcm_fc_line(void)
+{
+    fprintf(stderr, "[fifocnt] words=%llu passed=%llu unknown=%llu calls=%llu\n",
+            s_fc_words, s_fc_passed, s_fc_unknown, s_fc_calls);
+    fflush(stderr);
+    s_fc_words = s_fc_passed = s_fc_unknown = s_fc_calls = 0;
+}
+
+/* One packet of the FIFO whose words lie in one IO page (the caller holds
+ * base_ea): one read, then rsx_process_block. step is 4 for a packet with
+ * increasing methods (type 0) and 0 for a packet with one method (type 2).
+ * A packet across two IO pages keeps the path of one address for each word
+ * in the caller. */
+static void gcm_fifo_block(rsx_state* state, u32 ea, u32 count, u32 method, u32 step)
+{
+    u32 none = 0;
+    s_fc_calls += rsx_process_block(state, method, step, vm_read_pointer(ea, count * 4u), count, &none);
+    s_fc_words += count;
+    s_fc_unknown += none;
+    s_fc_passed += count - none;
+}
+
 /* RSX get pointer (IO offset) + one-deep CALL return slot. The FIFO-wrap
  * recycle path teleports these when it resets a ring without a JUMP command. */
 unsigned long long ps3_ms_now(void)
@@ -2132,6 +2188,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
     static int s_fifo_flags = -1;
     static int s_tconst_fifo = 0, s_subch7_dbg = 0, s_obj_dbg = 0, s_subch1_2d = 0;
     static int s_live_draw = 0, s_draw_eng = 0, s_feed_dbg = 0, s_any_dbg = 0;
+    static int s_fifo_block = 1;
     static const char* s_subch_gate = NULL;
     static u32 s_val_watch = 0;
     if (s_fifo_flags < 0) {
@@ -2148,6 +2205,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
         s_feed_dbg   = rsx_env_once("RSX_LIVE_FEED_DBG") ? 1 : 0;
         s_any_dbg    = s_subch7_dbg | s_obj_dbg | (s_subch_gate != NULL) |
                        (s_val_watch != 0) | s_live_draw | s_draw_eng | s_feed_dbg;
+        e = rsx_env_once("RSX_FIFO_BLOCK");    s_fifo_block = !(e && !strcmp(e, "0"));
         s_fifo_flags = 1;
     }
 
@@ -2213,6 +2271,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
               if (dbg && (flips <= 8ull || (flips % 200ull) == 0))
                   fprintf(stderr, "[flipword] %llu FIFO flip words decoded%c",
                           flips, 10); }
+            gcm_fc_line();   /* issue 333: one counter line per flip word */
             if ((w & 0xFFFFFF00u) == GCM_FLIP_MARKER) {
                 /* Queued by _cellGcmSetFlipCommand, which already did the
                  * guest-visible half of the request. */
@@ -2372,28 +2431,47 @@ static void gcm_rsx_process_fifo_unlocked(void)
                              * shadow pass needs each word: it keeps the loop. */
                             if (!compare && method >= NV4097_SET_TRANSFORM_CONSTANT && count <= NV4097_SET_TRANSFORM_CONSTANT_DWORDS) {
                                 u32 words[NV4097_SET_TRANSFORM_CONSTANT_DWORDS];
-                                for (u32 i = 0; i < count; i++)
-                                    words[i] = vm_read32(base_ea + i * 4u);
+                                if (!s_fifo_block)
+                                    for (u32 i = 0; i < count; i++)
+                                        words[i] = vm_read32(base_ea + i * 4u);
+                                else
+                                    gcm_fifo_read(base_ea, words, count);
                                 if (rsx_transform_constant_packet(&s_state, method, words, count)) {
                                     s_fifo_getoff += 4u + count * 4u;
                                     continue;
                                 }
+                            }
+                            if (!compare && s_fifo_block) {
+                                gcm_fifo_block(&s_state, base_ea, count, method, 4u);
+                                s_fifo_getoff += 4u + count * 4u;
+                                continue;
                             }
                             u32 m = method;
                             for (u32 i = 0; i < count; i++, m += 4u) {
 #ifdef MOTORSTORM_NATIVE_SHADOW_PASS
                                 if (s_gnp.active) gcm_native_compare_draw(&s_state, m, vm_read32(base_ea + i * 4u));
 #endif
+                                gcm_fc_word(m);
                                 rsx_process_method(&s_state, m, vm_read32(base_ea + i * 4u));
                             }
                             s_fifo_getoff += 4u + count * 4u;
                             continue;
                         }
                     } else if (method != 0x50u && method != 0x1800u) {
+#ifdef MOTORSTORM_NATIVE_SHADOW_PASS
+                        if (s_fifo_block && !s_gnp.active) {
+#else
+                        if (s_fifo_block) {
+#endif
+                            gcm_fifo_block(&s_state, base_ea, count, method, 0u);
+                            s_fifo_getoff += 4u + count * 4u;
+                            continue;
+                        }
                         for (u32 i = 0; i < count; i++) {
 #ifdef MOTORSTORM_NATIVE_SHADOW_PASS
                             if (s_gnp.active) gcm_native_compare_draw(&s_state, method, vm_read32(base_ea + i * 4u));
 #endif
+                            gcm_fc_word(method);
                             rsx_process_method(&s_state, method, vm_read32(base_ea + i * 4u));
                         }
                         s_fifo_getoff += 4u + count * 4u;
@@ -2481,6 +2559,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
 #ifdef MOTORSTORM_NATIVE_SHADOW_PASS
                     if (s_gnp.active) gcm_native_compare_draw(&s_state, m, dval);
 #endif
+                    gcm_fc_word(m);
                     rsx_process_method(&s_state, m, dval);
                     /* NV406E_SET_REFERENCE: queue the fence value for PACED
                      * publication (gcm_ref_publish below) instead of letting a

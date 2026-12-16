@@ -9,7 +9,12 @@ Parts:
           bytes, the return code and the backend log of the table path equal
           the ladder alone (RSX_DECODE_TABLE=0). After the training pass, a
           rejected method has the slot K_NONE and a known method has not.
-  mutants compiled mutants of the decoder source: each must make the run fail.
+  block   rsx_process_block (issue 333) against the per-word path: the state
+          and the log are equal, and the skipped words are the words with the
+          slot K_NONE at that word. The word loader of the header reads each
+          word of a buffer of two pages, across the line of 4096.
+  mutants compiled mutants of the decoder source and of the header: each
+          must make the run fail.
 """
 import os
 from pathlib import Path
@@ -26,6 +31,7 @@ FIXTURE = ROOT / 'scripts/fixtures/rsx_decode_table.c'
 GCM = VIDEO / 'cellGcmSys.c'
 BACKEND = VIDEO / 'rsx_d3d12_backend.c'
 DRAW_LIST = ROOT / 'src/motorstorm/native_draw_list.h'
+HEADER = VIDEO / 'rsx_fifo_block.h'
 
 SLOTS = '#define RSX_METHOD_SLOTS 8192'
 OFF = '    memset(s_kind, 0, sizeof s_kind);\n    if (!s_decode_table) return;'
@@ -46,6 +52,28 @@ CALLER_FIFO = 'u32 method = w & 0x1FFCu;'
 CALLER_BUFFER = 'u32 method = (header >> 2) & 0x7FF;'
 CALLER_REPLAY = 'rsx_process_method((rsx_state*)userdata, method, data);'
 REPLAY_RECORD = 'uint32_t method;      /* NV4097 method address (subch 0) */'
+# FIFO block decode (issue 333). rsx_process_block passes the words of one
+# packet to rsx_process_method and skips the words with the slot K_NONE. The
+# caller of the FIFO reads the words of a packet of one IO page with one read.
+# RSX_FIFO_BLOCK=0 keeps the per-word path, which counts its words too.
+BLOCK_SKIP = 'if (kind[method >> 2] != K_NONE) {'
+BLOCK_TRACE = ('if (s_trace || s_method_stats) rsx_process_method(state, method, rsx_fifo_block_word(words));')
+BLOCK_COUNT = '    *none = skipped;'
+BLOCK_STEP = 'for (u32 i = 0; i < count; i++, method += step, words += 4u) {'
+BLOCK_INC = ('if (!compare && s_fifo_block) {\n'
+             '                                gcm_fifo_block(&s_state, base_ea, count, method, 4u);')
+BLOCK_SAME = 'gcm_fifo_block(&s_state, base_ea, count, method, 0u);'
+BLOCK_OFF = 's_fifo_block = !(e && !strcmp(e, "0"));'
+BLOCK_READ = ('static void gcm_fifo_block(rsx_state* state, u32 ea, u32 count, u32 method, u32 step)\n'
+              '{\n    u32 none = 0;\n'
+              '    s_fc_calls += rsx_process_block(state, method, step, vm_read_pointer(ea, count * 4u), count, &none);')
+COUNTER_LINE = '[fifocnt] words=%llu passed=%llu unknown=%llu calls=%llu'
+PER_WORD_COUNT = ('gcm_fc_word(m);\n'
+                  '                                rsx_process_method(&s_state, m, vm_read32(base_ea + i * 4u));')
+FALLBACK_COUNT = 'gcm_fc_word(m);\n                    rsx_process_method(&s_state, m, dval);'
+READER_INCLUDE = '#include "rsx_fifo_block.h"'
+BLOCK_INCLUDE = '#include "rsx_fifo_block.h"     /* rsx_process_block -- the FIFO block decode (issue 333) */'
+LOADER = 'memcpy(&raw, p, 4);\n    return ps3_bswap32(raw);'
 
 # name, (old, new) on the decoder text: each must make the run fail.
 MUTANTS = [
@@ -63,6 +91,16 @@ MUTANTS = [
     ('helper-trains-a-taken-method', [(HELPER_TRAIN, 'if (s_decode_table) s_kind[method >> 2] = K_NONE;')]),
     ('table-mode-skips-the-cold-ladder',
      [(COLD_CALL, '    return s_decode_table ? -1 : rsx_process_method_cold(state, method, data);\n}')]),
+    ('block-passes-none-words', [(BLOCK_SKIP, 'if (kind[method >> 2] != 0xFFu) {')]),
+    ('block-skips-ladder-words', [(BLOCK_SKIP, 'if (kind[method >> 2] != K_LADDER) {')]),
+    ('block-none-count-lost', [('            skipped++;\n', '')]),
+    ('block-counts-only-traced-words',
+     [(BLOCK_COUNT, '    *none = skipped;\n    if (!s_trace && !s_method_stats) skipped = 0;')]),
+]
+
+# name, (old, new) on the header: each must make the run fail.
+HEADER_MUTANTS = [
+    ('loader-keeps-the-guest-byte-order', [(LOADER, 'return raw;')]),
 ]
 
 # name, part, (old, new) on a tracked text: each must make the audit raise.
@@ -82,6 +120,21 @@ AUDIT_MUTANTS = [
     ('cold-ladder-can-inline', 'commands', COLD,
      'static int rsx_process_method_cold(rsx_state* state, u32 method, u32 data)\n{'),
     ('hot-function-without-the-cold-ladder', 'commands', COLD_CALL, '    return -1;\n}'),
+    ('fifo-block-step-lost', 'gcm', BLOCK_INC,
+     'if (!compare && s_fifo_block) {\n                                gcm_fifo_block(&s_state, base_ea, count, method, 0u);'),
+    ('fifo-block-same-method-steps', 'gcm', BLOCK_SAME, 'gcm_fifo_block(&s_state, base_ea, count, method, 4u);'),
+    ('fifo-block-switch-lost', 'gcm', BLOCK_OFF, 's_fifo_block = 1;'),
+    ('fifo-block-read-lost', 'gcm', BLOCK_READ,
+     BLOCK_READ.replace('vm_read_pointer(ea, count * 4u)', 'vm_read_pointer(ea, 4u)')),
+    ('fifo-counter-line-lost', 'gcm', COUNTER_LINE, '[fifocnt] words=%llu passed=%llu'),
+    ('per-word-count-lost', 'gcm', PER_WORD_COUNT,
+     'rsx_process_method(&s_state, m, vm_read32(base_ea + i * 4u));'),
+    ('fallback-count-lost', 'gcm', FALLBACK_COUNT,
+     '                    rsx_process_method(&s_state, m, dval);'),
+    ('block-skips-ladder-words', 'commands', BLOCK_SKIP, 'if (kind[method >> 2] != K_LADDER) {'),
+    ('block-trace-words-skipped', 'commands', BLOCK_TRACE, ''),
+    ('loader-keeps-the-guest-byte-order', 'header', LOADER, 'return raw;'),
+    ('block-word-pointer-stays', 'commands', BLOCK_STEP, 'for (u32 i = 0; i < count; i++, method += step) {'),
 ]
 
 
@@ -158,16 +211,20 @@ def ladder_returns(body):
     return checked
 
 
-def audit(source, gcm, backend, draw_list):
+def audit(source, gcm, backend, draw_list, header):
     for name, pins in (('commands', (SLOTS, OFF, TRAIN, HELPER_CALL, HELPER_TRAIN, NONE, INIT_CALL, CALLER_BUFFER,
-                                    COLD, COLD_CALL)),
-                       ('gcm', (CALLER_FIFO,)), ('backend', (CALLER_REPLAY,)), ('draw_list', (REPLAY_RECORD,))):
-        text = {'commands': source, 'gcm': gcm, 'backend': backend, 'draw_list': draw_list}[name]
+                                    COLD, COLD_CALL, BLOCK_INCLUDE, BLOCK_SKIP, BLOCK_TRACE, BLOCK_STEP, BLOCK_COUNT)),
+                       ('gcm', (CALLER_FIFO, READER_INCLUDE, BLOCK_INC, BLOCK_SAME, BLOCK_OFF, BLOCK_READ,
+                                COUNTER_LINE, PER_WORD_COUNT, FALLBACK_COUNT)),
+                       ('backend', (CALLER_REPLAY,)), ('draw_list', (REPLAY_RECORD,)),
+                       ('header', (LOADER,))):
+        text = {'commands': source, 'gcm': gcm, 'backend': backend, 'draw_list': draw_list, 'header': header}[name]
         for pin in pins:
             assert pin in text, '%s lacks: %s' % (name, pin[:70])
     # The callers of rsx_process_method: three in the FIFO loop, the command
-    # buffer, and the replay of the native pass. No other unit calls it, so
-    # every method value comes from a caller that the pins above hold.
+    # buffer, rsx_process_block, and the replay of the native pass. No other
+    # unit calls it, so every method value comes from a caller that the pins
+    # above hold.
     callers = {}
     for base, pattern in ((ROOT / 'vendor/ps3recomp', '*.c'), (ROOT / 'src/motorstorm', '*.cpp')):
         for path in base.rglob(pattern):
@@ -175,7 +232,7 @@ def audit(source, gcm, backend, draw_list):
             if count:
                 callers[path.relative_to(ROOT).as_posix()] = count
     assert callers == {'vendor/ps3recomp/libs/video/cellGcmSys.c': 3,
-                       'vendor/ps3recomp/libs/video/rsx_commands.c': 2,
+                       'vendor/ps3recomp/libs/video/rsx_commands.c': 4,
                        'vendor/ps3recomp/libs/video/rsx_d3d12_backend.c': 1}, callers
     assert source.count(COLD_CALL) == 1, 'the hot function must end with one call of the cold function'
     blocks = 0
@@ -189,8 +246,11 @@ def audit(source, gcm, backend, draw_list):
 
 def compile(env, out, sources, name):
     exe = out / (name + '.exe')
+    # The directory of the build comes first: a mutant of the reader header
+    # stands there and hides the header of the tree.
     command = ([env['MV_CLANG'], '/nologo', '/D_CRT_SECURE_NO_WARNINGS', '/W3', '/std:c17',
-                '/I' + str(VIDEO), '/I' + str(INCLUDE), '/I' + str(RUNTIME), '/I' + str(RUNTIME / 'memory')]
+                '/I' + str(out), '/I' + str(VIDEO), '/I' + str(INCLUDE), '/I' + str(RUNTIME),
+                '/I' + str(RUNTIME / 'memory')]
                + [str(p) for p in sources] + ['/Fe' + str(exe)])
     result = subprocess.run(command, cwd=out, env=env, timeout=300,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -224,12 +284,13 @@ def main():
     gcm = GCM.read_text(encoding='utf-8')
     backend = BACKEND.read_text(encoding='utf-8')
     draw_list = DRAW_LIST.read_text(encoding='utf-8')
-    blocks = audit(source, gcm, backend, draw_list)
+    header = HEADER.read_text(encoding='utf-8')
+    blocks = audit(source, gcm, backend, draw_list, header)
     for name, part, old, new in AUDIT_MUTANTS:
-        parts = {'commands': source, 'gcm': gcm, 'backend': backend, 'draw_list': draw_list}
+        parts = {'commands': source, 'gcm': gcm, 'backend': backend, 'draw_list': draw_list, 'header': header}
         parts[part] = without(parts[part], old, new)
         try:
-            audit(parts['commands'], parts['gcm'], parts['backend'], parts['draw_list'])
+            audit(parts['commands'], parts['gcm'], parts['backend'], parts['draw_list'], parts['header'])
         except AssertionError:
             continue
         raise AssertionError('audit mutant accepted: %s' % name)
@@ -248,18 +309,35 @@ def main():
         code, out_text, err_text = run(env, exe)
         print(last_line(out_text))
         if code:
-            print(err_text[:3000])
+            # The decoder prints its debug lines on stderr: the FAIL lines come first.
+            sys.stderr.write('\n'.join(line for line in err_text.splitlines() if line.startswith('FAIL')) + '\n')
+            print(err_text[:1500])
             raise AssertionError('the table path differs from the ladder alone')
-        for name, pairs in MUTANTS:
-            changed = source
-            for old, new in pairs:
-                changed = without(changed, old, new)
+        def rejects(name, changed, changed_header):
+            """A compiled mutant must make the run fail."""
+            path = out / 'rsx_fifo_block.h'
+            if changed_header is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(changed_header, encoding='utf-8', newline='\n')
             code, out_text, err_text = run(env, build(changed))
             if code == 0:
                 raise AssertionError('mutant survived: %s' % name)
             first = [line for line in err_text.splitlines() if line.startswith('FAIL')]
-            print('mutant %s: %s' % (name, (first[0] if first else 'exit %d' % code)[:150]))
-    print('PASS rsx decode table: %d mutants' % len(MUTANTS))
+            detail = first[0] if first else 'exit %d' % code
+            print('mutant %s: %s' % (name, detail[:150]))
+
+        for name, pairs in MUTANTS:
+            changed = source
+            for old, new in pairs:
+                changed = without(changed, old, new)
+            rejects(name, changed, None)
+        for name, pairs in HEADER_MUTANTS:
+            changed = header
+            for old, new in pairs:
+                changed = without(changed, old, new)
+            rejects(name, source, changed)
+    print('PASS rsx decode table: %d mutants' % (len(MUTANTS) + len(HEADER_MUTANTS)))
     return 0
 
 

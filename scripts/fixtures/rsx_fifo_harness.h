@@ -74,6 +74,25 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
 /* Refused: the FIFO runs the per-word path (the stub above). */
 int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count)
 { (void)state; (void)method; (void)words; (void)count; return 0; }
+/* The FIFO block decode (issue 333) with the stub decoder. The kind table
+ * has one slot for each method (RSX_METHOD_SLOTS of the decoder is 8192); a
+ * test sets a slot to 1 to make the block path skip that method. The block
+ * path then makes the calls of the per-word path, without the skipped
+ * words. */
+#define FIFO_HARNESS_KIND_SLOTS 8192u
+static unsigned char fifo_harness_kinds[FIFO_HARNESS_KIND_SLOTS];
+const unsigned char* rsx_method_kinds(void) { return fifo_harness_kinds; }
+u32 rsx_method_none_kind(void) { return 1u; }
+u32 rsx_process_block(rsx_state* state, u32 method, u32 step, const unsigned char* words, u32 count, u32* none)
+{
+    u32 skipped = 0;
+    for (u32 i = 0; i < count; i++, method += step, words += 4u) {
+        if (fifo_harness_kinds[method >> 2]) skipped++;
+        else rsx_process_method(state, method, rsx_fifo_block_word(words));
+    }
+    *none = skipped;
+    return count - skipped;
+}
 #else
 void vm_write32(uint32_t a, uint32_t v) { fifo_harness_vm_write32(a, v); }
 void ps3_ms(const char* key) { (void)key; }

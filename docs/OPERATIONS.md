@@ -1816,6 +1816,23 @@ state. With `RSX_DECODE_TABLE=0` every word goes through the ladder. See
 [RSX decode table and cold ladder (#333)](VENDOR.md#rsx-decode-table-and-cold-ladder-333).
 Game-free coverage: [check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py).
 
+`RSX_FIFO_BLOCK=0` turns off the FIFO block decode. The default is on. The
+drain of the FIFO in `vendor/ps3recomp/libs/video/cellGcmSys.c` reads the
+words of one packet of subchannel 0 that lies in one IO page with one read, then
+`rsx_process_block` gives each word with a method to `rsx_process_method`. A
+word without a handler (`K_NONE` of the decode table) returns `-1` before it
+writes, so the block path does not call the function for that word. The
+handlers of the methods do not change. With `RSX_FIFO_BLOCK=0` each word has
+its own address, read and call. With `RSX_DECODE_TABLE=0` no slot is
+`K_NONE`, so the block path then changes the read only. The drain prints one
+line per flip word in both paths: `[fifocnt] words=<n> passed=<n> unknown=<n> calls=<n>`.
+`words` are the words that reach a method of the drain, `passed` the words
+with a handler, `unknown` the words without one, `calls` the calls of
+`rsx_process_method`. For one replay, the three first counts are equal with
+the switch on and off; `calls` is lower by `unknown` with the switch on.
+Game-free coverage: [check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py)
+(the blocks and the word loader) and [bench_rsx_decode.py](../scripts/bench_rsx_decode.py).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
