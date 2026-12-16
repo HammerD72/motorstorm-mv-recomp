@@ -578,7 +578,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, SHADOW_PASS_SCOPE, SHADOW_PASS_LIST, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, PVS_BODY, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, SHADOW_PASS_SCOPE, SHADOW_PASS_LIST, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, *POSE_INTERPOLATION)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies lack the private tick parameters or byte tracing.
@@ -823,7 +823,7 @@ def main():
     if args.native_particle_kernel:
         selected.append(PARTICLE_KERNEL)
     if args.native_pvs:
-        selected.append(PVS_JOB)
+        selected.extend((PVS_JOB, PVS_BODY))
     if args.pose_interpolation:
         selected.extend(POSE_INTERPOLATION)
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
@@ -848,6 +848,17 @@ DISMOUNT_KILL_DRIVER = Contract(PRODUCTION.elf_sha256,
     '3f883c3c16cc49da8c75bf4cac736e175c8e6968bf248ab84174a59af5c42fa7',
     'func_00152DB0', 'game_original_kill_driver', 'motorstorm_observe_kill_driver')
 VEHICLE_STEP_OBSERVERS += (DISMOUNT_APPLY_DAMAGE, DISMOUNT_LEVEL_DAMAGE, DISMOUNT_KILL_DRIVER)
+
+# Native kernel of the PVS job, entry 1 (issue 333): the job main 0x43C0 of SPU image 210.
+# Lifted 0x4238 calls it after its tag wait. The kernel does not hold 0x4218 and 0x4238 (channel
+# operations), so a run of entry 0 stops at 0x4238 and lifted 0x4238 calls entry 1. The entry has
+# no matcher: a run starts through the admission of entry 0, whose two windows cover 0x43C0.
+# --native-pvs selects PVS_JOB and PVS_BODY together. The block stands after main() so that the
+# line numbers of the options in main() do not move (docs/reference/SWITCHES.md).
+PVS_BODY = Contract(PRODUCTION.elf_sha256,
+    '3f6e05be35bababe3d62f73c32ffc369c752c5442157a2d916daaf8f7fdb4630',
+    'jobmod_056ac0eea1a6_e12270_spu_func_000043C0', 'game_original_pvs_43C0',
+    'motorstorm_pvs_entry_000043C0', context='spu_context', directory='spu/jobmod_056ac0eea1a6_e12270')
 
 # Observers of the arm trace (issue 333: the arms of the rider move in
 # pulses). Character::IKFixUp 0x236920, IKController::DoArmIK 0x23D638,

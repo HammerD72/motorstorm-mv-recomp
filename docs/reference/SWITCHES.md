@@ -565,8 +565,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_PARTICLE_SURFACES` | env | src/motorstorm/particle_surfaces_adapter.cpp:168 |  |  |
 | `MS_NATIVE_PARTICLE_THRESHOLDS` | env | src/motorstorm/threshold_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_PCM_CUBIC` | env | src/motorstorm/pcm_cubic_adapter.cpp:40 |  |  |
-| `MS_NATIVE_PVS` | env | src/motorstorm/pvs_kernel_adapter.cpp:89 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_PVS_STOP_LOG` | env | src/motorstorm/pvs_kernel_adapter.cpp:116 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_PVS` | env | src/motorstorm/pvs_kernel_adapter.cpp:116 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_PVS_STOP_LOG` | env | src/motorstorm/pvs_kernel_adapter.cpp:146 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_SHADOW_PASS` | env | src/motorstorm/shadow_pass.cpp:597 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_VEHICLE_UPDATE` | env | src/motorstorm/vehicle_update_adapter.cpp:89 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY` | env | src/motorstorm/visibility_adapter.cpp:51 |  | `docs/BUILDING.md` |

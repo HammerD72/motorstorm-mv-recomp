@@ -2141,27 +2141,43 @@ These lines do not establish frame-time acceptance.
 Build with `--native-pvs` and select `--native-pvs 0|shadow|1` during runs.
 The default `0` overrides inherited `MS_NATIVE_PVS`; shadow and native
 require the matching capability and executable hash in the adjacent build
-identity. The build binds the lifted function `0x4030` of SPU image 210
-(`spupvs`) and adds the native kernel `pvs_kernel.c`. The kernel is the
-native form of the job main. It starts at `0x4030` and ends at its return.
+identity. The build binds the lifted functions `0x4030` and `0x43C0` of SPU
+image 210 (`spupvs`) and adds the native kernel `pvs_kernel.c`. The kernel is
+the native form of the job main. Entry 0 is `0x4030`, the job entry. Entry 1
+is `0x43C0`, the job main. The kernel does not hold `0x4218` and `0x4238`
+(channel operations), so a run of entry 0 stops at `0x4238` and lifted
+`0x4238` calls entry 1.
 Each refusal runs the lifted function from its start. A kernel that stops at
 a lifted function that it does not hold is also a refusal. The adapter then
 puts the changed local store pages back first. The other reasons are changed
 code, a context policy, an interrupt state, a pending event, an interpreter
-span, a PM service, a local store probe, an owned stop list, and a resident
-overlay. Each refusal prints
+span, a local store probe, an owned stop list, and a resident overlay. The PM
+service (`SPU_PM_NATIVE_SVC=1`) does not refuse the kernel: the kernel holds
+job image code only, and it reaches a service through the bracket of a lifted
+call. Each refusal prints
 `[native-pvs] entry=<address> fallback=N reason=<reason> pc=<pc>` for the
-first 8 refusals and then each 4096th. The counters line is
-`[native-pvs] calls=N kernel=N returns=N stops=N stop_interrupt=N ...` at the
-first call and then each 4096 calls of the native mode and of the shadow mode.
-It counts the kernel runs, the returns from the job main and the stops of the
-kernel by stop reason. The reference mode prints no counters line.
+first 8 refusals and then each 4096th. The counters lines are
+`[native-pvs] calls=N kernel=N returns=N stops=N stop_interrupt=N ...` for
+entry 0 and `[native-pvs] body calls=N ...` for entry 1, at the first call and
+then each 4096 calls of the entry, in the native mode and in the shadow mode.
+A line counts the kernel runs, the returns and the stops of the kernel by stop
+reason. The reference mode prints no counters line. A line ends with the time
+counters of the entry: `us_return=N us_interrupt=N us_lifted=N us_other=N
+us_refused=N wall_us=N`. They are the microseconds of the adapter: kernel runs
+that return, stops with reason `interrupt`, stops with reason `lifted`, the
+other stops and the shadow runs, and the refusals. Each holds the admission of
+its calls. `wall_us` is the clock of the line less the clock of the first
+timed call. A time delta between two lines over the fresh frames of that
+window is the kernel time per fresh frame.
 `stops == kernel` means that each kernel run hands the code to the lifted
-drain before the job main returns. Set `MS_NATIVE_PVS_STOP_LOG=1` to
-print the stop sites below each counters line:
+drain before the job main returns. In a race, entry 0 stops at `0x4118` (a DMA
+list stall notification is pending) or at `0x4238` (lifted). The proof of
+entry 1 is its line: `kernel` and `returns` are above 0. Set
+`MS_NATIVE_PVS_STOP_LOG=1` to print the stop sites below each counters line:
 `[native-pvs] stop site=<address> reason=<name> events=<mask> count=N`, the
-largest count first. The table holds the first 64 distinct rows. The names
-are `interrupt`, `defer`, `test`, `lifted`, `state`, `leaf` and `other`.
+largest count first. The lines of entry 1 start with `[native-pvs] body `.
+Each entry has a table of the first 64 distinct rows. The names are
+`interrupt`, `defer`, `test`, `lifted`, `state`, `leaf` and `other`.
 `other` is a stop without a reason. The summary line
 `[native-pvs] stop sites=N other=M` follows the table. The event mask is a
 sample after the kernel run. `001` is the tag update event, `002` the DMA list
