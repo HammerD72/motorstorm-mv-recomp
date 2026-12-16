@@ -181,7 +181,7 @@ def build(directory, functions, name):
 
 
 def sdk_header():
-    kits = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Windows Kits/10/Include'
+    kits = Path(r'C:/Program Files (x86)/Windows Kits/10/Include')
     headers = sorted(kits.glob('*/um/d3d12.h')) if kits.is_dir() else []
     return headers[-1].read_text(encoding='utf-8', errors='replace') if headers else None
 
