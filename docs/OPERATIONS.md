@@ -1537,6 +1537,21 @@ About nine large material programs of the race also set the bits. Unset or
 RTX 4070 SUPER.
 Game-free coverage:
 [check_rsx_fp_depth_export.py](../scripts/check_rsx_fp_depth_export.py).
+`--rsx-switch RSX_DEPTH_READ_KEEP=1` keeps a sampled depth attachment a pixel
+shader resource while consecutive records read it. Without it (the default)
+every record that samples a depth attachment makes two transitions,
+`DEPTH_WRITE` to `PIXEL_SHADER_RESOURCE` and back; in a race nearly every
+main-scene draw samples the shadow map, so a frame made about 800 of them.
+With the switch a run of readers makes one pair. The attachment returns to
+`DEPTH_WRITE` before a record that does not read it, binds it as its DSV,
+clears, or converts a depth alias, and after the record loop, so every batch
+still ends with all attachments in `DEPTH_WRITE`. A D3D12 debug-layer race
+reported no errors. Measured result (2026-12-16, i7-12700K + RTX 4070 SUPER,
+7 v 7 race A/Bs, mean fps over the 90 s after the race HUD): +2.45 fps
+(p=0.047; first 30 s +2.83, p=0.014) and, with the time warp ended at the
+race loading screen, +1.53 fps (p=0.008; first 30 s +2.03, p=0.005).
+Game-free coverage:
+[check_rsx_depth_read_keep.py](../scripts/check_rsx_depth_read_keep.py).
 
 `--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then

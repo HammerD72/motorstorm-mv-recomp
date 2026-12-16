@@ -225,6 +225,8 @@ jobs:
         run: python scripts/check_rsx_native_depth.py
       - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
         run: python scripts/check_rsx_fp_depth_export.py
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Actual indexed vertex reuse regression
@@ -453,6 +455,8 @@ jobs:
         run: python scripts/check_rsx_native_depth.py
       - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
         run: python scripts/check_rsx_fp_depth_export.py --warp-only
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Evicted recorded pipelines execute (WARP)
