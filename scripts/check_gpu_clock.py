@@ -6,6 +6,9 @@ Rules, one test each:
 - without steamosctl apply refuses and runs no command;
 - apply sets the manual level and the clock and logs one line per change;
 - the normal exit, an error, SystemExit, SIGTERM, SIGINT and the interpreter exit restore auto;
+- the handlers get the plain signal number from the interpreter, as the interpreter passes it;
+- a second signal during the restore changes nothing;
+- a real SIGTERM and a real SIGINT in a child interpreter restore (POSIX only; SKIP on Windows);
 - a failed apply restores; a failed restore raises, logs, and a later call tries again;
 - apply and restore read the state back; without a change restore runs no command;
 - open_session applies and arms atexit and the signals; a clock outside 100..2000 is refused.
@@ -17,6 +20,7 @@ Usage: python scripts/check_gpu_clock.py [--no-mutants]
 import importlib.util
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -160,7 +164,8 @@ def test_06_sigterm_restores_then_ends_the_process(mod):
     session.apply()
     session.install_signals()
     assert sorted(sig.installed) == [signal.SIGINT, signal.SIGTERM], sig.installed
-    sig.handlers[signal.SIGTERM](signal.SIGTERM, None)
+    # The interpreter passes the plain number of the signal, not a signal.Signals member.
+    sig.handlers[signal.SIGTERM](int(signal.SIGTERM), None)
     assert steam.state == {"level": "auto", "mhz": None}, steam.state
     assert lines[-1] == "[gpu-clock] performance level auto again (signal SIGTERM)", lines
     assert sig.handlers[signal.SIGTERM] == signal.SIG_DFL
@@ -173,7 +178,7 @@ def test_07_sigint_restores_then_raises_keyboard_interrupt(mod):
                           kill=lambda pid, number: None)
     session.apply()
     session.install_signals()
-    raises(KeyboardInterrupt, lambda: sig.handlers[signal.SIGINT](signal.SIGINT, None))
+    raises(KeyboardInterrupt, lambda: sig.handlers[signal.SIGINT](int(signal.SIGINT), None))
     assert steam.state == {"level": "auto", "mhz": None}, steam.state
     assert lines[-1] == "[gpu-clock] performance level auto again (signal SIGINT)", lines
     assert sig.handlers[signal.SIGINT] is signal.default_int_handler
@@ -191,7 +196,7 @@ def test_08_signal_calls_the_handler_of_the_caller(mod):
                           kill=lambda pid, number: None)
     session.apply()
     session.install_signals()
-    sig.handlers[signal.SIGTERM](signal.SIGTERM, None)
+    sig.handlers[signal.SIGTERM](int(signal.SIGTERM), None)
     assert calls == [signal.SIGTERM], calls
     assert steam.state == {"level": "auto", "mhz": None}, steam.state
 
@@ -301,9 +306,89 @@ def test_18_signal_without_a_change_leaves_the_level(mod):
                           kill=lambda pid, number: None)
     session.apply()
     session.install_signals()
-    sig.handlers[signal.SIGTERM](signal.SIGTERM, None)
+    sig.handlers[signal.SIGTERM](int(signal.SIGTERM), None)
     assert steam.state == {"level": "manual", "mhz": 800} and steam.set_commands() == [], steam.commands
     assert len(lines) == 1, lines
+
+
+def test_19_second_signal_during_the_restore_changes_nothing(mod):
+    """The Deck: pkill and the stop of the unit send SIGTERM twice within the restore."""
+    steam, lines, sig, kills = SteamOS(), [], Signals(), []
+    session = mod.Session(800, run=steam, which=found, log=lines.append, sigmod=sig,
+                          kill=lambda pid, number: kills.append((pid, number)))
+    session.apply()
+    session.install_signals()
+    run = steam
+
+    def second_signal(args, timeout=10.0):
+        if list(args) == ["set-gpu-performance-level", "auto"] and not kills:
+            sig.handlers[signal.SIGTERM](int(signal.SIGTERM), None)
+        return run(args, timeout)
+
+    session._run = second_signal
+    sig.handlers[signal.SIGTERM](int(signal.SIGTERM), None)
+    restored = [line for line in lines if "auto again" in line]
+    assert restored == ["[gpu-clock] performance level auto again (signal SIGTERM)"], lines
+    assert kills == [(os.getpid(), signal.SIGTERM)], kills
+    assert steam.state == {"level": "auto", "mhz": None}, steam.state
+    assert steam.set_commands() == [["set-gpu-performance-level", "manual"], ["set-manual-gpu-clock", "800"],
+                                    ["set-gpu-performance-level", "auto"]], steam.commands
+
+
+# A child interpreter with the real signal path of the module. It sends itself the signal.
+CHILD = """import os, signal, sys, time
+sys.path.insert(0, sys.argv[1])
+import gpu_clock
+gpu_clock.open_session(800)
+print("READY", flush=True)
+try:
+    os.kill(os.getpid(), getattr(signal, sys.argv[2]))
+    while True:
+        time.sleep(0.5)
+except KeyboardInterrupt:
+    print("KEYBOARDINTERRUPT", flush=True)
+    sys.exit(130)
+"""
+# steamosctl of the child: the level and the clock are two files, every command is one log line.
+FAKE_STEAMOSCTL = """#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+    get-gpu-performance-level) echo "GPU performance level: $(cat "$FAKE_STATE")" ;;
+    get-manual-gpu-clock) echo "Manual GPU Clock: $(cat "$FAKE_MHZ")" ;;
+    set-gpu-performance-level) echo "$2" > "$FAKE_STATE"; if [ "$2" = auto ]; then echo 200 > "$FAKE_MHZ"; fi ;;
+    set-manual-gpu-clock) echo "$2" > "$FAKE_MHZ" ;;
+esac
+"""
+
+
+def test_20_real_signals_in_a_child_interpreter_restore(mod):
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        (folder / "steamosctl").write_text(FAKE_STEAMOSCTL, encoding="utf-8")
+        (folder / "steamosctl").chmod(0o755)
+        (folder / "child.py").write_text(CHILD, encoding="utf-8")
+        files = {"FAKE_LOG": folder / "commands", "FAKE_STATE": folder / "level", "FAKE_MHZ": folder / "mhz"}
+        env = dict(os.environ, PATH=f"{folder}{os.pathsep}{os.environ['PATH']}", PYTHONUNBUFFERED="1",
+                   **{key: str(path) for key, path in files.items()})
+        for name, code in (("SIGTERM", -signal.SIGTERM), ("SIGINT", 130)):
+            # The Deck before the session: automatic level, no command.
+            files["FAKE_STATE"].write_text("auto\n", encoding="utf-8")
+            files["FAKE_MHZ"].write_text("200\n", encoding="utf-8")
+            files["FAKE_LOG"].write_text("", encoding="utf-8")
+            done = subprocess.run([sys.executable, str(folder / "child.py"), str(SOURCE.parent), name],
+                                  env=env, capture_output=True, text=True, timeout=120)
+            out, err = done.stdout, done.stderr[-600:]
+            assert done.returncode == code, (name, done.returncode, out, err)
+            assert "[gpu-clock] performance level auto again (signal " + name + ")" in out, (name, out, err)
+            assert files["FAKE_STATE"].read_text().strip() == "auto", (name, out, err)
+            sets = [line for line in files["FAKE_LOG"].read_text().splitlines() if line.startswith("set-")]
+            # One apply and one restore: the signal path restores exactly once.
+            assert sets == ["set-gpu-performance-level manual", "set-manual-gpu-clock 800",
+                            "set-gpu-performance-level auto"], (name, sets, out, err)
+            assert "READY" in out and "ALIVE" not in out, (name, out, err)
+            assert ("KEYBOARDINTERRUPT" in out) == (name == "SIGINT"), (name, out, err)
 
 
 TESTS = sorted((name, fn) for name, fn in globals().items() if name.startswith("test_"))
@@ -312,8 +397,14 @@ TESTS = sorted((name, fn) for name, fn in globals().items() if name.startswith("
 MUTANTS = [
     ("error_path_restore", 'self.restore("apply failed")', "pass", 1,
      "a failed apply leaves the manual level"),
-    ("signal_restore", 'self.restore(f"signal {number.name}")', "pass", 1,
+    ("signal_restore", 'self.restore(f"signal {name}")', "pass", 1,
      "a signal does not restore"),
+    ("signal_number", "                self._on_signal(name, previous)\n",
+     "                self._on_signal(received, previous)\n", 1,
+     "the handler takes the name from the plain number that the interpreter passes"),
+    ("second_signal", "        if self._restoring:\n            return\n        self._restoring = True\n",
+     "        self._restoring = True\n", 1,
+     "a second signal during the restore restores again"),
     ("restore_level", '["set-gpu-performance-level", LEVEL_AUTO]', '["set-gpu-performance-level", LEVEL_MANUAL]', 1,
      "restore sets the manual level"),
     ("refusal", 'if self._which("steamosctl") is None:', "if False:", 1,
@@ -406,6 +497,8 @@ def main():
         print(f"CHECK FAILED: {len(failed)} of {len(TESTS)} tests failed: {', '.join(failed)}")
         return 1
     print(f"tests: {len(TESTS)} of {len(TESTS)} passed", flush=True)
+    if os.name != "posix":
+        print("test_20: SKIP on Windows (POSIX signals only; the Linux check runs it)", flush=True)
     if "--no-mutants" not in sys.argv:
         mutants()
     print("PASS gpu clock: every exit path restores the automatic performance level")

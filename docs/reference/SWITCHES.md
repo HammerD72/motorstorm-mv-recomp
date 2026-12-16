@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1146 switch names in 4 tables.
-441 rows have a complete mention. 705 rows have none.
+Scan result: 1147 switch names in 4 tables.
+442 rows have a complete mention. 705 rows have none.
 
 Exclusions of the scan:
 
@@ -1231,5 +1231,6 @@ switches of the game.
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
 | `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |
+| `PATH` | env host | scripts/check_gpu_clock.py:373 |  | `docs/BUILDING.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py:51 |  |  |
 | `VCINSTALLDIR` | env host | scripts/check_spu_stage_probe.py:619 |  |  |

@@ -15,6 +15,7 @@ Rules of `Session`:
   of the caller, the interpreter exit through `atexit_restore`, SIGTERM and SIGINT through the
   handlers of `install_signals`. A signal handler restores first and then does what the process did
   before: SIGTERM ends the process, SIGINT raises `KeyboardInterrupt`, a handler of the caller runs.
+  A signal that arrives during that restore changes nothing: the handler in course ends the process.
 """
 
 import atexit
@@ -60,6 +61,8 @@ class Session:
         self._log = log if log is not None else (lambda line: print(line, flush=True))
         # A command of this session changed the level, and no restore succeeded since then.
         self._touched = False
+        # A signal handler restores now.
+        self._restoring = False
         self.previous = {}  # signal name -> handler before install_signals()
 
     def level(self):
@@ -134,14 +137,20 @@ class Session:
             previous = self._sigmod.getsignal(number)
             self.previous[name] = previous
 
-            def handler(received, frame, previous=previous):
-                self._on_signal(received, previous)
+            # The interpreter hands a handler the plain number of the signal. The name comes from
+            # the signal this handler was installed for.
+            def handler(received, frame, name=name, previous=previous):
+                self._on_signal(name, previous)
 
             self._sigmod.signal(number, handler)
 
-    def _on_signal(self, number, previous):
+    def _on_signal(self, name, previous):
+        number = getattr(self._sigmod, name)
+        if self._restoring:
+            return
+        self._restoring = True
         try:
-            self.restore(f"signal {number.name}")
+            self.restore(f"signal {name}")
         finally:
             self._sigmod.signal(number, self._sigmod.SIG_DFL if previous is None else previous)
             if previous == self._sigmod.SIG_DFL or previous is None:
