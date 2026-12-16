@@ -1165,13 +1165,21 @@ static void gcm_fifo_read(u32 ea, u32* out, u32 n)
     for (u32 i = 0; i < n; i++) out[i] = rsx_fifo_block_word(p + i * 4u);
 }
 
-/* Counter line [fifocnt] (issue 333), one per flip word, for the A/B of the
- * Deck. words: the words that reach a method of the drain. passed: the words
- * with a method (the slot of the method is not K_NONE). unknown: the words
- * without one. calls: the calls of rsx_process_method. The per-word path
- * calls rsx_process_method for every word; the block path does not call it
- * for an unknown word. Only the thread of the FIFO touches the counters. */
+/* Counter line [fifocnt] (issue 333), one per flip, for the A/B of the Deck.
+ * words: the words that reach a method of the drain. passed: the words with
+ * a method (the slot of the method is not K_NONE). unknown: the words without
+ * one. calls: the calls of rsx_process_method. The per-word path calls
+ * rsx_process_method for every word; the block path does not call it for an
+ * unknown word. Only the thread of the drain touches the counters. */
 static unsigned long long s_fc_words, s_fc_passed, s_fc_unknown, s_fc_calls;
+
+/* A direct flip (gcm_flip_request with !in_fifo, for example the import
+ * cellGcmSetFlip) writes no flip word, so the drain does not reach the 0xFEAD
+ * case. The thread of the flip only sets this flag (release). The thread of
+ * the drain prints the line and resets the counters when it takes the flag
+ * (gcm_fc_direct_line, acq_rel): the flag is all the two threads share, and
+ * the counters of a line are whole. */
+static _Atomic int s_fc_direct_flip = 0;
 
 /* The per-word path counts one word before its call. */
 static void gcm_fc_word(u32 method)
@@ -1190,6 +1198,13 @@ static void gcm_fc_line(void)
             s_fc_words, s_fc_passed, s_fc_unknown, s_fc_calls);
     fflush(stderr);
     s_fc_words = s_fc_passed = s_fc_unknown = s_fc_calls = 0;
+}
+
+/* The line of a flip that set the flag, once. The thread of the drain calls
+ * this at the start and at the end of a drain pass. */
+static void gcm_fc_direct_line(void)
+{
+    if (atomic_exchange_explicit(&s_fc_direct_flip, 0, memory_order_acq_rel)) gcm_fc_line();
 }
 
 /* One packet of the FIFO whose words lie in one IO page (the caller holds
@@ -2217,6 +2232,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
      * the static for each word. */
     const int tr_on = s_tr_on;
      const char* why = "caught-up";
+    gcm_fc_direct_line();   /* issue 333: the line of a flip before this pass */
      while (s_fifo_getoff != put && budget-- > 0) {
         u32 ea = gcm_io2ea(s_fifo_getoff);
         if (!ea) {
@@ -2271,10 +2287,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
               if (dbg && (flips <= 8ull || (flips % 200ull) == 0))
                   fprintf(stderr, "[flipword] %llu FIFO flip words decoded%c",
                           flips, 10); }
-            gcm_fc_line();   /* issue 333: one counter line per flip word */
             if ((w & 0xFFFFFF00u) == GCM_FLIP_MARKER) {
                 /* Queued by _cellGcmSetFlipCommand, which already did the
-                 * guest-visible half of the request. */
+                 * guest-visible half of the request (in_fifo: it sets no
+                 * flag). The line prints here, at the flip word. */
+                gcm_fc_line();   /* issue 333: one counter line per flip */
                 s_current_display_buffer_id = w & 7u;
                 if (flip_lat_on()) flip_lat_edge(&s_fl_marker, get_timestamp_ns());
                 gcm_flip_drained();
@@ -2285,6 +2302,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
                  * gcm_flip_request -- count it here. */
                 rsx_fps_stats_on_flip();
             } else {
+                /* A direct request: it sets the flag, so the line prints at
+                 * the end of this pass (gcm_fc_direct_line). */
                 cellGcmSetFlipCommand(w & 0xFFu);
             }
             /* GCM_COMPOSITE_RT=<off>: a title that composites its final
@@ -2596,6 +2615,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
     if (budget <= 0 && s_fifo_getoff != put)
         why = "word-budget";
 
+    /* issue 333: the line of a flip that set the flag during this pass, and
+     * the line of a non-marker flip word of this pass: its request sets the
+     * flag (the 0xFEAD case calls cellGcmSetFlipCommand). */
+    gcm_fc_direct_line();
+
     /* Publish progress: get chases put; ref advances at most ONE queued fence
      * per tick (gcm_ref_push/gcm_ref_publish_one above) so every SET_REFERENCE
      * value stays observable to equality-waiters. The wrap recycle path polls
@@ -2826,6 +2850,8 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
         s_flip_drained_gen = s_flip_wait_gen;
         s_flip_pending = 1;   /* ticker: present BEFORE the next drain */
         s_flip_request_count++;
+        /* issue 333: the drain prints the counter line when it takes the flag */
+        atomic_store_explicit(&s_fc_direct_flip, 1, memory_order_release);
     }
     s_flip_requested_gen = s_flip_wait_gen;   /* GCM_FLIP_LIMIT_FPS: the beat leaves this flip to the take */
     ReleaseSRWLockExclusive(&s_flip_lock);
