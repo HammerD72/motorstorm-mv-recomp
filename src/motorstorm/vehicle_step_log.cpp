@@ -21,9 +21,13 @@
 #include <thread>
 #endif
 
-// Defined with the arm limit below: the Havok entry keeps the frame time for the limit.
+// Defined with the arm limit and the ragdoll feedback per tick below.
 namespace {
 bool armRagdollLimitOn();
+[[maybe_unused]] bool armRagdollPerTickOn();
+void armRagdollPerTickEntry();
+void armRagdollPerTickLine();
+void armRagdollPerTickTick(ppu_context*, float, bool);
 }
 
 void game_original_havok_update(ppu_context*, float tick_seconds);
@@ -433,6 +437,8 @@ void advanceWorld(ppu_context* context, bool trace) {
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
+        if (armRagdollPerTickOn())
+            armRagdollPerTickTick(context, seconds, remaining + physics_clock::hz < tick);
         // Only intermediate ticks need a copy. The view reads the last one live.
         if (remaining + physics_clock::hz >= tick)
             saveChaseInput(context);
@@ -473,6 +479,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
+        if (armRagdollPerTickOn()) armRagdollPerTickTick(context, seconds, tick + 1 == plan.ticks);
         // Only intermediate ticks need a copy. The view reads the last one live.
         if (tick + 1 < plan.ticks)
             saveChaseInput(context);
@@ -631,6 +638,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
     const bool log = logging();
     static thread_local unsigned entries = 0;
     Entry entry;
+    if (armRagdollPerTickOn()) armRagdollPerTickEntry();
     if (log) {
         entry.f1 = context->fpr[1];
         entry.lr = context->lr;
@@ -651,6 +659,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
         advanceWorld(context, trace);
     else
     game_original_havok_update(context, 0);
+    if (armRagdollPerTickOn()) armRagdollPerTickLine();
     if (armTrace()) entryFact.ticks = static_cast<unsigned>(trajectoryTick - entryFact.tickAtEntry);
     if (!log) return;
     if (frame.substeps == 0) {
@@ -1591,10 +1600,245 @@ void armRagdollLimitPose(ppu_context* context) {
 
 } // namespace
 
+namespace {
+
+// MS_ARM_RAGDOLL_PER_TICK=1 runs the ragdoll feedback once per Havok tick
+// (candidate B of the arm read). Character::ApplyRagdoll 0x237FC4 runs once
+// per frame, after the Havok entry of the frame, and gives the frame time
+// as dt to RagDollController::DoRagdollFeedback 0x2432B0. Its call of
+// hkRagdollRigidBodyController::driveToPose (0x243AD8) ends in
+// hkKeyFrameHierarchyUtility::applyKeyFrame 0x9A4D3C: the position error
+// and the rotation error become velocities through 1 / dt (0x9A53A8), and
+// the bodies get the velocities. A frame of two ticks holds one target for
+// two ticks. With the switch on, the Havok wrapper runs the feedback of
+// each character again after each tick that is not the last tick of the
+// entry, with the world time of that tick as dt. The natural call of the
+// frame is the call of the last tick: it runs with the time of that tick as
+// dt, and it does not run in a frame without a tick. The extra calls use
+// the animation pose of the frame before; the natural call uses the pose of
+// the frame. The feedback path of ApplyRagdoll needs the byte at +0x355,
+// the ragdoll controller at +0x350, no byte at +0x375 (the velocity delta)
+// and no byte at +0x354 (the crash ragdoll): a character on another path
+// gets no extra call. The thread holds one record for each of at most 16
+// characters (then the record of the next slot is replaced): self, the TOC
+// and the bool argument of its last call on the feedback path. A record
+// gives extra calls only when the natural call of the character ran after
+// the last entry with a tick. One [armtick] line per game second holds the
+// calls. The first line with a character that has a driver holds the gains
+// and the limits of two bones of the controller of the first such character
+// of the thread (11 floats of a record of stride 0x30), once per thread.
+// The line ends with the host thread (tid). An unset value or 0 switches it
+// off.
+[[maybe_unused]] bool armRagdollPerTickOn() {
+    static const bool on = [] {
+        const char* mode = std::getenv("MS_ARM_RAGDOLL_PER_TICK");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_ARM_RAGDOLL_PER_TICK must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return on;
+}
+
+constexpr unsigned ragdollCharacters = 16;
+
+struct RagdollCharacter {
+    std::uint32_t self = 0, toc = 0;
+    std::uint64_t tick = 0, frame = 0;
+    unsigned flag = 0;
+};
+
+struct RagdollPerTick {
+    RagdollCharacter character[ragdollCharacters] = {};
+    unsigned next = 0;
+    std::uint64_t tickedFrame = 0, entryTicks = 0, second = ~std::uint64_t(0);
+    std::uint64_t calls = 0, natural = 0, skipped = 0, extra = 0, framesExtra = 0, ticks = 0, frames = 0,
+                  maxTicks = 0;
+    float tickSeconds = 0.0f;
+    bool gains = true;  // the next line reads the gains of two bones
+    int count = 0, index[2] = {0, 0};
+    float gain[2][11] = {};
+};
+thread_local RagdollPerTick ragdollPerTick;
+
+// The path of the feedback in ApplyRagdoll (0x237FD8..0x238134).
+bool ragdollFeedbackPath(std::uint32_t self) {
+    return vm_read8(self + 0x355) && vm_read32(self + characterRagdoll) && !vm_read8(self + 0x375) &&
+           !vm_read8(self + 0x354);
+}
+
+RagdollCharacter* ragdollCharacter(std::uint32_t self) {
+    for (auto& record : ragdollPerTick.character)
+        if (record.self == self) return &record;
+    return nullptr;
+}
+
+RagdollCharacter* ragdollCharacterAdd(std::uint32_t self) {
+    for (auto& record : ragdollPerTick.character)
+        if (!record.self) {
+            record = RagdollCharacter{self, 0, 0, 0, 0};
+            return &record;
+        }
+    RagdollPerTick& per = ragdollPerTick;
+    RagdollCharacter& record = per.character[per.next];
+    per.next = (per.next + 1) % ragdollCharacters;
+    record = RagdollCharacter{self, 0, 0, 0, 0};
+    return &record;
+}
+
+// The control records that applyKeyFrame reads (0x9A5660..0x9A56A0): the
+// record of bone i is [[driver] + 0x30 * map[i]] with the bone map at
+// [driver + 0x24] (0 is the identity). The fields are c4, c8, cC, c10, c14,
+// c18, the weight, c20, c24, c28 and c2C. Reads two bones of the character
+// into the line state: the record 0 and the record at count / 2. False: the
+// character has no record.
+bool armRagdollPerTickGains(std::uint32_t self) {
+    RagdollPerTick& per = ragdollPerTick;
+    const auto controller = vm_read32(self + characterRagdoll);
+    const auto driver = controller ? vm_read32(controller + 0x18) : 0;
+    const auto records = driver ? vm_read32(driver) : 0;
+    const int count = driver ? static_cast<std::int32_t>(vm_read32(driver + 0x18)) : 0;
+    const auto map = driver ? vm_read32(driver + 0x24) : 0;
+    if (!records || count <= 0 || count > 4096) return false;
+    for (unsigned k = 0; k != 2; ++k) {
+        const int bone = k ? count / 2 : 0;
+        const int mapped = map ? static_cast<std::int32_t>(vm_read32(map + 4 * static_cast<unsigned>(bone)))
+                               : bone;
+        if (mapped < 0 || mapped >= count) {
+            per.index[k] = -1;
+            continue;
+        }
+        per.index[k] = mapped;
+        const std::uint32_t record = records + 0x30 * static_cast<std::uint32_t>(mapped);
+        for (unsigned c = 0; c != 11; ++c) per.gain[k][c] = guestFloat(record + 4 + 4 * c);
+    }
+    per.count = count;
+    return true;
+}
+
+// Character::ApplyRagdoll with the switch on. False: no tick ran since the
+// last feedback call of the character (a frame without a tick); the body
+// does not run. A tick ran: the time of that tick is the dt of the call.
+bool armRagdollPerTickNatural(ppu_context* context) {
+    RagdollPerTick& per = ragdollPerTick;
+    const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    ++per.calls;
+    RagdollCharacter* record = ragdollCharacter(self);
+    if (record && record->tick == trajectoryTick) {
+        ++per.skipped;
+        return false;
+    }
+    if (record) context->fpr[1] = per.tickSeconds;
+    ++per.natural;
+    if (!ragdollFeedbackPath(self)) {
+        if (record) *record = RagdollCharacter{};
+        return true;
+    }
+    if (!record) record = ragdollCharacterAdd(self);
+    record->toc = static_cast<std::uint32_t>(context->gpr[2]);
+    record->flag = static_cast<unsigned>(context->gpr[5]);
+    record->tick = trajectoryTick;
+    record->frame = per.tickedFrame;
+    return true;
+}
+
+// The entry of HavokUpdate starts.
+void armRagdollPerTickEntry() { ragdollPerTick.entryTicks = 0; }
+
+// After a tick of the entry. `last`: the tick is the last of the entry.
+void armRagdollPerTickTick(ppu_context* context, float seconds, bool last) {
+    RagdollPerTick& per = ragdollPerTick;
+    if (!per.entryTicks++) {
+        ++per.tickedFrame;
+        ++per.frames;
+    }
+    ++per.ticks;
+    if (per.entryTicks > per.maxTicks) per.maxTicks = per.entryTicks;
+    per.tickSeconds = seconds;
+    if (last) return;
+    bool any = false;
+    for (auto& record : per.character) {
+        if (!record.self || record.frame + 1 != per.tickedFrame) continue;
+        if (!ragdollFeedbackPath(record.self)) {
+            record = RagdollCharacter{};
+            continue;
+        }
+        // The entry of HavokUpdate keeps its registers: the call runs on a
+        // copy of its context. The stack, the thread, the reserve state and
+        // the non-volatile registers stay those of the entry.
+        ppu_context call = *context;
+        call.gpr[2] = record.toc;
+        call.gpr[3] = record.self;
+        call.gpr[5] = record.flag;
+        call.fpr[1] = seconds;
+        game_original_apply_ragdoll(&call);
+        record.tick = trajectoryTick;
+        ++per.extra;
+        any = true;
+    }
+    if (any) ++per.framesExtra;
+}
+
+// The end of the entry of HavokUpdate. A new game second prints the line of
+// the second before, when the second had a call or an extra call. One write:
+// the lines of two threads do not interleave. tid: the host thread.
+void armRagdollPerTickLine() {
+    RagdollPerTick& per = ragdollPerTick;
+    const std::uint64_t second = trajectoryTick / 30;
+    if (second == per.second) return;
+    const bool report = per.second != ~std::uint64_t(0);
+    per.second = second;
+    if (!report) return;
+    if (per.calls || per.extra) {
+        bool gains = false;
+        if (per.gains) {
+            // The controller of the first character with a driver.
+            for (const auto& record : per.character)
+                if (record.self && armRagdollPerTickGains(record.self)) {
+                    per.gains = false;
+                    gains = true;
+                    break;
+                }
+        }
+        char line[1024];
+        std::size_t used = 0;
+        appended(used, std::snprintf(line, sizeof(line),
+                                     "[armtick] calls=%llu natural=%llu skipped=%llu extra=%llu frames_extra=%llu "
+                                     "ticks=%llu frames=%llu max_ticks=%llu",
+                                     static_cast<unsigned long long>(per.calls), static_cast<unsigned long long>(per.natural),
+                                     static_cast<unsigned long long>(per.skipped), static_cast<unsigned long long>(per.extra),
+                                     static_cast<unsigned long long>(per.framesExtra),
+                                     static_cast<unsigned long long>(per.ticks), static_cast<unsigned long long>(per.frames),
+                                     static_cast<unsigned long long>(per.maxTicks)),
+                 sizeof(line));
+        if (gains) {
+            appended(used, std::snprintf(line + used, sizeof(line) - used, " gains count=%d", per.count), sizeof(line));
+            for (unsigned k = 0; k != 2; ++k) {
+                if (per.index[k] < 0) continue;
+                appended(used, std::snprintf(line + used, sizeof(line) - used,
+                                             " bone%d c4=%.3f c8=%.3f cC=%.3f c10=%.3f c14=%.3f c18=%.3f w=%.3f "
+                                             "c20=%.3f c24=%.3f c28=%.3f c2C=%.3f",
+                                             per.index[k], per.gain[k][0], per.gain[k][1], per.gain[k][2],
+                                             per.gain[k][3], per.gain[k][4], per.gain[k][5], per.gain[k][6],
+                                             per.gain[k][7], per.gain[k][8], per.gain[k][9], per.gain[k][10]),
+                         sizeof(line));
+            }
+        }
+        appended(used, std::snprintf(line + used, sizeof(line) - used, " tid=%llu\n",
+                                     static_cast<unsigned long long>(hostThreadId())),
+                 sizeof(line));
+        std::fwrite(line, 1, used, stderr);
+    }
+    per.calls = per.natural = per.skipped = per.extra = per.framesExtra = 0;
+    per.ticks = per.frames = per.maxTicks = 0;
+}
+
+} // namespace
+
 // Character::ApplyRagdoll(float, bool) 0x237FC4: the trace keeps the state of
 // the ragdoll, the mid bone of each arm and its rigid body before and after
 // the body. MS_ARM_RAGDOLL_BLEND_ZERO=1 writes the blend weight to 0 here.
 void motorstorm_observe_apply_ragdoll(ppu_context* context) {
+    if (armRagdollPerTickOn() && !armRagdollPerTickNatural(context)) return;
     RagdollFrame* frame = nullptr;
     if (armTrace()) {
         const auto self = static_cast<std::uint32_t>(context->gpr[3]);

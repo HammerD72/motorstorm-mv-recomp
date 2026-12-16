@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1148 switch names in 4 tables.
-443 rows have a complete mention. 705 rows have none.
+Scan result: 1149 switch names in 4 tables.
+444 rows have a complete mention. 705 rows have none.
 
 Exclusions of the scan:
 
@@ -532,10 +532,11 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_ANSWER` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:218 |  |  |
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:73 |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:171 |  |  |
-| `MS_ARM_RAGDOLL_BLEND_ZERO` | env | src/motorstorm/vehicle_step_log.cpp:1043 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_POS_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1447 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_ROT_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1448 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1028 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_BLEND_ZERO` | env | src/motorstorm/vehicle_step_log.cpp:1052 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_PER_TICK` | env | src/motorstorm/vehicle_step_log.cpp:1634 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_POS_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1456 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_ROT_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1457 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1037 |  | `docs/NATIVE_GAME.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:167 |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:180 |  | `docs/OPERATIONS.md` |
@@ -577,10 +578,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |
-| `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:78 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:82 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:107 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:120 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:93 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:97 |  | `docs/OPERATIONS.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:717 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11190 |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3912 |  | `docs/VENDOR.md` |

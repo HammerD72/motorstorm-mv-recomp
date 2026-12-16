@@ -1548,6 +1548,30 @@ Check: the `arm limit` and `arm limit off` cases of
 `python scripts/check_vehicle_step_log.py`. The fixture runs 19 rounds of
 `ApplyRagdoll` with three bones. Mutants `arm limit without the frame time of the entry`, `arm limit without the position switch`, `arm limit without the turn switch`, `arm limit with the switches off`, `arm limit of another rider`, `arm limit at every call site`, `arm limit ignores the countdown`, `arm limit ignores the blend`, `arm limit ignores the gap`, `arm limit ignores the state type`, `arm limit ignores the controller`, `arm limit ignores the count of bones`, `arm limit skips the translation`, `arm limit skips the turn`, `arm limit without the hemisphere choice`, `arm limit keeps the pose of the frame before`, `arm limit ignores the frame time`, `arm limit counts two calls`, `arm limit drops the bones of the line`, `arm limit drops the clamped bones of the line`, `arm limit drops the largest translation`, `arm limit drops the largest angle`, `arm limit prints a line at the first frame`, `arm limit reads the array of the world transform` must fail.
 
+Ragdoll feedback per tick. `MS_ARM_RAGDOLL_PER_TICK=1` runs the ragdoll
+feedback of each character once per Havok tick. `Character::ApplyRagdoll`
+0x237FC4 runs once per frame after the Havok entry and gives the frame time
+to `RagDollController::DoRagdollFeedback` 0x2432B0. `applyKeyFrame` 0x9A4D3C
+divides the position error and the rotation error by dt (0x9A53A8) and sets
+the velocities of the bodies; its four limits take no dt. With the switch
+on, the Havok wrapper runs the feedback again after each tick that is not
+the last tick of the entry, with the time of that tick as dt. The natural
+call of the frame runs with the time of the last tick as dt and does not
+run in a frame without a tick. Only a character on the feedback path of
+`ApplyRagdoll` gets an extra call: the crash ragdoll and the velocity
+delta get none. The extra calls use the animation pose of the frame
+before. The thread holds one record for each of at most 16 characters.
+One `[armtick]` line per game second holds the calls, the skipped calls,
+the extra calls, the frames with an extra call, the ticks and the frames
+with a tick; the first line holds the gains and the limits of two bones.
+An unset value or 0 switches it off.
+
+Check: the `arm per tick`, `arm per tick measured clock` and `arm per tick
+off` cases of `python scripts/check_vehicle_step_log.py`. The fixture runs
+40 frames with three characters, a frame without a tick after a frame with
+two ticks, a character on the crash ragdoll path and a character without a
+call for two frames. Mutants `per tick with the switch off`, `per tick keeps the frame time of the natural call`, `per tick runs after the last tick`, `per tick runs with a stale record`, `per tick on the crash ragdoll path`, `per tick on the path of the velocity delta`, `per tick runs the natural call of a frame without a tick`, `per tick gives the frame time to the extra call`, `per tick prints no line`, `per tick without the gains`, `per tick prints the gains on each line`, `per tick gains of a character without a driver`, `per tick reads c18 at c14`, `per tick keeps one character`, `per tick counts each tick as a frame`, `per tick loses the frame of the record`, `per tick keeps the record of another path`, `per tick without the measured clock`, `per tick drops the extra calls of the line`, `per tick extra call with the TOC of HavokUpdate`, `per tick extra call without the bool argument` must fail.
+
 Switch. `MS_FRAME_TICKS` selects the path. The launcher option is
 `--frame-ticks {0,1}`. `launch.json` records the value.
 
