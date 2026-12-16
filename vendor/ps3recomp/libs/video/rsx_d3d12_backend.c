@@ -7986,6 +7986,8 @@ static void perf_batch_finish(double started)
 
 static void rsx_vertex_profile_finish(void);
 
+/* Guest draw and clear callbacks since the last render_frame (RSX_SUBMIT_GUEST). */
+static u32 s_batch_guest_draws;
 static void render_frame(void)
 {
     double _rf0 = perf_on() ? perf_now() : 0.0;
@@ -9582,6 +9584,7 @@ static void render_frame(void)
     s_d3d.vb_offset  = 0; /* reset for next frame */
     s_d3d.vp_vb_offset = 0;
     s_d3d.draw_count = 0;
+    s_batch_guest_draws = 0;
     s_draw_seg_count = 0;   /* the extra segments of the frame's records */
     s_join_slots = 0;       /* and the constant slots of their joined draws */
     s_draw_arg_count = 0;   /* their indirect arguments */
@@ -10169,6 +10172,18 @@ static int drain_overlap(void)
  * of the frame is submitted earlier and less is left to record when the read
  * arrives. Reads stay coherent: nothing is served before its write retires.
  * Each extra batch costs one render_frame and one GPU retirement. */
+/* RSX_SUBMIT_GUEST=1 (opt-in; default 0 counts records): RSX_SUBMIT_DRAWS
+ * counts the guest draw and clear callbacks of the batch, not its records.
+ * RSX_DRAW_MERGE folds several guest draws into one record, so a record cap
+ * submits later in the frame when merging is on; counting guest draws keeps
+ * the submit points of the cap the same with merging on or off. Native
+ * joined draws are not guest callbacks and are not counted. */
+static int submit_count_guest(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = rsx_env_once("RSX_SUBMIT_GUEST"); v = e && e[0] == '1' && !e[1]; }
+    return v;
+}
 static u32 submit_draws_cap(void)
 {
     static int parsed;
@@ -10231,7 +10246,8 @@ static void ensure_draw_record_capacity(void)
     cpu_surface_flush_recorded(0);
     {
         u32 cap = submit_draws_cap();
-        if (cap && s_d3d.initialized && s_d3d.draw_count >= cap) {
+        u32 held = submit_count_guest() ? s_batch_guest_draws : s_d3d.draw_count;
+        if (cap && s_d3d.initialized && s_d3d.draw_count && held >= cap) {
             rsx_retire_stats_submit(RSX_RETIRE_SUBMITCAP);
             submit_record_capacity(NULL, 0);
         }
@@ -10281,6 +10297,7 @@ static void d3d12_present(void* ud, u32 buffer_id)
 static void record_surface_clear(u32 rt, u32 width, u32 height, const u32 mrt[3],
     const float color[4], u32 flags, float depth, u8 stencil)
 {
+    s_batch_guest_draws++;
     ensure_draw_record_capacity();
     D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count++];
     memset(dr, 0, sizeof(*dr));
@@ -11796,6 +11813,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
           if (((++n) % 20000) == 0)
               printf("[backend] arrays callbacks=%lld (prim=%u count=%u)\n", n, primitive, count), fflush(stdout); } }
     (void)ud;
+    s_batch_guest_draws++;
     /* Log the first 20 calls in detail, then every 1000th to show liveness
      * without flooding. */
     static u64 s_total = 0;
@@ -12117,6 +12135,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
           if (((++n) % 20000) == 0)
               printf("[backend] indexed callbacks=%lld (prim=%u count=%u)\n", n, primitive, count), fflush(stdout); } }
     (void)ud;
+    s_batch_guest_draws++;
     static int log_count = 0;
     if (log_count < 8) {
         printf("[D3D12] draw_indexed(prim=%u, first=%u, count=%u)\n",
