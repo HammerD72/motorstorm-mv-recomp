@@ -7087,3 +7087,50 @@ Steam Deck is halted for this issue. Estimate for the Deck, with 298,700 words
 per fresh frame and the decode of the Deck at 2.8 times the ns per word of
 this host: the cut is 0.7 to 3.3 ms per fresh frame, by the model of the
 words without a name (`low` 0.7, `known` 0.8, `high` 2.7, `wide` 3.3).
+
+## FIFO trace ring only with `GCM_RECDBG` (#333)
+
+Game-side addition (issue 333). No fork commit.
+The FIFO walker in `vendor/ps3recomp/libs/video/cellGcmSys.c` stored each
+word it consumed in a ring of 64 entries. The one reader of the ring is
+`gcm_fifo_dump_around`, and it runs only with `GCM_RECDBG`. The ring is now
+written only when `GCM_RECDBG` is set, so its bytes are equal to the bytes
+of the old ring when the switch is on. The walker reads the switch once into
+a static, then into a local before its loop.
+
+Checks:
+- `python scripts/check_rsx_fifo_trace.py` (Windows `clang-cl`): the fixture
+  `scripts/fixtures/rsx_fifo_trace.c` with the harness
+  `scripts/fixtures/rsx_fifo_harness.h` compiles the walker in one unit,
+  sends 200 words, and compares the ring. Without the switch the ring keeps
+  its fill. With the switch the ring holds the last 64 words and
+  `gcm_fifo_dump_around` prints them in order. 6 of 6 compiled mutants and
+  8 of 8 audit mutants are rejected. The check runs in the Windows job of
+  `.github/workflows/source-audit.yml`.
+
+Bench: `python scripts/bench_rsx_fifo.py --against 5cda11c2 --reps 5`
+(Windows `clang-cl`). The fixture `scripts/fixtures/bench_rsx_fifo.c` sends
+the word model of one frame of the race through the walker with the real
+decoder (`scripts/fixtures/bench_rsx_words.h`, shared with
+`scripts/fixtures/bench_rsx_decode.c`). ns per FIFO word. `A` is the walker
+of `5cda11c2`, `B` the walker of this change. Each value is the minimum of
+five runs. The checksum of each case is equal for the two builds. Record:
+`temp/checks/bench-rsx-fifo-20261216T020640.192961Z/result.json`.
+
+| Case | FIFO words | A | B | Cut (A - B) |
+|---|---:|---:|---:|---:|
+| mix low | 50,508 | 8.29 | 7.38 | 0.91 |
+| mix high | 65,236 | 5.90 | 5.42 | 0.48 |
+| mix wide | 65,236 | 6.84 | 6.12 | 0.72 |
+| known (24 counted methods) | 34,997 | 7.57 | 7.64 | -0.07 |
+| zero (headers with no word) | 300,000 | 4.80 | 4.79 | 0.01 |
+
+The first form of the gate read the static in the loop. The host bench of
+that form was slower in three cases (0.21 to 0.52 ns per word): a function
+call in the loop made the compiler load the static for each word. The local
+copy removed that cost.
+
+Measured result: the Deck capture of build 8 (`play-20261215T151323Z`) holds
+0.52 ms per fresh frame at the two ring stores in the walker. The gain of
+this change on the Deck is an estimate, not a measurement: the Deck is
+halted.

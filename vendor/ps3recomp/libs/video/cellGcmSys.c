@@ -1690,6 +1690,10 @@ static void gcm_fifo_bad_branch(const char* kind, u32 target, u32 word)
 #define GCM_TRACE_N 64
 static u32 s_tr_off[GCM_TRACE_N], s_tr_w[GCM_TRACE_N];
 static u32 s_tr_i = 0;
+/* The ring is written only with GCM_RECDBG, the switch of its one reader.
+ * The three stores cost time on each word of the race (issue 333). The
+ * walker reads the switch once, before its loop. */
+static int s_tr_on = 0;
 
 
 static void gcm_fifo_dump_around(u32 getoff)
@@ -2133,6 +2137,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
     if (s_fifo_flags < 0) {
         const char* e;
         e = rsx_env_once("TCONST_FIFO");    s_tconst_fifo = e ? atoi(e) : 0;
+        s_tr_on = rsx_env_once("GCM_RECDBG") ? 1 : 0;
         s_subch7_dbg = rsx_env_once("GCM_SUBCH7") ? 1 : 0;
         s_obj_dbg    = rsx_env_once("GCM_OBJDBG") ? 1 : 0;
         e = rsx_env_once("GCM_SUBCH1_2D");  s_subch1_2d = e ? atoi(e) : 0;
@@ -2150,8 +2155,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
     /* GCM_DRAINDBG also reports WHY each pass stopped. A drain that ends far
      * short of `put` every tick is the signature of a FIFO that can never
      * catch up, and the reason is the whole diagnosis. */
-    const char* why = "caught-up";
-    while (s_fifo_getoff != put && budget-- > 0) {
+    /* A local copy: a function call in the loop would make the compiler load
+     * the static for each word. */
+    const int tr_on = s_tr_on;
+     const char* why = "caught-up";
+     while (s_fifo_getoff != put && budget-- > 0) {
         u32 ea = gcm_io2ea(s_fifo_getoff);
         if (!ea) {
             /* An absent mapping does not authorize a new entry point.
@@ -2168,9 +2176,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
             break;
         }
         u32 w = vm_read32(ea);
-        s_tr_off[s_tr_i % GCM_TRACE_N] = s_fifo_getoff;
-        s_tr_w[s_tr_i % GCM_TRACE_N] = w;
-        s_tr_i++;
+        if (tr_on) {
+            s_tr_off[s_tr_i % GCM_TRACE_N] = s_fifo_getoff;
+            s_tr_w[s_tr_i % GCM_TRACE_N] = w;
+            s_tr_i++;
+        }
         u32 type = w >> 29;
 
 #ifdef MOTORSTORM_NATIVE_SHADOW_PASS
