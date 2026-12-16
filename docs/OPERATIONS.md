@@ -1814,6 +1814,22 @@ The launcher clears an inherited cap and records the selection. Game-free
 coverage: [check_rsx_submit_draws.py](../scripts/check_rsx_submit_draws.py)
 and the cap case in [check_rsx_record_retire.py](../scripts/check_rsx_record_retire.py).
 
+`--rsx-switch RSX_SUBMIT_GUEST=1` (opt-in; only the value `1` is on) makes the
+cap count the guest draw and clear callbacks of the batch instead of its
+records. `RSX_DRAW_MERGE` folds several guest draws into one record, so with
+merging on a record cap submits later in the frame. Counting guest draws keeps
+the submit points of `--submit-draws` the same with merging on or off. The cap
+still needs a record in the batch, and it is checked at the same draw
+boundaries. Native joined draws are not guest callbacks and are not counted.
+Measured result (2026-12-15, contributor host: i7-12700K + RTX 4070 SUPER;
+unattended race, mean fps over the 90 s after the race HUD; this branch's
+renderer chain): `--submit-draws 1024` with the switch gives 57.50 fps,
+against 56.40 for a record cap of 256 (8 runs per arm, +1.09 +/- 0.39,
+p = 0.009). A record cap of 1024 with merging on holds light frames near
+18.5 ms. Game-free coverage:
+[check_rsx_submit_guest.py](../scripts/check_rsx_submit_guest.py) and the
+guest case in [check_rsx_record_retire.py](../scripts/check_rsx_record_retire.py).
+
 `--drain-overlap default|0|1` sets `RSX_DRAIN_OVERLAP` for `0` and `1`. With
 `1` the renderer records the next batch while a submitted capacity batch
 executes on the GPU. The GPU wait after the drain is skipped. At most one

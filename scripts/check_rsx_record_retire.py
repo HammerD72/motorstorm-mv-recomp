@@ -70,11 +70,25 @@ def main():
         r=subprocess.run([str(exe),'0','cap'],capture_output=True,text=True,timeout=10)
         if r.returncode!=0 or 'PASS: draw cap' not in r.stdout:
             raise RuntimeError(f'draw cap: {r.returncode} {r.stdout} {r.stderr}')
-        for name, before, after in (('cap-ignored', 'if (cap && s_d3d.initialized && s_d3d.draw_count >= cap)', '(void)cap; if (0)'),
-                                    ('cap-exact', 's_d3d.draw_count >= cap', 's_d3d.draw_count == cap'),
+        for name, before, after in (('cap-ignored', 'if (cap && s_d3d.initialized && s_d3d.draw_count && held >= cap)', '(void)cap; (void)held; if (0)'),
+                                    ('cap-exact', 'held >= cap', 'held == cap'),
                                     ('cap-uninitialized', 'cap && s_d3d.initialized && ', 'cap && ')):
             mutated(name, before, after)
             r=subprocess.run([str(exe),'0','cap'],capture_output=True,text=True,timeout=10)
+            if r.returncode == 0:
+                raise RuntimeError(name + ' was not exposed')
+        # RSX_SUBMIT_GUEST=1: the cap counts guest draws, needs a record, and
+        # counts records with the switch off.
+        unit.write_text((FIX/'rsx_record_retire.c.in').read_text().replace('@FUNCTIONS@', bodies))
+        compile_c(unit, exe, VIDEO, out)
+        r=subprocess.run([str(exe),'0','guest'],capture_output=True,text=True,timeout=10)
+        if r.returncode!=0 or 'PASS: guest draw cap' not in r.stdout:
+            raise RuntimeError(f'guest draw cap: {r.returncode} {r.stdout} {r.stderr}')
+        for name, before, after in (('guest-ignored', 'submit_count_guest() ? s_batch_guest_draws : s_d3d.draw_count', 's_d3d.draw_count'),
+                                    ('guest-always', 'submit_count_guest() ? s_batch_guest_draws : s_d3d.draw_count', 's_batch_guest_draws'),
+                                    ('empty-batch', 's_d3d.initialized && s_d3d.draw_count && held', 's_d3d.initialized && held')):
+            mutated(name, before, after)
+            r=subprocess.run([str(exe),'0','guest'],capture_output=True,text=True,timeout=10)
             if r.returncode == 0:
                 raise RuntimeError(name + ' was not exposed')
         # RSX_DRAIN_OVERLAP must actually drop the post-drain wait.
@@ -91,5 +105,5 @@ def main():
         r=subprocess.run([str(exe),'0','join'],capture_output=True,text=True,timeout=10)
         if r.returncode == 0:
             raise RuntimeError('a record limit that ignores the join slots was not exposed')
-        print('PASS: actual retirement rejects incomplete/device-error fences before and after drain on both frames, serialized and overlapped; draw cap submits at the first boundary at or past it; post-drain, pre-drain, ignored-switch, 3 draw-cap and the join-slot record-limit controls exposed')
+        print('PASS: actual retirement rejects incomplete/device-error fences before and after drain on both frames, serialized and overlapped; draw cap submits at the first boundary at or past it; post-drain, pre-drain, ignored-switch, 3 draw-cap, 3 guest-cap and the join-slot record-limit controls exposed')
 if __name__=='__main__': main()

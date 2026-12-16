@@ -19,6 +19,9 @@ static struct { int on; unsigned long long ran, fell_back, wait_ticks; } s_rsx_f
 static int drain_overlap(void) { return overlap; }
 static u32 cap;   /* RSX_SUBMIT_DRAWS stand-in; parsing is checked by check_rsx_submit_draws.py */
 static u32 submit_draws_cap(void) { return cap; }
+static int guest;   /* RSX_SUBMIT_GUEST stand-in; parsing and counting are checked by check_rsx_submit_guest.py */
+static int submit_count_guest(void) { return guest; }
+static u32 s_batch_guest_draws;   /* guest draw and clear callbacks of the batch */
 static u32 s_join_slots;   /* constant slots of the joined draws of the native pass (issue 333): none unless a case sets them */
 static void cpu_surface_flush_recorded(int at_pump) { (void)at_pump; }   /* early CPU-read submission: no queued reads here */
 static HRESULT removed(struct Device* d) { (void)d; int m = mode >= 5 && waits == 2 ? mode - 4 : mode < 5 ? mode : 0; return m==2 ? -1 : m==3 ? 1 : 0; }
@@ -45,6 +48,16 @@ int main(int argc,char**argv) {
   s_d3d.initialized=0; s_d3d.draw_count=2; ensure_draw_record_capacity();
   if(renders!=1||s_d3d.draw_count!=2) return 6;                   /* never before the backend is up */
   puts("PASS: draw cap submits through the capacity drain at the first boundary at or past it"); return 0; }
+ for(int i=2;i<argc;++i) if(!strcmp(argv[i],"guest")) { /* RSX_SUBMIT_GUEST=1: the cap counts guest draws, not records */
+  cap=4; guest=1; s_d3d.draw_count=2; s_batch_guest_draws=3; ensure_draw_record_capacity();
+  if(waits||renders||s_d3d.draw_count!=2) return 9;              /* 3 guest draws, below the cap: nothing */
+  s_batch_guest_draws=5; ensure_draw_record_capacity();           /* 5 guest draws in 2 merged records: submits */
+  if(mode||waits!=2||renders!=1||s_d3d.draw_count) return 10;
+  s_batch_guest_draws=6; ensure_draw_record_capacity();           /* no record held: nothing to submit */
+  if(renders!=1) return 11;
+  guest=0; s_d3d.draw_count=3; s_batch_guest_draws=9; ensure_draw_record_capacity();
+  if(renders!=1||s_d3d.draw_count!=3) return 12;                  /* switch off: records counted, 3 < 4 */
+  puts("PASS: guest draw cap submits once the guest draws reach it, with a record held"); return 0; }
  ensure_draw_record_capacity();
  if(overlap){ /* the next batch fills while the first may still run */
   if(waits!=1||renders!=1) return 3;

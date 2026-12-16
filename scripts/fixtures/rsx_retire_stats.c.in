@@ -29,6 +29,9 @@ static char order[8];
 static int cpu_surface_flush_wanted(int at_pump) { (void)at_pump; order[order_n++] = 'F'; return flush_wanted; }
 static int cpu_surface_eager_wanted(int at_pump) { (void)at_pump; order[order_n++] = 'E'; return eager_wanted; }
 static u32 submit_draws_cap(void) { return (u32)cap; }
+/* RSX_SUBMIT_GUEST stand-in, off: the cap counts records (check_rsx_record_retire.py covers it on). */
+static int submit_count_guest(void) { return 0; }
+static u32 s_batch_guest_draws;
 /* RSX_NO_BATCH_RETIRE stand-in: the unit static, off. */
 static struct { int on; unsigned long long ran, fell_back, wait_ticks; } s_rsx_flip_no_batch_retire;
 static int drain_overlap(void) { return overlap; }

@@ -56,6 +56,7 @@ static void vp_upload_dispose(void* context, rsx_upload_buffer* b)
     free(b->memory);
 }
 static int vm_watch_enable(void) { abort(); }
+static u32 s_batch_guest_draws;   /* RSX_SUBMIT_GUEST counter: the production callbacks count into it; this stub ignores it */
 static void ensure_draw_record_capacity(void)
 {
     if (s_d3d.draw_count >= MAX_DRAWS) {
