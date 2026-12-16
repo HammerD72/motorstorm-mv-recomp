@@ -61,8 +61,18 @@ FUNCTIONS = (
      "941f9678a037ff2e453c544bcfe9e6503f1752e7c9b622e011b26f328514a23f"),
     ("func_00335058", "game_original_level_damage", "motorstorm_observe_level_damage",
      "e2b76f7a35cdc88883e22a1da481dd97eacbd241d28425817fe1d30ba1deaf1b"),
-    ("func_00152DB0", "game_original_kill_driver", "motorstorm_observe_kill_driver",
-     "3f883c3c16cc49da8c75bf4cac736e175c8e6968bf248ab84174a59af5c42fa7"),
+     ("func_00152DB0", "game_original_kill_driver", "motorstorm_observe_kill_driver",
+      "3f883c3c16cc49da8c75bf4cac736e175c8e6968bf248ab84174a59af5c42fa7"),
+    ("func_00236920", "game_original_ik_fixup", "motorstorm_observe_ik_fixup",
+     "6f50aa20e41dbd329a5ea5b0fba82c1116a6c56b54479a26ed7d2a068c7751bf"),
+    ("func_0023D638", "game_original_do_arm_ik", "motorstorm_observe_do_arm_ik",
+     "f49bc63b50f610e7f29286b1b3314b3238fea0455c69f0e0b8709da8b08449cc"),
+    ("func_0023D070", "game_original_do_foot_ik", "motorstorm_observe_do_foot_ik",
+     "ed2f636e765837c2924970ed8b34d59b8f5ec4f575f48d473063a76fb8bb9a4b"),
+    ("func_006D73FC", "game_original_hierarchy_get", "motorstorm_observe_hierarchy_get",
+     "acd5742ddc79bd1014fc1941ccc1eed1294e06b5bc5becfc4c30851bd05b9dff"),
+    ("func_0085BEE0", "game_original_evaluate_hierarchy", "motorstorm_observe_evaluate_hierarchy",
+     "5a8a4cbb3f31a711e79ae7d6df9b6ad47b16c19f2e21bdc703157d54bb15a04f"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
@@ -193,6 +203,7 @@ HEADER = ("#pragma once\n#include <cstdint>\n"
           "std::uint8_t vm_read8(std::uint64_t address);\n")
 FIXTURE = r'''#include "ppu_recomp.h"
 #include "physics_clock.h"
+#include "transform_jobs.h"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -209,6 +220,11 @@ void motorstorm_observe_apply_car_action(ppu_context*);
 void motorstorm_observe_apply_bike_action(ppu_context*);
 void motorstorm_observe_chase_update(ppu_context*);
 void motorstorm_observe_chase_init(ppu_context*);
+void motorstorm_observe_ik_fixup(ppu_context*);
+void motorstorm_observe_do_arm_ik(ppu_context*);
+void motorstorm_observe_do_foot_ik(ppu_context*);
+void motorstorm_observe_hierarchy_get(ppu_context*);
+void motorstorm_observe_evaluate_hierarchy(ppu_context*);
 
 namespace {
 // One VehicleAction. The lifted applyActionPreUpdate writes the count at +0x0C.
@@ -794,6 +810,131 @@ void secondUpdateTest() {
     std::puts("one clock ok");
 }
 
+
+// The arm trace. The stand-ins of the IK read the guest memory that armTest
+// maps: the player rides the vehicle 00F0C104, the Character is at 0xB000,
+// the vehicle hierarchy at 0x8800, the IKController at 0x8400 and the pose at
+// 0x8500 with its bones at 0x8600. The stand-in of IKFixUp plays one call of
+// the player: the hierarchy getter, two legs, two arms and one lifted
+// evaluation. The body of DoArmIK moves the first bone of the arm by one
+// unit along x.
+int hierarchyCalls = 0;
+bool armPlaysArms = true;
+void game_original_hierarchy_get(ppu_context* ctx) {
+    ctx->gpr[3] = hierarchyCalls++ == 0 ? 0x8800 : 0x8884;
+}
+void game_original_evaluate_hierarchy(ppu_context*) {}
+void game_original_do_foot_ik(ppu_context*) {}
+void game_original_do_arm_ik(ppu_context* ctx) {
+    const auto controller = static_cast<std::uint32_t>(ctx->gpr[3]);
+    const int bone = static_cast<int>(vm_read32(controller + 4 * static_cast<std::uint32_t>(ctx->gpr[5])));
+    putFloat(0x8600 + 48 * bone, static_cast<float>(bone) + 1.0f);
+}
+void game_original_ik_fixup(ppu_context*) {
+    ppu_context call{};
+    // IKFixUp reads the hierarchy first; UpdatePosition asks for it too.
+    call.lr = 0x002369F0;
+    motorstorm_observe_hierarchy_get(&call);
+    call.lr = 0x002341D8;
+    motorstorm_observe_hierarchy_get(&call);
+    if (!armPlaysArms) return;
+    call.lr = 0;
+    for (int leg = 0; leg != 2; ++leg) {
+        call.gpr[3] = 0x8400;
+        call.gpr[4] = 0x8500;
+        call.gpr[5] = static_cast<std::uint64_t>(leg);
+        call.gpr[6] = 0x8C40 + 0x10 * leg;
+        motorstorm_observe_do_foot_ik(&call);
+    }
+    for (int arm = 0; arm != 2; ++arm) {
+        call.gpr[3] = 0x8400;
+        call.gpr[4] = 0x8500;
+        call.gpr[5] = static_cast<std::uint64_t>(arm);
+        call.gpr[6] = 0x8C00 + 0x20 * arm;
+        call.gpr[7] = call.gpr[6] + 0x10;
+        call.gpr[8] = static_cast<std::uint64_t>(1 - arm);
+        call.gpr[9] = static_cast<std::uint64_t>(arm);
+        motorstorm_observe_do_arm_ik(&call);
+    }
+    // A native evaluation and a lifted evaluation finish inside the call.
+    motorstorm::jobs::native_thread.store(motorstorm::jobs::thread_hash());
+    motorstorm::jobs::native_finished.fetch_add(1);
+    motorstorm_observe_evaluate_hierarchy(&call);
+}
+
+// The arm trace: one line for the rider of the player. A rider of another
+// vehicle and a call without an arm IK print nothing. Five native and two
+// lifted evaluations finished before the call. With one clock for all, five
+// Havok entries run before the IK: frame 1 plans three ticks and runs none;
+// frame 2 plans three and runs three; frame 3 plans one and runs three;
+// frame 4 plans none and runs one; frame 5 runs none. The thread of the IK
+// is in frame 5 at tick 7. The last entry that completed a tick is frame 4.
+void armTest() {
+    guestMapped = true;
+    if (physics_clock::wholeTickFrames()) {
+        advance(100000);
+        advance(100000);
+        advance(33334);
+        advance(0);
+        advance(0);
+        if (ticks != 7) std::abort();
+    }
+    put(0x4000 + 4, 1);
+    put(0x4000 + 0x66E0, 0);
+    put(0x4000 + 0x10 + 0x7C, 0x00F0C104); // Driver 0: the vehicle of the player.
+    put(0xB000 + 0x310, 0x00F0C104);
+    put(0x8800 + 0x08, 6);
+    put(0x8800 + 0x10, 0x8900);
+    put(0x8800 + 0x1C, 1);
+    put(0x8500 + 0x10, 0x8600);
+    for (unsigned i = 0; i != 4; ++i) {
+        put(0xB000 + 0xAC + 4 * i, 3 + i);
+        putFloat(0x8900 + 0x40 * (3 + i) + 0x30, 100.5f + static_cast<float>(i));
+        putFloat(0x8900 + 0x40 * (3 + i) + 0x34, 0.5f + static_cast<float>(i));
+        putFloat(0x8900 + 0x40 * (3 + i) + 0x38, 0.25f);
+    }
+    const std::uint32_t characterMatrix[5] = {0x110, 0x150, 0x1D0, 0x250, 0x2D0};
+    for (unsigned i = 0; i != 5; ++i) {
+        putFloat(0xB000 + characterMatrix[i] + 0x30, 10.5f + static_cast<float>(i));
+        putFloat(0xB000 + characterMatrix[i] + 0x34, 0.25f + static_cast<float>(i));
+        putFloat(0xB000 + characterMatrix[i] + 0x38, -1.125f - static_cast<float>(i));
+    }
+    const int bone[2][4] = {{2, 3, 4, 5}, {7, 8, 9, 4096}};
+    for (unsigned a = 0; a != 2; ++a) {
+        for (unsigned i = 0; i != 4; ++i) put(0x8400 + 8 * i + 4 * a, static_cast<std::uint32_t>(bone[a][i]));
+        putFloat(0x8400 + 0x20 + 4 * a, 0.75f + 0.25f * static_cast<float>(a));
+    }
+    for (int b = 2; b != 10; ++b) {
+        putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.5f);
+        putFloat(0x8600 + 48 * b + 4, static_cast<float>(2 * b));
+        putFloat(0x8600 + 48 * b + 8, -static_cast<float>(b));
+    }
+    // Three guest floats x, x + 1 and x + 2 at an address.
+    const auto vector = [](std::uint32_t address, float x) {
+        for (unsigned c = 0; c != 3; ++c) putFloat(address + 4 * c, x + static_cast<float>(c));
+    };
+    vector(0x8C00, 200.25f);
+    vector(0x8C10, 203.25f);
+    vector(0x8C20, 206.25f);
+    vector(0x8C30, 209.25f);
+    vector(0x8C40, 300.5f);
+    vector(0x8C50, 303.5f);
+    motorstorm::jobs::native_thread.store(motorstorm::jobs::thread_hash());
+    motorstorm::jobs::native_finished.store(5);
+    motorstorm::jobs::lifted_thread.store(motorstorm::jobs::thread_hash());
+    motorstorm::jobs::lifted_finished.store(2);
+    ppu_context ctx{};
+    ctx.gpr[2] = 0; // The race manager of the fixture stands at TOC - 0x6178.
+    ctx.gpr[3] = 0xB000;
+    motorstorm_observe_ik_fixup(&ctx);
+    put(0xB000 + 0x310, 0x00F0C999);
+    motorstorm_observe_ik_fixup(&ctx);
+    put(0xB000 + 0x310, 0x00F0C104);
+    armPlaysArms = false;
+    motorstorm_observe_ik_fixup(&ctx);
+    std::puts("arm ok");
+}
+
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
     fixtureClock += std::chrono::milliseconds(400);
     return std::chrono::steady_clock::time_point(fixtureClock);
@@ -801,6 +942,11 @@ std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
 
 int main() {
     try {
+        // The arm trace of MS_VEHICLE_STEP_FIXTURE_TEST=arm.
+        if (std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST")) {
+            armTest();
+            return 0;
+        }
         // The other values of MS_VEHICLE_TRAJECTORY go through the hook.
         const char* trajectory = std::getenv("MS_VEHICLE_TRAJECTORY");
         if (trajectory && std::strcmp(trajectory, "1") == 0) {
@@ -884,6 +1030,20 @@ ONE_CLOCK_TRAJECTORY = (ONE_CLOCK_SKIP_CAMERA
                         + CAMERA % 2 + STEP % (4, 4))
 TRAJECTORY_REJECTED = f"message={TRAJECTORY_VARIABLE} must be 0 or 1\n"
 TRAJECTORY_CLOCK = f"message={TRAJECTORY_VARIABLE} needs MS_PHYSICS_HZ=30\n"
+# The arm trace of the fixture: one line for the rider of the player. Each
+# thread hash (st, nt, lt) reads as T1, T2 and so on, in order of value.
+ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00F0C104 self=0000B000 h=00008800"
+       " | L0=t=200.250,201.250,202.250 u=203.250,204.250,205.250 b=2,3,4,5 w=0.750 r8=1 r9=0"
+       " pre=2.500,4.000,-2.000|3.500,6.000,-3.000|4.500,8.000,-4.000|5.500,10.000,-5.000"
+       " post=3.000,4.000,-2.000|3.500,6.000,-3.000|4.500,8.000,-4.000|5.500,10.000,-5.000"
+       " | L1=t=206.250,207.250,208.250 u=209.250,210.250,211.250 b=7,8,9,4096 w=1.000 r8=0 r9=1"
+       " pre=7.500,14.000,-7.000|8.500,16.000,-8.000|9.500,18.000,-9.000|0.000,0.000,0.000"
+       " post=8.000,14.000,-7.000|8.500,16.000,-8.000|9.500,18.000,-9.000|0.000,0.000,0.000"
+       " | foot=300.500,301.500,302.500|303.500,304.500,305.500"
+       " | nodes=3@100.500,0.500,0.250 4@101.500,1.500,0.250 5@102.500,2.500,0.250"
+       " 6@0.000,0.000,0.000 hflag=1 | m110=10.500,0.250,-1.125 m150=11.500,1.250,-2.125"
+       " m1D0=12.500,2.250,-3.125 m250=13.500,3.250,-4.125 m2D0=14.500,4.250,-5.125"
+       " | jobs native=5 nt=T1 lifted=2 lt=T1 -> native=6 nt=T1 lifted=3 lt=T1\n")
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
     "unset": (None, CALLED, "", {}),
@@ -903,6 +1063,11 @@ CASES = {
     "one clock, trajectory": (None, "trajectory ok\n", ONE_CLOCK_TRAJECTORY,
                               {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "1"}),
     "trajectory without the clock": (None, TRAJECTORY_CLOCK, "", {TRAJECTORY_VARIABLE: "1"}),
+    # The arm trace of the fixture (MS_VEHICLE_STEP_FIXTURE_TEST=arm).
+    "arm trace": (None, "arm ok\n", ARM, {"MS_VEHICLE_STEP_FIXTURE_TEST": "arm", "MS_ARM_TRACE": "1",
+                                          "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    "arm trace off": (None, "arm ok\n", "", {"MS_VEHICLE_STEP_FIXTURE_TEST": "arm",
+                                             "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
 }
 for label, value in (("two", "2"), ("true", "true"), ("empty", "")):
     CASES[f"reject {label}"] = (value, REJECTED, "", {})
@@ -911,6 +1076,39 @@ OFF_UPDATE = "    if (!log) return;\n"
 OFF_PRE = ("    if (!logging()) {\n        game_original_action_pre_update(context);\n"
            "        return;\n    }\n")
 HOOK_MUTANTS = {
+    "arm trace on without the switch": [
+        ("        return mode && *mode && std::strcmp(mode, \"0\") != 0;\n",
+         "        return mode != nullptr || true;\n")],
+    "arm trace of another rider": [
+        ("    armFrame.active = player && self && vm_read32(self + characterVehicle) == player;\n",
+         "    armFrame.active = player && self + characterVehicle;\n")],
+    "arm trace prints a line without an arm IK": [
+        ("    if (armFrame.active && (armFrame.call[0].ran || armFrame.call[1].ran)) armTraceLine(armFrame);\n",
+         "    if (armFrame.active) armTraceLine(armFrame);\n")],
+    "arm trace keeps the hierarchy of another caller": [
+        ("    if (armTrace() && armFrame.active && context->lr == 0x002369F0u)\n",
+         "    if (armTrace() && armFrame.active)\n")],
+    "arm trace reads the bones after the body only": [
+        ("        readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->before[0]);\n", "")],
+    "arm trace reads the bones before the body only": [
+        ("    if (call) readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->after[0]);\n", "")],
+    "arm trace drops the native evaluations before the IK": [
+        ("        armFrame.nativeBefore = motorstorm::jobs::native_finished.load(relaxed);\n",
+         "        armFrame.nativeBefore = 0;\n")],
+    "arm trace drops the lifted evaluations before the IK": [
+        ("        armFrame.liftedBefore = motorstorm::jobs::lifted_finished.load(relaxed);\n",
+         "        armFrame.liftedBefore = 0;\n")],
+    "arm trace drops the native job thread before the IK": [
+        ("        armFrame.nativeThreadBefore = motorstorm::jobs::native_thread.load(relaxed);\n",
+         "        armFrame.nativeThreadBefore = 0;\n")],
+    "arm trace drops the published tick": [
+        ("        if (armTrace()) publishTick();\n",
+         "        if (armTrace() && publishedTick.load(relaxed) == ~std::uint64_t(0)) publishTick();\n")],
+    "arm trace prints the tick of its thread as the published tick": [
+        ("        armFrame.publishedFrame = publishedFrame.load(relaxed);\n"
+         "        armFrame.publishedTick = publishedTick.load(relaxed);\n",
+         "        armFrame.publishedFrame = trajectoryFrame;\n"
+         "        armFrame.publishedTick = trajectoryTick;\n")],
     "line on stdout": [("std::fprintf(stderr,\n                 \"[vstep]",
                         "std::fprintf(stdout,\n                 \"[vstep]")],
     "steps not counted": [("if (logging()) ++frame.substeps;", "")],
@@ -1004,7 +1202,7 @@ HOOK_MUTANTS = {
     # entry took, not the plan of the frame of the call.
     "chase body runs on 0 ticks": [
         ("    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 1;",
-         "    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 0;")],
+         "    return presentPlan.frame == trajectoryFrame && presentPlan.ticks + 1u >= 1u;")],
     "chase body skips a present with a tick": [
         ("    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 1;",
          "    return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 2;")],
@@ -1049,6 +1247,20 @@ def compile_command(compiler, msvc, work, exe, include, sources, syntax_only):
     return [*command, *map(str, sources)]
 
 
+def thread_tokens(text):
+    """The thread hashes of the [arm] line change with each run. Each distinct
+    number reads as T1, T2 and so on, in order of first value. A 0 of a mutant
+    is its own token."""
+    seen = []
+
+    def token(match):
+        if match.group(2) not in seen:
+            seen.append(match.group(2))
+        return f" {match.group(1)}=T{seen.index(match.group(2)) + 1}"
+
+    return re.sub(r" (st|nt|lt)=(\d+)", token, text)
+
+
 def failing_cases(exe, environment):
     """Return the names of the cases that fail. The identifier of the host
     thread changes with each run: the comparison reads it as N."""
@@ -1059,11 +1271,14 @@ def failing_cases(exe, environment):
         child.pop(TRAJECTORY_VARIABLE, None)
         child.pop("MS_PHYSICS_HZ", None)
         child.pop("MS_FRAME_TICKS", None)
+        child.pop("MS_ARM_TRACE", None)
+        child.pop("MS_VEHICLE_STEP_FIXTURE_TEST", None)
         if value is not None:
             child[VARIABLE] = value
         child.update(other)
         run = subprocess.run([str(exe)], env=child, capture_output=True, text=True, timeout=30)
         error = re.sub(r" tid=\d+", " tid=N", run.stderr)
+        error = thread_tokens(error)
         if (run.returncode, run.stdout, error) != (0, out, err):
             failed.append(name)
     return failed

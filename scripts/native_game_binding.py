@@ -841,6 +841,31 @@ DISMOUNT_KILL_DRIVER = Contract(PRODUCTION.elf_sha256,
     'func_00152DB0', 'game_original_kill_driver', 'motorstorm_observe_kill_driver')
 VEHICLE_STEP_OBSERVERS += (DISMOUNT_APPLY_DAMAGE, DISMOUNT_LEVEL_DAMAGE, DISMOUNT_KILL_DRIVER)
 
+# Observers of the arm trace (issue 333: the arms of the rider move in
+# pulses). Character::IKFixUp 0x236920, IKController::DoArmIK 0x23D638,
+# IKController::DoFootIK 0x23D070, Vehicle::HierarchyGet 0x6D73FC and
+# Hierarchy::Evaluate 0x85BEE0 read guest memory and write none. They print
+# under MS_ARM_TRACE=1 and bind with the vehicle step log.
+# The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
+# The block stands after main(): docs/reference/SWITCHES.md pins the line
+# numbers of the options in main().
+ARM_IK_FIXUP = Contract(PRODUCTION.elf_sha256,
+    '6f50aa20e41dbd329a5ea5b0fba82c1116a6c56b54479a26ed7d2a068c7751bf',
+    'func_00236920', 'game_original_ik_fixup', 'motorstorm_observe_ik_fixup')
+ARM_DO_ARM_IK = Contract(PRODUCTION.elf_sha256,
+    'f49bc63b50f610e7f29286b1b3314b3238fea0455c69f0e0b8709da8b08449cc',
+    'func_0023D638', 'game_original_do_arm_ik', 'motorstorm_observe_do_arm_ik')
+ARM_DO_FOOT_IK = Contract(PRODUCTION.elf_sha256,
+    'ed2f636e765837c2924970ed8b34d59b8f5ec4f575f48d473063a76fb8bb9a4b',
+    'func_0023D070', 'game_original_do_foot_ik', 'motorstorm_observe_do_foot_ik')
+ARM_HIERARCHY_GET = Contract(PRODUCTION.elf_sha256,
+    'acd5742ddc79bd1014fc1941ccc1eed1294e06b5bc5becfc4c30851bd05b9dff',
+    'func_006D73FC', 'game_original_hierarchy_get', 'motorstorm_observe_hierarchy_get')
+ARM_EVALUATE = Contract(PRODUCTION.elf_sha256,
+    '5a8a4cbb3f31a711e79ae7d6df9b6ad47b16c19f2e21bdc703157d54bb15a04f',
+    'func_0085BEE0', 'game_original_evaluate_hierarchy', 'motorstorm_observe_evaluate_hierarchy')
+VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_DO_FOOT_IK, ARM_HIERARCHY_GET, ARM_EVALUATE)
+
 # The program entry stands after the last contract: the configure runs this
 # file as a program, and a contract that stands after the entry is not bound.
 if __name__ == '__main__':

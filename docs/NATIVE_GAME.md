@@ -1455,12 +1455,44 @@ runs. The `[vcam]` line prints `body=run` or `body=skip`. Contract
 `CHASE_UPDATE` in `scripts/native_game_binding.py` holds the body hash
 `e75586e7991912a0a3f072a7072f47381470071c9558cb3919e6c9ccc5987f50`.
 
-Check: `python scripts/check_vehicle_step_log.py` (17 cases, 44 hook mutants,
+Check: `python scripts/check_vehicle_step_log.py` (19 cases, 55 hook mutants,
 3 clock mutants). Mutant `hook reads the current plan` must fail. Mutants
 `chase body runs on 0 ticks`, `chase body skips a present with a tick` and
 `chase reads the plan of its own frame` must fail.
 `python scripts/check_frame_time.py` runs the frame wrapper with the hook that
 takes the plan of the frame before.
+
+Arm trace. `MS_ARM_TRACE=1` prints one `[arm]` line for each call of
+`Character::IKFixUp` (0x00236920) that runs an arm IK for the rider of the
+vehicle of the player. The line holds the present `f` and the tick `k` of the
+thread, and `hf` and `hk`, the Havok frame and the tick of the last entry of
+any thread that completed a tick (a thread that runs no Havok entry has zeros
+in `f` and `k`). The observers of `IKController::DoArmIK` (0x0023D638)
+and `IKController::DoFootIK` (0x0023D070) keep the targets and the positions
+of the bones of each arm before and after the body. The line also holds the
+four node numbers of the Character (+0xAC, +0xB4, +0xBC, +0xC0) with the
+world positions from the vehicle hierarchy (`Vehicle::HierarchyGet`
+0x006D73FC), the last rows of five matrices of the Character (+0x110,
++0x150, +0x1D0, +0x250, +0x2D0), and the counts of finished transform
+evaluations before and after the IK: the native scene evaluation
+(`transform_jobs.h`, counted in `scene_hierarchy.cpp`) and the lifted
+`Hierarchy::Evaluate` (0x0085BEE0), each with the thread of the last one.
+The observers read guest memory and write none. An unset value or 0 prints
+nothing. Contracts `ARM_IK_FIXUP`, `ARM_DO_ARM_IK`, `ARM_DO_FOOT_IK`,
+`ARM_HIERARCHY_GET` and `ARM_EVALUATE` in `scripts/native_game_binding.py`
+hold the body hashes. The lifted bodies are in units 001 (the three IK
+functions), 003 (`Vehicle::HierarchyGet`) and 004 (`Hierarchy::Evaluate`).
+
+Check: the `arm trace` and `arm trace off` cases of
+`python scripts/check_vehicle_step_log.py`. The `arm trace` case runs five
+Havok entries with one clock for all before the IK. Mutants `arm trace on
+without the switch`, `arm trace of another rider`, `arm trace prints a line
+without an arm IK`, `arm trace keeps the hierarchy of another caller`, `arm
+trace reads the bones after the body only`, `arm trace reads the bones before
+the body only`, `arm trace drops the native evaluations before the IK`, `arm
+trace drops the lifted evaluations before the IK`, `arm trace drops the native
+job thread before the IK`, `arm trace drops the published tick` and `arm trace
+prints the tick of its thread as the published tick` must fail.
 
 Switch. `MS_FRAME_TICKS` selects the path. The launcher option is
 `--frame-ticks {0,1}`. `launch.json` records the value.

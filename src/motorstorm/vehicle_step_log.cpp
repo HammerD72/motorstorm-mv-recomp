@@ -1,7 +1,9 @@
 #include "ppu_recomp.h"
 #include "physics_clock.h"
+#include "transform_jobs.h"
 #include <cmath>
 #include <atomic>
+#include <cstdarg>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -26,6 +28,11 @@ void game_original_apply_car_action(ppu_context*);
 void game_original_apply_bike_action(ppu_context*);
 void game_original_chase_update(ppu_context*, unsigned chase_ticks, const physics_clock::ChaseInput* past);
 void game_original_chase_init(ppu_context*);
+void game_original_ik_fixup(ppu_context*);
+void game_original_do_arm_ik(ppu_context*);
+void game_original_do_foot_ik(ppu_context*);
+void game_original_hierarchy_get(ppu_context*);
+void game_original_evaluate_hierarchy(ppu_context*);
 
 #ifdef MOTORSTORM_VEHICLE_STEP_FIXTURE
 // scripts/check_vehicle_step_log.py compiles this file with the clock of its
@@ -258,6 +265,16 @@ struct ChaseSample {
 };
 thread_local ChaseSample lastChase;
 
+// The Havok frame and the tick of the last entry of any thread that completed
+// a tick. The arm trace (end of this file) prints them for a thread that runs
+// no Havok entry and has zeros in the thread-local counters above.
+std::atomic<std::uint64_t> publishedFrame{0}, publishedTick{0};
+bool armTrace();
+void publishTick() {
+    publishedTick.store(trajectoryTick, relaxed);
+    publishedFrame.store(trajectoryFrame, relaxed);
+}
+
 // The plan of the present that the game reads. The Havok entry of a frame
 // takes the plan of the frame before (physics_clock::takePrevious, the lost
 // ticks of docs/NATIVE_GAME.md). `frame` is the Havok frame that ran it.
@@ -377,6 +394,7 @@ void advanceWorld(ppu_context* context, bool trace) {
         context->gpr[3] = construct;
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
+        if (armTrace()) publishTick();
         // Only intermediate ticks need a copy. The view reads the last one live.
         if (remaining + physics_clock::hz >= tick)
             saveChaseInput(context);
@@ -416,6 +434,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         context->gpr[3] = construct;
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
+        if (armTrace()) publishTick();
         // Only intermediate ticks need a copy. The view reads the last one live.
         if (tick + 1 < plan.ticks)
             saveChaseInput(context);
@@ -907,4 +926,253 @@ void motorstorm_observe_apply_bike_action(ppu_context* context) {
         ++frame.chassis;
     }
     game_original_apply_bike_action(context);
+}
+
+// Arm trace of the rider (issue 333). Observers only: they read guest memory
+// and write none. MS_ARM_TRACE=1 prints one [arm] line for each call of
+// Character::IKFixUp 0x236920 that runs an arm IK for the rider of the
+// vehicle of the player. An unset value or 0 prints nothing, and each
+// observer calls the lifted body at once.
+//
+// Lifted bodies of the tree build/generated/ppu5-mainlift-20261204:
+//   Character::IKFixUp 0x236920 holds the two calls of DoArmIK (return
+//     0x236E20 and 0x237070) and four calls of DoFootIK.
+//   IKController::DoArmIK 0x23D638: r3 the IKController, r4 the hkPose, r5
+//     the arm, r6 the hand target (float4), r7 a second target (float4),
+//     r8 and r9 two arguments. The IKController holds four bone numbers of
+//     an arm at +0x00, +0x08, +0x10 and +0x18 and a weight at +0x20, each
+//     four bytes for each arm.
+//   IKController::DoFootIK 0x23D070: r5 the leg, r6 the target (float4).
+//   Vehicle::HierarchyGet 0x6D73FC returns the hierarchy of the vehicle.
+//     IKFixUp reads it first: the call returns to 0x2369F0.
+//   Hierarchy::Evaluate 0x85BEE0 is one lifted evaluation.
+// The hkPose holds an array with 48 bytes per bone at +0x10. The first 16
+// bytes of a bone are its position in the pose. The Character holds the
+// entity id of its vehicle at +0x310, four node numbers at +0xAC, +0xB4,
+// +0xBC and +0xC0 (n0 to n3 of the line) and five matrices at +0x110,
+// +0x150, +0x1D0, +0x250 and +0x2D0 (m110 to m2D0 of the line: the last row).
+namespace {
+constexpr std::uint32_t characterVehicle = 0x310;
+constexpr std::uint32_t characterNode = 0xAC;
+constexpr std::uint32_t characterMatrix[5] = {0x110, 0x150, 0x1D0, 0x250, 0x2D0};
+constexpr std::uint32_t hierarchyCount = 0x08, hierarchyWorld = 0x10, hierarchyFlag = 0x1C;
+constexpr std::uint32_t matrixRow = 0x30, matrixBytes = 0x40, boneBytes = 48, boneLimit = 4096;
+constexpr unsigned arms = 2, chainBones = 4, nodes = 4;
+constexpr std::size_t armLineBytes = 4096;
+
+bool armTrace() {
+    static const bool on = [] {
+        const char* mode = std::getenv("MS_ARM_TRACE");
+        return mode && *mode && std::strcmp(mode, "0") != 0;
+    }();
+    return on;
+}
+
+struct ArmCall {
+    bool ran = false;
+    int bone[chainBones] = {-1, -1, -1, -1};
+    int argument8 = 0, argument9 = 0;
+    float weight = 0.0f, target[3]{}, second[3]{}, before[chainBones][3]{}, after[chainBones][3]{};
+};
+
+struct ArmFrame {
+    bool active = false;
+    std::uint32_t player = 0, self = 0, hierarchy = 0;
+    int node[nodes] = {-1, -1, -1, -1};
+    float matrix[5][3]{}, foot[arms][3]{}, nodePosition[nodes][3]{};
+    ArmCall call[arms];
+    std::uint64_t nativeBefore = 0, liftedBefore = 0;
+    std::uint32_t nativeThreadBefore = 0, liftedThreadBefore = 0;
+    std::uint64_t publishedFrame = 0, publishedTick = 0;
+};
+thread_local ArmFrame armFrame;
+
+int guestInt(std::uint32_t address) {
+    return static_cast<std::int32_t>(vm_read32(address));
+}
+
+// Three guest floats in a row.
+void readPosition(std::uint32_t address, float* out) {
+    for (unsigned c = 0; c < 3; ++c) out[c] = guestFloat(address + 4 * c);
+}
+
+// The positions of bones of a pose: 48 bytes per bone at *(pose + 0x10).
+// A bone number outside 0..4095 leaves three zeros.
+void readBones(std::uint32_t pose, const int* bone, float* out) {
+    const std::uint32_t transforms = pose ? vm_read32(pose + 0x10) : 0;
+    for (unsigned i = 0; i < chainBones; ++i) {
+        const bool valid = transforms && bone[i] >= 0 && static_cast<std::uint32_t>(bone[i]) < boneLimit;
+        if (valid)
+            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(bone[i]), out + 3 * i);
+    }
+}
+
+// Appends formatted text to a line of `capacity` bytes.
+void appendText(char* line, std::size_t& used, std::size_t capacity, const char* format, ...) {
+    std::va_list arguments;
+    va_start(arguments, format);
+    const int written = std::vsnprintf(line + used, capacity - used, format, arguments);
+    va_end(arguments);
+    appended(used, written, capacity);
+}
+
+void appendPosition(char* line, std::size_t& used, const float* position) {
+    appendText(line, used, armLineBytes, "%.3f,%.3f,%.3f", static_cast<double>(position[0]),
+               static_cast<double>(position[1]), static_cast<double>(position[2]));
+}
+
+// One [arm] line: the arms before and after the IK, the targets, the vehicle
+// nodes, the matrices of the Character and the finished transform
+// evaluations around the IK (native: the native scene evaluation; lifted:
+// Hierarchy::Evaluate; nt and lt: the thread of the last one). f and k are
+// the Havok frame and the tick of this thread; hf and hk are those of the
+// last entry of any thread that completed a tick.
+void armTraceLine(const ArmFrame& frame) {
+    char line[armLineBytes];
+    std::size_t used = 0;
+    float position[nodes][3] = {};
+    const std::uint32_t world = frame.hierarchy ? vm_read32(frame.hierarchy + hierarchyWorld) : 0;
+    const std::uint32_t count = frame.hierarchy ? vm_read32(frame.hierarchy + hierarchyCount) : 0;
+    for (unsigned i = 0; i < nodes; ++i) {
+        const bool valid = world && frame.node[i] >= 0 && static_cast<std::uint32_t>(frame.node[i]) < count;
+        if (valid)
+            readPosition(world + matrixBytes * static_cast<std::uint32_t>(frame.node[i]) + matrixRow, position[i]);
+    }
+    const std::uint32_t flag = frame.hierarchy ? vm_read8(frame.hierarchy + hierarchyFlag) : 0;
+    appendText(line, used, armLineBytes,
+               "[arm] f=%llu k=%llu hf=%llu hk=%llu tid=%llu st=%u player=%08X self=%08X h=%08X",
+               static_cast<unsigned long long>(trajectoryFrame),
+               static_cast<unsigned long long>(trajectoryTick),
+               static_cast<unsigned long long>(frame.publishedFrame),
+               static_cast<unsigned long long>(frame.publishedTick),
+               static_cast<unsigned long long>(hostThreadId()), motorstorm::jobs::thread_hash(),
+               frame.player, frame.self, frame.hierarchy);
+    for (unsigned a = 0; a < arms; ++a) {
+        const ArmCall& call = frame.call[a];
+        if (!call.ran) {
+            appendText(line, used, armLineBytes, " | L%u=-", a);
+            continue;
+        }
+        appendText(line, used, armLineBytes, " | L%u=t=", a);
+        appendPosition(line, used, call.target);
+        appendText(line, used, armLineBytes, " u=");
+        appendPosition(line, used, call.second);
+        appendText(line, used, armLineBytes, " b=%d,%d,%d,%d w=%.3f r8=%d r9=%d pre=", call.bone[0], call.bone[1],
+                   call.bone[2], call.bone[3], static_cast<double>(call.weight), call.argument8, call.argument9);
+        for (unsigned i = 0; i < chainBones; ++i) {
+            if (i) appendText(line, used, armLineBytes, "|");
+            appendPosition(line, used, call.before[i]);
+        }
+        appendText(line, used, armLineBytes, " post=");
+        for (unsigned i = 0; i < chainBones; ++i) {
+            if (i) appendText(line, used, armLineBytes, "|");
+            appendPosition(line, used, call.after[i]);
+        }
+    }
+    appendText(line, used, armLineBytes, " | foot=");
+    for (unsigned a = 0; a < arms; ++a) {
+        if (a) appendText(line, used, armLineBytes, "|");
+        appendPosition(line, used, frame.foot[a]);
+    }
+    appendText(line, used, armLineBytes, " | nodes=");
+    for (unsigned i = 0; i < nodes; ++i) {
+        appendText(line, used, armLineBytes, "%s%d@", i ? " " : "", frame.node[i]);
+        appendPosition(line, used, position[i]);
+    }
+    appendText(line, used, armLineBytes, " hflag=%u |", static_cast<unsigned>(flag));
+    for (unsigned i = 0; i < 5; ++i) {
+        appendText(line, used, armLineBytes, " m%03X=", static_cast<unsigned>(characterMatrix[i]));
+        appendPosition(line, used, frame.matrix[i]);
+    }
+    appendText(line, used, armLineBytes,
+               " | jobs native=%llu nt=%u lifted=%llu lt=%u -> native=%llu nt=%u lifted=%llu lt=%u",
+               static_cast<unsigned long long>(frame.nativeBefore), frame.nativeThreadBefore,
+               static_cast<unsigned long long>(frame.liftedBefore), frame.liftedThreadBefore,
+               static_cast<unsigned long long>(motorstorm::jobs::native_finished.load(relaxed)),
+               motorstorm::jobs::native_thread.load(relaxed),
+               static_cast<unsigned long long>(motorstorm::jobs::lifted_finished.load(relaxed)),
+               motorstorm::jobs::lifted_thread.load(relaxed));
+    std::fprintf(stderr, "%s\n", line);
+    std::fflush(stderr);
+}
+}
+
+// Vehicle::HierarchyGet 0x6D73FC. The trace keeps the hierarchy that IKFixUp
+// reads: that call returns to 0x2369F0.
+void motorstorm_observe_hierarchy_get(ppu_context* context) {
+    game_original_hierarchy_get(context);
+    if (armTrace() && armFrame.active && context->lr == 0x002369F0u)
+        armFrame.hierarchy = static_cast<std::uint32_t>(context->gpr[3]);
+}
+
+// Hierarchy::Evaluate 0x85BEE0 counts each finished lifted evaluation.
+void motorstorm_observe_evaluate_hierarchy(ppu_context* context) {
+    game_original_evaluate_hierarchy(context);
+    if (armTrace()) {
+        motorstorm::jobs::lifted_thread.store(motorstorm::jobs::thread_hash());
+        motorstorm::jobs::lifted_finished.fetch_add(1);
+    }
+}
+
+// IKController::DoFootIK 0x23D070: the trace keeps the target of the leg.
+void motorstorm_observe_do_foot_ik(ppu_context* context) {
+    if (armTrace() && armFrame.active) {
+        const auto leg = static_cast<std::uint32_t>(context->gpr[5]);
+        if (leg < arms) readPosition(static_cast<std::uint32_t>(context->gpr[6]), armFrame.foot[leg]);
+    }
+    game_original_do_foot_ik(context);
+}
+
+// IKController::DoArmIK 0x23D638: the trace keeps the arguments and the
+// positions of the bones of the arm before and after the body.
+void motorstorm_observe_do_arm_ik(ppu_context* context) {
+    ArmCall* call = nullptr;
+    if (armTrace() && armFrame.active) {
+        const auto arm = static_cast<std::uint32_t>(context->gpr[5]);
+        if (arm < arms) call = &armFrame.call[arm];
+    }
+    if (call) {
+        const auto controller = static_cast<std::uint32_t>(context->gpr[3]);
+        const auto arm = static_cast<std::uint32_t>(context->gpr[5]);
+        *call = ArmCall{};
+        call->ran = true;
+        for (unsigned i = 0; i < chainBones; ++i) call->bone[i] = guestInt(controller + 8 * i + 4 * arm);
+        call->weight = guestFloat(controller + 0x20 + 4 * arm);
+        call->argument8 = static_cast<int>(static_cast<std::uint32_t>(context->gpr[8]));
+        call->argument9 = static_cast<int>(static_cast<std::uint32_t>(context->gpr[9]));
+        readPosition(static_cast<std::uint32_t>(context->gpr[6]), call->target);
+        readPosition(static_cast<std::uint32_t>(context->gpr[7]), call->second);
+        readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->before[0]);
+    }
+    game_original_do_arm_ik(context);
+    if (call) readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->after[0]);
+}
+
+// Character::IKFixUp 0x236920. The line prints for the rider of the vehicle
+// of the player when a call of DoArmIK ran.
+void motorstorm_observe_ik_fixup(ppu_context* context) {
+    if (!armTrace()) {
+        game_original_ik_fixup(context);
+        return;
+    }
+    const ArmFrame outer = armFrame;
+    armFrame = ArmFrame{};
+    const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    const std::uint32_t player = playerVehicle(context);
+    armFrame.player = player;
+    armFrame.self = self;
+    armFrame.active = player && self && vm_read32(self + characterVehicle) == player;
+    if (armFrame.active) {
+        for (unsigned i = 0; i < nodes; ++i) armFrame.node[i] = guestInt(self + characterNode + 4 * i);
+        for (unsigned i = 0; i < 5; ++i) readPosition(self + characterMatrix[i] + matrixRow, armFrame.matrix[i]);
+        armFrame.nativeBefore = motorstorm::jobs::native_finished.load(relaxed);
+        armFrame.nativeThreadBefore = motorstorm::jobs::native_thread.load(relaxed);
+        armFrame.liftedBefore = motorstorm::jobs::lifted_finished.load(relaxed);
+        armFrame.liftedThreadBefore = motorstorm::jobs::lifted_thread.load(relaxed);
+        armFrame.publishedFrame = publishedFrame.load(relaxed);
+        armFrame.publishedTick = publishedTick.load(relaxed);
+    }
+    game_original_ik_fixup(context);
+    if (armFrame.active && (armFrame.call[0].ran || armFrame.call[1].ran)) armTraceLine(armFrame);
+    armFrame = outer;
 }
