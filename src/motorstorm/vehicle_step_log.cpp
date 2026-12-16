@@ -21,6 +21,11 @@
 #include <thread>
 #endif
 
+// Defined with the arm limit below: the Havok entry keeps the frame time for the limit.
+namespace {
+bool armRagdollLimitOn();
+}
+
 void game_original_havok_update(ppu_context*, float tick_seconds);
 void game_original_havok_system_update(ppu_context*);
 void game_original_action_pre_update(ppu_context*);
@@ -35,6 +40,7 @@ void game_original_do_foot_ik(ppu_context*);
 void game_original_hierarchy_get(ppu_context*);
 void game_original_evaluate_hierarchy(ppu_context*);
 void game_original_apply_ragdoll(ppu_context*);
+void game_original_transform_local_to_world(ppu_context*);
 
 #ifdef MOTORSTORM_VEHICLE_STEP_FIXTURE
 // scripts/check_vehicle_step_log.py compiles this file with the clock of its
@@ -636,7 +642,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
         entry.serial = physics_clock::planCount();
         entry.number = ++entries;
     }
-    if (armTrace()) {
+    if (armTrace() || armRagdollLimitOn()) {
         entryFact = HavokEntry{};
         entryFact.dt = static_cast<float>(context->fpr[1]);
         entryFact.tickAtEntry = trajectoryTick;
@@ -1406,6 +1412,185 @@ void motorstorm_observe_do_arm_ik(ppu_context* context) {
     if (call) readBones(pose, call->bone, call->after[0]);
 }
 
+namespace {
+
+// MS_ARM_RAGDOLL_POS_LIMIT (metres per second) and MS_ARM_RAGDOLL_ROT_LIMIT
+// (degrees per second) limit the change of each bone of the blended ragdoll
+// pose of the player rider between two frames (candidate 3 of the arm read).
+// RagDollController::DoRagdollFeedback 0x2432B0 blends the local pose of the
+// animation with the local pose of the bodies (labels 0x243E14 and 0x243C44)
+// and gives the array to hkSkeletonUtils::transformLocalPoseToWorldPose at
+// 0x2438EC. The observer of that function holds the translation of each bone
+// below the rate times the frame time and turns its quaternion toward the
+// value of the frame before. The scale stays. The pose of the frame before is
+// replaced without a limit after a ragdoll countdown above 0, a blend of 0,
+// another state type, another controller, a gap above 100 ms or another count
+// of bones. One [armlim] line per game second holds the calls, the bones, the
+// clamped bones and the largest translation and angle before the limit. An
+// unset value or 0 switches that limit off.
+constexpr unsigned ragdollBoneLimit = 64;
+
+// The rate of one limit switch. An unset value or 0 is 0 (off).
+double armRagdollLimitRate(const char* name) {
+    const char* mode = std::getenv(name);
+    if (!mode || !*mode || std::strcmp(mode, "0") == 0) return 0.0;
+    char* end = nullptr;
+    const double value = std::strtod(mode, &end);
+    if (end == mode || *end || !(value > 0.0) || !(value < 1.0e6))
+        throw std::runtime_error("MS_ARM_RAGDOLL_POS_LIMIT and MS_ARM_RAGDOLL_ROT_LIMIT must be numbers "
+                                 "above 0 and below 1e6");
+    return value;
+}
+
+// The rates of the two limit switches: metres per second, then degrees per second.
+const double* armRagdollLimitRates() {
+    static const double rates[2] = {armRagdollLimitRate("MS_ARM_RAGDOLL_POS_LIMIT"),
+                                    armRagdollLimitRate("MS_ARM_RAGDOLL_ROT_LIMIT")};
+    return rates;
+}
+
+// True when one of the two limit switches is above 0. The Havok entry keeps
+// the frame time of the frame for the limit, also with the arm trace off.
+[[maybe_unused]] bool armRagdollLimitOn() {
+    const double* rates = armRagdollLimitRates();
+    return rates[0] > 0.0 || rates[1] > 0.0;
+}
+
+struct RagdollLimit {
+    bool on = false, active = false, fresh = true;
+    double position = 0.0, rotation = 0.0, dt = 0.0;
+    double largestPosition = 0.0, largestRotation = 0.0;
+    int type = -1, count = 0;
+    std::uint32_t controller = 0;
+    std::uint64_t tick = 0, second = ~std::uint64_t(0);
+    std::uint64_t lines = 0, bones = 0, clamped = 0;
+    float bone[ragdollBoneLimit][8] = {};
+};
+thread_local RagdollLimit ragdollLimit;
+
+// The frame of the limit starts with Character::ApplyRagdoll of the player
+// rider that has an active ragdoll.
+void armRagdollLimitStart(ppu_context* context) {
+    RagdollLimit& limit = ragdollLimit;
+    limit.active = false;
+    const double* rates = armRagdollLimitRates();
+    limit.position = rates[0];
+    limit.rotation = rates[1];
+    limit.on = limit.position > 0.0 || limit.rotation > 0.0;
+    if (!limit.on) return;
+    const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    const std::uint32_t player = playerEid(context);
+    if (!player || !self || vm_read32(self + characterVehicle) != player) return;
+    const auto controller = vm_read32(self + characterRagdoll);
+    if (!controller || !vm_read8(controller + 0x8D)) return;
+    const auto states = vm_read32(self + characterStates);
+    const auto current = states ? vm_read32(states + 4) : 0;
+    const int type = current ? static_cast<std::int32_t>(vm_read32(current)) : -1;
+    const bool countdown = static_cast<std::int32_t>(vm_read32(controller + 0x84)) > 0;
+    const bool blend = guestFloat(controller + 0xB4) > 0.0f;
+    const bool gap = limit.tick && trajectoryTick > limit.tick + 3;
+    limit.fresh = countdown || !blend || gap || type != limit.type || controller != limit.controller;
+    limit.type = type;
+    limit.controller = controller;
+    limit.tick = trajectoryTick;
+    limit.dt = static_cast<double>(entryFact.dt);
+    limit.active = true;
+    ++limit.lines;
+}
+
+// The frame of the limit ends with the return of Character::ApplyRagdoll. A
+// new game second prints the line of the second before.
+void armRagdollLimitEnd() {
+    RagdollLimit& limit = ragdollLimit;
+    limit.active = false;
+    if (!limit.on) return;
+    const std::uint64_t second = trajectoryTick / 30;
+    if (second == limit.second) return;
+    const bool report = limit.second != ~std::uint64_t(0);
+    limit.second = second;
+    if (!report) return;
+    if (limit.lines)
+        std::fprintf(stderr, "[armlim] lines=%llu bones=%llu clamped=%llu pos_mm=%.1f rot_deg=%.1f\n",
+                     static_cast<unsigned long long>(limit.lines), static_cast<unsigned long long>(limit.bones),
+                     static_cast<unsigned long long>(limit.clamped), limit.largestPosition * 1000.0,
+                     limit.largestRotation);
+    std::fflush(stderr);
+    limit.lines = limit.bones = limit.clamped = 0;
+    limit.largestPosition = limit.largestRotation = 0.0;
+}
+
+// Eight words of one bone of the blended pose: the translation, the pad word
+// and the quaternion. The scale follows at +0x20.
+void readRagdollBone(std::uint32_t bone, float* out) {
+    for (unsigned c = 0; c != 8; ++c) out[c] = guestFloat(bone + 4 * c);
+}
+
+// The limit at the call 0x2438EC: r6 holds N bones of 48 bytes.
+void armRagdollLimitPose(ppu_context* context) {
+    RagdollLimit& limit = ragdollLimit;
+    if (!limit.active) return;
+    const int count = static_cast<int>(static_cast<std::uint32_t>(context->gpr[3]));
+    const auto pose = static_cast<std::uint32_t>(context->gpr[6]);
+    if (!pose || count <= 0) return;
+    const int bones = count < static_cast<int>(ragdollBoneLimit) ? count : static_cast<int>(ragdollBoneLimit);
+    const double position = limit.position * limit.dt;
+    const double rotation = limit.rotation * limit.dt * (3.141592653589793 / 180.0);
+    if (limit.fresh || count != limit.count) {
+        limit.fresh = false;
+        limit.count = count;
+        for (int i = 0; i != bones; ++i) readRagdollBone(pose + boneBytes * static_cast<unsigned>(i), limit.bone[i]);
+    } else {
+        for (int i = 0; i != bones; ++i) {
+            const std::uint32_t address = pose + boneBytes * static_cast<unsigned>(i);
+            float value[8];
+            readRagdollBone(address, value);
+            bool clamped = false;
+            double delta[3] = {value[0] - limit.bone[i][0], value[1] - limit.bone[i][1], value[2] - limit.bone[i][2]};
+            const double length = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+            if (position > 0.0 && length > position) {
+                for (unsigned c = 0; c != 3; ++c)
+                    value[c] = static_cast<float>(limit.bone[i][c] + delta[c] / length * position);
+                if (length > limit.largestPosition) limit.largestPosition = length;
+                clamped = true;
+            }
+            double turn[4] = {value[4], value[5], value[6], value[7]};
+            double dot = 0.0;
+            for (unsigned c = 0; c != 4; ++c) dot += limit.bone[i][4 + c] * turn[c];
+            if (dot < 0.0) {
+                for (double& part : turn) part = -part;
+                dot = -dot;
+            }
+            const double angle = dot < 1.0 ? 2.0 * std::acos(dot) : 0.0;
+            if (rotation > 0.0 && angle > rotation) {
+                const double t = rotation / angle;
+                double norm = 0.0;
+                for (unsigned c = 0; c != 4; ++c) {
+                    turn[c] = limit.bone[i][4 + c] + t * (turn[c] - limit.bone[i][4 + c]);
+                    norm += turn[c] * turn[c];
+                }
+                norm = std::sqrt(norm);
+                for (unsigned c = 0; c != 4; ++c) value[4 + c] = static_cast<float>(turn[c] / norm);
+                const double degrees = angle * (180.0 / 3.141592653589793);
+                if (degrees > limit.largestRotation) limit.largestRotation = degrees;
+                clamped = true;
+            }
+            if (clamped) {
+                // The translation and the quaternion. The pad word stays as read.
+                for (const unsigned c : {0u, 1u, 2u, 4u, 5u, 6u, 7u}) {
+                    std::uint32_t bits = 0;
+                    std::memcpy(&bits, &value[c], 4);
+                    vm_write32(address + 4 * c, bits);
+                }
+                ++limit.clamped;
+            }
+            for (unsigned c = 0; c != 8; ++c) limit.bone[i][c] = value[c];
+        }
+    }
+    limit.bones += static_cast<std::uint64_t>(bones);
+}
+
+} // namespace
+
 // Character::ApplyRagdoll(float, bool) 0x237FC4: the trace keeps the state of
 // the ragdoll, the mid bone of each arm and its rigid body before and after
 // the body. MS_ARM_RAGDOLL_BLEND_ZERO=1 writes the blend weight to 0 here.
@@ -1441,12 +1626,22 @@ void motorstorm_observe_apply_ragdoll(ppu_context* context) {
             sampleBodies(self, ragdollFrame, ragdollFrame.bodyBefore);
         }
     }
+    armRagdollLimitStart(context);
     game_original_apply_ragdoll(context);
+    armRagdollLimitEnd();
     if (!frame) return;
     const auto ragdoll = vm_read32(frame->self + characterRagdoll);
     frame->blendAfter = ragdoll ? guestFloat(ragdoll + 0xB4) : 0.0f;
     readMidBones(frame->self, frame->after);
     sampleBodies(frame->self, *frame, frame->bodyAfter);
+}
+
+// hkSkeletonUtils::transformLocalPoseToWorldPose 0x9C140C. The call of
+// RagDollController::DoRagdollFeedback at 0x2438EC gives the blended local
+// pose of the player rider in r6. The limit changes that array before the body.
+void motorstorm_observe_transform_local_to_world(ppu_context* context) {
+    if (context->lr == 0x002438ECu) armRagdollLimitPose(context);
+    game_original_transform_local_to_world(context);
 }
 
 // Character::IKFixUp 0x236920. The line prints for the rider of the vehicle

@@ -1529,6 +1529,25 @@ the nearest body without the limit`, `arm blend zero without the switch` and
 EID`, `arm trace reads the EID at the vehicleID` and `ragdoll trace takes the
 vehicleID for the EID` must fail.
 
+Arm limit. `MS_ARM_RAGDOLL_POS_LIMIT` (metres per second) and
+`MS_ARM_RAGDOLL_ROT_LIMIT` (degrees per second) limit the change of each
+bone of the blended ragdoll pose of the player rider between two frames.
+`RagDollController::DoRagdollFeedback` gives the array to
+`hkSkeletonUtils::transformLocalPoseToWorldPose` at 0x002438EC. The observer
+of that function (contract `ARM_TRANSFORM_LOCAL_TO_WORLD`, unit 004) holds
+the translation of each bone below the rate times the frame time and turns
+its quaternion toward the value of the frame before. The scale stays. The
+limit starts again without a clamp after a ragdoll countdown above 0, a
+blend of 0, another state type, another controller, a gap above 100 ms or
+another count of bones. An unset value or 0 switches that limit off. One
+`[armlim]` line per game second holds the calls, the bones, the clamped
+bones and the largest translation and angle before the limit. The Havok
+entry keeps the frame time for the limit, also with the arm trace off.
+
+Check: the `arm limit` and `arm limit off` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture runs 19 rounds of
+`ApplyRagdoll` with three bones. Mutants `arm limit without the frame time of the entry`, `arm limit without the position switch`, `arm limit without the turn switch`, `arm limit with the switches off`, `arm limit of another rider`, `arm limit at every call site`, `arm limit ignores the countdown`, `arm limit ignores the blend`, `arm limit ignores the gap`, `arm limit ignores the state type`, `arm limit ignores the controller`, `arm limit ignores the count of bones`, `arm limit skips the translation`, `arm limit skips the turn`, `arm limit without the hemisphere choice`, `arm limit keeps the pose of the frame before`, `arm limit ignores the frame time`, `arm limit counts two calls`, `arm limit drops the bones of the line`, `arm limit drops the clamped bones of the line`, `arm limit drops the largest translation`, `arm limit drops the largest angle`, `arm limit prints a line at the first frame`, `arm limit reads the array of the world transform` must fail.
+
 Switch. `MS_FRAME_TICKS` selects the path. The launcher option is
 `--frame-ticks {0,1}`. `launch.json` records the value.
 

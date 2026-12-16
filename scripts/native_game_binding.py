@@ -877,8 +877,15 @@ ARM_EVALUATE = Contract(PRODUCTION.elf_sha256,
 ARM_APPLY_RAGDOLL = Contract(PRODUCTION.elf_sha256,
     '7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392',
     'func_00237FC4', 'game_original_apply_ragdoll', 'motorstorm_observe_apply_ragdoll')
+# The arm limit (issue 333, candidate 3): hkSkeletonUtils::transformLocalPoseToWorldPose
+# 0x9C140C. The observer changes the blended local pose of the player rider at
+# the call of DoRagdollFeedback (0x2438EC) with MS_ARM_RAGDOLL_POS_LIMIT or
+# MS_ARM_RAGDOLL_ROT_LIMIT above 0. The body is in unit 004.
+ARM_TRANSFORM_LOCAL_TO_WORLD = Contract(PRODUCTION.elf_sha256,
+    'f57b870f1bb4487c24ed8335ea07a83b7b335bad6683acb0ae8b7b561a68e075',
+    'func_009C140C', 'game_original_transform_local_to_world', 'motorstorm_observe_transform_local_to_world')
 VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_DO_FOOT_IK, ARM_HIERARCHY_GET, ARM_EVALUATE,
-                          ARM_APPLY_RAGDOLL)
+                          ARM_APPLY_RAGDOLL, ARM_TRANSFORM_LOCAL_TO_WORLD)
 
 # The program entry stands after the last contract: the configure runs this
 # file as a program, and a contract that stands after the entry is not bound.

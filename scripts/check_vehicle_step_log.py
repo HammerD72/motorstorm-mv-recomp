@@ -75,6 +75,8 @@ FUNCTIONS = (
      "5a8a4cbb3f31a711e79ae7d6df9b6ad47b16c19f2e21bdc703157d54bb15a04f"),
     ("func_00237FC4", "game_original_apply_ragdoll", "motorstorm_observe_apply_ragdoll",
      "7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392"),
+    ("func_009C140C", "game_original_transform_local_to_world", "motorstorm_observe_transform_local_to_world",
+     "f57b870f1bb4487c24ed8335ea07a83b7b335bad6683acb0ae8b7b561a68e075"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
@@ -229,6 +231,7 @@ void motorstorm_observe_do_foot_ik(ppu_context*);
 void motorstorm_observe_hierarchy_get(ppu_context*);
 void motorstorm_observe_evaluate_hierarchy(ppu_context*);
 void motorstorm_observe_apply_ragdoll(ppu_context*);
+void motorstorm_observe_transform_local_to_world(ppu_context*);
 
 namespace {
 // One VehicleAction. The lifted applyActionPreUpdate writes the count at +0x0C.
@@ -835,9 +838,70 @@ void game_original_do_foot_ik(ppu_context*) {}
 // The stand-in of ApplyRagdoll moves the bones 3 to 9 by 0.25 along x and the
 // second body to x = 11: the line prints the mid bones and the bodies before
 // and after the body.
+// The arm limit (MS_VEHICLE_STEP_FIXTURE_TEST=armlimit). The stand-in of
+// ApplyRagdoll writes the blended local pose of three bones at 0x9340 from
+// the table of the round and calls the observer of the transform with the
+// return address of DoRagdollFeedback. Each round prints bone 1: the
+// translation along x and the quaternion (y, w). The rounds are: 1 the first
+// call; 2 and 3 limited calls; 4 a ragdoll countdown of 3; 5 and 6 limited (6
+// gives the quaternion of the other hemisphere); 7 another state type; 8 the
+// type back; 9 a gap of six ticks; 10 limited; 11 two bones; 12 three bones;
+// 13 another controller; 14 the controller back; 15 another Character; 16 the
+// call of the drive target (return address 0x002434CC); 17 a gap of ten
+// frames of 100 ms; 18 blend 0; 19 blend 0.8 again, limited with the frame
+// time 100 ms; 20 another Character after ten more frames. The second frame
+// of the arm trace is at tick 13. The [armlim] lines print after rounds 17
+// and 20.
+int limitRound = 0;
+int limitCount = 3;
+std::uint64_t limitReturn = 0x002438EC;
+// The pose of a round: translation x, quaternion y, quaternion w, sign of the quaternion.
+const float limitTable[][4] = {
+    {0.0f, 0.000000f, 1.000000f, 1.0f},
+    {0.1f, 0.173648f, 0.984808f, 1.0f},
+    {0.2f, 0.342020f, 0.939693f, 1.0f},
+    {0.3f, 0.500000f, 0.866025f, 1.0f},
+    {0.4f, 0.087156f, 0.996195f, 1.0f},
+    {0.5f, 0.342020f, 0.939693f, -1.0f},
+    {0.6f, 0.766044f, 0.642788f, 1.0f},
+    {0.7f, 0.866025f, 0.500000f, 1.0f},
+    {0.8f, 0.939693f, 0.342020f, 1.0f},
+    {0.9f, 0.984808f, 0.173648f, 1.0f},
+    {1.0f, 0.996195f, 0.087156f, 1.0f},
+    {1.1f, 0.996195f, -0.087156f, 1.0f},
+    {1.2f, 0.965926f, -0.258819f, 1.0f},
+    {1.3f, 0.939693f, -0.342020f, 1.0f},
+    {1.4f, 0.866025f, -0.500000f, 1.0f},
+    {1.5f, 0.766044f, -0.642788f, 1.0f},
+    {1.6f, 0.642788f, -0.766044f, 1.0f},
+    {1.7f, 0.500000f, -0.866025f, 1.0f},
+    {1.8f, 0.342020f, -0.939693f, 1.0f},
+    {1.9f, 0.173648f, -0.984808f, 1.0f}};
+
+// The stand-in of the call of DoRagdollFeedback at 0x2438EC: the blended pose of limitCount bones.
+void limitBody() {
+    const float* row = limitTable[limitRound - 1];
+    for (int i = 0; i != 3; ++i) {
+        const std::uint32_t bone = 0x9340 + 48 * i;
+        putFloat(bone, row[0]);
+        putFloat(bone + 4, static_cast<float>(i));
+        putFloat(bone + 8, 0.0f);
+        putFloat(bone + 0x10, 0.0f);
+        putFloat(bone + 0x14, row[1] * row[3]);
+        putFloat(bone + 0x18, 0.0f);
+        putFloat(bone + 0x1C, row[2] * row[3]);
+    }
+    ppu_context world{};
+    world.gpr[3] = static_cast<std::uint64_t>(limitCount);
+    world.gpr[6] = 0x9340;
+    world.lr = limitReturn;
+    motorstorm_observe_transform_local_to_world(&world);
+}
+void game_original_transform_local_to_world(ppu_context*) {}
 void game_original_apply_ragdoll(ppu_context*) {
     for (int b = 3; b != 10; ++b) putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.75f);
     putFloat(0x8F20, 11.0f);
+    if (limitRound) limitBody();
 }
 void game_original_do_arm_ik(ppu_context* ctx) {
     const auto controller = static_cast<std::uint32_t>(ctx->gpr[3]);
@@ -1026,6 +1090,71 @@ void armTest() {
     std::puts("arm ok");
 }
 
+void armLimitTest() {
+    guestMapped = true;
+    advance(100000);
+    advance(100000);
+    advance(33334);
+    advance(0);
+    advance(0, 0, 0.0167);
+    put(0x4000 + 4, 1);
+    put(0x4000 + 0x66E0, 0);
+    put(0x4000 + 0x10 + 0x78, 0x00020005); // Driver 0: the EID of the vehicle of the player.
+    put(0x4000 + 0x10 + 0x7C, 0x00F0C104);
+    put(0xB000 + 0x310, 0x00020005);
+    put(0xA000 + 0x310, 0x00020099); // Another rider.
+    put(0xB000 + 0x350, 0x9100);
+    put(0xB000 + 0x360, 0x8AC0);
+    put(0x9184, 0);
+    put(0x918C, 1);
+    putFloat(0x91B4, 0.8f);
+    put(0x9500 + 0x8C, 1);
+    putFloat(0x95B4, 0.8f);
+    put(0x8AC4, 0x8AD0);
+    put(0x8AD0, 2);
+    // One guest float.
+    const auto at = [](std::uint32_t address) {
+        float value = 0.0f;
+        const auto bits = vm_read32(address);
+        std::memcpy(&value, &bits, 4);
+        return value;
+    };
+    for (int round = 1; round != 21; ++round) {
+        limitRound = round;
+        limitCount = 3;
+        limitReturn = 0x002438EC;
+        ppu_context call{};
+        call.gpr[2] = 0;
+        call.gpr[3] = 0xB000;
+        switch (round) {
+            case 4: put(0x9184, 3); break;
+            case 5: put(0x9184, 0); break;
+            case 7: put(0x8AD0, 3); break;
+            case 8: put(0x8AD0, 2); break;
+            case 9: advance(100000); advance(100000); advance(0, 0, 0.0167); break;
+            case 11: limitCount = 2; break;
+            case 13: put(0xB000 + 0x350, 0x9500); break;
+            case 14: put(0xB000 + 0x350, 0x9100); break;
+            case 15: call.gpr[3] = 0xA000; break;
+            case 16: limitReturn = 0x002434CC; break;
+            case 17:
+                for (int i = 0; i != 10; ++i) advance(100000, 0, 0.1);
+                break;
+            case 18: putFloat(0x91B4, 0.0f); break;
+            case 19: putFloat(0x91B4, 0.8f); break;
+            case 20:
+                for (int i = 0; i != 10; ++i) advance(100000, 0, 0.1);
+                call.gpr[3] = 0xA000;
+                break;
+            default: break;
+        }
+        motorstorm_observe_apply_ragdoll(&call);
+        std::printf("[lim] r=%d x=%.3f q=%.3f,%.3f\n", round, at(0x9340 + 48), at(0x9340 + 48 + 0x14),
+                    at(0x9340 + 48 + 0x1C));
+    }
+    std::puts("armlimit ok");
+}
+
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
     fixtureClock += std::chrono::milliseconds(400);
     return std::chrono::steady_clock::time_point(fixtureClock);
@@ -1035,7 +1164,10 @@ int main() {
     try {
         // The arm trace of MS_VEHICLE_STEP_FIXTURE_TEST=arm.
         if (std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST")) {
-            armTest();
+            if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "armlimit") == 0)
+                armLimitTest();
+            else
+                armTest();
             return 0;
         }
         // The other values of MS_VEHICLE_TRAJECTORY go through the hook.
@@ -1171,6 +1303,13 @@ CASES = {
                               "MS_ARM_RAGDOLL_BLEND_ZERO": "1"}),
     "arm trace off": (None, "arm ok\n", "", {"MS_VEHICLE_STEP_FIXTURE_TEST": "arm",
                                              "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    # The arm limit of the fixture (MS_VEHICLE_STEP_FIXTURE_TEST=armlimit).
+    "arm limit": (None, '[lim] r=1 x=0.000 q=0.000,1.000\n[lim] r=2 x=0.003 q=0.022,1.000\n[lim] r=3 x=0.007 q=0.043,0.999\n[lim] r=4 x=0.300 q=0.500,0.866\n[lim] r=5 x=0.303 q=0.481,0.876\n[lim] r=6 x=0.307 q=0.462,0.887\n[lim] r=7 x=0.600 q=0.766,0.643\n[lim] r=8 x=0.700 q=0.866,0.500\n[lim] r=9 x=0.800 q=0.940,0.342\n[lim] r=10 x=0.803 q=0.947,0.321\n[lim] r=11 x=1.000 q=0.996,0.087\n[lim] r=12 x=1.100 q=0.996,-0.087\n[lim] r=13 x=1.200 q=0.966,-0.259\n[lim] r=14 x=1.300 q=0.940,-0.342\n[lim] r=15 x=1.400 q=0.866,-0.500\n[lim] r=16 x=1.500 q=0.766,-0.643\n[lim] r=17 x=1.600 q=0.643,-0.766\n[lim] r=18 x=1.700 q=0.500,-0.866\n[lim] r=19 x=1.720 q=0.383,-0.924\n[lim] r=20 x=1.900 q=0.174,-0.985\narmlimit ok\n', '[armlim] lines=16 bones=44 clamped=15 pos_mm=196.7 rot_deg=50.0\n[armlim] lines=2 bones=6 clamped=3 pos_mm=100.0 rot_deg=20.0\n',
+                  {"MS_VEHICLE_STEP_FIXTURE_TEST": "armlimit", "MS_ARM_RAGDOLL_POS_LIMIT": "0.2",
+                   "MS_ARM_RAGDOLL_ROT_LIMIT": "150", "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    "arm limit off": (None, '[lim] r=1 x=0.000 q=0.000,1.000\n[lim] r=2 x=0.100 q=0.174,0.985\n[lim] r=3 x=0.200 q=0.342,0.940\n[lim] r=4 x=0.300 q=0.500,0.866\n[lim] r=5 x=0.400 q=0.087,0.996\n[lim] r=6 x=0.500 q=-0.342,-0.940\n[lim] r=7 x=0.600 q=0.766,0.643\n[lim] r=8 x=0.700 q=0.866,0.500\n[lim] r=9 x=0.800 q=0.940,0.342\n[lim] r=10 x=0.900 q=0.985,0.174\n[lim] r=11 x=1.000 q=0.996,0.087\n[lim] r=12 x=1.100 q=0.996,-0.087\n[lim] r=13 x=1.200 q=0.966,-0.259\n[lim] r=14 x=1.300 q=0.940,-0.342\n[lim] r=15 x=1.400 q=0.866,-0.500\n[lim] r=16 x=1.500 q=0.766,-0.643\n[lim] r=17 x=1.600 q=0.643,-0.766\n[lim] r=18 x=1.700 q=0.500,-0.866\n[lim] r=19 x=1.800 q=0.342,-0.940\n[lim] r=20 x=1.900 q=0.174,-0.985\narmlimit ok\n', "",
+                      {"MS_VEHICLE_STEP_FIXTURE_TEST": "armlimit",
+                       "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
 }
 for label, value in (("two", "2"), ("true", "true"), ("empty", "")):
     CASES[f"reject {label}"] = (value, REJECTED, "", {})
@@ -1222,6 +1361,30 @@ HOOK_MUTANTS = {
     "arm blend zero without the switch": [("                if (armBlendZero())\n", "                if (true)\n")],
     "arm blend zero with the switch off": [
         ('std::getenv("MS_ARM_RAGDOLL_BLEND_ZERO");', '"1";')],
+    'arm limit without the frame time of the entry': [('    if (armTrace() || armRagdollLimitOn()) {\n        entryFact = HavokEntry{};\n', '    if (armTrace()) {\n        entryFact = HavokEntry{};\n')],
+    'arm limit without the position switch': [('    limit.position = rates[0];\n', '    limit.position = 0.0;\n')],
+    'arm limit without the turn switch': [('    limit.rotation = rates[1];\n', '    limit.rotation = 0.0;\n')],
+    'arm limit with the switches off': [('    limit.on = limit.position > 0.0 || limit.rotation > 0.0;\n', '    limit.on = true;\n')],
+    'arm limit of another rider': [('    if (!player || !self || vm_read32(self + characterVehicle) != player) return;\n', '    if (!player || !self || vm_read32(self + characterVehicle) != player + 1) return;\n')],
+    'arm limit at every call site': [('    if (context->lr == 0x002438ECu) armRagdollLimitPose(context);\n', '    armRagdollLimitPose(context);\n')],
+    'arm limit ignores the countdown': [('    limit.fresh = countdown || !blend || gap || type != limit.type || controller != limit.controller;\n', '    limit.fresh = (countdown && false) || !blend || gap || type != limit.type || controller != limit.controller;\n')],
+    'arm limit ignores the blend': [('    limit.fresh = countdown || !blend || gap || type != limit.type || controller != limit.controller;\n', '    limit.fresh = countdown || (!blend && false) || gap || type != limit.type || controller != limit.controller;\n')],
+    'arm limit ignores the gap': [('    limit.fresh = countdown || !blend || gap || type != limit.type || controller != limit.controller;\n', '    limit.fresh = countdown || !blend || (gap && false) || type != limit.type || controller != limit.controller;\n')],
+    'arm limit ignores the state type': [('    limit.fresh = countdown || !blend || gap || type != limit.type || controller != limit.controller;\n', '    limit.fresh = countdown || !blend || gap || (type != limit.type && false) || controller != limit.controller;\n')],
+    'arm limit ignores the controller': [('    limit.fresh = countdown || !blend || gap || type != limit.type || controller != limit.controller;\n', '    limit.fresh = countdown || !blend || gap || type != limit.type || (controller != limit.controller && false);\n')],
+    'arm limit ignores the count of bones': [('    if (limit.fresh || count != limit.count) {\n', '    if (limit.fresh) {\n')],
+    'arm limit skips the translation': [('            if (position > 0.0 && length > position) {\n', '            if (position > 0.0 && length > position && false) {\n')],
+    'arm limit skips the turn': [('            if (rotation > 0.0 && angle > rotation) {\n', '            if (rotation > 0.0 && angle > rotation && false) {\n')],
+    'arm limit without the hemisphere choice': [('            if (dot < 0.0) {\n', '            if (dot < -2.0) {\n')],
+    'arm limit keeps the pose of the frame before': [('            for (unsigned c = 0; c != 8; ++c) limit.bone[i][c] = value[c];\n', '            for (unsigned c = 0; c != 7; ++c) limit.bone[i][c] = limit.bone[i][c];\n')],
+    'arm limit ignores the frame time': [('    limit.dt = static_cast<double>(entryFact.dt);\n', '    limit.dt = 1.0 / 30.0;\n')],
+    'arm limit counts two calls': [('    ++limit.lines;\n', '    limit.lines += 2;\n')],
+    'arm limit drops the bones of the line': [('    limit.bones += static_cast<std::uint64_t>(bones);\n', '    (void)bones;\n')],
+    'arm limit drops the clamped bones of the line': [('                ++limit.clamped;\n', '')],
+    'arm limit drops the largest translation': [('                if (length > limit.largestPosition) limit.largestPosition = length;\n', '')],
+    'arm limit drops the largest angle': [('                if (degrees > limit.largestRotation) limit.largestRotation = degrees;\n', '                limit.largestRotation = degrees * 0.0;\n')],
+    'arm limit prints a line at the first frame': [('    if (!report) return;\n', '    if (!report && false) return;\n')],
+    'arm limit reads the array of the world transform': [('    const auto pose = static_cast<std::uint32_t>(context->gpr[6]);\n', '    const auto pose = static_cast<std::uint32_t>(context->gpr[5]);\n')],
     "arm trace on without the switch": [
         ("        return mode && *mode && std::strcmp(mode, \"0\") != 0;\n",
          "        return mode != nullptr || true;\n")],
