@@ -658,47 +658,55 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
             continue
         grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
     selected_symbols = {entry.symbol: entry for entry in selected}
+    # The copy of a unit may hold three texts: the wanted text, the original,
+    # or the text that the manifest of the run before recorded for the unit
+    # (`copied_tu_sha256`). So a feature switch builds on the same copy, and
+    # the walk is one transform per selected binding, in the order of the
+    # contract list. It does not enumerate the combinations of the recipes
+    # (2^(n+1) - 2 texts for n functions).
+    previous = {}
+    if manifest.exists():
+        try:
+            recorded = json.loads(manifest.read_text())
+            items = recorded['bindings']
+            for item in items:
+                previous.setdefault(Path(item['original_tu']), set()).add(item['copied_tu_sha256'])
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+            raise ValueError(f'Binding manifest is not valid: {manifest}. '
+                             'Remove it and configure again.') from error
     for relative, symbols in grouped.items():
-        # Each function adds its recipes to every text of the functions before
-        # it (none, or one recipe): the texts double per function.
-        if len(symbols) > 12:
+        if len(symbols) > 64:
             raise ValueError('Too many bindings in one translation unit')
-        source = (source_root(roots, relative)/relative).read_bytes()
-        # Legacy and current recipes for the same symbol are alternatives.
-        # Each combination applies at most one verified recipe per function.
-        # The combinations share their prefixes: the text that holds the first
-        # recipes is transformed once per recipe of the next function, in the
-        # order of the functions.
-        choices = [(None, *recipes) for recipes in symbols.values()]
-        wanted = tuple(selected_symbols.get(symbol) for symbol in symbols)
-
-        def combine(combination, text, depth):
-            if depth < len(choices):
-                for entry in choices[depth]:
-                    combine(combination + (entry,),
-                            text if entry is None else transform(text, entry, read_windows(elf, entry)), depth + 1)
-                return
-            sha = hashlib.sha256(text).hexdigest()
-            allowed.setdefault(relative, set()).add(sha)
-            if combination == wanted and any(wanted):
-                changes[relative] = text
-                for entry in combination:
-                    if entry is None:
-                        continue
-                    binding = dict(symbol=entry.symbol,
-                        original_tu=(source_root(roots, relative)/relative).as_posix(),
-                        copied_tu=(output/relative).as_posix(),
-                        reference_body_sha256=entry.body_sha256,
-                        copied_tu_sha256=sha, context=entry.context)
-                    if entry.byte_observer:
-                        binding['byte_observer'] = entry.byte_observer
-                    if entry.companions:
-                        binding['companions'] = [
-                            {'symbol': symbol, 'body_sha256': body_sha}
-                            for symbol, body_sha in entry.companions]
-                    bindings.append(binding)
-
-        combine((), source, 0)
+        original = source_root(roots, relative)/relative
+        source = original.read_bytes()
+        # Legacy and current recipes for the same symbol are alternatives; the
+        # selected contract of a function is the one recipe that is applied.
+        text = source
+        applied = []
+        for symbol in symbols:
+            entry = selected_symbols.get(symbol)
+            if entry is None:
+                continue
+            text = transform(text, entry, read_windows(elf, entry))
+            binding = dict(symbol=entry.symbol,
+                original_tu=original.as_posix(),
+                copied_tu=(output/relative).as_posix(),
+                reference_body_sha256=entry.body_sha256,
+                copied_tu_sha256=None, context=entry.context)
+            if entry.byte_observer:
+                binding['byte_observer'] = entry.byte_observer
+            if entry.companions:
+                binding['companions'] = [
+                    {'symbol': symbol, 'body_sha256': body_sha}
+                    for symbol, body_sha in entry.companions]
+            applied.append(binding)
+        sha = hashlib.sha256(text).hexdigest()
+        for binding in applied:
+            binding['copied_tu_sha256'] = sha
+            bindings.append(binding)
+        if applied:
+            changes[relative] = text
+        allowed[relative] = {sha, *previous.get(original, ())}
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
     if not output.exists():

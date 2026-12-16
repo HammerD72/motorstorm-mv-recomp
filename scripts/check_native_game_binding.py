@@ -304,10 +304,10 @@ def program_entry_audit():
 
 def combination_round_trip():
     """Several functions in one translation unit: the prepared copy may hold
-    any combination of at most one recipe per function (none, or one of the
-    legacy and current recipes), so a feature switch builds on the same copy.
-    The combinations share their prefixes; the result must not depend on it.
-    Twelve functions pass, thirteen fail."""
+    the wanted text, the original, or the text of the manifest of the run
+    before, so a feature switch builds on the same copy. The walk applies one
+    recipe per selected function in a fixed order. Sixty-four functions pass,
+    sixty-five fail."""
     code = (b'#include "ppu_recomp.h"\n'
             b'void func_A(ppu_context* ctx) { ++ctx->value; }\n'
             b'void func_B(ppu_context* ctx) { ctx->value += 2; }\n'
@@ -350,14 +350,23 @@ def combination_round_trip():
             assert got == wanted, (names, got, wanted)
         (out/'ppu/authored.cpp').write_bytes((out/'ppu/authored.cpp').read_bytes()+b'// an edit\n')
         rejects_copy((a, b, c))
-        # Twelve functions in one unit pass; thirteen fail.
-        lines = [header]+[('void func_%02d(ppu_context* ctx) { ++ctx->value; }\n' % i).encode() for i in range(13)]
+        # Sixty-four functions in one unit pass; sixty-five fail.
+        lines = [header]+[('void func_%02d(ppu_context* ctx) { ++ctx->value; }\n' % i).encode() for i in range(65)]
         (source/'ppu/authored.cpp').write_bytes(b''.join(lines))
         many = tuple(Contract(digest(elf), hashlib.sha256(('void func_%02d(ppu_context* ctx) { ++ctx->value; }' % i).encode()).hexdigest(),
-                              'func_%02d' % i, 'game_original_%02d' % i, 'motorstorm_%02d' % i) for i in range(13))
-        assert len(prepare(source, base/'many', elf, base/'many.json', contracts=many[:12])['bindings']) == 12
+                              'func_%02d' % i, 'game_original_%02d' % i, 'motorstorm_%02d' % i) for i in range(65))
+        assert len(prepare(source, base/'many', elf, base/'many.json', contracts=many[:64])['bindings']) == 64
         rejects(lambda: prepare(source, base/'many', elf, base/'many.json', contracts=many), 'Too many bindings')
-    print('combination round trip: 7 builds on one copy, an edit rejected, 12 pass, 13 rejected')
+        # The text of another selection is accepted only when the manifest of
+        # the run before records it. A copy that holds a selection that this
+        # manifest does not record is rejected and stays as it is.
+        solo = base/'solo'
+        prepare(source, solo, elf, base/'solo.json', contracts=many[:1])
+        (base/'many/ppu/authored.cpp').write_bytes((solo/'ppu/authored.cpp').read_bytes())
+        rejects(lambda: prepare(source, base/'many', elf, base/'many.json', contracts=many[:2]), 'changed or stale')
+        assert (base/'many/ppu/authored.cpp').read_bytes() == (solo/'ppu/authored.cpp').read_bytes(), \
+            'failed validation must not write the copy'
+    print('combination round trip: 7 builds on one copy, an edit and an unrecorded selection rejected, 64 pass, 65 rejected')
 
 
 def scan_equivalence():
