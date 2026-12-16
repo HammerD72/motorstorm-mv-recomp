@@ -1,6 +1,7 @@
 """Muted native run with unique output ownership and resource guards."""
 import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, threading, time
 from pathlib import Path
+import gpu_clock
 import psutil
 from project import ROOT, config
 from native_window import visible_native_window, minimize_owned_window, native_window_state
@@ -91,6 +92,7 @@ def main():
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
     ap.add_argument('--vsync',choices=('0','1'),default='1',help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
+    ap.add_argument('--gpu-clock',type=int,metavar='MHZ',help='SteamOS only, opt-in: hold the GPU at this manual clock for the game session (steamosctl, 100..2000). The automatic performance level returns on every exit path. Refused without steamosctl')
     ap.add_argument('--headless',action='store_true',help='Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)')
     ap.add_argument('--profile-textures',action='store_true',help='Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead')
     ap.add_argument('--profile-job-waits',action='store_true',help='Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support')
@@ -515,6 +517,11 @@ def main():
     if (hashlib.sha256(exe.read_bytes()).hexdigest()!=admitted['exe_sha256'] or
             hashlib.sha256(c['elf'].read_bytes()).hexdigest()!=elf_sha256):
         raise SystemExit('Executable or ELF changed after profile admission; no process launched')
+    gpu_clock=None
+    if args.gpu_clock:
+        # SteamOS only. The automatic level returns in the finally of the launch, at the interpreter exit and on SIGTERM and SIGINT.
+        try: gpu_clock=gpu_clock.open_session(args.gpu_clock)
+        except gpu_clock.GpuClockError as error: raise SystemExit(str(error))
     log=(out/'native.log').open('wb');err=(out/'native.err').open('wb')
     # Request a GUI window while keeping the launcher console hidden (SW_HIDE in headless mode).
     startup=subprocess.STARTUPINFO()
@@ -687,6 +694,9 @@ def main():
             except subprocess.TimeoutExpired:p.kill();p.wait(timeout=10)
         if replay_thread:replay_thread.join(timeout=2)
         if budget: budget.close()
+        if gpu_clock:
+            try: gpu_clock.restore('launcher exit')
+            except gpu_clock.GpuClockError as error: print('GPU clock not restored: '+str(error),flush=True)
         record.update(reason=reason,elapsed=time.monotonic()-start,returncode=p.returncode,terminated_by_guard=terminated,window_ready=window_ready)
         log.close()
         err.close()

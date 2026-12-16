@@ -1210,6 +1210,24 @@ limit does not prove that the game delivers 60 FPS.
 `python scripts/check_flip_limit.py` checks the hold, the beat rule, the
 rate sequence and the launcher settings.
 
+
+### GPU clock of a Steam Deck session (issue 333)
+
+Use `scripts/run.py --gpu-clock MHZ` to hold the GPU at one manual
+clock (MHZ from 100 to 2000) for the game session. The option is
+opt-in; the default keeps the performance level of the user. It needs
+`steamosctl`, so it runs on SteamOS only. Without `steamosctl` the
+launcher refuses the start.
+
+The module [gpu_clock.py](../scripts/gpu_clock.py) sets the
+performance level to `manual` and the clock before the game starts.
+It logs one line per change with the prefix `[gpu-clock]`. The
+automatic performance level returns on each exit path: the normal
+exit, an error of the launcher, `SIGTERM`, `SIGINT` and the exit of
+the interpreter. `python scripts/check_gpu_clock.py` proves each path
+with a fake `steamosctl`. Its mutants remove one restore path at a
+time.
+
 ## Capture discipline
 
 The Havok observer check allows 120 seconds for its compiler/linker and 15
