@@ -1470,8 +1470,8 @@ any thread that completed a tick (a thread that runs no Havok entry has zeros
 in `f` and `k`). The observer of `IKController::DoArmIK` (0x0023D638) keeps
 the targets and the positions of the bones of each arm before and after the
 body. `IKController::DoFootIK` (0x0023D070) is not bound: unit 001 holds 10
-bindings and the limit of `prepare()` is 12. Its observer function stays in
-the source, so `foot=` prints zeros. The line also holds the four node
+bindings and the limit of `prepare()` is 12. The observer of `DoFootIK` is
+removed with its binding, so `foot=` prints zeros. The line also holds the four node
 numbers of the Character (+0xAC, +0xB4, +0xBC, +0xC0) with the
 world positions from the vehicle hierarchy (`Vehicle::HierarchyGet`
 0x006D73FC), the last rows of five matrices of the Character (+0x110,

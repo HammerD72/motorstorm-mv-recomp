@@ -30,7 +30,6 @@ void game_original_chase_update(ppu_context*, unsigned chase_ticks, const physic
 void game_original_chase_init(ppu_context*);
 void game_original_ik_fixup(ppu_context*);
 void game_original_do_arm_ik(ppu_context*);
-void game_original_do_foot_ik(ppu_context*);
 void game_original_hierarchy_get(ppu_context*);
 void game_original_evaluate_hierarchy(ppu_context*);
 
@@ -942,7 +941,8 @@ void motorstorm_observe_apply_bike_action(ppu_context* context) {
 //     r8 and r9 two arguments. The IKController holds four bone numbers of
 //     an arm at +0x00, +0x08, +0x10 and +0x18 and a weight at +0x20, each
 //     four bytes for each arm.
-//   IKController::DoFootIK 0x23D070: r5 the leg, r6 the target (float4).
+//   IKController::DoFootIK 0x23D070 is not bound: unit 001 is at the limit
+//     of 12 bindings. The line prints zeros in foot=.
 //   Vehicle::HierarchyGet 0x6D73FC returns the hierarchy of the vehicle.
 //     IKFixUp reads it first: the call returns to 0x2369F0.
 //   Hierarchy::Evaluate 0x85BEE0 is one lifted evaluation.
@@ -1112,15 +1112,6 @@ void motorstorm_observe_evaluate_hierarchy(ppu_context* context) {
         motorstorm::jobs::lifted_thread.store(motorstorm::jobs::thread_hash());
         motorstorm::jobs::lifted_finished.fetch_add(1);
     }
-}
-
-// IKController::DoFootIK 0x23D070: the trace keeps the target of the leg.
-void motorstorm_observe_do_foot_ik(ppu_context* context) {
-    if (armTrace() && armFrame.active) {
-        const auto leg = static_cast<std::uint32_t>(context->gpr[5]);
-        if (leg < arms) readPosition(static_cast<std::uint32_t>(context->gpr[6]), armFrame.foot[leg]);
-    }
-    game_original_do_foot_ik(context);
 }
 
 // IKController::DoArmIK 0x23D638: the trace keeps the arguments and the

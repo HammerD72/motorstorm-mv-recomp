@@ -220,7 +220,6 @@ void motorstorm_observe_chase_update(ppu_context*);
 void motorstorm_observe_chase_init(ppu_context*);
 void motorstorm_observe_ik_fixup(ppu_context*);
 void motorstorm_observe_do_arm_ik(ppu_context*);
-void motorstorm_observe_do_foot_ik(ppu_context*);
 void motorstorm_observe_hierarchy_get(ppu_context*);
 void motorstorm_observe_evaluate_hierarchy(ppu_context*);
 
@@ -822,7 +821,6 @@ void game_original_hierarchy_get(ppu_context* ctx) {
     ctx->gpr[3] = hierarchyCalls++ == 0 ? 0x8800 : 0x8884;
 }
 void game_original_evaluate_hierarchy(ppu_context*) {}
-void game_original_do_foot_ik(ppu_context*) {}
 void game_original_do_arm_ik(ppu_context* ctx) {
     const auto controller = static_cast<std::uint32_t>(ctx->gpr[3]);
     const int bone = static_cast<int>(vm_read32(controller + 4 * static_cast<std::uint32_t>(ctx->gpr[5])));
