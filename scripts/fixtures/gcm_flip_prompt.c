@@ -83,6 +83,24 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data) { (void)state; (v
 /* Refused: the FIFO runs the per-word path (the stub above). */
 int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count)
 { (void)state; (void)method; (void)words; (void)count; return 0; }
+/* The FIFO block decode (issue 333) with the decoder stub above, in the form
+ * of rsx_fifo_harness.h. The kind table has one slot for each method
+ * (RSX_METHOD_SLOTS of the decoder is 8192). All slots are K_LADDER (0), the
+ * value of a slot that the production table does not fill; 1 is K_NONE. The
+ * block path makes the calls of the per-word path. */
+static unsigned char flip_prompt_kinds[8192];
+const unsigned char* rsx_method_kinds(void) { return flip_prompt_kinds; }
+u32 rsx_method_none_kind(void) { return 1u; }
+u32 rsx_process_block(rsx_state* state, u32 method, u32 step, const unsigned char* words, u32 count, u32* none)
+{
+    u32 skipped = 0;
+    for (u32 i = 0; i < count; i++, method += step, words += 4u) {
+        if (flip_prompt_kinds[method >> 2] == 1u) skipped++;
+        else rsx_process_method(state, method, rsx_fifo_block_word(words));
+    }
+    *none = skipped;
+    return count - skipped;
+}
 void rsx_raise_user_cmd(u32 arg) { (void)arg; }
 ps3_guest_caller_fn g_ps3_guest_caller;
 PPU_THREAD_LOCAL ppu_context* g_active_ctx;
