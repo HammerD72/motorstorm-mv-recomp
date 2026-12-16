@@ -843,6 +843,8 @@ void game_original_do_arm_ik(ppu_context* ctx) {
     const auto controller = static_cast<std::uint32_t>(ctx->gpr[3]);
     const int bone = static_cast<int>(vm_read32(controller + 4 * static_cast<std::uint32_t>(ctx->gpr[5])));
     putFloat(0x8600 + 48 * bone, static_cast<float>(bone) + 1.0f);
+    // The body of the lifted DoArmIK changes register r4: the observer must not read it after.
+    ctx->gpr[4] = 0;
 }
 void game_original_ik_fixup(ppu_context* outer) {
     ppu_context call{};
@@ -1210,6 +1212,9 @@ HOOK_MUTANTS = {
         ("ragdollFrame.blendTarget = guestFloat(ragdoll + 0xB8);", "ragdollFrame.blendTarget = 0.0f;")],
     "arm trace reads another word of the state type": [
         ("ragdollFrame.type = current ? guestInt(current) : -1;", "ragdollFrame.type = current ? guestInt(current + 4) : -1;")],
+    "arm trace reads the chain after DoArmIK from r4": [
+        ("    if (call) readBones(pose, call->bone, call->after[0]);\n",
+         "    if (call) readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->after[0]);\n")],
     "arm trace takes the nearest body without the limit": [
         ("        int best = -1;\n        float bestDistance = 0.5f;\n",
          "        int best = -1;\n        float bestDistance = 1e9f;\n"
@@ -1232,7 +1237,7 @@ HOOK_MUTANTS = {
     "arm trace reads the bones after the body only": [
         ("        readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->before[0]);\n", "")],
     "arm trace reads the bones before the body only": [
-        ("    if (call) readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->after[0]);\n", "")],
+        ("    if (call) readBones(pose, call->bone, call->after[0]);\n", "")],
     "arm trace drops the native evaluations before the IK": [
         ("        armFrame.nativeBefore = motorstorm::jobs::native_finished.load(relaxed);\n",
          "        armFrame.nativeBefore = 0;\n")],

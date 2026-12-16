@@ -1379,6 +1379,7 @@ void motorstorm_observe_do_arm_ik(ppu_context* context) {
         const auto arm = static_cast<std::uint32_t>(context->gpr[5]);
         if (arm < arms) call = &armFrame.call[arm];
     }
+    std::uint32_t pose = 0;
     if (call) {
         const auto controller = static_cast<std::uint32_t>(context->gpr[3]);
         const auto arm = static_cast<std::uint32_t>(context->gpr[5]);
@@ -1392,7 +1393,7 @@ void motorstorm_observe_do_arm_ik(ppu_context* context) {
         readPosition(static_cast<std::uint32_t>(context->gpr[7]), call->second);
         readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->before[0]);
         for (unsigned i = 0; i < chainBones; ++i) call->state[i] = boneState(controller, call->bone[i]);
-        const auto pose = static_cast<std::uint32_t>(context->gpr[4]);
+        pose = static_cast<std::uint32_t>(context->gpr[4]);
         const std::uint32_t transforms = pose ? vm_read32(pose + 0x10) : 0;
         if (transforms && call->bone[1] >= 0 && static_cast<std::uint32_t>(call->bone[1]) < boneLimit)
             for (unsigned c = 0; c < 4; ++c)
@@ -1400,7 +1401,9 @@ void motorstorm_observe_do_arm_ik(ppu_context* context) {
                                                boneRotation + 4 * c);
     }
     game_original_do_arm_ik(context);
-    if (call) readBones(static_cast<std::uint32_t>(context->gpr[4]), call->bone, call->after[0]);
+    // Register r4 is volatile: the body of DoArmIK changes it, so the chain after the body
+    // is read through the pose pointer of the entry.
+    if (call) readBones(pose, call->bone, call->after[0]);
 }
 
 // Character::ApplyRagdoll(float, bool) 0x237FC4: the trace keeps the state of
