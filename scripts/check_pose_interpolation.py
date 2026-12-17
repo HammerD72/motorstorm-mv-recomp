@@ -278,7 +278,7 @@ def rejects(texts, audit, mutants):
 # 3. The module with its fixture.
 HEADER = ("#pragma once\n#include <cstddef>\n#include <cstdint>\n"
           "#define PPU_THREAD_LOCAL thread_local\n"
-          "struct ppu_context { std::uint64_t gpr[32]{}, lr{}; };\n"
+          "struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };\n"
           "std::uint8_t vm_read8(std::uint32_t address);\n"
           "std::uint32_t vm_read32(std::uint32_t address);\n"
           "void vm_write8(std::uint32_t address, std::uint8_t value);\n"

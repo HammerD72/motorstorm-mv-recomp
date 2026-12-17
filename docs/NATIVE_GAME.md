@@ -1695,6 +1695,75 @@ call`, `drive horizon of one tick`, `drive horizon without a prediction`,
 and `plan clock keeps no wall time` must fail. An unset value or 0 switches
 it off.
 
+Character update per tick. `MS_CHARACTER_PER_TICK=1` (launcher option
+`--character-per-tick 1`) runs `CharacterSystem::Update` 0x005BB7A4 once per
+Havok tick with the time of that tick. Off, the game calls it once per frame
+from `MotorStorm::Update` 0x004EBD10 (return address 0x004EBF04), after the
+Havok entry of the frame. A frame of n ticks then has n world steps and one
+character update: `SamplePose`, `ApplyRagdoll` 0x00237FC4,
+`DoRagdollFeedback` 0x002432B0 and `driveToPose` 0x009A02E4 run once, and one
+velocity command of `applyKeyFrame` 0x009A4D3C covers all n world steps. The
+console has one tick in each frame. The module is
+`src/motorstorm/character_tick.h`.
+
+On, the tick loop of `vehicle_step_log.cpp` calls the lifted body after each
+Havok step of the frame, with dt = the seconds of that tick. The call runs on
+the entry context of the thread, never on a copy: a copy is not the active
+context of the reservation emulation, and a `stwcx` of the call then fails
+forever. The module saves and restores r1, r2, r3, lr and f1 of the entry.
+The call of the game of that frame is then a no-op: the hook of
+`CharacterSystem::Update` returns before the lifted body. A frame without a
+tick keeps the call of the game. The two calls of
+`VehicleViewer::HavokDependentUpdate` (return addresses 0x004ECE98 and
+0x004ECEE8) keep their course. `this` (the `CharacterSystem`), the TOC and the
+flag come from the last call of the game at the race site on the thread. Each
+tick compares `this` with the game (`*(*(TOC + 0x18BC))`). A mismatch makes no
+call and drops the capture: the call of the game of the frame then runs and
+captures again. A tick with a dt of 0 makes no call, because `applyKeyFrame`
+divides by the dt.
+
+The switch needs `MS_FRAME_TICKS=1` and `MS_PHYSICS_HZ=30` (`--frame-ticks 1
+--physics-hz 30`): without them it throws at start-up. The launcher refuses it
+together with `--arm-ragdoll-dt-tick 1`, `--arm-ragdoll-dt-plan 1` and
+`--arm-ragdoll-tick-drive 1`. `MS_ARM_RAGDOLL_PER_TICK=1` has no launcher
+option: do not set it with this switch. The reader switches (`[arm]`,
+`[ardt]`, `[vskip]`) stay on and see the per-tick calls.
+
+One `[chartick]` line prints per session with the switch off (`mode=off`).
+With the switch on one line prints at the first event and then one per second
+of host time. `frames`: entries of `HavokUpdate`. `ticks`: per-tick entries of
+the module. `calls`: calls of the lifted body. `skipped`: calls of the game
+that were a no-op. `natural`: calls of the game at the race site that ran.
+`stale`: captures dropped. `zero_dt`: ticks without a call. `self`: the
+`CharacterSystem` of the capture. In a ride with one tick in each frame,
+`calls` equals `ticks` and `skipped` equals `frames`.
+
+Cost. `CharacterSystem::Update` is 1.86 ms per frame in a ride
+(`docs/research/RIDE_FRAME_BUDGET.md`). The plan 1, 1, 2 of the distance rule
+has 1.33 ticks per frame: the per-tick calls add 0.62 ms per frame on average
+and 1.86 ms in a frame of two ticks. Risk. The targets of 14 indirect calls
+and of 3 virtual calls of `Character::Update` 0x00238814 are not read: a
+callee that writes outside the character tree (an event, audio) then runs once
+per tick instead of once per frame.
+
+Check: `python scripts/check_character_tick.py`. The fixture of
+`scripts/fixtures/character_tick_fixture.cpp` rides nine scenarios: `two
+ticks`, `first frame` (ticks before the first call of the game), `viewer`,
+`stale`, `zero dt`, `no call of the game`, `eight ticks`, `second thread` and
+`off` (the plan 1, 1, 2 with the switch off). The modes `off`, `off with 0`
+and `on` pass. `reject value 2`, `reject empty value`, `reject frame ticks 0`
+and `reject physics rate 0` print the message. The mutants `switch on without
+a value`, `value 2 accepted`, `switch without the clock`, `tick before the
+first capture`, `tick keeps the frame time`, `tick keeps the stack of the
+call`, `tick keeps r2 of the call`, `tick keeps r3 of the call`, `tick keeps
+lr of the call`, `tick keeps f1 of the call`, `tick runs twice`, `tick counts
+a tick without a call`, `tick calls with a zero dt`, `tick keeps a stale
+capture`, `natural call captures no body`, `capture keeps the old character
+system`, `natural call skipped without a tick`, `viewer call skipped`, `entry
+keeps the count of the frame before`, `line prints ticks as calls`, `off line
+per call`, the four `hook` mutants, the six `launcher` mutants and the five
+`call site` mutants must fail. An unset value or 0 switches it off.
+
 Blend cap of the ragdoll feedback. `MS_ARM_RAGDOLL_BLEND` (launcher option
 `--arm-ragdoll-blend N`) holds the blend weight, the target and the step of
 the ragdoll feedback of the player rider at N / 100: the three fields

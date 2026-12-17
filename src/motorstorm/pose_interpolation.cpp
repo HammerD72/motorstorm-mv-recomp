@@ -32,6 +32,7 @@
 // their setter, and the node entries of the component. Its default is 0.
 // Facts of the lifted bodies: temp/issue333/producer/fixa/facts_impl.md.
 
+#include "character_tick.h"
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 
@@ -990,6 +991,8 @@ void motorstorm_pose_set_local_to_parent(ppu_context* ctx) {
 
 // CharacterSystem::Update 0x005BB7A4.
 void motorstorm_pose_character_update(ppu_context* ctx) {
+    // MS_CHARACTER_PER_TICK=1: the tick loop of the frame ran the character update.
+    if (character_tick::skip(ctx, game_original_pose_character_update)) return;
     const bool track = tracking();
     if (track) character_started.fetch_add(1, std::memory_order_relaxed);
     run_window(ctx, character_bit, false, game_original_pose_character_update);
