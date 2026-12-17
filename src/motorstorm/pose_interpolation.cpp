@@ -57,6 +57,7 @@
 #include "character_tick.h"
 #include "ppu_recomp.h"
 #include "physics_clock.h"
+#include "main_split.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1080,6 +1081,9 @@ void motorstorm_pose_evaluate(ppu_context* ctx) {
 
 // MotorStormRender::Render 0x00284564. The last consumer of the frame.
 void motorstorm_pose_render(ppu_context* ctx) {
+    // MS_MAIN_SPLIT=1: the command record of the RSX (MotorStormRender::Render
+    // 0x00284564). It ends on both return paths.
+    const MainSplitScope main_split_section(MS_SPLIT_RENDER);
     if (!tracking()) {
         game_original_pose_render(ctx);
         return;

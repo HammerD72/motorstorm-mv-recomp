@@ -251,6 +251,14 @@ function(motorstorm_configure_world_transforms target)
             PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src"
                         COMPILE_DEFINITIONS "MOTORSTORM_NATIVE_SHADOW_PASS=1")
     endif()
+    # MS_MAIN_SPLIT: the flip wait mark of cellGcmSys.c includes the header of
+    # src/motorstorm. The macro and the include path go to that unit only, so
+    # the other units of the library keep their compile command. A build of
+    # the runtime without this project compiles the unit without the marks.
+    set_source_files_properties("${PS3RECOMP_DIR}/libs/video/cellGcmSys.c" TARGET_DIRECTORY ps3recomp_runtime
+        PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src")
+    set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c" TARGET_DIRECTORY ps3recomp_runtime
+        APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_MAIN_SPLIT=1")
     if(PORT_NATIVE_WORLD_TRANSFORMS)
         list(APPEND baseline_sources "${adapter}" "${cpu}")
         list(APPEND math_sources "${core}")

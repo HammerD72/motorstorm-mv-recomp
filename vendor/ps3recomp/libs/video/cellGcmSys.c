@@ -25,6 +25,9 @@
 #endif
 #include "../../include/ps3emu/guest_call.h" /* g_ps3_guest_caller for direct handler dispatch */
 #include "rsx_fps_stats.h"                   /* FPS_STATS=1 flip-rate counter */
+#ifdef MOTORSTORM_MAIN_SPLIT
+#include "motorstorm/main_split.h"    /* MS_MAIN_SPLIT: the flip wait section */
+#endif
 #include "rsx_env_once.h"                   /* read-once debug switches on hot paths */
 
 /* Guest EA of the GCM context (begin/end/current/callback) the title writes its
@@ -837,6 +840,9 @@ void cellGcmSetFlipMode(u32 mode)
 /* NID: 0xC44D8F34 */
 void cellGcmSetWaitFlip(void)
 {
+#ifdef MOTORSTORM_MAIN_SPLIT
+    main_split_enter(MS_SPLIT_FLIP);   /* MS_MAIN_SPLIT=1: the wait for the flip */
+#endif
     /* Block until the pending flip completes (the present thread marks it done
      * via cellGcmTickFlip, ~once per display refresh). This throttles the title
      * to vsync; without it the guest loops unthrottled and many frames batch
@@ -873,6 +879,9 @@ void cellGcmSetWaitFlip(void)
     AcquireSRWLockExclusive(&s_flip_lock);
     if (s_flip_wait_gen == generation) s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
     ReleaseSRWLockExclusive(&s_flip_lock);
+#ifdef MOTORSTORM_MAIN_SPLIT
+    main_split_leave();
+#endif
 }
 
 /* NID: 0xDF6476BD. The same wait without libgcm's command-buffer space check;

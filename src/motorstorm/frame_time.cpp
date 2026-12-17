@@ -7,6 +7,7 @@
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
 #include "physics_clock.h"
+#include "main_split.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -627,6 +628,9 @@ void motorstorm_countdown_time(ppu_context* context) {
 }
 
 void motorstorm_frame_time(ppu_context* context) {
+    // MS_MAIN_SPLIT=1: the frame section (ApplicationProcessing 0x00011238). It
+    // ends on every return path.
+    const MainSplitScope main_split_section(MS_SPLIT_FRAME);
     // Direct launches can bypass the launcher's checks. Never write the
     // shared vehicle multiplier or cap while a fixed world tick uses it.
     if (physics_clock::enabled() && (!enabled() || fixedGrid() || dynamicFps() ||

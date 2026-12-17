@@ -2017,6 +2017,97 @@ ticks.
 Measured result: no frame time is measured on this commit alone. See
 [Native frame time](OPERATIONS.md#native-frame-time).
 
+## Main thread split
+
+Problem (issue 333). A race frame of the Deck is about 42 ms with 24 presents
+per second. The main thread of the guest is 26 ms on the CPU in a frame. No
+line of a ride measures where the other 16 ms goes. No line splits the 26 ms
+between the game logic, the Havok step and the render record. A sampling
+profile of `perf` gives the CPU part. It needs a reader script, and it gives no
+wall time.
+
+Change. `MS_MAIN_SPLIT=1` prints one `[mainsplit]` line per second of host
+time. The line holds the wall time and the CPU time of six sections of the
+race frame on the main thread. The module is the header
+`src/motorstorm/main_split.h`. It has no source file. An unset value or 0
+switches it off: no line prints, and a mark then costs one load and one
+branch. A value other than 0 or 1 prints
+`[mainsplit] MS_MAIN_SPLIT must be 0 or 1, got '<value>'; the split is off`
+and switches it off. The launcher has no option: set the environment variable.
+
+Sections. Each pair of numbers in the line is `wall_us/cpu_us`. The values are
+the sums of the second, from the enter to the leave of the section. The time of
+a section is inclusive: the inner sections ran inside it. Wall minus CPU of a
+section is the time of the main thread off the CPU in that section.
+
+| Section | Guest code | Hook of the host code |
+|---|---|---|
+| `frame` | `ApplicationProcessing` 0x00011238, one per game frame | `motorstorm_frame_time` in `src/motorstorm/frame_time.cpp` |
+| `logic` | from the call of `HavokUpdate` 0x004F0BF0 in `MotorStorm::Update` 0x004EBD10 (return address 0x004EBE68) to the enter of `render` | `motorstorm_observe_havok_update` in `src/motorstorm/vehicle_step_log.cpp` |
+| `havok` | `HavokUpdate` 0x004F0BF0: all the world steps of the frame | `motorstorm_observe_havok_update` |
+| `step` | `HavokSystem::Update` 0x004F05D0: one world step | `motorstorm_observe_havok_system_update` in `src/motorstorm/vehicle_step_log.cpp` |
+| `render` | `MotorStormRender::Render` 0x00284564: the command record of the RSX | `motorstorm_pose_render` in `src/motorstorm/pose_interpolation.cpp` |
+| `flip` | `cellGcmSetWaitFlip`: the wait of the guest for the flip | `cellGcmSetWaitFlip` in `vendor/ps3recomp/libs/video/cellGcmSys.c` |
+
+The lifted tree reaches the first five hooks through the bound stubs of
+`scripts/native_game_binding.py`: `func_00011238` in `ppu_recomp.cpp_000.cpp`,
+`func_004F0BF0` and `func_004F05D0` in `ppu_recomp.cpp_002.cpp`, and
+`func_00284564` in `ppu_recomp.cpp_001.cpp`. The lifted import stub of
+`cellGcmSetWaitFlip` is `func_00D2A800` in `ppu_recomp.cpp_006.cpp`. Its one
+caller is `Ice::Render::KickAndDisplayRenderTarget` 0x00C8F9F0 (return address
+0x00C8FAB8). `MotorStorm::Update` 0x004EBD10 and `MotorStormRender::Render`
+0x00284564 have no direct call in the lifted tree: a vtable or a function
+pointer reaches them.
+
+Rule of the sections. `logic` starts only at the race site, with lr
+0x004EBE68. The other caller of `HavokUpdate`, `VehicleViewer::Update`
+0x004ED6E4 (return address 0x004ED72C), starts no `logic`. `logic` ends at the
+enter of `render` or at the end of the frame. A section ends at its leave, or
+when a section that is not its child starts. Parent of each section: `frame`
+has none; `logic`, `render` and `flip` have `frame`; `havok` has `logic` or
+`frame`; `step` has `havok`. A new frame closes the sections of the frame
+before. The first thread that enters a frame is the owner. The marks of the
+other threads do nothing. The scope of C++ (`MainSplitScope`) ends on each
+return path.
+
+Lines. One line prints at the end of a frame that ends one second of host
+time or more after the last line. The first frame only starts the second.
+
+```
+[mainsplit] frames=24 havok=24 steps=30 flips=24 wall_us=1002132 frame=1002100/625200 logic=204000/146900 havok=146400/115200 step=150000/131700 render=487400/302900 flip=31000/24 tid=348
+```
+
+The line above is an example of the format, not a measurement. `frames`,
+`havok`, `steps` and `flips` are the closes of each section in the second.
+`steps` divided by `havok` is the number of world steps per Havok entry of the
+frame. `wall_us` is the length of the second. `tid` is the owner thread.
+
+Cost. About 9 clock readings per frame at 1.25 ticks per frame: one
+`QueryPerformanceCounter` and one `GetThreadTimes` at each enter and each
+leave. The CPU time has the resolution of the host. Risk. The flip mark is in
+a unit of `vendor/ps3recomp`. `src/motorstorm/native_world.cmake` gives that
+unit the compile definition `MOTORSTORM_MAIN_SPLIT=1` and the include path of
+`src`. A build of the runtime without this project compiles the unit without
+the marks.
+
+Check: `python scripts/check_main_split.py`. The fixture of
+`scripts/fixtures/main_split_fixture.cpp` with
+`scripts/fixtures/main_split_fixture_flip.c` rides the frames of two seconds
+with a fake clock. The modes `off`, `off with 0` and `on` pass. `reject value
+2` and `reject empty value` print the message. The C file without
+`MOTORSTORM_MAIN_SPLIT` builds and counts no flip. The mutants `switch on by
+default`, `bad value accepted`, `line before one second`, `second not reset`,
+`line start not moved`, `render under the logic`, `step under the frame`,
+`havok under the logic only`, `frame keeps the sections open`, `closes not
+counted`, `section time not summed`, `enter of another thread counts`, `leave
+of another thread closes`, `leave closes nothing`, `line at a flip outside a
+frame`, `scope does not close`, `state per translation unit` and `switch not read`
+must fail a mode. Each mark removed from a hook of the fixture must
+fail the on mode. The call sites in the five files are `pending` or `applied`.
+The mutants of the call sites must fail the audit.
+
+Measured result: no ride has the line on this commit.
+
 ## Physics fidelity test
 
 The reference. There is no PlayStation 3. The reference is the lifted game

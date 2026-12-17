@@ -1,6 +1,7 @@
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "character_tick.h"
+#include "main_split.h"
 #include "fidelity_log.h"
 #include "transform_jobs.h"
 #include <algorithm>
@@ -665,6 +666,11 @@ void logSkippedEntry(const Entry& entry, unsigned left) {
 
 // HavokUpdate(Construct*) 0x4F0BF0: one game frame of physics.
 void motorstorm_observe_havok_update(ppu_context* context) {
+    // MS_MAIN_SPLIT=1: the logic update starts at the race site of HavokUpdate
+    // (return address 0x004EBE68 in MotorStorm::Update 0x004EBD10). The section
+    // ends at the render record or at the end of the frame.
+    if (static_cast<std::uint32_t>(context->lr) == 0x004EBE68u) main_split_enter(MS_SPLIT_LOGIC);
+    const MainSplitScope main_split_section(MS_SPLIT_HAVOK);
     const bool trace = trajectory();
     const bool log = logging();
     static thread_local unsigned entries = 0;
@@ -967,6 +973,7 @@ void motorstorm_observe_chase_init(ppu_context* context) {
 
 // HavokSystem::Update(float) 0x4F05D0: one call per step of the world.
 void motorstorm_observe_havok_system_update(ppu_context* context) {
+    const MainSplitScope main_split_section(MS_SPLIT_STEP);
     if (logging()) ++frame.substeps;
     if (armTrace()) ++entryFact.substeps;
     game_original_havok_system_update(context);

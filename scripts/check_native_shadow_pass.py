@@ -535,11 +535,18 @@ def audit_wiring(parts):
     once(cmake, 'AND NOT PORT_NATIVE_BIND_AUTO AND NOT PORT_NATIVE_SHADOW_PASS)', 'cmake early returns', 2)
     once(cmake, 'list(APPEND binding_options --native-shadow-pass)', 'cmake binding option')
     once(cmake, 'list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/shadow_pass.cpp")', 'cmake producer source')
+    # The pins of the consumer units hold in the block of the shadow pass only.
+    # MS_MAIN_SPLIT sets other properties of cellGcmSys.c in a block of its own.
+    shadow = re.search(r'^    if\(PORT_NATIVE_SHADOW_PASS\)\n'
+                       r'(?=        list\(APPEND baseline_sources "\$\{MOTORSTORM_NATIVE_SOURCE_DIR\}/shadow_pass\.cpp"\)\n)'
+                       r'.*?^    endif\(\)', cmake, re.M | re.S)
+    assert shadow, 'cmake block of the shadow pass'
+    shadow = shadow.group(0)
     for unit in CONSUMER_UNITS:
-        once(cmake, '"${PS3RECOMP_DIR}/libs/video/%s"' % unit, 'cmake consumer unit ' + unit)
-    once(cmake, 'TARGET_DIRECTORY ps3recomp_runtime', 'cmake consumer target')
-    once(cmake, 'PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src"', 'cmake consumer include path')
-    once(cmake, 'COMPILE_DEFINITIONS "MOTORSTORM_NATIVE_SHADOW_PASS=1")', 'cmake consumer macro')
+        once(shadow, '"${PS3RECOMP_DIR}/libs/video/%s"' % unit, 'cmake consumer unit ' + unit)
+    once(shadow, 'TARGET_DIRECTORY ps3recomp_runtime', 'cmake consumer target')
+    once(shadow, 'PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src"', 'cmake consumer include path')
+    once(shadow, 'COMPILE_DEFINITIONS "MOTORSTORM_NATIVE_SHADOW_PASS=1")', 'cmake consumer macro')
     once(build, "b.add_argument('--native-shadow-pass',choices=('0','1'),default='0',", 'build flag with default 0')
     once(build, "shadow_pass = args.native_shadow_pass == '1' and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256",
          'build ELF identity gate')
