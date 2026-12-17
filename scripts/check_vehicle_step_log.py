@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 
@@ -1524,6 +1525,47 @@ void armDtCountTest() {
     std::puts("ardtcount ok");
 }
 
+// The ragdoll drive with the time of the ticks it acts on
+// (MS_VEHICLE_STEP_FIXTURE_TEST=ardtplan). Each round is one frame: the
+// Havok entry (advance with the wall time and the time rate of the round),
+// ApplyRagdoll of the rider with the frame dt 0.0167, IKFixUp of the rider,
+// then ApplyRagdoll of the other character. dtRound makes the stand-in of
+// ApplyRagdoll call the observer of DoRagdollFeedback and print the dt of
+// the feedback call; the test prints the ticks of the plan of the round
+// after that call. The published tick is 3 after the warm-up and grows by
+// the ticks of the plan of each round, so the game second changes in the
+// rounds 22 and 47. The first 24 rounds are the rounds 0 to 23 of
+// PLAN_ROUNDS of the script; then 38 rounds of the Deck follow.
+const std::int64_t dtPlanWall[] = {41667, 41667, 41667, 41667, 16667, 16667, 16667, 16667, 10000, 10000,
+                                   28000, 20000, 30000, 70000, 35000, 30000, 331, 400000, 41667,
+                                   41667, 41667, 41667, 41667, 24998};
+const double dtPlanRate[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.5, 0.5, 1, 1, 1,
+                             0.5, 0.5, 0.5, 0.5, 1};
+void armDtPlanTest() {
+    armDtGuest();
+    dtRound = 1;
+    ppu_context call{};
+    call.gpr[2] = 0;
+    ppu_context step{};
+    step.gpr[2] = 0;
+    step.gpr[3] = 0xB000;
+    advance(100000);
+    const unsigned count = sizeof(dtPlanWall) / sizeof(dtPlanWall[0]) + 38;
+    for (unsigned r = 0; r != count; ++r) {
+        const bool tail = r >= sizeof(dtPlanWall) / sizeof(dtPlanWall[0]);
+        advance(tail ? 41667 : dtPlanWall[r], tail ? 1.0 : dtPlanRate[r]);
+        call.gpr[3] = 0xB000;
+        call.fpr[1] = 0.0167;
+        motorstorm_observe_apply_ragdoll(&call);
+        std::printf("[fp] r=%u plan=%u\n", r, physics_clock::clock().plan.ticks);
+        motorstorm_observe_ik_fixup(&step);
+        call.gpr[3] = 0xA000;
+        call.fpr[1] = 0.0167;
+        motorstorm_observe_apply_ragdoll(&call);
+    }
+    std::puts("ardtplan ok");
+}
+
 // The drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive).
 // The test ardt with the stand-in of DoRagdollFeedback calling the observer
 // of driveToPose, then 50 rounds of one tick with the frame dt 0.0333. The
@@ -1623,6 +1665,8 @@ int main() {
                 armDtTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardtcount") == 0)
                 armDtCountTest();
+            else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardtplan") == 0)
+                armDtPlanTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardrive") == 0)
                 armDriveTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ablend") == 0)
@@ -1803,6 +1847,120 @@ ARDT_OUT_OFF, ARDT_OFF = dt_output(DT_TEST, False)
 ARDT_COUNT_OUT, ARDT_COUNT = dt_output(DT_COUNT_ROUNDS, True, DT_COUNT_WRONG, "ardtcount ok\n", count_lines(True))
 ARDT_COUNT_OUT_OFF, ARDT_COUNT_OFF = dt_output(DT_COUNT_ROUNDS, False, DT_COUNT_WRONG, "ardtcount ok\n")
 ARDT_COUNT_NOTRACE = "".join(line for _, line in count_lines(False))
+# The dt plan test of the fixture (MS_VEHICLE_STEP_FIXTURE_TEST=ardtplan).
+# Each round is one frame: ApplyRagdoll of the rider (controller 0x9100) with
+# the frame dt 0.0167, IKFixUp of the rider, then ApplyRagdoll of the other
+# character (controller 0x9900). With MS_ARM_RAGDOLL_DT_PLAN=1 the feedback
+# of the rider gets the horizon of its command: the world time of the ticks
+# of the plan of the frame. The stand-ins print the dt of the feedback call
+# and the dt of ApplyRagdoll; the test prints the ticks of the plan. A round
+# of PLAN_ROUNDS holds the ticks of its plan and the horizon in seconds. A
+# round without a tick gets the horizon of the predicted plan of the next
+# frame. Units of the clock: 1/30 microsecond, a tick is 1,000,000 units;
+# the wall time in microseconds times 30 is the time of a frame.
+def f32(value):
+    """The value as a 32-bit float: the type of the horizon."""
+    return struct.unpack("f", struct.pack("f", value))[0]
+
+
+PLAN_UNITS = 30 * 1000000.0
+PLAN_ONE = f32(1000000.0 / PLAN_UNITS)  # one tick at rate 1
+PLAN_TICK_SLOW = f32(0.5 / 30)  # a later tick at rate 0.5
+
+
+def plan_first(scaled, needed, rate):
+    """firstSeconds of a plan: the world time from the state of the clock
+    (`scaled` units) to the end of the first tick of the plan. `needed` is
+    the units of that tick."""
+    return f32((scaled + needed * rate) / PLAN_UNITS)
+
+
+def plan_entry(ticks, first=PLAN_ONE, tick=PLAN_ONE):
+    """The ticks of a plan and its horizon. A plan without a tick has the
+    horizon of a plan of one tick: the predicted plan, or one tick."""
+    return ticks, f32(first + ((ticks or 1) - 1) * tick)
+
+
+PLAN_ROUNDS = (
+    # 0-3. Four rounds of the Deck at 24 presents per second: 1, 1, 1, 2 ticks.
+    [plan_entry(1)] * 3 + [plan_entry(2)]
+    # 4-7. Four rounds of 60 presents per second: no tick and one tick by
+    # turns. A round without a tick predicts one tick.
+    + [plan_entry(0), plan_entry(1)] * 2
+    # 8, 9. Two rounds of 10 ms: no tick, and the predicted plan has no tick.
+    # The horizon is one tick, not 0.
+    + [plan_entry(0), plan_entry(0)]
+    # 10-13. Irregular: 28,000, 20,000, 30,000 and 70,000 us give 1, 1, 0 and
+    # 3 ticks. The plan of 30,000 us has no tick and predicts one tick.
+    + [plan_entry(1), plan_entry(1), plan_entry(0), plan_entry(3)]
+    # 14, 15. Rate 0.5 (the death cam): 35,000 and 30,000 us. The first tick
+    # starts in the time of rate 1. The plan of 30,000 us has no tick and
+    # predicts one tick of 16.667 ms.
+    + [plan_entry(1, plan_first(40080, 959920, 0.5), PLAN_TICK_SLOW),
+       plan_entry(0, plan_first(495040, 9920, 0.5), PLAN_TICK_SLOW)]
+    # 16-18. Rate 1: 331 us ends the tick; 400,000 us is a stall above the
+    # cap (8 ticks, one [physics] dropped_us line); then one round of the Deck.
+    + [plan_entry(1, plan_first(495040, 9920, 1.0)), plan_entry(8), plan_entry(1)]
+    # 19-22. Rate 0.5: four rounds of the Deck, 1, 1, 2, 1 ticks. The first
+    # tick starts in the time of rate 1.
+    + [plan_entry(1, plan_first(250020, 749980, 0.5), PLAN_TICK_SLOW),
+       plan_entry(1, plan_first(250015, 499970, 0.5), PLAN_TICK_SLOW),
+       plan_entry(2, plan_first(375020, 249960, 0.5), PLAN_TICK_SLOW),
+       plan_entry(1, plan_first(25, 999950, 0.5), PLAN_TICK_SLOW)]
+    # 23. Rate 1: 24,998 us ends the tick.
+    + [plan_entry(1, plan_first(125030, 749940, 1.0))]
+    # 24-61. 38 rounds of the Deck: 1, 1, 1, 2 ticks.
+    + ([plan_entry(1)] * 3 + [plan_entry(2)]) * 9 + [plan_entry(1)] * 2)
+PLAN_COUNT_TEXT = ("calls=%d ticks1=%d ticks2=%d ticks0=%d horizon_ms_min=%.1f "
+                   "horizon_ms_mean=%.1f horizon_ms_max=%.1f")
+
+
+def plan_count(rounds):
+    """The counters of the [ardtp] line over rounds: calls, calls with a plan
+    of 1, 2 or 0 ticks, and the lowest, mean and highest horizon in ms. The
+    mean is the sum in the order of the calls over the count."""
+    ms = [horizon * 1000.0 for _, horizon in rounds]
+    return (len(rounds), sum(1 for ticks, _ in rounds if ticks == 1), sum(1 for ticks, _ in rounds if ticks == 2),
+            sum(1 for ticks, _ in rounds if ticks == 0), min(ms), sum(ms) / len(ms), max(ms))
+
+
+def plan_output(on):
+    """stdout of the dt plan test. `on`: MS_ARM_RAGDOLL_DT_PLAN=1."""
+    out = ""
+    for r, (ticks, horizon) in enumerate(PLAN_ROUNDS):
+        out += "[fe] ctl=9100 dt=%.4f\n[fa] self=B000 dt=0.0167\n[fp] r=%d plan=%d\n" % (horizon if on else 0.0167, r, ticks)
+        out += "[fe] ctl=9900 dt=0.0167\n[fa] self=A000 dt=0.0167\n"
+    return out + "ardtplan ok\n"
+
+
+PLAN_DROPPED = "[physics] dropped_us=133333\n"
+PLAN_OUT_ON, PLAN_OUT_OFF = plan_output(True), plan_output(False)
+
+
+def plan_line_ends():
+    """The rounds in which the [ardtp] line prints. The published tick is 3
+    after the warm-up; the entry of a round runs the plan of the round
+    before, so at the call of the rider of round r the tick is 3 plus the
+    ticks of the plans of the rounds 0 to r - 1. The line prints in the
+    first round of each new game second of 30 ticks."""
+    tick, second, ends = 3, 0, []
+    for r, (ticks, _) in enumerate(PLAN_ROUNDS):
+        if tick // 30 != second:
+            second = tick // 30
+            ends.append(r)
+        tick += ticks
+    return ends
+
+
+PLAN_ENDS = plan_line_ends()
+assert PLAN_ENDS == [22, 47], PLAN_ENDS
+# The [ardtp] lines with the switch on: the counters of each game second,
+# then the counters of the ride.
+PLAN_LINES_ON = PLAN_DROPPED + "".join(
+    "[ardtp] " + PLAN_COUNT_TEXT % plan_count(PLAN_ROUNDS[start:end + 1]) + " total " +
+    PLAN_COUNT_TEXT % plan_count(PLAN_ROUNDS[:end + 1]) + " tid=N\n"
+    for start, end in zip([0] + [e + 1 for e in PLAN_ENDS[:-1]], PLAN_ENDS))
+PLAN_LINES_OFF = PLAN_DROPPED
 # The drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive):
 # the rounds of the dt test, then 50 rounds of one tick with the frame dt
 # 0.0333. Each round: the Havok entry (it runs the plan of the entry before),
@@ -1926,6 +2084,8 @@ BLEND_GAME = blend_output(None)
 BLEND_OUT = {cap: blend_output(cap) for cap in BLEND_LINES}
 DT_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardt", "MS_ARM_TRACE": "1", "MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30"}
 DT_COUNT_ENV = dict(DT_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ardtcount", MS_ARM_RAGDOLL_DT_TICK="1")
+# The ragdoll drive with the time of the ticks it acts on (MS_VEHICLE_STEP_FIXTURE_TEST=ardtplan).
+PLAN_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardtplan", "MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30"}
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
     "unset": (None, CALLED, "", {}),
@@ -2006,6 +2166,18 @@ CASES = {
                                           {k: v for k, v in DT_COUNT_ENV.items() if k != "MS_ARM_TRACE"}),
     "arm dt counters off": (None, ARDT_COUNT_OUT_OFF, ARDT_COUNT_OFF,
                            dict(DT_COUNT_ENV, MS_ARM_RAGDOLL_DT_TICK="0")),
+    # The ragdoll drive with the time of the ticks it acts on (MS_VEHICLE_STEP_FIXTURE_TEST=ardtplan).
+    "arm dt plan": (None, PLAN_OUT_ON, PLAN_LINES_ON, dict(PLAN_ENV, MS_ARM_RAGDOLL_DT_PLAN="1")),
+    "arm dt plan off": (None, PLAN_OUT_OFF, PLAN_LINES_OFF, dict(PLAN_ENV, MS_ARM_RAGDOLL_DT_PLAN="0")),
+    "arm dt plan unset": (None, PLAN_OUT_OFF, PLAN_LINES_OFF, PLAN_ENV),
+    "arm dt plan with tick switch": (None, "message=MS_ARM_RAGDOLL_DT_PLAN and MS_ARM_RAGDOLL_DT_TICK "
+                                      "do not run together\n", "",
+                                      dict(PLAN_ENV, MS_ARM_RAGDOLL_DT_PLAN="1", MS_ARM_RAGDOLL_DT_TICK="1")),
+    "arm dt plan two": (None, "message=MS_ARM_RAGDOLL_DT_PLAN must be 0 or 1\n", "",
+                        dict(PLAN_ENV, MS_ARM_RAGDOLL_DT_PLAN="2")),
+    "arm dt plan without the clock": (None, "message=MS_ARM_RAGDOLL_DT_PLAN needs MS_FRAME_TICKS=1 and "
+                                      "MS_PHYSICS_HZ=30\n", "",
+                                      dict(PLAN_ENV, MS_ARM_RAGDOLL_DT_PLAN="1", MS_FRAME_TICKS="0")),
     # The cap of the blend weight (MS_VEHICLE_STEP_FIXTURE_TEST=ablend).
     "arm blend unset": (None, BLEND_GAME, "", BLEND_ENV),
     "arm blend empty": (None, BLEND_GAME, "", dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="")),
@@ -2041,6 +2213,23 @@ HOOK_MUTANTS = {
          "    context->fpr[1] = dt.ticks ? dt.seconds : context->fpr[1];\n")],
     "ragdoll dt with 0 ticks passes 0": [
         ("    dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;\n", "    dt.tickDt = dt.seconds;\n")],
+    # The ragdoll drive with the time of the ticks it acts on (MS_VEHICLE_STEP_FIXTURE_TEST=ardtplan).
+    "ragdoll dt plan passes the frame time": [("    context->fpr[1] = horizon;\n", "")],
+    "ragdoll dt plan gives one tick": [
+        ("    const float horizon = physics_clock::driveHorizonSeconds();\n",
+         "    const auto& plan = physics_clock::clock().plan;\n"
+         "    const float horizon = plan.ticks ? plan.firstSeconds : physics_clock::driveHorizonSeconds();\n")],
+    "ragdoll dt plan changes a character that is not the player": [
+        ("    if (!controller || context->gpr[3] != controller) return;\n", "    (void)controller;\n")],
+    "ragdoll dt plan counts every plan as one tick": [
+        ("    const unsigned ticks = physics_clock::clock().plan.ticks;\n",
+         "    const unsigned ticks = 1;\n")],
+    "ragdoll dt plan without a start": [("    if (armRagdollDtPlanOn()) armRagdollDtStart(context);\n", "")],
+    "ragdoll dt plan line dropped": [("    if (armRagdollDtPlanOn()) armRagdollDtPlanCount();\n", ""),
+                                     ("void armRagdollDtPlanCount() {\n", "[[maybe_unused]] void armRagdollDtPlanCount() {\n")],
+    "ragdoll dt plan prints at the first call": [
+        ("    const bool planFirst = counters.planSecond == ~std::uint64_t(0);\n", ""),
+        ("    if (planFirst) return;\n", "")],
     # The ragdoll drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive).
     # The mutant leaves at each tick: on Linux the removal of the call alone
     # does not compile (-Werror=unused-but-set-variable).
@@ -2383,6 +2572,14 @@ CLOCK_MUTANTS = {
     "plan of the frame before not kept": [("    c.previous = c.plan;\n", "")],
     "entry takes the plan of the frame": [("    c.previous = c.plan;\n", "    c.previous = plan;\n")],
     "plan of the frame before not cleared": [("    clock().previous = FramePlan{};\n", "")],
+    # The time of the ticks a command acts on (driveHorizonSeconds).
+    "drive horizon of one tick": [("    if (plan.ticks) return horizonOf(plan);\n", "    if (plan.ticks) return plan.firstSeconds;\n")],
+    "drive horizon without a prediction": [
+        ("    Clock next = clock();\n    const FramePlan predicted = planClock(next, clock().lastWallUs, clock().lastRate);\n"
+         "    if (predicted.ticks) return horizonOf(predicted);\n", "")],
+    "drive horizon predicts on the clock": [("    Clock next = clock();\n", "    Clock& next = clock();\n")],
+    "drive horizon of no tick is zero": [("    return static_cast<float>(1.0 / hz);\n", "    return 0.0f;\n")],
+    "plan clock keeps no wall time": [("    c.lastWallUs = wallUs;\n", "    c.lastWallUs = 0;\n")],
 }
 
 

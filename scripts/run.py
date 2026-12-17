@@ -162,6 +162,7 @@ def main():
     ap.add_argument('--pose-interp',choices=('0','1'),default='0',help='Render pose interpolation of issue 333: 1 shows the pose between the last two 30 Hz ticks on frames without a tick; requires --physics-hz 30, --frame-ticks 1 and a matching --pose-interp 1 build')
     ap.add_argument('--pose-interp-log',choices=('0','1'),default='0',help='Pose interpolation log: 1 prints one [pose] line per vehicle and present and the [pose-facts] lines of step 1, with or without --pose-interp 1; requires a matching --pose-interp 1 build')
     ap.add_argument('--arm-ragdoll-dt-tick',choices=('0','1'),default='0',help='Arm ragdoll dt tick: 1 gives one Havok tick as dt to the ragdoll feedback of the player rider and prints one [ardt] line per [arm] line of --vehicle-step-log 1; requires --physics-hz 30: with 0 every call keeps the frame time and the switch does nothing; does not run together with MS_ARM_RAGDOLL_PER_TICK=1')
+    ap.add_argument('--arm-ragdoll-dt-plan',choices=('0','1'),default='0',help='Arm ragdoll dt plan: 1 gives the time of the ticks that the command acts on (the plan of the Havok entry of the next frame) as dt to the ragdoll feedback of the player rider and prints one [ardtp] line per game second; requires --frame-ticks 1 --physics-hz 30: with 0 every call keeps the frame time and the switch does nothing; does not run together with --arm-ragdoll-dt-tick 1')
     ap.add_argument('--arm-ragdoll-blend',default='',help='Arm ragdoll blend: 0 to 79 holds the blend weight, the target and the step of the ragdoll feedback of the player rider at value/100 and prints one [armblend] line per game second; 80 to 100 or an empty value keeps the game values; does not run together with MS_ARM_RAGDOLL_BLEND_ZERO=1; the line needs --physics-hz 30')
     ap.add_argument('--arm-ragdoll-tick-drive',choices=('0','1'),default='0',help='Arm ragdoll tick drive: 1 gives one Havok tick as dt to the ragdoll drive of the player rider and calls the drive again at each further tick of the frame; one [armtdrive] line per game second; does not run together with MS_ARM_RAGDOLL_PER_TICK=1; needs --physics-hz 30')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
@@ -374,6 +375,7 @@ def main():
     env['MS_POSE_INTERPOLATION']=args.pose_interp
     env['MS_POSE_INTERPOLATION_LOG']=args.pose_interp_log
     env['MS_ARM_RAGDOLL_DT_TICK']=args.arm_ragdoll_dt_tick
+    env['MS_ARM_RAGDOLL_DT_PLAN']=args.arm_ragdoll_dt_plan
     env['MS_ARM_RAGDOLL_BLEND']=args.arm_ragdoll_blend
     env['MS_ARM_RAGDOLL_TICK_DRIVE']=args.arm_ragdoll_tick_drive
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
@@ -590,6 +592,7 @@ def main():
     record['environment']['MS_POSE_INTERPOLATION'] = env['MS_POSE_INTERPOLATION']
     record['environment']['MS_POSE_INTERPOLATION_LOG'] = env['MS_POSE_INTERPOLATION_LOG']
     record['environment']['MS_ARM_RAGDOLL_DT_TICK'] = env['MS_ARM_RAGDOLL_DT_TICK']
+    record['environment']['MS_ARM_RAGDOLL_DT_PLAN'] = env['MS_ARM_RAGDOLL_DT_PLAN']
     record['environment']['MS_ARM_RAGDOLL_TICK_DRIVE'] = env['MS_ARM_RAGDOLL_TICK_DRIVE']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds

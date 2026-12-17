@@ -1653,6 +1653,48 @@ count an inactive character`, `ragdoll dt counters keep the counts of the
 second`, `ragdoll dt counters without the ride counts`, `ragdoll dt counters
 without the line count` must fail. An unset value or 0 switches it off.
 
+Ragdoll drive with the time of its tick plan. `MS_ARM_RAGDOLL_DT_PLAN=1`
+(launcher option `--arm-ragdoll-dt-plan 1`) gives the time of the ticks that
+the command acts on as dt to the same call of `DoRagdollFeedback` of the
+player rider. The Havok entry of frame N runs the plan of frame N - 1. The
+command of frame N therefore acts on the ticks of the Havok entry of frame
+N + 1. Those ticks are the plan of frame N (`clock().plan`). The time is
+`firstSeconds + (ticks - 1) * tickSeconds` of that plan
+(`physics_clock::driveHorizonSeconds`). A plan without a tick gives no game
+update in the next frame: the switch then predicts the plan of the frame
+after with the wall time and the rate of the last plan, on a copy of the
+clock of the thread. A predicted plan without a tick gives the time of one
+tick. The time is never 0, because `applyKeyFrame` divides by the dt. The
+switch applies to a call only when `r3` is the `RagDollController` of the
+player rider. Other characters keep the frame time. The switch needs
+`MS_FRAME_TICKS=1` and `MS_PHYSICS_HZ=30` (`--frame-ticks 1 --physics-hz
+30`): without them it throws at start-up. With 0 every call keeps the frame
+time and the switch does nothing. The switch does not run together with
+`MS_ARM_RAGDOLL_DT_TICK=1`: both on throw at start-up. Measured rides: 0.
+
+One `[ardtp]` line per game second holds the counters of the path since the
+previous line, then the same counters of the ride after `total`. `calls`:
+calls of `DoRagdollFeedback` of the player rider that got the time of the
+plan. `ticks1` and `ticks2`: calls with a plan of one tick and of two
+ticks; a plan of three or more ticks counts in `calls` only. `ticks0`:
+calls with a predicted plan. `horizon_ms_min`, `horizon_ms_mean` and
+`horizon_ms_max`: the time in ms. The line prints at the end of a call of
+`ApplyRagdoll` of the player rider in the first tick of a game second.
+
+Check: the `arm dt plan` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture rides 62 rounds:
+the Deck plan of 1, 1, 1, 2 ticks at 41,667 us, 60 presents per second, a
+stall above the cap and the death cam rate 0.5. The time is 33.333 ms for
+one tick, 66.667 ms for two ticks and 266.667 ms for the stall, and never
+0. Mutants `ragdoll dt plan passes the frame time`, `ragdoll dt plan gives
+one tick`, `ragdoll dt plan changes a character that is not the player`,
+`ragdoll dt plan counts every plan as one tick`, `ragdoll dt plan without a
+start`, `ragdoll dt plan line dropped`, `ragdoll dt plan prints at the first
+call`, `drive horizon of one tick`, `drive horizon without a prediction`,
+`drive horizon predicts on the clock`, `drive horizon of no tick is zero`
+and `plan clock keeps no wall time` must fail. An unset value or 0 switches
+it off.
+
 Blend cap of the ragdoll feedback. `MS_ARM_RAGDOLL_BLEND` (launcher option
 `--arm-ragdoll-blend N`) holds the blend weight, the target and the step of
 the ragdoll feedback of the player rider at N / 100: the three fields

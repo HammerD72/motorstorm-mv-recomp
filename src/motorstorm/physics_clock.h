@@ -78,6 +78,8 @@ struct Clock {
     FramePlan plan;
     FramePlan previous;
     unsigned plannedTicks = 0;  // ticks of the last plan; takePrevious() keeps this count
+    std::int64_t lastWallUs = 0; // wall time of the last plan
+    double lastRate = 0;         // time rate of the last plan
 };
 
 // One clock for each thread. The function is inline: both wrappers of one
@@ -102,11 +104,9 @@ inline unsigned& planCount() {
 // wrapper calls this once per frame, before it writes the frame words. The
 // plan of the frame before moves to `previous`: the entry of the Havok
 // wrapper in this frame runs that plan.
-inline FramePlan planFrame(std::int64_t wallUs, double rate) {
+inline FramePlan planClock(Clock& c, std::int64_t wallUs, double rate) {
     constexpr double tick = 1000000.0;
     constexpr double limit = maxTicks * tick;
-    Clock& c = clock();
-    ++planCount();
     FramePlan plan;
     // Limit this frame, not the partial tick saved before the stall.
     double remaining = static_cast<double>(std::max<std::int64_t>(0, wallUs)) * hz;
@@ -153,7 +153,42 @@ inline FramePlan planFrame(std::int64_t wallUs, double rate) {
     c.previous = c.plan;
     c.plan = plan;
     c.plannedTicks = plan.ticks;
+    c.lastWallUs = wallUs;
+    c.lastRate = rate;
     return plan;
+}
+
+// planFrame on the clock of the thread. The body of the plan is planClock on
+// the clock `c`: the clock of the thread, or a copy of it for the plan of
+// the next frame (driveHorizonSeconds). The clock keeps the wall time and
+// the rate of the plan.
+inline FramePlan planFrame(std::int64_t wallUs, double rate) {
+    ++planCount();
+    return planClock(clock(), wallUs, rate);
+}
+
+// The world time of the ticks of a plan: the time from the start of its
+// first tick to the end of its last.
+inline float horizonOf(const FramePlan& plan) {
+    return static_cast<float>(plan.firstSeconds + static_cast<double>(plan.ticks - 1) * plan.tickSeconds);
+}
+
+// The time that a command of the game update of this frame acts on: the
+// ticks of the next Havok entry. The entry of frame N runs the plan of frame
+// N - 1, so the command of frame N acts on `clock().plan`, in frame N + 1.
+// A plan without a tick: the game update of the next frame does not run,
+// because its dt is the time of that plan (0), so the command also acts on
+// the ticks of the frame after. planClock on a copy of the clock predicts
+// that plan with the wall time and the rate of the last plan; the copy keeps
+// the clock of the thread. With MS_FRAME_TICKS=1 and MS_PHYSICS_HZ=30.
+// The horizon is never 0: applyKeyFrame divides by the dt.
+inline float driveHorizonSeconds() {
+    const FramePlan& plan = clock().plan;
+    if (plan.ticks) return horizonOf(plan);
+    Clock next = clock();
+    const FramePlan predicted = planClock(next, clock().lastWallUs, clock().lastRate);
+    if (predicted.ticks) return horizonOf(predicted);
+    return static_cast<float>(1.0 / hz);
 }
 
 // The Havok wrapper takes the plan of the frame before. An entry in a frame

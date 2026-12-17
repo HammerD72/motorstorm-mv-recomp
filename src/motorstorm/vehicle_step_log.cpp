@@ -31,6 +31,9 @@ void armRagdollPerTickTick(ppu_context*, float, bool);
 [[maybe_unused]] bool armRagdollDtTickOn();
 void armRagdollDtEntry();
 void armRagdollDtTick(float);
+[[maybe_unused]] bool armRagdollDtPlanOn();
+void armRagdollDtPlanFeedback(ppu_context*);
+void armRagdollDtPlanCount();
 [[maybe_unused]] bool armRagdollTickDriveOn();
 void armRagdollTickDriveEntry();
 void armRagdollTickDriveTick(ppu_context*, float, bool);
@@ -1106,6 +1109,25 @@ struct RagdollDtTrace {
 };
 thread_local RagdollDtTrace ragdollDt;
 
+// MS_ARM_RAGDOLL_DT_PLAN=1: the counters of the [ardtp] line: the calls of
+// the ragdoll feedback of the player rider that got the horizon, by ticks of
+// the plan of the frame (one, two, or none: the horizon then comes from the
+// predicted plan), and the lowest, the sum and the highest horizon in ms.
+struct RagdollDtPlanCounters {
+    std::uint64_t calls = 0, ticks1 = 0, ticks2 = 0, ticks0 = 0;
+    double msMin = 0.0, msSum = 0.0, msMax = 0.0;
+
+    void add(float seconds, unsigned ticks) {
+        const double ms = static_cast<double>(seconds) * 1000.0;
+        if (!calls || ms < msMin) msMin = ms;
+        if (!calls || ms > msMax) msMax = ms;
+        msSum += ms;
+        ++calls;
+        ticks1 += ticks == 1;
+        ticks2 += ticks == 2;
+        ticks0 += ticks == 0;
+    }
+};
 // MS_ARM_RAGDOLL_DT_TICK=1: the counters of the path on this thread. A line
 // of the counters holds the counts since the previous line, then the counts
 // of the ride.
@@ -1115,6 +1137,10 @@ struct RagdollDtCounters {
                   endRuns = 0, linePrints = 0;
     std::uint64_t allStarts = 0, allActiveTrue = 0, allFeedbackCalls = 0, allPointerMismatch = 0,
                   allCalledTrue = 0, allEndRuns = 0, allLinePrints = 0;
+    // MS_ARM_RAGDOLL_DT_PLAN=1: the game second of the last [ardtp] line, and
+    // the counters of that line since the previous line and of the ride.
+    std::uint64_t planSecond = ~std::uint64_t(0);
+    RagdollDtPlanCounters plan, allPlan;
 };
 thread_local RagdollDtCounters ragdollDtCounters;
 
@@ -1927,6 +1953,43 @@ namespace {
     return on;
 }
 
+// MS_ARM_RAGDOLL_DT_PLAN=1 (candidate G of issue 333): the dt of the ragdoll
+// drive of the player rider is the time of the ticks that its command acts
+// on, not the time of the frame before. `Character::ApplyRagdoll` calls
+// `DoRagdollFeedback` once per frame, and `applyKeyFrame` divides by that dt
+// (f31 = C1 / dt at 0x9A53A8). The command sets the body velocities for the
+// ticks that follow it. The game update of frame N runs with the time of
+// the plan of frame N - 1, which `HavokUpdate` of frame N runs. The command
+// of frame N acts on the ticks of frame N + 1: the plan of frame N
+// (`physics_clock::driveHorizonSeconds`). The console runs one tick per
+// frame, so both numbers are 33.333 ms. A command of one tick in a frame of
+// two ticks moves the bodies half the way, and the next command pulls them
+// back. The switch needs MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30, and does
+// not run together with MS_ARM_RAGDOLL_DT_TICK=1: both write f1 at the same
+// entry. An unset value or 0 switches the switch off.
+// One [ardtp] line per game second holds the counters of the path since the
+// previous line, then the same counters of the ride after `total`:
+// `calls`: calls of DoRagdollFeedback of the player rider that got the
+// horizon; `ticks1`, `ticks2`: calls with a plan of one or two ticks;
+// `ticks0`: calls with a plan without a tick, where the horizon comes from
+// the predicted plan of the next frame; `horizon_ms_min`, `horizon_ms_mean`,
+// `horizon_ms_max`: the horizon in ms. The line prints at the end of a call
+// of ApplyRagdoll of the player rider in the first tick of a game second.
+[[maybe_unused]] bool armRagdollDtPlanOn() {
+    static const bool on = [] {
+        const char* mode = std::getenv("MS_ARM_RAGDOLL_DT_PLAN");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_ARM_RAGDOLL_DT_PLAN must be 0 or 1");
+        const bool value = mode && std::strcmp(mode, "0") != 0;
+        if (value && armRagdollDtTickOn())
+            throw std::runtime_error("MS_ARM_RAGDOLL_DT_PLAN and MS_ARM_RAGDOLL_DT_TICK do not run together");
+        if (value && !physics_clock::wholeTickFrames())
+            throw std::runtime_error("MS_ARM_RAGDOLL_DT_PLAN needs MS_FRAME_TICKS=1 and MS_PHYSICS_HZ=30");
+        return value;
+    }();
+    return on;
+}
+
 // The entry of HavokUpdate starts: the frame has no tick yet.
 void armRagdollDtEntry() { ragdollDt.ticks = 0; }
 
@@ -1972,6 +2035,21 @@ void armRagdollDtFeedback(ppu_context* context) {
     dt.frameDt = static_cast<float>(context->fpr[1]);
     dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;
     context->fpr[1] = dt.tickDt;
+}
+
+// The entry of DoRagdollFeedback with MS_ARM_RAGDOLL_DT_PLAN=1: the dt of the
+// player rider becomes the time of the ticks that its command acts on.
+// Another character keeps the frame time.
+void armRagdollDtPlanFeedback(ppu_context* context) {
+    RagdollDtTrace& dt = ragdollDt;
+    RagdollDtCounters& counters = ragdollDtCounters;
+    const std::uint32_t controller = dt.active ? vm_read32(dt.self + characterRagdoll) : 0;
+    if (!controller || context->gpr[3] != controller) return;
+    const float horizon = physics_clock::driveHorizonSeconds();
+    context->fpr[1] = horizon;
+    const unsigned ticks = physics_clock::clock().plan.ticks;
+    RagdollDtPlanCounters* sets[] = {&counters.plan, &counters.allPlan};
+    for (RagdollDtPlanCounters* set : sets) set->add(horizon, ticks);
 }
 
 // The end of ApplyRagdoll: the line state and the arm errors of the pose.
@@ -2050,6 +2128,36 @@ void armRagdollDtCount() {
     std::fflush(stderr);
     counters.starts = counters.activeTrue = counters.feedbackCalls = counters.pointerMismatch = 0;
     counters.calledTrue = counters.endRuns = counters.linePrints = 0;
+}
+
+// The text of the counters of one [ardtp] set.
+void armRagdollDtPlanText(const RagdollDtPlanCounters& set, char* out, std::size_t size) {
+    std::snprintf(out, size,
+                  "calls=%llu ticks1=%llu ticks2=%llu ticks0=%llu horizon_ms_min=%.1f horizon_ms_mean=%.1f "
+                  "horizon_ms_max=%.1f",
+                  static_cast<unsigned long long>(set.calls), static_cast<unsigned long long>(set.ticks1),
+                  static_cast<unsigned long long>(set.ticks2), static_cast<unsigned long long>(set.ticks0),
+                  set.msMin, set.calls ? set.msSum / static_cast<double>(set.calls) : 0.0, set.msMax);
+}
+
+// The end of ApplyRagdoll with MS_ARM_RAGDOLL_DT_PLAN=1. The [ardtp] line
+// prints when the game second changed. The first call of a ride prints
+// nothing.
+void armRagdollDtPlanCount() {
+    RagdollDtCounters& counters = ragdollDtCounters;
+    if (!ragdollDt.active) return;
+    const std::uint64_t second = trajectoryTick / 30;
+    if (second == counters.planSecond) return;
+    const bool planFirst = counters.planSecond == ~std::uint64_t(0);
+    counters.planSecond = second;
+    if (planFirst) return;
+    char text[160], total[160];
+    armRagdollDtPlanText(counters.plan, text, sizeof text);
+    armRagdollDtPlanText(counters.allPlan, total, sizeof total);
+    std::fprintf(stderr, "[ardtp] %s total %s tid=%llu\n", text, total,
+                 static_cast<unsigned long long>(hostThreadId()));
+    std::fflush(stderr);
+    counters.plan = RagdollDtPlanCounters{};
 }
 
 // MS_ARM_RAGDOLL_BLEND=0..79 caps the blend weight of the ragdoll feedback
@@ -2370,7 +2478,10 @@ void armRagdollTickDriveSave(ppu_context* context) {
 
 // RagDollController::DoRagdollFeedback 0x2432B0.
 // MS_ARM_RAGDOLL_DT_TICK=1 sets dt to one tick for the player rider.
+// MS_ARM_RAGDOLL_DT_PLAN=1 sets dt to the time of the ticks of the plan of
+// the frame. The two switches do not run together.
 void motorstorm_observe_ragdoll_feedback(ppu_context* context) {
+    if (armRagdollDtPlanOn()) armRagdollDtPlanFeedback(context);
     if (armRagdollDtTickOn()) armRagdollDtFeedback(context);
     if (armRagdollTickDriveOn()) armRagdollTickDriveFeedback(context);
     game_original_ragdoll_feedback(context);
@@ -2385,6 +2496,7 @@ void motorstorm_observe_drive_to_pose(ppu_context* context) {
 
 void motorstorm_observe_apply_ragdoll(ppu_context* context) {
     if (armRagdollDtTickOn()) armRagdollDtStart(context);
+    if (armRagdollDtPlanOn()) armRagdollDtStart(context);
     if (armRagdollTickDriveOn()) armRagdollTickDriveStart(context);
     if (armRagdollPerTickOn() && !armRagdollPerTickNatural(context)) return;
     RagdollFrame* frame = nullptr;
@@ -2428,6 +2540,7 @@ void motorstorm_observe_apply_ragdoll(ppu_context* context) {
     armRagdollLimitEnd();
     if (armRagdollBlendCap() >= 0) armRagdollBlendLine();
     if (armRagdollDtTickOn()) armRagdollDtCount();
+    if (armRagdollDtPlanOn()) armRagdollDtPlanCount();
     if (!frame) return;
     const auto ragdoll = vm_read32(frame->self + characterRagdoll);
     frame->blendAfter = ragdoll ? guestFloat(ragdoll + 0xB4) : 0.0f;
