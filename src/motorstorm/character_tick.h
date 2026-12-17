@@ -44,9 +44,12 @@
 // tick() runs it before the character update of each tick, on the entry
 // context, with r1, r2, r3, lr and f1 saved and restored. The hook of the sync of
 // the game (pose_interpolation.cpp) captures the function to run, the
-// instance (r3) and the TOC (r2) of its call. Each tick compares the instance
-// with the ModuleManager of the game: the word at *(*(TOC + 0x1878) + 4). A
-// mismatch makes no sync and counts it; the capture stays.
+// instance (r3) and the TOC (r2) of its call. The game reaches the hook with
+// r3 = [ModuleManager + 4]; the ModuleManager is the word at the cell
+// *(TOC + 0x1878) (MotorStorm::Update 0x004EBD10,
+// ModuleManager::SyncWorldTransforms 0x002686D8). The module does not test
+// that address. A capture holds for two frames after its frame: an older
+// capture makes no sync and counts it.
 //
 // Lines. Off: one [chartick] line per session. On: one [chartick] line at the
 // first event, then one per second of host time, with the counters of the
@@ -78,8 +81,13 @@ constexpr std::uint32_t module_cell = 0x1878;
 struct Sync {
     Body body = nullptr;
     std::uint32_t self = 0, toc = 0;
+    // The word of the game for r3: [ModuleManager + 4]. For the line only.
+    std::uint32_t reference = 0;
+    std::uint64_t frame = 0;  // the frame counter of the capture
     bool captured = false;
 };
+// A capture is valid for this number of frames after its frame.
+constexpr std::uint64_t sync_age = 2;
 
 struct State {
     // The capture: the last call of the game at the race site.
@@ -150,12 +158,15 @@ inline void line(bool force) {
                                     s.syncs, s.sync_stale};
     std::fprintf(stderr,
                  "[chartick] mode=on frames=%llu ticks=%llu calls=%llu skipped=%llu natural=%llu stale=%llu "
-                 "zero_dt=%llu syncs=%llu sync_stale=%llu self=%08X\n",
+                 "zero_dt=%llu syncs=%llu sync_stale=%llu sync_r3=%08X sync_toc=%08X sync_ref=%08X "
+                 "self=%08X\n",
                  static_cast<unsigned long long>(counts[0]), static_cast<unsigned long long>(counts[1]),
                  static_cast<unsigned long long>(counts[2]), static_cast<unsigned long long>(counts[3]),
                  static_cast<unsigned long long>(counts[4]), static_cast<unsigned long long>(counts[5]),
                  static_cast<unsigned long long>(counts[6]), static_cast<unsigned long long>(counts[7]),
-                 static_cast<unsigned long long>(counts[8]), static_cast<unsigned>(s.self));
+                 static_cast<unsigned long long>(counts[8]), static_cast<unsigned>(s.sync.self),
+                 static_cast<unsigned>(s.sync.toc), static_cast<unsigned>(s.sync.reference),
+                 static_cast<unsigned>(s.self));
     s.announced = true;
     s.last_line = now;
 }
@@ -187,7 +198,10 @@ inline void frame() {
 inline void sync(ppu_context* context) {
     State& s = state();
     if (!s.sync.captured) return;
-    if (vm_read32(vm_read32(s.sync.toc + module_cell) + 4) != s.sync.self) {
+    // The capture has a function and is not older than sync_age frames. The
+    // sync of the game runs at the end of a frame; the ticks of the next
+    // frame use it.
+    if (!s.sync.body || s.frames - s.sync.frame > sync_age) {
         ++s.sync_stale;
         return;
     }
@@ -208,9 +222,19 @@ inline void sync(ppu_context* context) {
 // MotorStormRender::SyncWorldTransforms.
 inline void capture_sync(ppu_context* context, Body body) {
     State& s = state();
+    // The word of the game for r3, read as the game reads it: the cell at
+    // *(r2 + 0x1878), the ModuleManager at *cell, then + 4.
+    std::uint32_t reference = 0;
+    const std::uint32_t cell = vm_read32(static_cast<std::uint32_t>(context->gpr[2]) + module_cell);
+    if (cell) {
+        const std::uint32_t manager = vm_read32(cell);
+        if (manager) reference = vm_read32(manager + 4);
+    }
     s.sync.body = body;
     s.sync.self = static_cast<std::uint32_t>(context->gpr[3]);
     s.sync.toc = static_cast<std::uint32_t>(context->gpr[2]);
+    s.sync.reference = reference;
+    s.sync.frame = s.frames;
     s.sync.captured = true;
 }
 

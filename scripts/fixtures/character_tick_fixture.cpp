@@ -27,7 +27,9 @@ namespace {
 // MotorStormRender instance that the sync compares with.
 constexpr std::uint32_t memory_bytes = 0x4000;
 constexpr std::uint32_t toc = 0x1000, cell = 0x3000, character_system = 0x3100, other_system = 0x3200;
-constexpr std::uint32_t module = 0x3400, render = 0x3500, other_render = 0x3600;
+// The chain of the game: *(TOC + 0x1878) is the cell, *cell the ModuleManager,
+// [ModuleManager + 4] the MotorStormRender (U002:218593, U001:82746).
+constexpr std::uint32_t manager_cell = 0x3300, manager = 0x3400, render = 0x3500, other_render = 0x3600;
 constexpr std::uint32_t race = 0x004EBF04, viewer_a = 0x004ECE98, viewer_b = 0x004ECEE8;
 constexpr std::uint32_t sync_site = 0x00268710;
 constexpr std::uint32_t entry_r1 = 0x7FF0, entry_r3 = 0x1111, entry_lr = 0xAAAA;
@@ -192,7 +194,10 @@ std::vector<std::string> stderr_lines() {
 
 // The forced [chartick] line holds the counts of the scenario, and the header
 // counts the same. Without `syncs`: each call has one sync when the sync is on.
-void expect_line(const Counts& wanted, std::uint64_t syncs = ~std::uint64_t{0}, std::uint64_t sync_stale = 0) {
+// `r3` and `reference`: the values of the capture that the line must print
+// (any value: the line must print the values of the header).
+void expect_line(const Counts& wanted, std::uint64_t syncs = ~std::uint64_t{0}, std::uint64_t sync_stale = 0,
+                 std::uint32_t r3 = ~std::uint32_t{0}, std::uint32_t reference = ~std::uint32_t{0}) {
     if (syncs == ~std::uint64_t{0}) syncs = character_tick::sync_on() ? wanted.calls : 0;
     character_tick::line(true);
     std::fflush(stderr);
@@ -234,6 +239,25 @@ void expect_line(const Counts& wanted, std::uint64_t syncs = ~std::uint64_t{0}, 
     }
     const unsigned self = std::strtoul(last.c_str() + at + 6, nullptr, 16);
     if (self != wanted.self || self != s.self) fail("self is not the CharacterSystem of the capture");
+    // The diagnostic fields of the sync: r3, r2 and the word of the game for r3.
+    const std::uint32_t header[] = {s.sync.self, s.sync.toc, s.sync.reference};
+    const std::uint32_t wanted_sync[] = {r3, toc, reference};
+    const char* sync_names[] = {"sync_r3", "sync_toc", "sync_ref"};
+    for (std::size_t index = 0; index != 3; ++index) {
+        const std::string key = std::string(" ") + sync_names[index] + "=";
+        const std::size_t field = last.find(key);
+        if (field == std::string::npos) {
+            fail(std::string("the [chartick] line has no ") + sync_names[index]);
+            continue;
+        }
+        const std::uint32_t value = std::strtoul(last.c_str() + field + key.size(), nullptr, 16);
+        if (value != header[index])
+            fail(std::string(sync_names[index]) + " is " + std::to_string(value) + " in the line, and "
+                 + std::to_string(header[index]) + " in the header");
+        if (wanted_sync[index] != ~std::uint32_t{0} && value != wanted_sync[index])
+            fail(std::string(sync_names[index]) + " is " + std::to_string(value) + " in the line, expected "
+                 + std::to_string(wanted_sync[index]));
+    }
 }
 
 template <class Run>
@@ -244,7 +268,7 @@ void run(const char* name, Run scenario_run) {
     order.clear();
     natural = 0;
     guest[cell / 4] = character_system;
-    guest[(module + 4) / 4] = render;
+    guest[(manager + 4) / 4] = render;
     const int before = failures;
     std::freopen(path.c_str(), "w", stderr);
     std::thread thread(scenario_run);
@@ -357,17 +381,45 @@ void scenarios_sync() {
     });
     run("sync of another instance", [] {
         frame({});
-        // The game changed its instance: the capture of the frame before is
-        // not the instance of the game. No sync of the game in that frame.
-        guest[(module + 4) / 4] = other_render;
-        frame({a, b}, true, race, false);
-        guest[(module + 4) / 4] = render;
+        // The game called its sync with another instance than the word of
+        // the game. The tick loop does not test the address: it syncs.
+        frame({a, b}, true, race, true, other_render);
         frame({a});
         frame({});
         expect_calls(3, character_system, {a, b, a});
-        expect_syncs({render});
-        if (order != "CCSC") fail("the order of the tick loop is " + order + ", expected CCSC");
-        expect_line(plain(4, 3, 3, 2, 2, 0, 0, character_system), 1, 2);
+        // The game call at the race site adds no letter to `order`.
+        expect_syncs({render, render, other_render});
+        if (order != "SCSCSC") fail("the order of the tick loop is " + order + ", expected SCSCSC");
+        expect_line(plain(4, 3, 3, 2, 2, 0, 0, character_system), 3, 0, render, render);
+    });
+    run("sync of an old capture", [] {
+        // A capture holds for two frames. The third frame without a sync of
+        // the game makes no sync and counts two stale ticks.
+        frame({});
+        frame({a}, true, race, false);
+        frame({a}, true, race, false);
+        frame({a, b}, true, race, false);
+        expect_calls(4, character_system, {a, a, a, b});
+        expect_syncs({render, render});
+        if (order != "SCSCCC") fail("the order of the tick loop is " + order + ", expected SCSCCC");
+        expect_line(plain(4, 4, 4, 3, 1, 0, 0, character_system), 2, 2);
+    });
+    run("sync capture each frame", [] {
+        // Five frames with a sync of the game. The first frame has no
+        // character capture, so its tick makes no update. The capture of each
+        // frame after it holds for the ticks of the next frame only.
+        for (int index = 0; index != 5; ++index) frame({a});
+        expect_calls(4, character_system, {a, a, a, a});
+        expect_syncs({render, render, render, render});
+        if (order != "SCSCSCSC") fail("the order of the tick loop is " + order + ", expected SCSCSCSC");
+        expect_line(plain(5, 5, 4, 4, 1, 0, 0, character_system), 4, 0);
+    });
+    run("sync line fields", [] {
+        // The line prints r3, r2 and the word of the game for r3 of the
+        // capture. Here r3 is not that word.
+        frame({}, true, race, false);
+        frame({a}, true, race, true, other_render);
+        expect_line(plain(2, 1, 1, 1, 1, 0, 0, character_system), 0, 0, other_render, render);
     });
 }
 
@@ -389,6 +441,8 @@ void scenario_off() {
         if (!syncs.empty()) fail(std::to_string(syncs.size()) + " syncs with the switch off");
         std::vector<std::string> expected = {"[chartick] mode=off"};
         if (character_tick::sync_wanted()) expected.insert(expected.begin(), "[chartick] sync=ignored");
+        // Linux buffers the reopened stderr: write the line before the file is read.
+        std::fflush(stderr);
         const auto lines = stderr_lines();
         if (lines != expected) {
             fail(std::to_string(lines.size()) + " [chartick] lines with the switch off, expected "
@@ -406,8 +460,9 @@ int main(int argc, char** argv) {
     if (argc > 1) path = argv[1];
     guest[(toc + character_tick::system_cell) / 4] = cell;
     guest[cell / 4] = character_system;
-    guest[(toc + character_tick::module_cell) / 4] = module;
-    guest[(module + 4) / 4] = render;
+    guest[(toc + character_tick::module_cell) / 4] = manager_cell;
+    guest[manager_cell / 4] = manager;
+    guest[(manager + 4) / 4] = render;
     if (!std::freopen(path.c_str(), "w", stderr)) return 2;
     try {
         const bool on = character_tick::on();

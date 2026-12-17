@@ -1870,10 +1870,16 @@ a tick. Only a tick with a character update gets a sync. The call runs on
 the entry context of the thread. The module saves and restores r1, r2, r3,
 lr and f1 of the entry. The function, the instance (r3) and the TOC (r2)
 come from the last call of the game at the entry of the hook of the sync
-(`src/motorstorm/pose_interpolation.cpp`). Each tick compares the instance
-with the game (`*(*(TOC + 0x1878) + 4)`, the `ModuleManager` and its render
-module). A mismatch makes no sync and counts it. The capture stays. The
-per-frame sync of the game does not change.
+(`src/motorstorm/pose_interpolation.cpp`). A capture holds for two frames
+after its frame: the sync of the game runs at the end of a frame, and the
+ticks of the next frame use it. An older capture makes no sync and counts
+it. The capture stays. The module does not test the instance. The game
+reaches the hook with r3 = `[ModuleManager + 4]`, the `MotorStormRender`.
+The `ModuleManager` is the word at the cell `*(TOC + 0x1878)`:
+`MotorStorm::Update` 0x004EBD10 gives it to
+`ModuleManager::SyncWorldTransforms` 0x002686D8, and the virtual slot +0x30
+of `[ModuleManager + 4]` is the sync. The per-frame sync of the game does
+not change.
 
 The lifted sync and its two record hooks,
 `VehicleComponent::onMsgSyncTransforms` 0x003304E8 and
@@ -1891,8 +1897,11 @@ nodes. With `MS_CHARACTER_PER_TICK=1` the tick loop runs the character
 update without the character window.
 
 Lines. `syncs` in the `[chartick]` line counts the syncs of the tick loop.
-`sync_stale` counts the ticks without a sync because of another instance.
-In a ride `syncs` equals `calls`, and `sync_stale` is 0.
+`sync_stale` counts the ticks without a sync because the capture is older
+than two frames. `sync_r3` and `sync_toc` are r3 and r2 of the capture.
+`sync_ref` is the word of the game for r3 (`[ModuleManager + 4]`) at the
+capture. In a ride `syncs` equals `calls` less the ticks before the first
+sync of the game, `sync_r3` equals `sync_ref`, and `sync_stale` is 0.
 
 Cost. `SyncWorldTransforms` is 0.43 ms per frame in a ride
 (`docs/research/RIDE_FRAME_BUDGET.md`). The sync then runs once per tick
@@ -1902,13 +1911,20 @@ per frame on average with the plan 1, 1, 2. Not measured on the Deck. Risk.
 Their effect on the bodies is not measured.
 
 Check: `python scripts/check_character_tick.py`. With the sync on, the
-fixture adds three scenarios: `sync order` (one sync before each update of
-the ticks of a frame), `sync without a capture` and `sync of another
-instance` (two ticks without a sync, then the capture is valid again). The
-modes `on with the sync`, `on with sync 0` and `sync without the switch`
-pass. `reject sync value 2` and `reject sync empty value` print the message.
-The 24 `sync` and `capture` mutants of the header, the six `sync hook` and
-`tick sync` mutants and the six `launcher sync` mutants must fail.
+fixture adds six scenarios: `sync order` (one sync before each update of the
+ticks of a frame), `sync without a capture`, `sync of another instance` (the
+tick loop syncs with the instance of the capture when it is not the word of
+the game), `sync of an old capture` (a capture of three frames makes no
+sync), `sync capture each frame` and `sync line fields` (r3, r2 and the word
+of the game of the capture in the line). The modes `on with the sync`, `on
+with sync 0` and `sync without the switch` pass. `reject sync value 2` and
+`reject sync empty value` print the message. The 30 `sync` and `capture`
+mutants of the header, the six `sync hook` and `tick sync` mutants and the
+six `launcher sync` mutants must fail. The mutant `sync tests the address
+of the game` is the first guard of the sync: it read the word after the cell
+of the `ModuleManager` and made each tick of a ride stale. The fixture
+models the three reads of the game. The `off` scenario writes stderr before
+it reads the file: Linux buffers the reopened stream.
 
 Blend cap of the ragdoll feedback. `MS_ARM_RAGDOLL_BLEND` (launcher option
 `--arm-ragdoll-blend N`) holds the blend weight, the target and the step of

@@ -141,7 +141,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--frame-time` | flag | scripts/native_game_binding.py:765 | `Bind the measured game step, race countdown and UI step` |  |
 | `--functions` | flag | scripts/check_ppu_jumptables.py:258 | `function list of the lift (named.functions.json); default: the header` |  |
 | `--gcm-sync-wait` | flag | scripts/run.py:126 | `1: the main thread waits for the reference publish of the renderer instead of spinning in sys_timer_usleep (GCM sync wait), the default; 0: GCM_SYNC_WAIT=0 keeps the spin` | `docs/NATIVE_GAME.md` |
-| `--generated` | flag | scripts/check_character_tick.py:419 | `lifted tree, the directory that holds ppu_recomp.h` | `docs/NATIVE_GAME.md` |
+| `--generated` | flag | scripts/check_character_tick.py:435 | `lifted tree, the directory that holds ppu_recomp.h` | `docs/NATIVE_GAME.md` |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py:10 |  | `docs/NATIVE_GAME.md` |
 | `--gpu-clock` | flag | scripts/run.py:95 | `SteamOS only, opt-in: hold the GPU at this manual clock for the game session (steamosctl, 100..2000). The automatic performance level returns on every exit path. Refused without steamosctl` | `docs/OPERATIONS.md` |
 | `--hardware` | flag | scripts/check_rsx_headless.py:939 | `Use default hardware adapter instead of WARP.` |  |
@@ -560,8 +560,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_ARM_RAGDOLL_TICK_DRIVE` | env | src/motorstorm/vehicle_step_log.cpp:2430 |  | `docs/NATIVE_GAME.md` |
 | `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1083 |  | `docs/NATIVE_GAME.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
-| `MS_CHARACTER_PER_TICK` | env | src/motorstorm/character_tick.h:107 |  | `docs/NATIVE_GAME.md` |
-| `MS_CHARACTER_SYNC_PER_TICK` | env | src/motorstorm/character_tick.h:122 |  | `docs/NATIVE_GAME.md` |
+| `MS_CHARACTER_PER_TICK` | env | src/motorstorm/character_tick.h:115 |  | `docs/NATIVE_GAME.md` |
+| `MS_CHARACTER_SYNC_PER_TICK` | env | src/motorstorm/character_tick.h:130 |  | `docs/NATIVE_GAME.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:168 |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:181 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
