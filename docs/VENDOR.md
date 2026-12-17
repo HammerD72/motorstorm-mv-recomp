@@ -1536,12 +1536,34 @@ the already-captured bytes into the ring (`vc_join_run`) without re-reading
 guest vertex, index or constant state. A draw with no arena room, or whose
 span the watch refuses, converts into the ring as before.
 
+`RSX_VC_PERSIST=1` keeps the entries of the two caches across frames. The
+cache then allocates arena 0 only and uses it as a heap for the stored
+conversions: a buddy allocator of 4096-byte blocks, up to one free block of a
+power of two of bytes that is not larger than the arena and at most 1 GiB.
+The key does not change. A hit stays valid until a page of its index span or
+of a vertex span is written or changes protection (the watch makes the hit
+test miss), until the MAIN window of a range is remapped
+(`vc_check_main_spans`), or until the entry is evicted. An entry owns one
+block. The least recently used entry leaves when a conversion needs a block
+and no free block is left. A hit or a conversion makes an entry the most
+recently used one. A block can be taken only when the GPU passed the submit
+that carries the last record that reads it: `vc_records_submitted` counts
+the submits after `ExecuteCommandLists`, and `gpu_pso_retire` and
+`record_batch_retire` set the passed count after a completed wait. A block
+whose reader is not passed waits in a queue and goes back at the next
+conversion. When no entry can leave, the conversion goes to the ring, as
+with a full arena. There is no arena switch in this mode. The count, the
+first index and the raw slot offsets in the key give each range its own
+entry: two draws with overlapping but unequal ranges have two entries, and
+each entry watches its own spans.
+
 [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py) compiles
 the production cache with the real attribute prepare and authored memory,
 watch and uploaders. It covers reuse, element, index, local-array and
 constant changes, strip cursor and held vertices, arena switch draining and
-invalidation, ring fallback and verify mode. It also rejects twelve source mutants that
-drop a guard. Three probes from the #363 review
+invalidation, ring fallback and verify mode. It also rejects 27 source mutants
+that drop a guard (15 of the cache and 12 of `RSX_VC_PERSIST`). Three probes
+from the #363 review
 ([fixtures/rsx_vertex_cache_probe.c.in](../scripts/fixtures/rsx_vertex_cache_probe.c.in))
 write a restart-valued vertex of a TRIANGLES list, remap the MAIN window under
 unchanged LOCAL indices, and write through a noncontiguous interior MAIN
@@ -4876,8 +4898,8 @@ Four changes reduce CPU work on `frame_clock`:
   state, and bypasses the arena to the ring after two consecutive dirty hits
   so per-frame dynamic buffers do not burn arena space.
   `scripts/check_rsx_vertex_cache.py` verifies fill, hit, write invalidation,
-  strip expansion, dynamic-buffer ring bypass, and 18 mutants across Windows
-  and Linux.
+  strip expansion, dynamic-buffer ring bypass, and its 15 cache mutants and
+  3 probe mutants across Windows and Linux.
 
 Measured result: none. No run yet.
 

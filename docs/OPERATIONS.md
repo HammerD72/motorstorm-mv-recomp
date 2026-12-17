@@ -1454,10 +1454,25 @@ from the stored conversion instead of converting it again. Stored output
 lives in two upload-heap arenas of `RSX_VC_CACHE_MB` MiB each (default 256).
 `verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
 and compared, and a difference is counted as `BAD=` in the stats line.
-`RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents.
-`RSX_VCACHE_EVERY=<n>` sets the number of presents between two lines. The
-launcher clears inherited `RSX_VC_*` selections and records them. Game-free
-coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
+`RSX_VC_PERSIST=1` keeps the entries across frames, so a draw with the same
+vertex ranges as a draw of an earlier frame hits. Then the cache uses one
+arena as a heap for the stored conversions. A guest write into the index
+span or a vertex span of an entry, a remap of its MAIN window, or an
+eviction ends the entry. When the heap is full, a new conversion takes the
+block of the least recently used entry whose records the GPU passed. When
+no entry can leave, the conversion goes to the ring. The heap is a power of
+two of bytes and is not larger than `RSX_VC_CACHE_MB` MiB. Pass it with
+`--rsx-switch RSX_VC_PERSIST=1`. It has no effect when `RSX_VC_CACHE` is
+not `1`.
+`RSX_VC_CACHE_STATS=1` prints one `[VCACHE] lookups= intra_hits=
+cross_hits= uploads= upload_bytes= evictions= invalidated=` line per
+presented frame, and `[VCACHE]` totals every 600 presents. `lookups` counts
+the draws that reached the cache. `cross_hits` counts the first use in a
+frame of an entry of an earlier frame. The cross-frame hit rate is
+`cross_hits / lookups`. `RSX_VCACHE_EVERY=<n>` sets the number of presents
+between two lines of totals. The launcher clears inherited `RSX_VC_*`
+selections and records them. Game-free coverage:
+[check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
 
 `--surface-prefetch 0|1` (default `0`) sets `RSX_CPU_SURFACE_PREFETCH` to
@@ -1792,21 +1807,21 @@ object id, caller address, start, end and frequency in QPC ticks. Set
 shortest wait; `0` writes a line for each call. The profile adds two clock
 reads per wait. Do not time a frame interval with it. Game-free coverage:
 [check_ppu_wait_profile.py](../scripts/check_ppu_wait_profile.py).
-`RSX_DECODE_TABLE=0` turns off the method table of the RSX decoder. The default
-is on. `rsx_process_method` in `vendor/ps3recomp/libs/video/rsx_commands.c`
-then reads one kind per method slot: a method of the hot list jumps to its
-handler, a method without a handler returns at once, and every other method
-goes through the ladder of method tests as before. The two paths give the same
-state. With `RSX_DECODE_TABLE=0` every word goes through the ladder. See
-[RSX decode table and cold ladder (#333)](VENDOR.md#rsx-decode-table-and-cold-ladder-333).
-Game-free coverage: [check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py).
 
-`RSX_FIFO_BLOCK=0` turns off the FIFO block decode. The default is on. The
-drain of the FIFO in `vendor/ps3recomp/libs/video/cellGcmSys.c` reads the
-words of one packet of subchannel 0 that lies in one IO page with one read, then
-`rsx_process_block` gives each word with a method to `rsx_process_method`. A
-word without a handler (`K_NONE` of the decode table) returns `-1` before it
-writes, so the block path does not call the function for that word. The
+`SEMAPHORE_WAIT_TRACE=1` writes two line kinds to the game log, one set per
+game second. For each guest thread and semaphore with a wait in that second:
+`[semwait] tid= name= sem= waits= long_waits= long_ms= max_ms= last_post_tid= wake_lag_ms=`.
+`waits` counts each call of `sys_semaphore_wait`. `long_waits` counts the
+waits of 1 ms or more, `long_ms` is their sum and `max_ms` the longest.
+`last_post_tid` is the guest thread of the last post to the semaphore.
+`wake_lag_ms` is the sum, over the long waits that got a token, of the time
+from the last post to the moment the waiter ran again. Then for each posting
+thread of a semaphore that has a wait line:
+`[sempost] tid= sem= posts=` with its posts of that second. `t=` is the end
+of the second in microseconds of the monotonic clock. Each line holds the
+counts of one second. The trace adds two clock reads per wait and one per
+post, and it allocates nothing. Off: no line and no clock read. Game-free
+coverage: [check_semaphore_wait_trace.py](../scripts/check_semaphore_wait_trace.py).
 
 `RSX_VP_COMPACT=1` lets the D3D12 VP path upload only the attribute slots
 that the vertex program reads when it can identify all of them. The default

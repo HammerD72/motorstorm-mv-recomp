@@ -34,6 +34,7 @@ static ID3D12PipelineState *bound;
 static int failure_mode;
 static void check(int ok, const char *name) { if (!ok) { fprintf(stderr, "FAIL %s\n", name); ++failures; } }
 static int wait_for_gpu(void) { ++waits; return failure_mode != 2; }
+static void vc_gpu_retired(void) {}   /* RSX_VC_PERSIST=1 stand-in: the vertex cache is off here */
 @FUNCTIONS@
 static void add(ID3D12PipelineState *p) { ++p->refs; }
 static void release(ID3D12PipelineState *p) { check(p->refs != 0, "balanced references"); --p->refs; }

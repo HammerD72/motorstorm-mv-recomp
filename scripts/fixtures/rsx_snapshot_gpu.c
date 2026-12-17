@@ -93,6 +93,8 @@ static void gpu_scale_submitted(unsigned slot, unsigned frame) {
   (void)frame;
 }
 static void gpu_scale_drained_all(void) {}
+/* RSX_VC_PERSIST=1 stand-in: the vertex cache is off in this producer. */
+static void vc_gpu_retired(void) {}
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 

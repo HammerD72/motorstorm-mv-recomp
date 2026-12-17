@@ -136,6 +136,12 @@ static u32 rsx_record_color_masks(const rsx_state* state)
  * per draw; the upload helpers and the record's vb_stride follow it. */
 static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;
 /* RSX_VC_CACHE=1 cross-frame vertex cache (see vc_upload). */
+/* RSX_VC_PERSIST (definitions with the vertex cache): the GPU lifetime of a
+ * cached vertex block reads two counters. submit_recorded_commands adds the
+ * record array; a checked wait that passed proves the GPU read every array
+ * submitted before it. */
+static void vc_records_submitted(void);
+static void vc_gpu_retired(void);
 static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size);
 static void vc_frame(void);
 static int vc_enabled(void);
@@ -2826,6 +2832,7 @@ static void gpu_pso_retire(void)
         fprintf(stderr, "[D3D12] PSO GPU retirement failed\n");
         abort();
     }
+    vc_gpu_retired();
 }
 
 static void vp_upload_dispose(void* context, rsx_upload_buffer* b)
@@ -7957,6 +7964,7 @@ static void submit_recorded_commands(void)
     started = perf_on() ? perf_now() : 0.0;
     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
     if (perf_on()) s_perf_execute += perf_now() - started;
+    vc_records_submitted();
 }
 
 static void perf_batch_finish(double started)
@@ -10227,6 +10235,7 @@ static void record_batch_retire(void)
         fprintf(stderr, "[D3D12] Record capacity GPU retirement failed: 0x%08X\n", (unsigned)removed);
         abort();
     }
+    vc_gpu_retired();
 }
 /* RSX_DRAIN_OVERLAP=1 skips the post-drain GPU wait, so the next batch is
  * recorded while this one runs -- as the batch after a present already is.
@@ -12926,18 +12935,25 @@ void rsx_d3d12_backend_present(void)
  * drained and the other arena is reset (its entries die) and becomes active.
  * Needs PS3RECOMP_VM_WRITE_WATCH=1. RSX_VC_CACHE_MB: arena size (default 256).
  * RSX_VC_CACHE_VERIFY=1: every 64th hit is also converted into the ring and
- * compared. RSX_VC_CACHE_STATS=1: a [VCACHE] line every RSX_VCACHE_EVERY presents (600). */
+ * compared. RSX_VC_CACHE_STATS=1: a [VCACHE] line every presented frame, and
+ * a line with the totals every RSX_VCACHE_EVERY presents (600).
+ * RSX_VC_PERSIST=1: no arena switch. Entries stay across frames; the output
+ * of an entry owns a block of a heap in arena 0 (the persist note below). */
 enum { VC_N = 1u << 18, VC_PROBE = 16, VC_SWITCH_GAP = 120, VC_VERIFY_EVERY = 512 };
 typedef struct {
     u64 key, ep_idx, ep0;
     u32 idx_ea, idx_len, ea0, len0, off, out, last_frame, gen;
     u16 stride;
-    u8 arena, nspan, valid, pad_[3];
+    u8 arena, nspan, valid;
+    u8 streak;     /* array entries: failed tests on consecutive frames */
+    u8 cls;        /* RSX_VC_PERSIST: class of the heap block of the entry, plus 1; 0: no block */
+    u8 pad_;
     u32 mn, mx;
     struct { u64 ep; u32 ea, len; } sp[7];
     rsx_index_strip cur_in, cur_out;
     u32 main_ea[8];
-    u32 pad_end_[2];
+    u32 use_sub;   /* RSX_VC_PERSIST: the record submit count at the last hit or fill */
+    u32 pad_end_;
 } vc_ent;
 _Static_assert(sizeof(vc_ent) == 256, "vc_ent cache-line layout");
 typedef struct { u32 offset, stride; u8 location; } vc_slot;
@@ -12956,6 +12972,198 @@ static u32 s_vc_every = 600;   /* RSX_VCACHE_EVERY: presents between two [VCACHE
 static int s_vc_on = -1, s_vc_verify, s_vc_stats;
 static struct { u64 calls, hit, hit_v, fill, fill_v, dirty, bypass, full, unwatched, noncontig, reemit, reemit_v, switches,
                 verified, bad, t_hit, t_fill; } s_vcs;
+/* RSX_VC_CACHE_STATS=1: the counts of one presented frame. */
+static struct { u64 lookups, intra_hits, cross_hits, uploads, upload_bytes, evictions, invalidated; } s_vcst;
+/* RSX_VC_PERSIST=1: no arena switch. An entry stays until a guest write, a
+ * remap or an eviction ends it. Its output owns one block of a buddy heap in
+ * arena 0: blocks of VC_PBLOCK bytes, power-of-two sizes up to the heap. A
+ * block goes back when the GPU passed the submit of the last record that read
+ * it (s_vc_submit and s_vc_retired). A block whose reader is still in flight
+ * waits in a pending list. When no free block holds a fill, the least
+ * recently used entry leaves first. When the GPU did not pass the reader of
+ * that entry, the fill goes to the ring, as with the cache off. The draw path
+ * allocates nothing: the heap metadata is static. */
+#define VC_PBLOCK 4096u               /* block unit of the heap, in bytes */
+#define VC_PMAX_BYTES (1024u << 20)   /* largest heap */
+#define VC_PBLK (VC_PMAX_BYTES / VC_PBLOCK)   /* blocks of the largest heap */
+#define VC_PCLS 19                     /* classes: 4 KiB to 1 GiB */
+#define VC_NONE 0xFFFFFFFFu            /* no entry and no block: the end of a link chain */
+#define VC_PFREE 0x80
+_Static_assert((VC_PBLK & (VC_PBLK - 1u)) == 0 && VC_PMAX_BYTES == (VC_PBLOCK << (VC_PCLS - 1u)), "persist heap shape");
+static int s_vc_persist;
+static u32 s_vc_submit, s_vc_retired;   /* record submits; s_vc_submit at the last passed checked wait */
+static u8 s_vcp_st[VC_PBLK];            /* block head: class + 1; free head: VC_PFREE | class + 1; else 0 */
+static u32 s_vcp_fp[VC_PBLK], s_vcp_fn[VC_PBLK];   /* free list links of a free head */
+static u32 s_vcp_free[VC_PCLS];         /* free list heads, one per class */
+static struct { u32 blk, sub; } s_vcp_pend[VC_PBLK];   /* blocks whose reader is in flight, in drop order */
+static u32 s_vcp_pend_r, s_vcp_pend_n;
+static u32 s_vcp_lp[VC_N], s_vcp_ln[VC_N];   /* use order of the entries with a block, by table index */
+static u32 s_vcp_lru = VC_NONE, s_vcp_mru = VC_NONE;   /* least and most recently used entry with a block */
+static u32 s_vcp_top, s_vcp_used;       /* top class; bytes in allocated blocks */
+static void vc_records_submitted(void) { s_vc_submit++; }
+static void vc_gpu_retired(void) { s_vc_retired = s_vc_submit; }
+/* 1 when the GPU passed the submit that carries the last reader of a block
+ * last used at submit `sub`: that reader went out with submit `sub + 1`. */
+static int vc_persist_passed(u32 sub) { return (s32)(s_vc_retired - sub) > 0; }
+static void vc_persist_push_free(u32 k, u32 b)
+{
+    s_vcp_st[b] = (u8)(VC_PFREE | (k + 1u));
+    s_vcp_fp[b] = VC_NONE;
+    s_vcp_fn[b] = s_vcp_free[k];
+    if (s_vcp_fn[b] != VC_NONE) s_vcp_fp[s_vcp_fn[b]] = b;
+    s_vcp_free[k] = b;
+}
+static u32 vc_persist_pop_free(u32 k)
+{
+    const u32 b = s_vcp_free[k];
+    s_vcp_free[k] = s_vcp_fn[b];
+    if (s_vcp_free[k] != VC_NONE) s_vcp_fp[s_vcp_free[k]] = VC_NONE;
+    return b;
+}
+static void vc_persist_cut_free(u32 k, u32 b)
+{
+    if (s_vcp_fp[b] != VC_NONE) s_vcp_fn[s_vcp_fp[b]] = s_vcp_fn[b]; else s_vcp_free[k] = s_vcp_fn[b];
+    if (s_vcp_fn[b] != VC_NONE) s_vcp_fp[s_vcp_fn[b]] = s_vcp_fp[b];
+}
+/* Block b of class k goes back and joins its free buddy as far as it can. */
+static void vc_persist_release_block(u32 b, u32 k)
+{
+    s_vcp_used -= VC_PBLOCK << k;
+    while (k < s_vcp_top && s_vcp_st[b ^ (1u << k)] == (u8)(VC_PFREE | (k + 1u))) {
+        const u32 buddy = b ^ (1u << k);
+        vc_persist_cut_free(k, buddy);
+        if (buddy < b) b = buddy;
+        k++;
+    }
+    vc_persist_push_free(k, b);
+    s_vca[0].top = s_vcp_used;
+}
+static void vc_persist_reap(void)
+{
+    while (s_vcp_pend_n && vc_persist_passed(s_vcp_pend[s_vcp_pend_r].sub)) {
+        const u32 b = s_vcp_pend[s_vcp_pend_r].blk;
+        s_vcp_pend_r = (s_vcp_pend_r + 1u) & (VC_PBLK - 1u);
+        s_vcp_pend_n--;
+        vc_persist_release_block(b, (u32)s_vcp_st[b] - 1u);
+    }
+}
+static void vc_persist_unlink(u32 i)
+{
+    if (s_vcp_lp[i] != VC_NONE) s_vcp_ln[s_vcp_lp[i]] = s_vcp_ln[i]; else s_vcp_lru = s_vcp_ln[i];
+    if (s_vcp_ln[i] != VC_NONE) s_vcp_lp[s_vcp_ln[i]] = s_vcp_lp[i]; else s_vcp_mru = s_vcp_lp[i];
+}
+static void vc_persist_link(u32 i)
+{
+    s_vcp_lp[i] = s_vcp_mru;
+    s_vcp_ln[i] = VC_NONE;
+    if (s_vcp_mru != VC_NONE) s_vcp_ln[s_vcp_mru] = i; else s_vcp_lru = i;
+    s_vcp_mru = i;
+}
+/* The entry gives up its block: now, or when the GPU passed its reader. */
+static void vc_persist_drop(vc_ent* e)
+{
+    const u32 i = (u32)(e - s_vc), b = e->off >> 12, k = (u32)e->cls - 1u, sub = e->use_sub;
+    if (!e->cls) return;
+    e->cls = 0;
+    vc_persist_unlink(i);
+    if (vc_persist_passed(sub)) vc_persist_release_block(b, k);
+    else {
+        const u32 w = (s_vcp_pend_r + s_vcp_pend_n) & (VC_PBLK - 1u);
+        s_vcp_pend[w].blk = b;
+        s_vcp_pend[w].sub = sub;
+        s_vcp_pend_n++;
+    }
+}
+/* The least recently used entry leaves. 0 when the GPU did not pass its
+ * reader: no entry is older, so the heap has no block to give. `keep1` and
+ * `keep2` are the entries the caller is about to write. */
+static int vc_persist_evict(const vc_ent* keep1, const vc_ent* keep2)
+{
+    for (u32 i = s_vcp_lru; i != VC_NONE; i = s_vcp_ln[i]) {
+        vc_ent* e = &s_vc[i];
+        if (e == keep1 || e == keep2) continue;
+        if (!vc_persist_passed(e->use_sub)) return 0;
+        vc_persist_drop(e);
+        memset(e, 0, sizeof *e);
+        s_vcst.evictions++;
+        return 1;
+    }
+    return 0;
+}
+/* A block that holds `bytes`, or VC_NONE when the heap cannot give one. */
+static u32 vc_persist_alloc(u64 bytes, const vc_ent* keep1, const vc_ent* keep2)
+{
+    u32 k = 0;
+    if (bytes > (u64)(VC_PBLOCK << s_vcp_top)) return VC_NONE;
+    vc_persist_reap();
+    while ((u64)(VC_PBLOCK << k) < bytes) k++;
+    for (;;) {
+        u32 j = k;
+        while (j <= s_vcp_top && s_vcp_free[j] == VC_NONE) j++;
+        if (j <= s_vcp_top) {
+            const u32 b = vc_persist_pop_free(j);
+            while (j > k) { j--; vc_persist_push_free(j, b + (1u << j)); }
+            s_vcp_st[b] = (u8)(k + 1u);
+            s_vcp_used += VC_PBLOCK << k;
+            s_vca[0].top = s_vcp_used;
+            return b;
+        }
+        if (!vc_persist_evict(keep1, keep2)) return VC_NONE;
+    }
+}
+/* A block for a fill that writes up to `need` bytes: 0 sends the fill to the
+ * ring. `reuse` keeps its key and gives up its old block. Without `reuse`,
+ * `victim` is the table slot of the new entry: the entry there ends. */
+static int vc_persist_take(u64 need, vc_ent* reuse, vc_ent* victim, u64* off, u8* cls)
+{
+    const u32 b = vc_persist_alloc(need, reuse, victim);
+    if (b == VC_NONE) return 0;
+    if (reuse) vc_persist_drop(reuse);
+    else if (victim) { if (victim->cls) s_vcst.evictions++; vc_persist_drop(victim); }
+    *off = (u64)b << 12;
+    *cls = s_vcp_st[b];
+    return 1;
+}
+/* The fill wrote the output of `e` into its block: `e` is the most recently
+ * used entry. An entry the watch refused is never a hit: its block goes back. */
+static void vc_persist_own(vc_ent* e, u8 cls)
+{
+    e->cls = cls;
+    e->use_sub = s_vc_submit;
+    vc_persist_link((u32)(e - s_vc));
+    if (!e->valid) vc_persist_drop(e);
+}
+/* A hit: the record of this use reads the block of `e`, which is the most
+ * recently used entry from now on. */
+static void vc_persist_touch(vc_ent* e)
+{
+    const u32 i = (u32)(e - s_vc);
+    e->use_sub = s_vc_submit;
+    if (s_vcp_mru != i) { vc_persist_unlink(i); vc_persist_link(i); }
+}
+/* One free block of the whole heap. The table has no entry and s_vca_bytes is
+ * set. Call once, when the cache turns on with RSX_VC_PERSIST. */
+static void vc_persist_reset(void)
+{
+    const u32 bytes = s_vca_bytes > VC_PMAX_BYTES ? VC_PMAX_BYTES : s_vca_bytes;
+    for (s_vcp_top = 0; (VC_PBLOCK << (s_vcp_top + 1u)) <= bytes; s_vcp_top++) {}
+    memset(s_vcp_st, 0, (size_t)1u << s_vcp_top);
+    for (u32 k = 0; k < VC_PCLS; k++) s_vcp_free[k] = VC_NONE;
+    s_vcp_pend_r = s_vcp_pend_n = 0;
+    s_vcp_lru = s_vcp_mru = VC_NONE;
+    s_vcp_used = 0;
+    s_vca[0].top = 0;
+    vc_persist_push_free(s_vcp_top, 0);
+}
+/* A hit on `e`: the counts of the presented frame. cross_hits are the first
+ * uses in a frame of entries of earlier frames: the cross-frame hit rate is
+ * cross_hits / lookups. */
+static void vc_note_hit(vc_ent* e)
+{
+    if (e->last_frame != s_vc_frame) { e->last_frame = s_vc_frame; s_vcst.cross_hits++; }
+    else s_vcst.intra_hits++;
+    if (s_vc_persist) vc_persist_touch(e);
+}
 static u32 vc_convert(const rsx_state* state, u32 first, u32 count, int kind)
 {
     return kind ? upload_strip_vp_indexed(state, first, count, kind == 2) : upload_tris_vp_indexed(state, first, count);
@@ -13048,12 +13256,17 @@ static VC_NOINLINE u32 vc_fill(vc_ent* e, vc_ent* victim, u64 key, const rsx_sta
                                u32 active_mask, long long t0_q, u32* rec, u32* buf)
 {
     extern uint8_t* vm_base;
-    /* Fill: room for the worst case in the active arena, else the ring. */
+    /* Fill: room for the worst case in the active arena, else the ring. With
+     * RSX_VC_PERSIST the output owns a heap block. */
     vc_arena* a = &s_vca[s_vca_active];
     const u64 need = (u64)(kind ? 3u : 1u) * count * stride;
     const u64 at = ((u64)a->top + stride - 1) / stride * stride;
-    if (at + need > s_vca_bytes) { s_vcs.full++; return vc_convert(state, first, count, kind); }
-    if (e) s_vcs.dirty++;
+    u64 place = at;
+    u8 cls = 0;
+    if (s_vc_persist) {
+        if (!vc_persist_take(need, e, victim, &place, &cls)) { s_vcs.full++; return vc_convert(state, first, count, kind); }
+    } else if (at + need > s_vca_bytes) { s_vcs.full++; return vc_convert(state, first, count, kind); }
+    if (e) { s_vcs.dirty++; s_vcst.invalidated++; }
     else { e = victim; memset(e, 0, sizeof *e); e->key = key; }
     e->valid = 1; e->nspan = 0;
     e->idx_ea = idx_ea; e->idx_len = idx_len;
@@ -13155,16 +13368,18 @@ static VC_NOINLINE u32 vc_fill(vc_ent* e, vc_ent* victim, u64 key, const rsx_sta
     }
     if (!e->valid) s_vcs.unwatched++;
     if (kind) e->cur_in = s_vc_io.cursor;
-    s_vc_io.dst = (VPSlot*)(a->mem + at);
+    s_vc_io.dst = (VPSlot*)(a->mem + place);
     s_vc_io.room = need;
     const u32 n = vc_convert(state, first, count, kind);
     s_vc_io.dst = NULL;
     if (kind) e->cur_out = s_vc_io.cursor;
-    e->off = (u32)at; e->out = n; e->stride = (u16)stride;
+    e->off = (u32)place; e->out = n; e->stride = (u16)stride;
     e->arena = (u8)s_vca_active; e->gen = a->gen; e->last_frame = s_vc_frame;
-    a->top = (u32)(at + (u64)n * stride);
-    *rec = (u32)at; *buf = s_vca_active + 1u;
+    if (s_vc_persist) vc_persist_own(e, cls);
+    else a->top = (u32)(at + (u64)n * stride);
+    *rec = (u32)place; *buf = s_vca_active + 1u;
     s_vcs.fill++; s_vcs.fill_v += n;
+    s_vcst.uploads++; s_vcst.upload_bytes += (u64)n * stride;
     if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_fill += (u64)(t1.QuadPart - t0_q); }
     return n;
 }
@@ -13186,9 +13401,10 @@ static int vc_enabled(void)
     if (mb < 16) mb = 16;
     if (mb > 1024) mb = 1024;
     s_vca_bytes = mb << 20;
+    e = getenv("RSX_VC_PERSIST"); s_vc_persist = e && e[0] == '1' && !e[1];
     s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
     if (!s_vc) return 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < (s_vc_persist ? 1 : 2); i++) {
         rsx_upload_buffer b = {0};
         if (!vp_upload_allocate(NULL, s_vca_bytes, &b)) { fprintf(stderr, "[VCACHE] off: arena allocation failed\n"); return 0; }
         s_vca[i].res = (ID3D12Resource*)b.resource;
@@ -13200,7 +13416,13 @@ static int vc_enabled(void)
     e = getenv("RSX_VC_CACHE_STATS"); s_vc_stats = e && e[0] == '1';
     e = getenv("RSX_VCACHE_EVERY"); s_vc_every = e ? (u32)atoi(e) : 600u;
     if (!s_vc_every) s_vc_every = 600u;
-    fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas, %u entries%s\n", mb, (unsigned)VC_N, s_vc_verify ? ", verify" : "");
+    if (s_vc_persist) {
+        vc_persist_reset();   /* the heap is a power of two, not more than the arena */
+        fprintf(stderr, "[VCACHE] on: persist heap of %u MiB in arena 0, %u entries%s\n",
+                (VC_PBLOCK << s_vcp_top) >> 20, (unsigned)VC_N, s_vc_verify ? ", verify" : "");
+    } else {
+        fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas, %u entries%s\n", mb, (unsigned)VC_N, s_vc_verify ? ", verify" : "");
+    }
     s_vc_on = 1;
     return 1;
 }
@@ -13208,11 +13430,20 @@ static void vc_frame(void)
 {
     if (s_vc_on != 1) return;
     ++s_vc_frame;
+    /* RSX_VC_CACHE_STATS=1: one line per presented frame. */
+    if (s_vc_stats)
+        fprintf(stderr, "[VCACHE] lookups=%llu intra_hits=%llu cross_hits=%llu uploads=%llu upload_bytes=%llu evictions=%llu invalidated=%llu\n",
+                (unsigned long long)s_vcst.lookups, (unsigned long long)s_vcst.intra_hits, (unsigned long long)s_vcst.cross_hits,
+                (unsigned long long)s_vcst.uploads, (unsigned long long)s_vcst.upload_bytes,
+                (unsigned long long)s_vcst.evictions, (unsigned long long)s_vcst.invalidated);
+    memset(&s_vcst, 0, sizeof s_vcst);
     vc_arena* a = &s_vca[s_vca_active];
     /* Switches stay VC_SWITCH_GAP presents apart: a live set larger than
      * an arena would otherwise refill and switch every present. Until then
-     * a full arena sends fills to the ring, as with the cache off. */
-    if (a->top > s_vca_bytes / 4 * 3 && s_vc_frame - s_vc_last_switch >= VC_SWITCH_GAP && s_d3d.draw_count == 0) {
+     * a full arena sends fills to the ring, as with the cache off.
+     * RSX_VC_PERSIST=1: no switch. Entries stay until a write, a remap or an
+     * eviction; a->top is the byte count of the heap then. */
+    if (!s_vc_persist && a->top > s_vca_bytes / 4 * 3 && s_vc_frame - s_vc_last_switch >= VC_SWITCH_GAP && s_d3d.draw_count == 0) {
         /* Every record that could read the other arena has been submitted. */
         wait_for_gpu_required();
         s_vc_last_switch = s_vc_frame;
@@ -13253,7 +13484,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
     }
     LARGE_INTEGER t0 = {0};
     if (s_vc_stats) QueryPerformanceCounter(&t0);
-    s_vcs.calls++;
+    s_vcs.calls++; s_vcst.lookups++;
     if (kind && (s_vc_io.owner != state || s_vc_io.epoch != state->begin_epoch || s_vc_io.fan != (kind == 2))) {
         memset(&s_vc_io.cursor, 0, sizeof s_vc_io.cursor);   /* as upload_strip_vp_indexed resets it */
         s_vc_io.owner = state; s_vc_io.epoch = state->begin_epoch; s_vc_io.fan = kind == 2;
@@ -13333,7 +13564,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
         if (clean && main_mask && e->mn <= e->mx)
             clean = vc_check_main_spans(e, state, main_mask);
         if (clean) {
-            if (e->last_frame != s_vc_frame) e->last_frame = s_vc_frame;
+            vc_note_hit(e);
             if (s_vc_verify && ++s_vcs.verified % VC_VERIFY_EVERY == 0)
                 vc_verify_hit(e, state, first, count, kind, idx_ea);
             if (kind) s_vc_io.cursor = e->cur_out;
@@ -13378,7 +13609,7 @@ static u32 vc_ring_arrays(const rsx_state* state, u32 first, u32 count, int kind
 }
 /* Non-indexed vertex cache (RSX_VC_CACHE=1): kind 0 TRIANGLES, 1 STRIP, 2 FAN.
  * Shares s_vc and s_vca[2] with vc_upload using bit 4 in keybuf[0] and
- * idx_len == 0. Dynamic buffers that dirty on consecutive checks (pad_[0] >= 2)
+ * idx_len == 0. Dynamic buffers that dirty on consecutive checks (streak >= 2)
  * route directly to the ring without burning persistent arena space. */
 static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int kind, int bypass, u32* rec, u32* buf)
 {
@@ -13394,7 +13625,7 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
     }
     LARGE_INTEGER t0 = {0};
     if (s_vc_stats) QueryPerformanceCounter(&t0);
-    s_vcs.calls++;
+    s_vcs.calls++; s_vcst.lookups++;
     const u32 ncarry = s_vp_layout.count;
     u32 keybuf[96];
     u32* kp = keybuf + 4;
@@ -13459,24 +13690,25 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
             if (ok && main_mask && ent->mn <= ent->mx)
                 ok = vc_check_main_spans(ent, state, main_mask);
             if (ok) {
-                if (ent->last_frame != s_vc_frame) ent->last_frame = s_vc_frame;
-                ent->pad_[0] = 0;
+                vc_note_hit(ent);
+                ent->streak = 0;
                 *rec = ent->off; *buf = ent->arena + 1u;
                 s_vcs.hit++; s_vcs.hit_v += ent->out;
                 if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_hit += (u64)(t1.QuadPart - t0.QuadPart); }
                 return ent->out;
             }
             was_dirty = 1;
-            if (ent->pad_[0] < 255u) ent->pad_[0]++;
-        } else if (!ent->valid && ent->pad_[0] >= 2u && (s_vc_frame - ent->last_frame) <= 4u) {
+            if (ent->streak < 255u) ent->streak++;
+        } else if (!ent->valid && ent->streak >= 2u && (s_vc_frame - ent->last_frame) <= 4u) {
             ent->last_frame = s_vc_frame;
             s_vcs.bypass++;
             return vc_ring_arrays(state, first, count, kind);
         }
-        if (was_dirty && ent->pad_[0] >= 2u) {
+        if (was_dirty && ent->streak >= 2u) {
             ent->valid = 0;
+            if (s_vc_persist) vc_persist_drop(ent);   /* a dynamic buffer: the block is not needed */
             ent->last_frame = s_vc_frame;
-            s_vcs.dirty++;
+            s_vcs.dirty++; s_vcst.invalidated++;
             s_vcs.bypass++;
             return vc_ring_arrays(state, first, count, kind);
         }
@@ -13485,13 +13717,17 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
     const u64 out_v = kind ? (u64)(count - 2u) * 3u : (u64)count;
     const u64 arr_need = out_v * stride;
     const u64 arr_at = ((u64)arena->top + stride - 1u) / stride * stride;
-    if (arr_at + arr_need > s_vca_bytes) { s_vcs.full++; return vc_ring_arrays(state, first, count, kind); }
+    u64 arr_place = arr_at;
+    u8 cls = 0;
+    if (s_vc_persist) {
+        if (!vc_persist_take(arr_need, ent, victim, &arr_place, &cls)) { s_vcs.full++; return vc_ring_arrays(state, first, count, kind); }
+    } else if (arr_at + arr_need > s_vca_bytes) { s_vcs.full++; return vc_ring_arrays(state, first, count, kind); }
     u8 streak = 0;
-    if (ent) { streak = was_dirty ? ent->pad_[0] : 0u; s_vcs.dirty++; }
+    if (ent) { streak = was_dirty ? ent->streak : 0u; s_vcs.dirty++; s_vcst.invalidated++; }
     else { ent = victim; memset(ent, 0, sizeof *ent); ent->key = key; }
     ent->valid = 1; ent->nspan = 0;
     ent->idx_ea = 0; ent->idx_len = 0; ent->ep_idx = 0;
-    ent->pad_[0] = streak;
+    ent->streak = streak;
     const u32 mn = first;
     const u32 mx = first + count - 1u;
     ent->mn = mn; ent->mx = mx;
@@ -13541,15 +13777,17 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
         ent->nspan = (u8)nw;
     }
     if (!ent->valid) s_vcs.unwatched++;
-    s_vc_io.dst = (VPSlot*)(arena->mem + arr_at);
+    s_vc_io.dst = (VPSlot*)(arena->mem + arr_place);
     s_vc_io.room = arr_need;
     const u32 n = vc_ring_arrays(state, first, count, kind);
     s_vc_io.dst = NULL;
-    ent->off = (u32)arr_at; ent->out = n; ent->stride = (u16)stride;
+    ent->off = (u32)arr_place; ent->out = n; ent->stride = (u16)stride;
     ent->arena = (u8)s_vca_active; ent->gen = arena->gen; ent->last_frame = s_vc_frame;
-    arena->top = (u32)(arr_at + (u64)n * stride);
-    *rec = (u32)arr_at; *buf = s_vca_active + 1u;
+    if (s_vc_persist) vc_persist_own(ent, cls);
+    else arena->top = (u32)(arr_at + (u64)n * stride);
+    *rec = (u32)arr_place; *buf = s_vca_active + 1u;
     s_vcs.fill++; s_vcs.fill_v += n;
+    s_vcst.uploads++; s_vcst.upload_bytes += (u64)n * stride;
     if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_fill += (u64)(t1.QuadPart - t0.QuadPart); }
     return n;
 }
