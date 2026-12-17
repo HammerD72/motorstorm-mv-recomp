@@ -1008,7 +1008,87 @@ identity.
 Check: `python scripts/check_pose_interpolation.py`. It audits the launcher
 lines, the registration lines of the CMake module, of the build wrapper and
 of the binding script, the module with its fixture, and the identity of the
-nine lifted bodies with a lifted tree.
+nine lifted bodies with a lifted tree. The option `--out DIR` moves the
+fixture build out of `build/self-tests/pose-interpolation`. The option
+`--module FILE` audits another text of the module, for the proof that the
+check fails on the text before a change.
+
+### Pose interpolation at every present (mode 2)
+
+`MS_POSE_INTERPOLATION=2` shows the pose between two ticks at every present,
+with or without a tick in the frame. It is for a Steam Deck at 17 to 25
+presents per second, where a present holds 1.5 to 1.7 ticks and the rule of
+mode 1 stays off. Mode 1 keeps the rule of today. Mode 0 is off.
+
+The Havok entry of a frame runs the plan of the frame before. So the pose at
+a present holds the ticks of the plan of the previous frame, and the phase of
+the current plan is not the time since the last tick that ran. Deck rides
+`play-20261217T181515Z` and `play-20261217T182049Z` show it: the shown tick
+of slot 0 advances by the `ticks=` of the earlier present on 697 of 715 pairs
+of consecutive presents. With the phase of the current plan the time since the
+last tick that ran is the tick count of the current plan plus that phase. The
+weight is 1 or above at each present, so the clamp shows the true pose and the
+mode does nothing.
+
+Mode 2 blends with the phase of the plan whose ticks the entry ran, which the
+module keeps from its previous sync. The shown pose is `lerp(P0, P1, a)` with
+`a = clamp((phase + span - 1) / span, 0, 1)`. `span` is the count of the
+ticks that the entry ran, or the count of the last entry with a tick when the
+entry ran none. `P0` is the pose before these ticks and `P1` the pose after
+them. The last tick boundary is at `(span - 1) / span` on the segment. The
+shown pose is the position of the plan clock of the previous frame, one tick
+back: it moves with the wall time and it lags the true pose by 0 to one tick.
+
+| Ticks that the entry ran | `span` | `a` | Shown pose |
+| --- | --- | --- | --- |
+| 0 | the last span `s` | `clamp((phase + s - 1) / s)` | `K - 1 + phase` |
+| 1 | 1 | `phase` | `K - 1 + phase` |
+| 2 | 2 | `(phase + 1) / 2` | between the end of the first tick and the end of the second |
+| 3 or more | `s` | `(phase + s - 1) / s` | between the end of tick `s - 1` and the end of tick `s` |
+
+`K` is the count of the ticks that ran. In all cases the shown position is
+`K - 1 + phase` in ticks. The clamp below 0 acts when the phase is negative,
+which a frame of exactly 33333 us leaves. The clamp above 1 is a guard: the
+plan clock keeps the phase below one tick.
+
+The camera window uses the same weight: it blends the state transform of
+each vehicle and the two matrices of each rider with `a` of the frame, as the
+character, evaluate and render windows do. The order of the windows in a
+frame is character, camera, evaluate and render.
+
+The rider. The windows blend the two base matrices of each rider (R) and
+restore them at the end of the window. `CharacterSystem::Update` runs inside
+the character window, so the bones follow the blended base matrices. With
+`MS_CHARACTER_PER_TICK=1` the lifted update runs per tick in the tick loop,
+outside the windows: the bones then stay at the true pose while the two base
+matrices blend.
+
+Ride `play-20261217T181515Z`, slot 0, the presents after GO. The entry of
+present 2426 ran 2 ticks (6 to 8) with phase 0.1031: `a` = 0.5515 and the
+shown position is 0.5515 of the way from tick 6 to tick 8. The entry of
+present 2427 ran 1 tick with phase 0.8107: `a` = 0.8107. The true step per
+present of those two presents is 0.1196 m and 0.0714 m. The step of mode 2 is
+0.0747 m and 0.1115 m.
+
+The risks of the mode:
+- The shown pose lags the true pose by 0 to one tick (33 ms), and the plan
+  clock of the previous frame by one tick.
+- The blend crosses a respawn or a teleport as a line from the old position
+  to the new one, for the presents of one plan.
+- The death cam and the cuts of the camera put the camera at a new place in
+  one frame. The window blends the target of the camera, not a cut. The
+  camera pose of a cut does not lerp. [INFERENCE] from the call list of
+  `CameraSystem::Update` (0x00217168): it reads the state block transform of
+  the vehicle and no hierarchy node.
+- The render of a rider blends the two base matrices. The bones follow the
+  blend inside the character window. With `MS_CHARACTER_PER_TICK=1` the bones
+  stay at the true pose while the base matrices blend, so a rider can lean
+  between the two poses for one present.
+
+The reader `scripts/pose_uniformity.py` gives the coefficient of variation of
+the displayed step per present against the step per tick:
+`python scripts/pose_uniformity.py RUN`. `python scripts/pose_uniformity.py
+--test` runs its test.
 
 ### Guest proof of the model of the pose module
 
@@ -1438,9 +1518,10 @@ takes each plan once as well.
 - The `[vskip]` line of the vehicle step log prints `plan` (the ticks of the
   plan of the frame at the entry) and `prev` and `left` (the ticks of the plan
   of the frame before, at the entry and after the hook).
-- The pose module (`src/motorstorm/pose_interpolation.cpp`) reads the phase of
-  the current plan for its blend. With this rule the world is one plan behind
-  that phase. The module is off by default.
+- The pose module (`src/motorstorm/pose_interpolation.cpp`) in mode 1 reads
+  the phase of the current plan for its blend. With this rule the world is one
+  plan behind that phase. Mode 2 reads the phase of the plan whose ticks the
+  entry ran. The module is off by default.
 
 Chase camera per tick. `UpdateFinalChaseCamera` (0x0020AD84) steps 1/60 s per
 call and has no time input. With one clock for all, a present without a tick

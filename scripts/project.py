@@ -116,7 +116,7 @@ def main():
     b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch execution and verification hooks (default off)')
     b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
     b.add_argument('--native-shadow-pass',choices=('0','1'),default='0',help='1 binds the native shadow pass producer hooks of issue 333 and compiles src/motorstorm/shadow_pass.cpp; 0, the default: no binding, no source and no definition change')
-    b.add_argument('--pose-interp',choices=('0','1'),default='0',help='1 binds the nine render pose interpolation hooks of issue 333 and compiles src/motorstorm/pose_interpolation.cpp; 0, the default: no binding, no source and no definition change')
+    b.add_argument('--pose-interp',choices=('0','1','2'),default='0',help='1 or 2 binds the nine render pose interpolation hooks of issue 333 and compiles src/motorstorm/pose_interpolation.cpp; 0, the default: no binding, no source and no definition change')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
     b.add_argument('--allow-stale-lift',action='store_true',help='Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default')
@@ -228,7 +228,7 @@ def main():
         vehicle_batch = args.native_vehicle_batch and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         bind_auto = args.native_bind_auto and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         shadow_pass = args.native_shadow_pass == '1' and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
-        pose_interpolation = args.pose_interp == '1' and frame_time and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        pose_interpolation = args.pose_interp != '0' and frame_time and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         command.append(f'-DPORT_OPTIMIZE_RENDERER={"ON" if args.optimize_renderer else "OFF"}')
         command.append(f'-DPORT_OPTIMIZE_GUEST={"ON" if args.optimize_guest else "OFF"}')
         command.append(f'-DPORT_PPU_FM3={args.ppu_fastmem3}')

@@ -1135,6 +1135,12 @@ address of the setter in `site` (the call address is `site` less 4), then the
 node entries and the four attachment nodes of the component. The launcher
 does not set it. Its default is `0`.
 
+`--pose-interp 2` shows the pose between two ticks at every present, with or
+without a tick in the frame, for a Steam Deck at 17 to 25 presents per second.
+The `[pose]` line then ends with `a=`, the weight of the blend of the present.
+`python scripts/pose_uniformity.py RUN` prints the variation of the displayed
+step per present against the step per tick.
+
 `python scripts/check_pose_interpolation.py` audits the launcher lines, the
 registration lines, the module with its fixture, and the identity of the nine
 lifted bodies. It needs no game run.

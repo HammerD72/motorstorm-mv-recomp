@@ -7,6 +7,28 @@
 // consumer and restores the live bytes after it, so the game state keeps the
 // true pose.
 //
+// Modes. MS_POSE_INTERPOLATION=1 blends by a rule of the plans: two plans
+// without a tick in the last four plans and a mean plan interval below 25 ms.
+// The rule stays off at 30 presents per second and below. Mode 2 blends at
+// every present that holds a pair, so it serves a Steam Deck at 17 to 25
+// presents per second with 1.5 to 1.7 ticks in a frame. There the true pose
+// takes a double step at each second or third present.
+//
+// Mode 2 and the plan of the frame before. The Havok entry of a frame runs
+// the plan of the frame before (advancePlannedWorld in vehicle_step_log.cpp
+// with physics_clock::takePrevious). At a present, P1 is the pose after the
+// ticks of that plan.
+// The phase of the plan of the frame is one plan ahead of the pose: mode 2
+// takes alpha from the plan whose ticks ran. With the pose x = tick, the
+// blend is the clock of that plan less one tick, K - 1 + alpha, where K is
+// the count of the ticks that ran. It moves on with the wall time at each
+// present, with or without a tick in the frame. It lags the true pose P1 by
+// 0 to one tick. P0 goes to P1 at the end of a frame whose entry ran a tick,
+// not at the end of a frame whose plan holds a tick: the plan of a frame
+// runs in the next frame. With MS_TICK_PATTERN the plan clock has no
+// unfinished tick: alpha stays 0 and the blend shows the tick before the
+// last tick.
+//
 // Members. H: the nodes of a vehicle hierarchy that the pose sync writes with
 // Hierarchy::SetLocalToWorld 0x0085CB10 or Hierarchy::SetLocalToParent
 // 0x0085BCA0 (64 bytes at *(hierarchy + 0xC) + node * 64). The hierarchy is the
@@ -20,7 +42,7 @@
 // Hierarchy::Evaluate once per hierarchy, so the world matrices hold the true
 // pose again.
 //
-// Switches. MS_POSE_INTERPOLATION=1 turns the interpolation on. It needs
+// Switches. MS_POSE_INTERPOLATION=1 turns mode 1 on and =2 mode 2. Both need
 // MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30. MS_POSE_INTERPOLATION_LOG=1 prints one
 // [pose] line per vehicle and present, with or without the interpolation, and
 // the [pose-facts] lines of step 1. The default of both is 0.
@@ -162,12 +184,17 @@ bool switch_value(const char* name, const char* message) {
     return true;
 }
 
-bool enabled() {
-    static const bool value = [] {
-        if (!switch_value("MS_POSE_INTERPOLATION", "MS_POSE_INTERPOLATION must be 0 or 1")) return false;
+// The mode of MS_POSE_INTERPOLATION: 0 is off, 1 is the rule of the plans, 2
+// blends at every present with a pair. Another value than 0, 1 or 2 throws.
+unsigned mode() {
+    static const unsigned value = [] {
+        const char* text = std::getenv("MS_POSE_INTERPOLATION");
+        if (!text || !std::strcmp(text, "0")) return 0u;
+        if (std::strcmp(text, "1") && std::strcmp(text, "2"))
+            throw std::runtime_error("MS_POSE_INTERPOLATION must be 0, 1 or 2");
         if (!physics_clock::wholeTickFrames())
             throw std::runtime_error("MS_POSE_INTERPOLATION requires MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30");
-        return true;
+        return static_cast<unsigned>(text[0] - '0');
     }();
     return value;
 }
@@ -185,7 +212,7 @@ bool debugging() {
 // With the log on and the interpolation off, the module tracks the members and
 // prints the true pose. It writes no guest byte.
 bool tracking() {
-    return enabled() || logging();
+    return mode() != 0 || logging();
 }
 
 struct Matrix {
@@ -262,6 +289,12 @@ struct State {
     bool rule_active = false, frame_active = false;
     bool hierarchy_pending = false, facts_header = false;
     unsigned frame_ticks = 0, span = 1;
+    // Mode 2. `ran_ticks` is the count of the ticks that the Havok entry of
+    // the frame ran. `blend_phase` is the unfinished tick of the plan whose
+    // ticks it ran: the plan of the previous sync. `previous_ticks` and
+    // `previous_phase` become the plan of this sync at the next sync.
+    unsigned ran_ticks = 0, previous_ticks = 0;
+    double blend_phase = 0, previous_phase = 0;
     unsigned window_bits = 0, last_written = 0;
     unsigned vehicles = 0, riders = 0, vehicle_dropped = 0, rider_dropped = 0;
     unsigned evaluate_calls = 0;
@@ -398,9 +431,12 @@ unsigned blend(std::uint32_t address, unsigned count, const float* p0, float wei
     return 1;
 }
 
-// a = (alpha + span - 1) / span, with alpha the unfinished tick of the plan.
+// a = (alpha + span - 1) / span, cut to 0..1. Mode 1 takes alpha from the plan
+// of the frame. Mode 2 takes it from the plan whose ticks the Havok entry of
+// the frame ran: the plan of the frame before.
 float weight(const State& s) {
-    const double alpha = physics_clock::clock().phase / 1000000.0;
+    const double phase = mode() == 2 ? s.blend_phase : physics_clock::clock().phase;
+    const double alpha = phase / 1000000.0;
     const double span = s.span > 0 ? s.span : 1.0;
     const double a = (alpha + span - 1.0) / span;
     return static_cast<float>(std::clamp(a, 0.0, 1.0));
@@ -434,6 +470,16 @@ void begin_sync(State& s, const std::int64_t now) {
     for (unsigned i = 0; i < s.vehicles; ++i) s.vehicle[i].seen = false;
     for (unsigned i = 0; i < s.riders; ++i) s.rider[i].seen = false;
     s.frame_ticks = physics_clock::clock().plannedTicks;
+    s.ran_ticks = s.frame_ticks;
+    if (mode() == 2) {
+        // The entry of this frame took the plan of the frame before when the
+        // clock holds no previous plan. A previous plan that is still there
+        // did not run, and a plan without a tick runs no tick.
+        s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? s.previous_ticks : 0;
+        s.blend_phase = s.previous_phase;
+        s.previous_ticks = s.frame_ticks;
+        s.previous_phase = physics_clock::clock().phase;
+    }
     s.history[s.plans % history_plans] = s.frame_ticks;
     ++s.plans;
     plan_rule(s);
@@ -531,7 +577,7 @@ void log_facts(State& s, const ppu_context* ctx) {
 // pose of the tick. The vehicles and the riders that the sync did not visit
 // are dropped.
 void end_sync(State& s, const ppu_context* ctx) {
-    const bool tick = s.frame_ticks >= 1;
+    const bool tick = s.ran_ticks >= 1;
     for (unsigned i = 0; i < s.vehicles; ++i) {
         Vehicle& v = s.vehicle[i];
         if (!v.seen) continue;
@@ -554,9 +600,10 @@ void end_sync(State& s, const ppu_context* ctx) {
             ++kept;
         }
     s.riders = kept;
-    if (tick) s.span = s.frame_ticks;
+    if (tick) s.span = s.ran_ticks;
     // The log without the interpolation tracks and prints, and writes no byte.
-    s.frame_active = enabled() && s.rule_active && has_pair(s);
+    // Mode 2 needs no rule of the plans: each present with a pair blends.
+    s.frame_active = mode() == 2 ? has_pair(s) : mode() == 1 && s.rule_active && has_pair(s);
     s.window_bits = 0;
     s.last_written = 0;
     if (logging()) log_facts(s, ctx);
@@ -814,13 +861,15 @@ void log_nodes(State& s, std::int64_t since) {
 
 // One [pose] line per vehicle and present. The position is the translation of
 // the world matrix of the first node that SetLocalToWorld wrote: the position
-// that this present shows.
+// that this present shows. `alpha` is the unfinished tick of the plan of the
+// frame. `a` is the weight of the windows of the frame.
 void log_rows(State& s) {
     const std::int64_t now = steady_us();
     const std::int64_t since = s.renders ? now - s.present_us : 0;
     s.present_us = now;
     ++s.renders;
     const double alpha = physics_clock::clock().phase / 1000000.0;
+    const double a = weight(s);
     for (unsigned i = 0; i < s.vehicles; ++i) {
         const Vehicle& v = s.vehicle[i];
         if (!v.seen || !v.members) continue;
@@ -835,10 +884,10 @@ void log_rows(State& s) {
         read_floats(vm_read32(m.hierarchy + hierarchy_world) + m.node * matrix_bytes + world_translation, 4, translation);
         std::fprintf(stderr,
             "[pose] f=%llu i=%u present_us=%lld ticks=%u span=%u alpha=%.4f active=%u w=%u n=%u "
-            "px=%.4f py=%.4f pz=%.4f\n",
+            "px=%.4f py=%.4f pz=%.4f a=%.4f\n",
             static_cast<unsigned long long>(s.renders), v.index, static_cast<long long>(since), s.frame_ticks,
             s.span, alpha, s.frame_active ? 1u : 0u, s.window_bits, s.last_written, translation[0],
-            translation[1], translation[2]);
+            translation[1], translation[2], a);
     }
     log_nodes(s, since);
     s.window_bits = 0;

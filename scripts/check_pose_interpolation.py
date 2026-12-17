@@ -9,13 +9,25 @@ Parts:
    nine lifted guests and the evaluate job. A Python model of the plan rule,
    of the pair capture and of the weight computes the pose of each frame.
    Mutants change the module source.
+   Mode 1 cases run the plan of a frame inside that frame. The "late-"
+   scenarios of mode 2 run in the order of the game: the Havok entry of a
+   frame runs the plan of the frame before (physics_clock::takePrevious). So
+   the pose at a present is one plan behind the phase of the current plan,
+   and mode 2 blends with the phase of the plan whose ticks ran. The model
+   gives the pose of mode 2 as the clock of that plan less one tick, held
+   between the two tick poses.
 4. The identity of the nine hooked lifted bodies and of their companions, and
    a syntax-only pass of the module with the real generated header. Both need
    a lifted tree.
 No game runs.
 
 Run: python scripts/check_pose_interpolation.py [--generated <lifted tree>/ppu]
+                                                [--out DIR] [--module FILE]
 Without --generated, the script uses each lifted tree below build/generated.
+--out is the directory of the fixture build. The default is
+build/self-tests/pose-interpolation. --module checks another text of the
+module, for example the text of a commit before the mode: its cases must
+fail.
 """
 
 import argparse
@@ -42,7 +54,7 @@ VENDOR = ROOT / "vendor/ps3recomp/include"
 
 VARIABLE = "MS_POSE_INTERPOLATION"
 LOG_VARIABLE = "MS_POSE_INTERPOLATION_LOG"
-MESSAGE = "MS_POSE_INTERPOLATION must be 0 or 1"
+MESSAGE = "MS_POSE_INTERPOLATION must be 0, 1 or 2"
 LOG_MESSAGE = "MS_POSE_INTERPOLATION_LOG must be 0 or 1"
 NEEDS_MESSAGE = "MS_POSE_INTERPOLATION requires MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30"
 
@@ -78,7 +90,7 @@ GUESTS = (
 )
 
 # 1. Launcher lines.
-ARGUMENT = "    ap.add_argument('--pose-interp',choices=('0','1'),default='0',"
+ARGUMENT = "    ap.add_argument('--pose-interp',choices=('0','1','2'),default='0',"
 ARGUMENT_LOG = "    ap.add_argument('--pose-interp-log',choices=('0','1'),default='0',"
 GUARD = ("    if args.pose_interp != '0' or args.pose_interp_log != '0':\n"
          "        identity=admitted['build_identity']\n"
@@ -99,8 +111,9 @@ LAUNCHER_LINES = (("argument", ARGUMENT), ("log argument", ARGUMENT_LOG), ("buil
                   ("record", RECORD), ("record log", RECORD_LOG))
 LAUNCHER_MUTANTS = {
     "no-argument": (ARGUMENT, "    # removed\n"),
-    "argument-default-one": ("'--pose-interp',choices=('0','1'),default='0',",
-                             "'--pose-interp',choices=('0','1'),default='1',"),
+    "argument-default-one": ("'--pose-interp',choices=('0','1','2'),default='0',",
+                             "'--pose-interp',choices=('0','1','2'),default='1',"),
+    "argument without mode two": (ARGUMENT, ARGUMENT.replace("('0','1','2')", "('0','1')")),
     "no-log-argument": (ARGUMENT_LOG, ""),
     "log-argument-default-one": ("'--pose-interp-log',choices=('0','1'),default='0',",
                                  "'--pose-interp-log',choices=('0','1'),default='1',"),
@@ -143,8 +156,8 @@ CMAKE_BINDING_OPTION = "        list(APPEND binding_options --pose-interpolation
 CMAKE_REQUIRE = '            message(FATAL_ERROR "Pose interpolation requires PORT_NATIVE_FRAME_TIME")'
 CMAKE_SOURCE = ('        list(APPEND baseline_sources '
                 '"${MOTORSTORM_NATIVE_SOURCE_DIR}/pose_interpolation.cpp")')
-BUILD_OPTION = "b.add_argument('--pose-interp',choices=('0','1'),default='0',"
-BUILD_REQUEST = ("pose_interpolation = args.pose_interp == '1' and frame_time and "
+BUILD_OPTION = "b.add_argument('--pose-interp',choices=('0','1','2'),default='0',"
+BUILD_REQUEST = ("pose_interpolation = args.pose_interp != '0' and frame_time and "
                  "hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256")
 BUILD_DEFINE = "f'-DPORT_NATIVE_POSE_INTERPOLATION={\"ON\" if pose_interpolation else \"OFF\"}',"
 BUILD_FLAG = "identity['pose_interpolation']=pose_interpolation"
@@ -186,6 +199,8 @@ REGISTRATION_MUTANTS = [
     ("cmake without source", "cmake", [(CMAKE_SOURCE, "")]),
     ("build without option", "build",
      [(BUILD_OPTION, "b.add_argument('--pose-interpolation',choices=('0','1'),default='0',")]),
+    ("build request off for mode two", "build",
+     [(BUILD_REQUEST, BUILD_REQUEST.replace("args.pose_interp != '0'", "args.pose_interp == '1'"))]),
     ("build binds any ELF", "build",
      [(BUILD_REQUEST, BUILD_REQUEST.replace(
          " and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256", ""))]),
@@ -284,14 +299,28 @@ HEADER = ("#pragma once\n#include <cstddef>\n#include <cstdint>\n"
           "void vm_write8(std::uint32_t address, std::uint8_t value);\n"
           "extern \"C\" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);\n")
 
-# Wall time of each frame of a scenario, in microseconds.
+# Wall time of each frame of a scenario, in microseconds. The scenarios with a
+# plan above the tick rate hold pairs without a zero plan: the rule of mode 1
+# stays off there. "late-even" is 33333 us each: one microsecond of slack ends
+# the tick, and the unfinished tick of the plan is negative. "late-clamp"
+# injects a clock phase above one tick at frame 0 and a negative one at frame
+# 1: the clock of a plan leaves a phase below one tick, so the clamp above
+# needs the injection.
 FRAMES = {
     "sixty": [16667, 16666] * 20,
     "thirty": [33334, 33333] * 15,
     "hitch": [16667, 16666] * 10 + [50000] + [16667, 16666] * 10,
     "mixed": [16667, 16666] * 6 + [33334, 33333] * 5 + [16667, 16666] * 6,
     "live": [16667],
+    "late-sixty": [16667, 16666] * 20,
+    "late-thirty": [33334, 33333] * 15,
+    "late-twos": [66666, 66667] * 12,
+    "late-threes": [100000] * 8,
+    "late-deck": [58000, 57000] * 15,
+    "late-even": [33333] * 8,
+    "late-clamp": [33334, 10000, 33334, 33334, 33334, 33334],
 }
+MODE_TWO = {VARIABLE: "2", LOG_VARIABLE: "1"}
 CASES = {}
 for scenario in ("sixty", "thirty", "hitch", "mixed"):
     for job in ("sync", "async"):
@@ -302,8 +331,23 @@ CASES["log without interpolation, async evaluate"] = ("sixty", "sync",
 # The two live samples of host run 20261215T112758Z: the Hierarchy embedded at
 # scene + 0xC, and the vehicle IDs at component + 0xEC.
 CASES["live samples"] = ("live", "sync", {LOG_VARIABLE: "1", "FIXTURE_MODE": "1"}, "log")
+# Mode 2 and the order of the game. "model2-quiet" runs mode 2 without the log.
+CASES["mode 2: plans of 0 and 1 ticks"] = ("late-sixty", "sync", MODE_TWO, "model2")
+CASES["mode 2: plan of 1 tick, lag of one tick"] = ("late-thirty", "sync", MODE_TWO, "model2")
+CASES["mode 2: plan of 2 ticks"] = ("late-twos", "sync", MODE_TWO, "model2")
+CASES["mode 2: plan of 3 ticks"] = ("late-threes", "sync", MODE_TWO, "model2")
+CASES["mode 2: Deck cadence"] = ("late-deck", "sync", MODE_TWO, "model2")
+CASES["mode 2: Deck cadence, async evaluate"] = ("late-deck", "async", MODE_TWO, "model2")
+CASES["mode 2: frames of 33333 us"] = ("late-even", "sync", MODE_TWO, "model2")
+CASES["mode 2: clamp at both ends"] = ("late-clamp", "sync", MODE_TWO, "model2")
+CASES["mode 2 without log"] = ("late-deck", "sync", {VARIABLE: "2", LOG_VARIABLE: "0"}, "model2-quiet")
+# Mode 1 and the log alone in the order of the game: the rule stays off on
+# the Deck cadence, and the pose is the true pose.
+CASES["mode 1 in the order of the game"] = ("late-deck", "sync", {VARIABLE: "1", LOG_VARIABLE: "1"}, "model")
+CASES["log without interpolation in the order of the game"] = ("late-deck", "sync",
+                                                              {LOG_VARIABLE: "1", "FIXTURE_MODE": "0"}, "log")
 CASES["off"] = ("sixty", "sync", {VARIABLE: "0", LOG_VARIABLE: "0"}, "off")
-CASES["reject interpolation value 2"] = ("sixty", "sync", {VARIABLE: "2", LOG_VARIABLE: "1"},
+CASES["reject interpolation value 3"] = ("sixty", "sync", {VARIABLE: "3", LOG_VARIABLE: "1"},
                                          ("error", MESSAGE))
 CASES["reject log value 2"] = ("sixty", "sync", {VARIABLE: "0", LOG_VARIABLE: "2"},
                                ("error", LOG_MESSAGE))
@@ -314,7 +358,7 @@ CASES["reject physics rate 0"] = ("sixty", "sync", {VARIABLE: "1", LOG_VARIABLE:
 
 FRAME_NAMES = ("k", "t", "a", "rx", "cx", "kx", "cr", "c2", "sx", "tx", "rtx", "rpx", "ktx", "kpx",
                "r", "e")
-POSE_NAMES = ("f", "i", "present_us", "ticks", "span", "alpha", "active", "w", "n", "px", "py", "pz")
+POSE_NAMES = ("f", "i", "present_us", "ticks", "span", "alpha", "active", "w", "n", "px", "py", "pz", "a")
 FACT_NAMES = ("sync", "rule", "active", "ticks", "span", "vehicles", "riders", "vehicle_dropped",
               "rider_dropped", "evaluate_calls", "restore_us_last", "restore_us_max")
 VEHICLE_NAMES = ("sync", "i", "hierarchy", "object", "members", "world_setter", "parent_setter",
@@ -343,7 +387,7 @@ FRAME = re.compile(r"F k=([0-9]+) t=([0-9]+) a=([-0-9.]+) rx=([-0-9.]+) cx=([-0-
                    r" kpx=([-0-9.]+) r=([0-9]+) e=([0-9]+)")
 POSE = re.compile(re.escape("[pose]") + r" f=([0-9]+) i=([0-9]+) present_us=([0-9]+) ticks=([0-9]+)"
                   r" span=([0-9]+) alpha=([-0-9.]+) active=([0-9]+) w=([0-9]+) n=([0-9]+)"
-                  r" px=([-0-9.]+) py=([-0-9.]+) pz=([-0-9.]+)")
+                  r" px=([-0-9.]+) py=([-0-9.]+) pz=([-0-9.]+) a=([-0-9.]+)")
 FACTS = re.compile(re.escape("[pose-facts]") + r" sync=([0-9]+) rule=([0-9]+) active=([0-9]+) ticks=([0-9]+)"
                    r" span=([0-9]+) vehicles=([0-9]+) riders=([0-9]+) vehicle_dropped=([0-9]+)"
                    r" rider_dropped=([0-9]+) evaluate_calls=([0-9]+) restore_us_last=([0-9]+)"
@@ -412,28 +456,55 @@ def nodes_problem(got, row):
     return None
 
 
+def alpha_weight(alpha, span):
+    """The weight of the module: (alpha + span - 1) / span, cut to 0..1."""
+    return min(1.0, max(0.0, (alpha + span - 1) / span))
+
+
 def model(walls, frames, interpolate, log):
     """The rows that the fixture must print for one scenario.
 
     The plan of each frame (ticks and alpha) is an input: the fixture prints
-    what physics_clock planned. The rest follows the module. On a frame with a
-    tick p0 takes p1, then p1 takes the pose of the tick. The rule turns on
-    with two plans without a tick in the last four plans and a mean plan
-    interval below 25000 us. It turns off after eight plans with a tick, or
-    with a mean plan interval of 30000 us or more. The weight is
-    (alpha + span - 1) / span, cut to 0..1. Every window shows the same pose x.
-    The final restore of each active frame runs the evaluate one time."""
+    what physics_clock planned. The rest follows the module. `interpolate` is
+    0 with the log alone, 1 for mode 1 and 2 for mode 2.
+    Without "late-" in the scenario, the plan of a frame runs in that frame.
+    With "late-", the Havok entry of a frame runs the plan of the frame
+    before: the pose of a present is one plan behind the phase of the plan of
+    the frame.
+    Mode 1. On a frame whose plan holds a tick p0 takes p1, then p1 takes the
+    pose of the tick. The rule turns on with two plans without a tick in the
+    last four plans and a mean plan interval below 25000 us. It turns off
+    after eight plans with a tick, or with a mean plan interval of 30000 us
+    or more. The weight is (alpha + span - 1) / span, cut to 0..1, with the
+    alpha and the span of the plan of the frame.
+    Mode 2. On a frame whose entry ran a tick p0 takes p1. The weight uses
+    the unfinished tick of the plan whose ticks ran, the plan of the frame
+    before. The pose is the clock of that plan less one tick, tick_total - 1
+    + alpha_before, held between the two tick poses p0 and p1. Every present
+    with a pair blends; the rule plays no part.
+    Every window shows the same pose x. The final restore of each active
+    frame runs the evaluate one time."""
+    late = bool(frames) and frames[0].get("late", False)
     tick_total, span, active_frames = 0, 1, 0
     has_p0 = has_p1 = False
     p0 = p1 = 0.0
     history, intervals = [], []
     rule = False
+    previous_ticks, alpha_before = 0, 0.0
     expected_frames, poses, facts, vehicles, nodes = [], [], [], [], []
     for k, (wall, frame) in enumerate(zip(walls, frames)):
         ticks, alpha = frame["t"], frame["a"]
-        tick_total += ticks
-        if ticks:
-            has_p0, p0, span = has_p1, p1, ticks
+        # The ticks that the Havok entry of the frame ran, and the unfinished
+        # tick of the plan of the frame before.
+        ran = previous_ticks if late else ticks
+        blend_alpha = alpha_before if late else alpha
+        tick_total += ran
+        if late:
+            previous_ticks, alpha_before = ticks, alpha
+        # Mode 1 keys the pair on the plan of the frame, mode 2 on the ticks that ran.
+        keyed = ran if interpolate == 2 else ticks
+        if keyed:
+            has_p0, p0, span = has_p1, p1, keyed
         p1, has_p1 = float(tick_total), True
         history.append(ticks)
         if k:
@@ -447,9 +518,14 @@ def model(walls, frames, interpolate, log):
             rule = True
         if rule and (plans >= 8 and ticked == 8 or mean >= 30000):
             rule = False
-        active = interpolate and rule and has_p0
-        weight = min(1.0, max(0.0, (alpha + span - 1) / span))
-        x = p0 + weight * (p1 - p0) if active else float(tick_total)
+        if interpolate == 2:
+            active = has_p0
+            weight = alpha_weight(blend_alpha, span)
+            x = min(p1, max(p0, tick_total - 1.0 + blend_alpha)) if active else float(tick_total)
+        else:
+            active = interpolate == 1 and rule and has_p0
+            weight = alpha_weight(alpha, span)
+            x = p0 + weight * (p1 - p0) if active else float(tick_total)
         calls = active_frames
         active_frames += int(active)
         expected_frames.append(dict(k=k, t=ticks, a=alpha, rx=x, cx=x, kx=x, cr=x, c2=2 * x, sx=x,
@@ -459,7 +535,7 @@ def model(walls, frames, interpolate, log):
         # The first Render has no earlier Render: its present time is 0.
         poses.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=ticks, span=span, alpha=alpha,
                           active=int(active), w=15 if active else 0, n=4 if active else 0,
-                          px=x, py=0.0, pz=0.0))
+                          px=x, py=0.0, pz=0.0, a=weight))
         # The fixture sets node 0 never: its world matrix stays zero. The
         # setters write node 2, node 3 and node 1, in this order. One evaluate
         # window and one character update window end in each frame.
@@ -486,7 +562,7 @@ def model_live(frames):
     expected = [dict(k=0, t=t, a=a, rx=0.0, cx=0.0, kx=0.0, cr=0.0, c2=0.0, sx=x, tx=x, rtx=x, rpx=x,
                      ktx=x, kpx=x, r=1, e=0)]
     poses = [dict(f=1, i=i, present_us=0, ticks=t, span=1, alpha=a, active=0, w=0, n=0, px=x, py=0.0,
-                  pz=0.0) for i in (0, 4)]
+                  pz=0.0, a=alpha_weight(a, 1)) for i in (0, 4)]
     facts = [dict(sync=1, rule=0, active=0, ticks=t, span=1, vehicles=2, riders=0, vehicle_dropped=0,
                   rider_dropped=0, evaluate_calls=0, restore_us_last=0, restore_us_max=0)]
     vehicles = [dict(sync=1, i=0, hierarchy=0x4D28B7DC, object=0x106200, members=5, world_setter=1,
@@ -536,9 +612,13 @@ def case_problems(exe, environment, name):
     for line in run.stderr.splitlines():
         if line.startswith("FIXTURE"):
             problems.append(line)
-    if kind == "off" and "[pose" in run.stderr:
-        problems.append("log lines with both switches off")
+    if kind in ("off", "model2-quiet") and "[pose" in run.stderr:
+        problems.append("log lines with the log off")
     frames = lines(FRAME, FRAME_NAMES, run.stdout)
+    if not frames:
+        # The fixture stopped before its first present: its stderr lines say why.
+        problems.append(f"no frame line; the fixture printed {len(run.stdout.splitlines())} other lines")
+        return problems[:8]
     poses = lines(POSE, POSE_NAMES, run.stderr)
     facts = lines(FACTS, FACT_NAMES, run.stderr)
     vehicles = lines(VEHICLE, VEHICLE_NAMES, run.stderr, ("hierarchy", "object"))
@@ -546,7 +626,11 @@ def case_problems(exe, environment, name):
     nodes = nodes_rows(run.stderr)
     if len(frames) != len(FRAMES[scenario]):
         problems.append(f"{len(frames)} frames, expected {len(FRAMES[scenario])}")
-    interpolate, log = kind == "model", kind != "off"
+    interpolate = {"model": 1, "model2": 2, "model2-quiet": 2}.get(kind, 0)
+    log = kind not in ("off", "model2-quiet")
+    if scenario.startswith("late-"):
+        # The order of the game: the entry of a frame runs the plan of the frame before.
+        frames = [dict(frame, late=True) for frame in frames]
     expected = model_live(frames) if scenario == "live" else model(FRAMES[scenario], frames, interpolate, log)
     for label, actual, wanted in zip(("frame", "pose", "facts", "vehicle", "nodes"),
                                      (frames, poses, facts, vehicles, nodes), expected):
@@ -587,7 +671,7 @@ MODULE_MUTANTS = {
                    "out[i] = live[i] + 0.0f * weight * p0[i];")],
     "weight-without-alpha": [("    const double a = (alpha + span - 1.0) / span;",
                               "    const double a = (alpha * 0.0 + span - 1.0) / span;")],
-    "span-ignored": [("    if (tick) s.span = s.frame_ticks;", "")],
+    "span-ignored": [("    if (tick) s.span = s.ran_ticks;", "")],
     "clock-guard-ignored": [("        if (!physics_clock::wholeTickFrames())", "        if (false)")],
     "clock-guard-message": [(f'"{NEEDS_MESSAGE}"',
                              '"MS_POSE_INTERPOLATION requires the frame clock"')],
@@ -599,8 +683,28 @@ MODULE_MUTANTS = {
                                      "    if (track) evaluate_started.fetch_add(1, std::memory_order_relaxed);")],
     "nodes-members-skipped": [("    for (unsigned k = 0; k < root->members && k < max_members; ++k) {",
                                "    for (unsigned k = 0; k < 0u * root->members && k < max_members; ++k) {")],
-    "log-mode-interpolates": [("    s.frame_active = enabled() && s.rule_active && has_pair(s);",
-                               "    s.frame_active = s.rule_active && has_pair(s);")],
+    "log-mode-interpolates": [("    s.frame_active = mode() == 2 ? has_pair(s) : mode() == 1 && s.rule_active && has_pair(s);",
+                               "    s.frame_active = has_pair(s);")],
+    "mode-two-keeps-the-rule": [("    s.frame_active = mode() == 2 ? has_pair(s) : mode() == 1 && s.rule_active && has_pair(s);",
+                                 "    s.frame_active = s.rule_active && has_pair(s);")],
+    "mode-two-reads-as-one": [("        return static_cast<unsigned>(text[0] - '0');",
+                               "        return 1u;")],
+    "mode-value-accepted": [('        if (std::strcmp(text, "1") && std::strcmp(text, "2"))',
+                             "        if (false)")],
+    "mode-two-phase-of-the-frame": [
+        ("    const double phase = mode() == 2 ? s.blend_phase : physics_clock::clock().phase;",
+         "    const double phase = physics_clock::clock().phase;")],
+    "mode-two-phase-not-kept": [("        s.previous_phase = physics_clock::clock().phase;", "")],
+    "mode-two-key-on-plan": [
+        ("        s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? s.previous_ticks : 0;",
+         "        s.ran_ticks = s.frame_ticks;")],
+    "clamp-above-removed": [("    return static_cast<float>(std::clamp(a, 0.0, 1.0));",
+                             "    return static_cast<float>(std::max(a, 0.0));")],
+    "clamp-below-removed": [("    return static_cast<float>(std::clamp(a, 0.0, 1.0));",
+                             "    return static_cast<float>(std::min(a, 1.0));")],
+    "pose-a-is-alpha": [("    const double a = weight(s);\n", ""),
+                        ("            translation[1], translation[2], a);",
+                         "            translation[1], translation[2], alpha);")],
     "state-transform-ignored": [("blend(transform, matrix_floats, v.transform_p0.v, a)", "1")],
     "state-position-ignored": [("blend(position, 4, v.position_p0, a)", "1")],
     "rider-second-ignored": [("blend(second, matrix_floats, r.second_p0.v, a)", "1")],
@@ -724,9 +828,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--generated", type=Path,
                         help="lifted tree, the directory that holds ppu_recomp.h")
-    argument = parser.parse_args().generated
-    out = ROOT / "build/self-tests/pose-interpolation"
+    parser.add_argument("--out", type=Path, help="directory of the fixture build")
+    parser.add_argument("--module", type=Path, help="another text of the module")
+    arguments = parser.parse_args()
+    argument = arguments.generated
+    out = arguments.out or ROOT / "build/self-tests/pose-interpolation"
     out.mkdir(parents=True, exist_ok=True)
+    module = arguments.module or MODULE
 
     launcher = LAUNCHER.read_text(encoding="utf-8")
     audit_launcher(launcher)
@@ -735,7 +843,7 @@ def main():
 
     texts = {"cmake": CMAKE.read_text(encoding="utf-8"), "build": BUILD.read_text(encoding="utf-8"),
              "script": SCRIPT.read_text(encoding="utf-8"), "clock": CLOCK.read_text(encoding="utf-8"),
-             "module": MODULE.read_text(encoding="utf-8")}
+             "module": module.read_text(encoding="utf-8")}
     audit_registration(texts)
     registration_mutants = rejects(texts, audit_registration, REGISTRATION_MUTANTS)
 
@@ -751,7 +859,7 @@ def main():
         (out / log).write_text(command[0] + "\n" + built.stdout + built.stderr, encoding="utf-8")
         assert built.returncode == 0, f"{log}: exit {built.returncode}: {built.stdout + built.stderr}"
 
-    build([MODULE, FIXTURE], "build.log")
+    build([module, FIXTURE], "build.log")
     problems = {name: case_problems(exe, environment, name) for name in CASES}
     assert not any(problems.values()), problems
     module_mutants = []
@@ -766,7 +874,7 @@ def main():
     trees = lifted_trees(argument)
     units = [audit_bodies(tree) for tree in trees]
     for tree in trees:
-        build([MODULE], "syntax.log", True, [tree, VENDOR])
+        build([module], "syntax.log", True, [tree, VENDOR])
     result = {"launcher mutants": launcher_mutants, "registration mutants": registration_mutants,
               "cases": list(CASES), "module mutants": module_mutants, "lifted trees": [str(t) for t in trees],
               "units": units}

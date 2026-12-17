@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1177 switch names in 4 tables.
-473 rows have a complete mention. 704 rows have none.
+Scan result: 1179 switch names in 4 tables.
+474 rows have a complete mention. 705 rows have none.
 
 Exclusions of the scan:
 
@@ -184,6 +184,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--main` | flag | scripts/check_no_dialogs.py:170 |  |  |
 | `--manifest` | flag | scripts/native_game_binding.py:757 |  |  |
 | `--mask` | flag | scripts/native_pad.py:266 |  |  |
+| `--max-move` | flag | scripts/pose_uniformity.py:251 | `f'a distance above this many meters between two presents or two ticks is a respawn; the tool leaves it out (default {DEFAULT_MAX_MOVE:g})' (source expression)` |  |
 | `--menu-boot` | flag | scripts/native_game_binding.py:764 |  |  |
 | `--menu-replay` | flag | scripts/run.py:76 | `Private observed-screen profile; normal PAD_FILE input, not a scene jump` | `docs/OPERATIONS.md` |
 | `--meta` | flag | scripts/spu/extract_ms1_named.py:241 | `stable ids/names/identities (default: committed copy)` |  |
@@ -191,6 +192,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--min-free-physical-gib` | flag | scripts/run.py:154 | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
 | `--mode` | flag | scripts/native_pad.py:269 |  |  |
 | `--modes` | flag | scripts/check_spu_dma_fast.py:317 | `modes of the fixture (its argument)` |  |
+| `--module` | flag | scripts/check_pose_interpolation.py:832 | `another text of the module` | `docs/NATIVE_GAME.md` |
 | `--module-lift` | flag | scripts/spu/lift_flash_codec_at_base.py:98 | `original module lift spu_recomp.c (extern stub source)` | `docs/BUILDING.md` |
 | `--modules` | flag | scripts/spu/lift_ms1_debug_dsp.py:211 | `Comma-separated names of the modules that the dump holds (default: every module)` | `docs/BUILDING.md` |
 | `--mutant` | flag | scripts/check_spu_float_fast.py:202 | `Comma separated names: only these mutants, with no build of the forms` |  |
@@ -260,7 +262,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--pm-svc-verify` | flag | scripts/run.py:150 | `Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services` | `docs/OPERATIONS.md` |
 | `--polls` | flag | scripts/native_pad.py:267 |  |  |
 | `--pos-m` | flag | scripts/fid_compare.py:497 | `limit of a position difference in m` | `docs/NATIVE_GAME.md` |
-| `--pose-interp` | flag | scripts/project.py:119 | `1 binds the nine render pose interpolation hooks of issue 333 and compiles src/motorstorm/pose_interpolation.cpp; 0, the default: no binding, no source and no definition change` | `docs/NATIVE_GAME.md` |
+| `--pose-interp` | flag | scripts/project.py:119 | `1 or 2 binds the nine render pose interpolation hooks of issue 333 and compiles src/motorstorm/pose_interpolation.cpp; 0, the default: no binding, no source and no definition change` | `docs/NATIVE_GAME.md` |
 | `--pose-interp-log` | flag | scripts/run.py:163 | `Pose interpolation log: 1 prints one [pose] line per vehicle and present and the [pose-facts] lines of step 1, with or without --pose-interp 1; requires a matching --pose-interp 1 build` | `docs/OPERATIONS.md` |
 | `--pose-interpolation` | flag | scripts/native_game_binding.py:789 | `Bind the nine pose interpolation hooks of issue 333` |  |
 | `--ppu-fastmem3` | flag | scripts/project.py:74 | `1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build` | `docs/BUILDING.md` |
@@ -593,9 +595,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:316 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:322 |  | `docs/OPERATIONS.md` |
 | `MS_PHYSICS_HZ` | env | src/motorstorm/physics_clock.h:27 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:167 |  | `docs/OPERATIONS.md` |
-| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:181 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:176 |  | `docs/OPERATIONS.md` |
+| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:191 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:208 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:203 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
 | `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:130 |  | `docs/NATIVE_GAME.md` |

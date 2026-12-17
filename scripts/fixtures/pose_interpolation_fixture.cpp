@@ -11,6 +11,14 @@
 // matrix with the translation x = tick. The rider's second matrix has x = 2 *
 // tick.
 //
+// The order of the game. A scenario with the prefix "late-" runs the Havok
+// entry of a frame on the plan of the frame before, as the game does: the
+// entry takes `previous` from the clock. The pose at a present is then one
+// plan behind the phase of the plan of the frame. The scenarios "twos",
+// "threes", "deck", "even" and "clamp" exist in that order only. "clamp"
+// adds a phase above one tick to the clock at frame 0 and a negative phase at
+// frame 1.
+//
 // The scenario "live" runs one frame with two live samples of host run
 // 20261215T112758Z (the [pose-debug] lines of sync 123 and sync 1311). The
 // Hierarchy is embedded at scene + 0xC, and its first word is the vtable
@@ -98,6 +106,8 @@ const Region regions[] = {
 };
 
 bool async_job;      // the evaluate job runs inside Render
+bool late;           // the order of the game: the entry runs the plan of the frame before
+bool inject_phase;   // "late-clamp": a written clock phase at frame 0 and at frame 1
 bool live;           // the scenario "live": the two live samples
 int tick;            // the ticks that Havok ran
 std::int64_t now_us; // the clock of the module
@@ -288,9 +298,17 @@ void set_local(ppu_context* ctx) {
 }
 
 void frame(std::int64_t wall_us, int index) {
-    // The frame wrapper plans the ticks, HavokUpdate runs them.
+    // The frame wrapper plans the ticks. In the order of the game, the Havok
+    // entry takes the plan of the frame before and runs its ticks. Without
+    // "late-", the entry runs the plan of the frame.
     const physics_clock::FramePlan plan = physics_clock::planFrame(wall_us, 1.0);
-    if (plan.ticks) havok(plan.ticks);
+    if (inject_phase && index < 2) physics_clock::clock().phase = index ? -500000.0 : 1200000.0;
+    if (late) {
+        const physics_clock::FramePlan previous = physics_clock::takePrevious();
+        if (previous.ticks) havok(previous.ticks);
+    } else if (plan.ticks) {
+        havok(plan.ticks);
+    }
     now_us += wall_us;
     ppu_context ctx{};
     ctx.gpr[2] = toc;
@@ -422,9 +440,12 @@ void func_0085BEE0(ppu_context* ctx) {
 }
 
 int main(int argc, char** argv) {
-    const std::string scenario = argc > 1 ? argv[1] : "";
+    std::string scenario = argc > 1 ? argv[1] : "";
     const std::string job = argc > 2 ? argv[2] : "sync";
     if (job == "async") async_job = true;
+    late = scenario.rfind("late-", 0) == 0;
+    if (late) scenario.erase(0, 5);
+    inject_phase = scenario == "clamp";
     const int mode = std::getenv("FIXTURE_MODE") ? std::atoi(std::getenv("FIXTURE_MODE")) : 0;
     if (scenario == "live") setup_live(mode);
     else setup(mode);
@@ -447,6 +468,23 @@ int main(int argc, char** argv) {
             run(12, 16667, 16666);
             run(10, 33334, 33333);
             run(12, 16667, 16666);
+        } else if (scenario == "twos") {
+            // Two ticks per frame, an unfinished tick below zero.
+            run(24, 66666, 66667);
+        } else if (scenario == "threes") {
+            // Three ticks per frame, no unfinished tick.
+            run(8, 100000, 100000);
+        } else if (scenario == "deck") {
+            // 57500 us per present: the plan is 1, 2, 2, 2, as on a Steam Deck.
+            run(30, 58000, 57000);
+        } else if (scenario == "even") {
+            // One microsecond of slack ends each tick; the unfinished tick is negative.
+            run(8, 33333, 33333);
+        } else if (scenario == "clamp") {
+            // The written phases give the clamp above one and the clamp below zero.
+            frame(33334, index++);
+            frame(10000, index++);
+            run(4, 33334, 33334);
         } else if (scenario == "live") {
             // One frame with the two live samples.
             frame(16667, index++);
