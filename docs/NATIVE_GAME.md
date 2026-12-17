@@ -1566,6 +1566,39 @@ the extra calls, the frames with an extra call, the ticks and the frames
 with a tick; the first line holds the gains and the limits of two bones.
 An unset value or 0 switches it off.
 
+Ragdoll drive refreshed at each further tick. `MS_ARM_RAGDOLL_TICK_DRIVE=1`
+(launcher option `--arm-ragdoll-tick-drive 1`) makes the interval of the
+ragdoll drive of the player rider one Havok tick. `DoRagdollFeedback` 0x2432B0
+gives the frame time as dt to its call of
+`hkRagdollRigidBodyController::driveToPose` 0x9A02E4 (the call at 0x243AD8).
+The call comes after the Havok entry of the frame. Its command acts on the
+ticks of the next line. With the switch on: (1) the natural call gets one tick
+as dt, as `MS_ARM_RAGDOLL_DT_TICK=1` does; (2) from the second tick of a Havok
+entry on, the entry calls `driveToPose` again with the saved arguments of the
+last natural call and one tick as dt. The first tick of an entry gets no call.
+At one tick per frame no extra call runs. `driveToPose` reads `r3`, `f1` and
+`r6` only. `r6` points to the 0x30 bytes of the worldFromRoot transform. The
+observer copies these bytes at the natural call: their place is the frame of
+`DoRagdollFeedback`, which is dead at the next line. The extra call writes the
+copy below the stack pointer of the entry. Risk: guest code that runs in the
+call and writes there changes the target of that call. The switch applies to
+the rider of the player only. It needs `MS_PHYSICS_HZ=30` (`--physics-hz 30`)
+and `MS_FRAME_TICKS=1`. It does not run together with
+`MS_ARM_RAGDOLL_PER_TICK=1`: both on throw at start-up. An unset value or 0
+switches it off. Measured rides: 0.
+
+One `[armtdrive]` line per game second holds the counters of the second.
+`calls`: saved natural calls. `extra`: extra calls. `frames_extra`: entries
+with an extra call. `ticks_in_extra`: the ticks of those entries. `bones`: the
+bone count of the last saved call. `pointer_mismatch`: natural calls of the
+rider with another driver in `r3`. `saved_missing`: ticks from the second on
+without a saved call of the line before.
+
+Check: the `arm tick drive` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture overwrites the
+transform in the guest memory after each natural call: the extra call must use
+the saved bytes.
+
 Ragdoll drive with the tick as dt. `MS_ARM_RAGDOLL_DT_TICK=1` (launcher
 option `--arm-ragdoll-dt-tick 1`) gives the time of one Havok tick as dt to
 the natural call of `RagDollController::DoRagdollFeedback` 0x2432B0 of the

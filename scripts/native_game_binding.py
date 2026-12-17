@@ -905,6 +905,15 @@ ARM_RAGDOLL_FEEDBACK = Contract(PRODUCTION.elf_sha256,
     '7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807',
     'func_002432B0', 'game_original_ragdoll_feedback', 'motorstorm_observe_ragdoll_feedback')
 VEHICLE_STEP_OBSERVERS += (ARM_RAGDOLL_FEEDBACK,)
+# The ragdoll drive refreshed at each further tick (issue 333, candidate D
+# form 1): hkRagdollRigidBodyController::driveToPose 0x9A02E4. The observer
+# saves the arguments of the call of DoRagdollFeedback (0x243AD8) of the
+# player rider with MS_ARM_RAGDOLL_TICK_DRIVE=1; the Havok entry calls the
+# original again at each further tick of the frame. The body is in unit 004.
+ARM_DRIVE_TO_POSE = Contract(PRODUCTION.elf_sha256,
+    '38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f4',
+    'func_009A02E4', 'game_original_drive_to_pose', 'motorstorm_observe_drive_to_pose')
+VEHICLE_STEP_OBSERVERS += (ARM_DRIVE_TO_POSE,)
 
 # The program entry stands after the last contract: the configure runs this
 # file as a program, and a contract that stands after the entry is not bound.

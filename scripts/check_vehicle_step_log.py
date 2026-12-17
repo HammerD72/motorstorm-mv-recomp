@@ -79,7 +79,11 @@ FUNCTIONS = (
      "f57b870f1bb4487c24ed8335ea07a83b7b335bad6683acb0ae8b7b561a68e075"),
     ("func_002432B0", "game_original_ragdoll_feedback", "motorstorm_observe_ragdoll_feedback",
      "7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807"),
+    ("func_009A02E4", "game_original_drive_to_pose", "motorstorm_observe_drive_to_pose",
+     "38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f4"),
 )
+# The ragdoll drive with the tick as dt (candidate E of issue 333): the entry before the last.
+DT_FUNCTION = FUNCTIONS[-2]
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
 TRAJECTORY_VARIABLE = "MS_VEHICLE_TRAJECTORY"
@@ -120,6 +124,7 @@ KNOWN = "(*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT"
 SCRIPT_OPTION = "parser.add_argument('--vehicle-step-log', action='store_true',"
 SCRIPT_SELECT = "        selected.extend(VEHICLE_STEP_OBSERVERS)"
 DT_CONTRACT = "VEHICLE_STEP_OBSERVERS += (ARM_RAGDOLL_FEEDBACK,)"
+DRIVE_CONTRACT = "VEHICLE_STEP_OBSERVERS += (ARM_DRIVE_TO_POSE,)"
 REGISTRATION_MUTANTS = (
     ("cmake option default on", "cmake", (CMAKE_OPTION, CMAKE_OPTION.replace(" OFF)", " ON)"))),
     ("cmake steps skip the option", "cmake", (CMAKE_SKIP, "if(NOT PORT_NATIVE_WORLD_TRANSFORMS")),
@@ -134,6 +139,16 @@ REGISTRATION_MUTANTS = (
     ("binding not known", "script", (KNOWN, "(*VEHICLE_STEP_PRE_UPDATE, PRODUCTION, JOB_WAIT")),
     ("binding without option", "script", (SCRIPT_OPTION, "")),
     ("binding never selected", "script", (SCRIPT_SELECT, "")),
+    # The ragdoll drive refreshed at each further tick (candidate D form 1 of issue 333).
+    ("tick drive contract missing", "script", (DRIVE_CONTRACT, "")),
+    ("tick drive contract after the entry", "script",
+     (DRIVE_CONTRACT, ""), ("    main()", "    main()\n" + DRIVE_CONTRACT)),
+    ("tick drive contract with another body sha", "script",
+     ("    '38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f4',\n    'func_009A02E4',",
+      "    '38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f5',\n    'func_009A02E4',")),
+    ("tick drive hook without original", "hook", (f"void {FUNCTIONS[-1][1]}(ppu_context*);", "")),
+    ("tick drive hook with another entry", "hook", (f"void {FUNCTIONS[-1][2]}(ppu_context* context) {{",
+                                              "void motorstorm_count_drive_to_pose(ppu_context* context) {")),
     # The ragdoll drive with the tick as dt (candidate E of issue 333).
     ("ragdoll dt contract missing", "script", (DT_CONTRACT, "")),
     ("ragdoll dt contract after the entry", "script",
@@ -141,8 +156,8 @@ REGISTRATION_MUTANTS = (
     ("ragdoll dt contract with another body sha", "script",
      ("    '7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807',\n    'func_002432B0',",
       "    '7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582808',\n    'func_002432B0',")),
-    ("ragdoll dt hook without original", "hook", (f"void {FUNCTIONS[-1][1]}(ppu_context*);", "")),
-    ("ragdoll dt hook with another entry", "hook", (f"void {FUNCTIONS[-1][2]}(ppu_context* context) {{",
+    ("ragdoll dt hook without original", "hook", (f"void {DT_FUNCTION[1]}(ppu_context*);", "")),
+    ("ragdoll dt hook with another entry", "hook", (f"void {DT_FUNCTION[2]}(ppu_context* context) {{",
                                               "void motorstorm_count_ragdoll_feedback(ppu_context* context) {")),
     ("hook without original", "hook", (f"void {FUNCTIONS[2][1]}(ppu_context*);", "")),
     ("hook with another entry", "hook", (f"void {FUNCTIONS[2][2]}(ppu_context* context) {{",
@@ -178,11 +193,19 @@ def audit_registration(cmake, build, script, hook):
     # The contract of the ragdoll drive with the tick as dt stands once, with
     # its body sha, before the program entry.
     assert script.count(DT_CONTRACT) == 1, f"ragdoll dt contract occurs {script.count(DT_CONTRACT)} times"
-    _symbol, original, native, sha = FUNCTIONS[-1]
+    _symbol, original, native, sha = DT_FUNCTION
     body = f"    '{sha}',\n    'func_002432B0', '{original}', '{native}')"
     assert script.count(body) == 1, "Reference body identity changed: ragdoll dt contract"
     assert script.find(DT_CONTRACT) < script.find("if __name__ == '__main__':"), \
         "ragdoll dt contract stands after the program entry"
+    # The contract of the drive refreshed at each further tick stands once,
+    # with its body sha, before the program entry.
+    assert script.count(DRIVE_CONTRACT) == 1, f"tick drive contract occurs {script.count(DRIVE_CONTRACT)} times"
+    _symbol, original, native, sha = FUNCTIONS[-1]
+    body = f"    '{sha}',\n    'func_009A02E4', '{original}', '{native}')"
+    assert script.count(body) == 1, "Reference body identity changed: tick drive contract"
+    assert script.find(DRIVE_CONTRACT) < script.find("if __name__ == '__main__':"), \
+        "tick drive contract stands after the program entry"
     observers = binding.VEHICLE_STEP_OBSERVERS
     assert tuple((c.symbol, c.original, c.native, c.body_sha256, c.elf_sha256)
                  for c in observers) == tuple(f + (binding.PRODUCTION.elf_sha256,) for f in FUNCTIONS)
@@ -254,6 +277,7 @@ void motorstorm_observe_evaluate_hierarchy(ppu_context*);
 void motorstorm_observe_apply_ragdoll(ppu_context*);
 void motorstorm_observe_transform_local_to_world(ppu_context*);
 void motorstorm_observe_ragdoll_feedback(ppu_context*);
+void motorstorm_observe_drive_to_pose(ppu_context*);
 
 namespace {
 // One VehicleAction. The lifted applyActionPreUpdate writes the count at +0x0C.
@@ -572,10 +596,15 @@ std::uint8_t vm_read8(std::uint64_t address) {
 // must run exactly the ticks of the plan of the frame before: the entry of a
 // frame does not take the plan of its own frame. With MS_FRAME_TICKS=0 the
 // hook owns the accumulator and reads the step of T1.
+// The stack pointer of the entry context of advance. The test ardrive sets
+// it: the extra call of the drive writes its transform below the stack
+// pointer of the entry.
+std::uint64_t advanceStack = 0;
 void advance(std::int64_t wallUs, double stepRate = 0, double frameSeconds = 0) {
     const double produced = stepRate ? stepRate : rate;
     const int before = ticks;
     ppu_context ctx{};
+    ctx.gpr[1] = advanceStack;
     ctx.gpr[3] = 123;
     ctx.fpr[1] = frameSeconds;
     if (physics_clock::wholeTickFrames()) {
@@ -968,11 +997,51 @@ void game_original_apply_ragdoll(ppu_context* ctx) {
 // dtWrongController the rounds 3, 8, 13 and so on (dtRoundNumber) pass
 // another controller: the observer must keep the frame dt there.
 int dtRound = 0, dtWrongController = 0, dtRoundNumber = 0;
+// The drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive).
+// driveRound makes the stand-in of DoRagdollFeedback call the observer of
+// driveToPose as the call at 0x243AD8 does: r3 is the word at controller +
+// 0x18 (the driver), r6 points to a transform of 0x30 bytes, lr is 0x243ADC.
+// The transform is 0x9400 in the guest memory: its first word is the number
+// of the round plus one, the other words are 0. With driveWrongDriver the
+// rounds 1, 5, 9 and so on pass another driver (0x9600). The test sets
+// driveRound, driveRoundNumber and driveWrongDriver.
+int driveRound = 0, driveWrongDriver = 0, driveSkipCall = 0, driveRoundNumber = 0;
+const std::uint32_t driveWorld = 0x9400;
 void game_original_ragdoll_feedback(ppu_context* ctx) {
-    std::printf("[fe] ctl=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]),
-                static_cast<double>(static_cast<float>(ctx->fpr[1])));
+    const float dt = static_cast<float>(ctx->fpr[1]);
+    std::printf("[fe] ctl=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]), static_cast<double>(dt));
+    if (driveRound) {
+        ppu_context drive{};
+        drive.lr = 0x00243ADC;
+        drive.fpr[1] = dt;
+        drive.gpr[2] = 0x70000;
+        drive.gpr[3] = vm_read32(static_cast<std::uint32_t>(ctx->gpr[3]) + 0x18);
+        if (driveWrongDriver && driveRoundNumber % 4 == 1) drive.gpr[3] = 0x9600;
+        drive.gpr[4] = 0x1111;
+        drive.gpr[5] = 0x2222;
+        drive.gpr[7] = 0x3333;
+        drive.gpr[6] = driveWorld;
+        for (int i = 0; i != 12; ++i)
+            putFloat(driveWorld + 4 * i, i ? 0.0f : static_cast<float>(driveRoundNumber + 1));
+        motorstorm_observe_drive_to_pose(&drive);
+    }
     // A callee changes the volatile registers.
     ctx->fpr[1] = 9.0;
+}
+
+// driveToPose reads r3, f1 and the 0x30 bytes at r6. extra: the call is not
+// the call of DoRagdollFeedback (lr is not 0x243ADC).
+void game_original_drive_to_pose(ppu_context* ctx) {
+    const auto world = static_cast<std::uint32_t>(ctx->gpr[6]);
+    std::printf("[fd] ctl=%X dt=%.4f wf=%.3f,%.3f,%.3f r=%X,%X,%X extra=%d\n",
+                static_cast<unsigned>(ctx->gpr[3]), static_cast<double>(static_cast<float>(ctx->fpr[1])),
+                static_cast<double>(guestFloatAt(world)), static_cast<double>(guestFloatAt(world + 4)),
+                static_cast<double>(guestFloatAt(world + 8)), static_cast<unsigned>(ctx->gpr[4]),
+                static_cast<unsigned>(ctx->gpr[5]), static_cast<unsigned>(ctx->gpr[7]),
+                ctx->lr == 0x00243ADC ? 0 : 1);
+    // A callee changes the volatile registers.
+    ctx->fpr[1] = 9.0;
+    ctx->gpr[3] = ctx->gpr[6] = 0;
 }
 
 void game_original_do_arm_ik(ppu_context* ctx) {
@@ -1405,6 +1474,51 @@ void armDtCountTest() {
     std::puts("ardtcount ok");
 }
 
+// The drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive).
+// The test ardt with the stand-in of DoRagdollFeedback calling the observer
+// of driveToPose, then 50 rounds of one tick with the frame dt 0.0333. The
+// driver of the rider is 0x9200 with four bones. After the calls of a round
+// the test overwrites the transform in the guest memory (0x9400) with 77:
+// the frame of DoRagdollFeedback is dead at the next line. The game second
+// changes at the tick 60, in the round 56. The entry context has the stack
+// pointer 0xB000: the extra call writes the saved transform at 0xAFC0.
+void armDriveTest() {
+    armDtGuest();
+    put(0x9100 + 0x18, 0x9200);
+    put(0x9200 + 0x18, 4);
+    put(0x9900 + 0x18, 0x9700);
+    advanceStack = 0xB000;
+    dtRound = 1;
+    driveRound = 1;
+    driveWrongDriver = std::getenv("MS_VEHICLE_STEP_DRIVE_WRONG") != nullptr;
+    driveSkipCall = std::getenv("MS_VEHICLE_STEP_DRIVE_SKIP") != nullptr;
+    ppu_context call{};
+    call.gpr[2] = 0;
+    ppu_context step{};
+    step.gpr[2] = 0;
+    step.gpr[3] = 0xB000;
+    advance(100000);
+    for (int r = 0; r != 57; ++r) {
+        driveRoundNumber = r;
+        const double frame = r < 7 ? dtFrame[r] : 0.0333;
+        advance(r < 7 ? dtWall[r] : 33334);
+        // The skipped rounds of MS_VEHICLE_STEP_DRIVE_SKIP (r % 4 == 3) run
+        // no ApplyRagdoll and no IKFixUp of the rider: the ticks of the entry
+        // after such a round have no natural call of the line before.
+        if (!driveSkipCall || r % 4 != 3) {
+            call.gpr[3] = 0xB000;
+            call.fpr[1] = frame;
+            motorstorm_observe_apply_ragdoll(&call);
+            motorstorm_observe_ik_fixup(&step);
+        }
+        call.gpr[3] = 0xA000;
+        call.fpr[1] = frame;
+        motorstorm_observe_apply_ragdoll(&call);
+        putFloat(driveWorld, 77.0f);
+    }
+    std::puts("ardrive ok");
+}
+
 // The cap of the blend weight (MS_VEHICLE_STEP_FIXTURE_TEST=ablend). Each
 // round sets the weight, the target and the step of the feedback of the two
 // controllers (0x9100 of the rider of the player, 0x9900 of the other
@@ -1455,6 +1569,8 @@ int main() {
                 armDtTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardtcount") == 0)
                 armDtCountTest();
+            else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardrive") == 0)
+                armDriveTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ablend") == 0)
                 armBlendTest();
             else
@@ -1633,6 +1749,75 @@ ARDT_OUT_OFF, ARDT_OFF = dt_output(DT_TEST, False)
 ARDT_COUNT_OUT, ARDT_COUNT = dt_output(DT_COUNT_ROUNDS, True, DT_COUNT_WRONG, "ardtcount ok\n", count_lines(True))
 ARDT_COUNT_OUT_OFF, ARDT_COUNT_OFF = dt_output(DT_COUNT_ROUNDS, False, DT_COUNT_WRONG, "ardtcount ok\n")
 ARDT_COUNT_NOTRACE = "".join(line for _, line in count_lines(False))
+# The drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive):
+# the rounds of the dt test, then 50 rounds of one tick with the frame dt
+# 0.0333. Each round: the Havok entry (it runs the plan of the entry before),
+# then ApplyRagdoll of the rider, IKFixUp of the rider, then ApplyRagdoll of
+# the other character. The stand-in of DoRagdollFeedback calls the observer
+# of driveToPose with r3 = the word at controller + 0x18 and r6 = 0x9400.
+# With the switch on the natural call of the rider gets the tick dt when the
+# entry had a tick, and each tick from the second on of an entry that follows
+# a natural call prints one [fd] line with the saved transform. The rounds
+# in `wrong` pass another driver (0x9600) to the drive of the rider: the
+# observer saves nothing there. The first entry (3 ticks) follows no natural
+# call: saved_missing is 2. The entry of round 4 runs 2 ticks and the entry
+# of round 6 runs 3 ticks. The game second changes at the tick 30 (end of
+# round 26) and at the tick 60 (end of round 56): two [armtdrive] lines.
+DRIVE_ROUNDS = DT_TEST + tuple((0.0333, 1, 0, 0) for _ in range(50))
+DRIVE_WRONG = tuple(r for r in range(len(DRIVE_ROUNDS)) if r % 4 == 1)
+DRIVE_CALL = "[fd] ctl=%s dt=%s wf=%d.000,0.000,0.000 r=1111,2222,3333 extra=%d\n"
+DRIVE_LINE = ("[armtdrive] calls=%d extra=%d frames_extra=%d ticks_in_extra=%d bones=%d "
+              "pointer_mismatch=%d saved_missing=%d tid=N\n")
+
+
+def drive_output(rounds, on, wrong=(), skip=()):
+    """stdout and stderr of the drive test. `on`: MS_ARM_RAGDOLL_TICK_DRIVE=1.
+    The rounds in `wrong` pass the driver 0x9600 to the drive of the rider.
+    The rounds in `skip` run no ApplyRagdoll of the rider."""
+    out = ""
+    tick = saved_tick = 0
+    saved = None
+    calls = extra = frames = ticks_extra = mismatch = missing = 0
+    lines = ""
+    for r, (dt, ticks, _frame, _tick) in enumerate(rounds):
+        for index in range(ticks):
+            tick += 1
+            if not index or not on:
+                continue
+            if saved is None or tick != saved_tick + index + 1:
+                missing += 1
+                continue
+            out += DRIVE_CALL % ("9200", "0.0333", saved + 1, 1)
+            extra += 1
+            if index == 1:
+                frames += 1
+                ticks_extra += ticks
+        if on and tick and tick % 30 == 0:
+            lines += DRIVE_LINE % (calls, extra, frames, ticks_extra, 4, mismatch, missing)
+            calls = extra = frames = ticks_extra = mismatch = missing = 0
+        other = r in wrong
+        if r not in skip:
+            natural = "0.0333" if on and ticks else "%.4f" % dt
+            out += "[fe] ctl=9100 dt=%s\n" % natural
+            if other:
+                mismatch += 1
+            else:
+                calls += 1
+                saved, saved_tick = r, tick
+            out += DRIVE_CALL % ("9600" if other else "9200", natural, r + 1, 0)
+            out += "[fa] self=B000 dt=%.4f\n" % dt
+        out += "[fe] ctl=9900 dt=%.4f\n" % dt
+        out += DRIVE_CALL % ("9600" if other else "9700", "%.4f" % dt, r + 1, 0)
+        out += "[fa] self=A000 dt=%.4f\n" % dt
+    return out + "ardrive ok\n", lines
+
+
+DRIVE_OUT, DRIVE = drive_output(DRIVE_ROUNDS, True)
+DRIVE_OUT_OFF, DRIVE_OFF = drive_output(DRIVE_ROUNDS, False)
+DRIVE_OUT_WRONG, DRIVE_WRONG_LINES = drive_output(DRIVE_ROUNDS, True, DRIVE_WRONG)
+DRIVE_SKIP = tuple(r for r in range(57) if r % 4 == 3)
+DRIVE_OUT_SKIP, DRIVE_SKIP_LINES = drive_output(DRIVE_ROUNDS, True, (), DRIVE_SKIP)
+DRIVE_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardrive", "MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30"}
 # The cap of the blend weight (MS_VEHICLE_STEP_FIXTURE_TEST=ablend): the
 # game values of the weight, the target and the step of the two controllers
 # in the 30 rounds of the test.
@@ -1718,6 +1903,22 @@ CASES = {
                                   dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="1", MS_ARM_RAGDOLL_PER_TICK="1")),
     "arm dt tick two": (None, "message=MS_ARM_RAGDOLL_DT_TICK must be 0 or 1\n", "",
                         dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="2")),
+    # The ragdoll drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive).
+    "arm tick drive": (None, DRIVE_OUT, DRIVE, dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="1")),
+    "arm tick drive off": (None, DRIVE_OUT_OFF, DRIVE_OFF, dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="0")),
+    "arm tick drive unset": (None, DRIVE_OUT_OFF, DRIVE_OFF, DRIVE_ENV),
+    "arm tick drive other driver": (None, DRIVE_OUT_WRONG, DRIVE_WRONG_LINES,
+                                    dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="1",
+                                         MS_VEHICLE_STEP_DRIVE_WRONG="1")),
+    "arm tick drive skipped call": (None, DRIVE_OUT_SKIP, DRIVE_SKIP_LINES,
+                                   dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="1",
+                                        MS_VEHICLE_STEP_DRIVE_SKIP="1")),
+    "arm tick drive with per tick": (None, "message=MS_ARM_RAGDOLL_TICK_DRIVE and MS_ARM_RAGDOLL_PER_TICK "
+                                     "do not run together\n", "",
+                                     dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="1",
+                                          MS_ARM_RAGDOLL_PER_TICK="1")),
+    "arm tick drive two": (None, "message=MS_ARM_RAGDOLL_TICK_DRIVE must be 0 or 1\n", "",
+                           dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="2")),
     # The counters of the dt path (MS_VEHICLE_STEP_FIXTURE_TEST=ardtcount).
     "arm dt counters": (None, ARDT_COUNT_OUT, ARDT_COUNT, DT_COUNT_ENV),
     "arm dt counters without the trace": (None, ARDT_COUNT_OUT, ARDT_COUNT_NOTRACE,
@@ -1759,6 +1960,28 @@ HOOK_MUTANTS = {
          "    context->fpr[1] = dt.ticks ? dt.seconds : context->fpr[1];\n")],
     "ragdoll dt with 0 ticks passes 0": [
         ("    dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;\n", "    dt.tickDt = dt.seconds;\n")],
+    # The ragdoll drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive).
+    # The mutant leaves at each tick: on Linux the removal of the call alone
+    # does not compile (-Werror=unused-but-set-variable).
+    "tick drive without the extra call": [("    if (count == 1) return;", "    if (count) return;")],
+    "tick drive gives the frame time to the extra call": [
+        ("    call.fpr[1] = seconds;  // one tick\n", "    call.fpr[1] = drive.frameDt;  // one tick\n")],
+    "tick drive keeps the frame time of the natural call": [
+        ("    if (drive.ticks) context->fpr[1] = drive.tickSeconds;\n", "")],
+    "tick drive without the copy": [(
+        "    for (unsigned i = 0; i != ragdollDriveWords; ++i) drive.world[i] = vm_read32(world + 4 * i);\n",
+        "    for (unsigned i = 0; i != ragdollDriveWords; ++i) drive.world[i] = 0;\n")],
+    "tick drive calls at the first tick": [
+        ("    if (count == 1) return;  // the first tick keeps the command of the line before\n", "")],
+    "tick drive compares r3 with the address of the field": [
+        ("driver != vm_read32(drive.controller + 0x18)", "driver != drive.controller + 0x18")],
+    "tick drive calls with a stale target": [
+        ("    if (!drive.saved || trajectoryTick != drive.tick + count) {\n", "    if (!drive.saved) {\n")],
+    "tick drive prints no line": [(
+        "    const bool report = drive.second != ~std::uint64_t(0);\n"
+        "    drive.second = second;\n"
+        "    if (!report) return;\n",
+        "    drive.second = second;\n    return;\n")],
     # The controller of the feedback call and the counters of the path.
     "ragdoll dt compares r3 with the address of the field": [
         ("context->gpr[3] != controller", "context->gpr[3] != dt.self + characterRagdoll")],

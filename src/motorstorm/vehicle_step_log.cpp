@@ -31,8 +31,16 @@ void armRagdollPerTickTick(ppu_context*, float, bool);
 [[maybe_unused]] bool armRagdollDtTickOn();
 void armRagdollDtEntry();
 void armRagdollDtTick(float);
+[[maybe_unused]] bool armRagdollTickDriveOn();
+void armRagdollTickDriveEntry();
+void armRagdollTickDriveTick(ppu_context*, float, bool);
+void armRagdollTickDriveLine();
+void armRagdollTickDriveStart(ppu_context*);
+void armRagdollTickDriveFeedback(ppu_context*);
+void armRagdollTickDriveSave(ppu_context*);
 }
 void game_original_ragdoll_feedback(ppu_context*);
+void game_original_drive_to_pose(ppu_context*);
 
 void game_original_havok_update(ppu_context*, float tick_seconds);
 void game_original_havok_system_update(ppu_context*);
@@ -442,6 +450,8 @@ void advanceWorld(ppu_context* context, bool trace) {
         ++trajectoryTick;
         if (armTrace()) publishTick();
         if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
+        if (armRagdollTickDriveOn())
+            armRagdollTickDriveTick(context, seconds, remaining + physics_clock::hz < tick);
         if (armRagdollPerTickOn())
             armRagdollPerTickTick(context, seconds, remaining + physics_clock::hz < tick);
         // Only intermediate ticks need a copy. The view reads the last one live.
@@ -485,6 +495,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         ++trajectoryTick;
         if (armTrace()) publishTick();
         if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
+        if (armRagdollTickDriveOn()) armRagdollTickDriveTick(context, seconds, tick + 1 == plan.ticks);
         if (armRagdollPerTickOn()) armRagdollPerTickTick(context, seconds, tick + 1 == plan.ticks);
         // Only intermediate ticks need a copy. The view reads the last one live.
         if (tick + 1 < plan.ticks)
@@ -646,6 +657,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
     Entry entry;
     if (armRagdollPerTickOn()) armRagdollPerTickEntry();
     if (armRagdollDtTickOn()) armRagdollDtEntry();
+    if (armRagdollTickDriveOn()) armRagdollTickDriveEntry();
     if (log) {
         entry.f1 = context->fpr[1];
         entry.lr = context->lr;
@@ -667,6 +679,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
     else
     game_original_havok_update(context, 0);
     if (armRagdollPerTickOn()) armRagdollPerTickLine();
+    if (armRagdollTickDriveOn()) armRagdollTickDriveLine();
     if (armTrace()) entryFact.ticks = static_cast<unsigned>(trajectoryTick - entryFact.tickAtEntry);
     if (!log) return;
     if (frame.substeps == 0) {
@@ -2113,17 +2126,214 @@ void armRagdollBlendLine() {
     blend.highest = 0.0f;
 }
 
+// MS_ARM_RAGDOLL_TICK_DRIVE=1 makes the interval of the ragdoll drive of the
+// player rider one Havok tick (candidate D form 1 of the arm read). It needs
+// MS_PHYSICS_HZ=30 and MS_FRAME_TICKS=1. RagDollController::DoRagdollFeedback
+// 0x2432B0 gives the frame time as dt to its call of
+// hkRagdollRigidBodyController::driveToPose (the call at 0x243AD8). The call
+// comes after the Havok entry of the frame, so its command acts on the ticks
+// of the next line. The command interval and the integration interval are
+// equal only in a step from a 1-tick line to a 1-tick line. With the switch
+// on:
+// 1. The natural call of the player rider gets one tick as dt. The observer
+//    of DoRagdollFeedback sets fpr[1] when the entry of the frame had a tick:
+//    r3 of the call must be the word at self + 0x350 of the Character. Other
+//    characters and a frame without a tick keep the frame time. This is the
+//    rule of MS_ARM_RAGDOLL_DT_TICK, with its own state here.
+// 2. From the second tick of a Havok entry on, the entry calls driveToPose
+//    again with the saved arguments of the last natural call and one tick as
+//    dt. The first tick of an entry gets no call: the natural call of the
+//    line before acts on it. At one tick per frame no extra call runs.
+// driveToPose 0x9A02E4 (unit 004) reads r3 (the driver), f1 and r6 only. r6
+// points to the 0x30 bytes of the worldFromRoot transform (the vector loads
+// at 0x9A0300, 0x9A0318 and 0x9A0320). It stores r5 to its stack and does not
+// read it, it overwrites r4, and it does not read r7 to r10. The bone count
+// of the call is the word at r3 + 0x18 (0x9A033C). At the natural call r6 is
+// r1 + 0x90 of the frame of DoRagdollFeedback (stdu r1, -0x250), which is
+// dead at the next line: the observer copies the 0x30 bytes to a host buffer.
+// The extra call writes them at r1 - 0x40 of the entry context, below its
+// stack pointer. driveToPose loads the three vectors before it writes its
+// frame there (the stores at 0x9A0330 and 0x9A0334), and r6 is overwritten
+// at 0x9A0354 before its only call. Risk: guest code that runs in the call
+// and writes the 0x30 bytes below the entry stack pointer changes the target
+// of that call. The buffer lives for one lifted call. No allocator.
+// The observer accepts a call only when lr is 0x243ADC and r3 is the word at
+// controller + 0x18 of the rider: the driver pointer, not the address of the
+// field. One [armtdrive] line per game second holds the counters of the
+// second: `calls`: saved natural calls; `extra`: extra calls; `frames_extra`:
+// entries with an extra call; `ticks_in_extra`: the ticks of those entries;
+// `bones`: the bone count of the last saved call; `pointer_mismatch`: natural
+// calls of the rider with another driver in r3; `saved_missing`: ticks from
+// the second on without a saved call of the line before.
+// MS_ARM_RAGDOLL_PER_TICK=1 does not run together with this switch: both on
+// throw at start-up. An unset value or 0 switches it off. Measured rides: 0.
+[[maybe_unused]] bool armRagdollTickDriveOn() {
+    static const bool on = [] {
+        const char* mode = std::getenv("MS_ARM_RAGDOLL_TICK_DRIVE");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_ARM_RAGDOLL_TICK_DRIVE must be 0 or 1");
+        const bool value = mode && std::strcmp(mode, "0") != 0;
+        if (value && armRagdollPerTickOn())
+            throw std::runtime_error("MS_ARM_RAGDOLL_TICK_DRIVE and MS_ARM_RAGDOLL_PER_TICK do not run together");
+        return value;
+    }();
+    return on;
+}
+
+constexpr unsigned ragdollDriveWords = 12;  // 0x30 bytes: three vectors
+
+struct RagdollTickDrive {
+    // The last natural call: the driver, the other arguments, the transform,
+    // and the tick counter after the entry of its line.
+    std::uint32_t controller = 0, driver = 0, r4 = 0, r5 = 0, r7 = 0, toc = 0, bones = 0;
+    std::uint32_t world[ragdollDriveWords] = {};
+    std::uint64_t tick = 0;
+    bool saved = false, called = false;
+    // The entry of HavokUpdate: its ticks so far and the time of its last tick.
+    unsigned entryTicks = 0;
+    std::uint64_t ticks = 0;
+    float tickSeconds = 0.0f, frameDt = 0.0f;
+    bool frameExtra = false;  // the entry got an extra call
+    // The counters of the game second.
+    std::uint64_t calls = 0, extra = 0, framesExtra = 0, ticksInExtra = 0, pointerMismatch = 0,
+                  savedMissing = 0, second = ~std::uint64_t(0);
+};
+thread_local RagdollTickDrive ragdollTickDrive;
+
+// The entry of HavokUpdate starts.
+void armRagdollTickDriveEntry() {
+    ragdollTickDrive.entryTicks = 0;
+    ragdollTickDrive.ticks = 0;
+}
+
+// After a tick of the entry. `seconds`: the time of the tick. `last`: the
+// tick is the last of the entry.
+void armRagdollTickDriveTick(ppu_context* context, float seconds, bool last) {
+    RagdollTickDrive& drive = ragdollTickDrive;
+    drive.tickSeconds = seconds;
+    ++drive.ticks;
+    const unsigned count = ++drive.entryTicks;  // 1 for the first tick of the entry
+    if (count == 1) return;  // the first tick keeps the command of the line before
+    if (!drive.saved || trajectoryTick != drive.tick + count) {
+        ++drive.savedMissing;
+    } else {
+        // The entry keeps its registers: the call runs on a copy of its context.
+        ppu_context call = *context;
+        const auto buffer = static_cast<std::uint32_t>((context->gpr[1] - 0x40) & ~std::uint64_t(0xF));
+        for (unsigned i = 0; i != ragdollDriveWords; ++i) vm_write32(buffer + 4 * i, drive.world[i]);
+        call.gpr[2] = drive.toc;
+        call.gpr[3] = drive.driver;
+        call.gpr[4] = drive.r4;
+        call.gpr[5] = drive.r5;
+        call.gpr[6] = buffer;
+        call.gpr[7] = drive.r7;
+        call.fpr[1] = seconds;  // one tick
+        call.lr = 0;  // Not the call of DoRagdollFeedback: the observer does not save this call.
+        game_original_drive_to_pose(&call);
+        ++drive.extra;
+        if (count == 2) drive.frameExtra = true;
+    }
+    if (!last) return;
+    if (!drive.frameExtra) return;
+    ++drive.framesExtra;
+    drive.ticksInExtra += drive.entryTicks;
+    drive.frameExtra = false;
+}
+
+// The end of the entry of HavokUpdate. A new game second prints the line of
+// the second before. One write: the lines of two threads do not interleave.
+void armRagdollTickDriveLine() {
+    RagdollTickDrive& drive = ragdollTickDrive;
+    const std::uint64_t second = trajectoryTick / 30;
+    if (second == drive.second) return;
+    const bool report = drive.second != ~std::uint64_t(0);
+    drive.second = second;
+    if (!report) return;
+    char line[320];
+    const int written = std::snprintf(line, sizeof(line),
+                                      "[armtdrive] calls=%llu extra=%llu frames_extra=%llu ticks_in_extra=%llu "
+                                      "bones=%llu pointer_mismatch=%llu saved_missing=%llu tid=%llu\n",
+                                      static_cast<unsigned long long>(drive.calls), static_cast<unsigned long long>(drive.extra),
+                                      static_cast<unsigned long long>(drive.framesExtra),
+                                      static_cast<unsigned long long>(drive.ticksInExtra),
+                                      static_cast<unsigned long long>(drive.bones),
+                                      static_cast<unsigned long long>(drive.pointerMismatch),
+                                      static_cast<unsigned long long>(drive.savedMissing),
+                                      static_cast<unsigned long long>(hostThreadId()));
+    std::fwrite(line, 1, static_cast<std::size_t>(written > 0 ? written : 0), stderr);
+    drive.calls = drive.extra = drive.framesExtra = drive.ticksInExtra = 0;
+    drive.pointerMismatch = drive.savedMissing = 0;
+}
+
+// The entry of ApplyRagdoll. The rider of the vehicle of the player is the
+// character of the switch.
+void armRagdollTickDriveStart(ppu_context* context) {
+    RagdollTickDrive& drive = ragdollTickDrive;
+    drive.called = false;
+    const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    const std::uint32_t player = playerEid(context);
+    drive.controller = player && self && vm_read32(self + characterVehicle) == player
+                           ? vm_read32(self + characterRagdoll) : 0;
+}
+
+// The entry of DoRagdollFeedback: r3 is the controller of the character, the
+// word that the lifted ApplyRagdoll loads from the field of the Character.
+// The natural call gets one tick as dt when the entry of the frame had a tick.
+void armRagdollTickDriveFeedback(ppu_context* context) {
+    RagdollTickDrive& drive = ragdollTickDrive;
+    drive.called = false;
+    if (!drive.controller || context->gpr[3] != drive.controller) return;
+    drive.called = true;
+    drive.frameDt = static_cast<float>(context->fpr[1]);
+    if (drive.ticks) context->fpr[1] = drive.tickSeconds;
+}
+
+// The entry of driveToPose. The call of DoRagdollFeedback of the rider
+// (lr 0x243ADC) saves its arguments. r3 must be the driver of the
+// controller: the word at controller + 0x18, not the address of the field.
+void armRagdollTickDriveSave(ppu_context* context) {
+    RagdollTickDrive& drive = ragdollTickDrive;
+    if (!drive.called || context->lr != 0x00243ADC) return;
+    const auto driver = static_cast<std::uint32_t>(context->gpr[3]);
+    if (driver != vm_read32(drive.controller + 0x18)) {
+        ++drive.pointerMismatch;
+        return;
+    }
+    const std::uint32_t bones = vm_read32(driver + 0x18);
+    const auto world = static_cast<std::uint32_t>(context->gpr[6]);
+    if (!bones || bones > 4096 || world & 0xF) return;
+    for (unsigned i = 0; i != ragdollDriveWords; ++i) drive.world[i] = vm_read32(world + 4 * i);
+    drive.driver = driver;
+    drive.r4 = static_cast<std::uint32_t>(context->gpr[4]);
+    drive.r5 = static_cast<std::uint32_t>(context->gpr[5]);
+    drive.r7 = static_cast<std::uint32_t>(context->gpr[7]);
+    drive.toc = static_cast<std::uint32_t>(context->gpr[2]);
+    drive.bones = bones;
+    drive.tick = trajectoryTick;
+    drive.saved = true;
+    ++drive.calls;
+}
+
 } // namespace
 
 // RagDollController::DoRagdollFeedback 0x2432B0.
 // MS_ARM_RAGDOLL_DT_TICK=1 sets dt to one tick for the player rider.
 void motorstorm_observe_ragdoll_feedback(ppu_context* context) {
     if (armRagdollDtTickOn()) armRagdollDtFeedback(context);
+    if (armRagdollTickDriveOn()) armRagdollTickDriveFeedback(context);
     game_original_ragdoll_feedback(context);
+}
+
+// hkRagdollRigidBodyController::driveToPose 0x9A02E4.
+// MS_ARM_RAGDOLL_TICK_DRIVE=1 saves the call of DoRagdollFeedback.
+void motorstorm_observe_drive_to_pose(ppu_context* context) {
+    if (armRagdollTickDriveOn()) armRagdollTickDriveSave(context);
+    game_original_drive_to_pose(context);
 }
 
 void motorstorm_observe_apply_ragdoll(ppu_context* context) {
     if (armRagdollDtTickOn()) armRagdollDtStart(context);
+    if (armRagdollTickDriveOn()) armRagdollTickDriveStart(context);
     if (armRagdollPerTickOn() && !armRagdollPerTickNatural(context)) return;
     RagdollFrame* frame = nullptr;
     if (armTrace()) {
