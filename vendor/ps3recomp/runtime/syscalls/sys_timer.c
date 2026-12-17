@@ -17,6 +17,7 @@
 #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
 #include <string.h>
 #include <stdlib.h>
+#include <stdatomic.h>   /* PS3_TIMEBASE_PIN state of the guest clock */
 #ifdef _WIN32
 #include <intrin.h>   /* __rdtsc, __cpuid */
 #endif
@@ -187,22 +188,80 @@ void lv2_spin_usec(uint64_t usec)
  * polled. Overflow-safe split multiply (rem < qpf, so
  * rem * 79.8e6 < ~8e14 << 2^63).
  * -----------------------------------------------------------------------*/
+/* PS3_TIMEBASE_PIN=1: the guest clock returns LV2_TIMEBASE_PIN_BASE until the
+ * first guest frame. A title that seeds its random generator from the clock
+ * in main (MotorStorm: evo::kernel::GetHiResTime_Ticks) then gets the same
+ * seed in every run. The host frame clock reports each guest frame with
+ * lv2_timebase_frame(). The first read after the first frame anchors the
+ * host clock and prints one line. A later read returns the base plus the host
+ * time since that anchor, so the guest clock moves on during the ride. The
+ * low word of the base is not 0, because GetHiResTime_Ticks reads again
+ * while the low word is 0. Off: the host clock. */
+#define LV2_TIMEBASE_PIN_BASE  (1ull * PS3_TIMEBASE_FREQ)   /* one second of the PS3 time base */
+static _Atomic int      s_timebase_pin    = -1;   /* -1: not read yet, 0: off, 1: on */
+static _Atomic int      s_timebase_frame = 0;    /* 1: the host took the first guest frame */
+static _Atomic uint64_t s_timebase_since = 0;    /* host clock of the first read after that frame */
+
+/* PS3_TIMEBASE_PIN, read once: only the value 1 pins the time base. */
+static int timebase_pinned(void)
+{
+    int state = atomic_load(&s_timebase_pin);
+    if (state >= 0) return state;
+    const char* e = getenv("PS3_TIMEBASE_PIN");
+    state = (e && e[0] == '1' && e[1] == '\0') ? 1 : 0;
+    atomic_store(&s_timebase_pin, state);
+    return state;
+}
+
+/* The host frame clock took a guest frame for present
+ * (cellGcm_take_flip_pending_synced). The first call starts the pinned clock. */
+void lv2_timebase_frame(void)
+{
+    atomic_store(&s_timebase_frame, 1);
+}
+
+/* The pinned clock after the first frame: the host clock of the first read.
+ * That read prints the one line of the switch. */
+static uint64_t timebase_since(uint64_t host)
+{
+    uint64_t since = 0;
+    if (atomic_compare_exchange_strong(&s_timebase_since, &since, host)) {
+        since = host;
+        fprintf(stderr, "[TIMEBASE_PIN] PS3_TIMEBASE_PIN=1 base=%llu\n", (unsigned long long)LV2_TIMEBASE_PIN_BASE);
+    }
+    return since;
+}
+
 uint64_t ppu_timebase_now(void)
 {
+    const int pin = timebase_pinned();
+    if (pin && !atomic_load(&s_timebase_frame)) return LV2_TIMEBASE_PIN_BASE;
 #ifdef _WIN32
     static LONGLONG t0 = 0;
     ensure_qpc_init();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (!t0) t0 = now.QuadPart;   /* benign race: same anchor either way */
-    uint64_t d = (uint64_t)(now.QuadPart - t0);
+    LONGLONG from = t0;
+    uint64_t base = 0;
+    if (pin) {
+        base = LV2_TIMEBASE_PIN_BASE;
+        from = (LONGLONG)timebase_since((uint64_t)now.QuadPart);
+    }
+    uint64_t d = (uint64_t)(now.QuadPart - from);
     uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
-    return (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
+    return base + (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * PS3_TIMEBASE_FREQ +
-           (uint64_t)ts.tv_nsec * PS3_TIMEBASE_FREQ / 1000000000ull;
+    uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t base = 0;
+    if (pin) {
+        base = LV2_TIMEBASE_PIN_BASE;
+        ns -= timebase_since(ns);   /* the host time since the first read after the frame */
+    }
+    return base + ns / 1000000000ull * PS3_TIMEBASE_FREQ
+                + ns % 1000000000ull * PS3_TIMEBASE_FREQ / 1000000000ull;
 #endif
 }
 

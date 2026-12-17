@@ -66,6 +66,7 @@ uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
  * vm_read_sync_dispatch) comes from runtime/memory/guest_read_sync.c. */
 void rsx_fps_stats_on_flip(void) {}
 void lv2_sync_wake(void) {}   /* GCM sync wait: sys_timer.c is not part of this fixture */
+void lv2_timebase_frame(void) {}   /* PS3_TIMEBASE_PIN: sys_timer.c is not part of this fixture */
 u32 g_rsx_last_reference;
 void rsx_d3d12_composite_from_offscreen(u32 raw_off) { (void)raw_off; }
 int rsx_draw_engine_enabled(void) { return 0; }

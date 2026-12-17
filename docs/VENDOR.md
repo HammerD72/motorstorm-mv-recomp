@@ -7181,3 +7181,71 @@ the switch.
 `scripts/check_rsx_record_retire.py` and `scripts/check_rsx_flip_pipeline.py`
 pin the two retirement sites of the capacity drain. The launcher option
 `--drain-overlap default` sends no value and follows the backend.
+
+## Pinned guest time base: the PS3_TIMEBASE_PIN switch
+
+Game-side addition (issue 333). No fork commit yet. The switch is in
+`runtime/syscalls/sys_timer.c` (`ppu_timebase_now`, `timebase_pinned`,
+`timebase_since`, `lv2_timebase_frame`). `runtime/syscalls/sys_timer.h`
+declares `lv2_timebase_frame`. `libs/video/cellGcmSys.c` calls it in
+`cellGcm_take_flip_pending_synced`. The three files are the carry to
+`robbe1912/ps3recomp`.
+
+The switch is the environment variable `PS3_TIMEBASE_PIN`. It is off by
+default. `timebase_pinned` reads it once. Only the value `1` pins the time
+base. An unset variable, `0` and any other value keep the host clock.
+
+Off, the guest clock is the code before this section: on Windows one
+`QueryPerformanceCounter` read per call, scaled to the PS3 time base from the
+first call. On other systems it is `CLOCK_MONOTONIC`. The switch adds one
+atomic load of the cached switch state to each call.
+
+On, a read of `ppu_timebase_now` before the first guest frame returns
+`LV2_TIMEBASE_PIN_BASE` and reads no clock. The base is `PS3_TIMEBASE_FREQ`
+of `sys_timer.h`: 79,800,000 ticks, one second of the PS3 time base. Its low
+32 bits are not 0. MotorStorm reads the time base in a loop in
+`evo::kernel::GetHiResTime_Ticks` while the low word is 0, so the loop ends
+at once.
+
+The host frame clock calls `lv2_timebase_frame` when
+`cellGcm_take_flip_pending_synced` takes a guest frame for present. The call
+is one atomic store for each presented guest frame, with the switch on or
+off. The first read of the time base after that call anchors the host clock
+and prints one line to stderr:
+`[TIMEBASE_PIN] PS3_TIMEBASE_PIN=1 base=79800000`. A later read returns the
+base plus the host time since that anchor. A later guest frame does not move
+the anchor.
+
+Reason: MotorStorm seeds its random generator one time in `main` from
+`evo::kernel::GetHiResTime_Ticks`, before the first guest frame. Without the
+switch that read is the host clock, so the seed changes from ride to ride.
+With the switch the seed read returns the base in every run. The race setup
+that the seed selects is then the same in every run [INFERENCE: the spawn
+offsets of three rides differ by 2.3 mm to 57 mm, `temp/issue333/fidelity/seed_sources.md`].
+
+Limit: with the switch on, the guest clock does not move from the process
+start to the first presented guest frame. A guest loop that waits for the
+time base to change in that window does not end. The lifted unit 000 of
+MotorStorm (`ppu_recomp.cpp_000.cpp`) holds two reads of the time base, both
+in `timeThis` (`func_00010F8C`, lines 1486 and 1536). The seed read goes
+through `GetHiResTime_Ticks` of unit 003 (`ppu_recomp.cpp_003.cpp`, line
+68468). Each of the three reads repeats only while the low word of the value
+is 0, so it ends at once with the base. The other 631 reads of the six
+lifted units (634 in total) were not traced for the time before the first
+frame.
+
+`scripts/check_timebase_pin.py` audits the block: one read of the switch,
+one clock read in `ppu_timebase_now`, the declaration in the header, and
+one call of the hook after the take. It compiles the block of `sys_timer.c`
+with a fixture that redirects the host clock. Each mode is its own process.
+Two instances with the switch on and different host clocks give the same
+six values. The first three are the base. The next values grow with the
+host clock. The base is not 0 and its low word is not 0. Stderr holds one
+line. The unset switch, `0` and `on` give the host clock and no line. Nine
+mutants must fail: the base on by default, any value pins, base 0, the base
+stays fixed after the frame, the frame does not start the clock, the line
+on every read, no line, one more clock read, and the hook call removed.
+The check also compiles `sys_timer.c` with a syntax-only pass.
+`scripts/fixtures/rsx_fifo_harness.h`, `scripts/fixtures/gcm_flip_prompt.c`
+and `scripts/check_flip_limit.py` define `lv2_timebase_frame` as an empty
+function, because `sys_timer.c` is not part of those fixtures.

@@ -122,6 +122,7 @@ static int event_count;
 static void note(char event) { events[event_count++] = event; events[event_count] = 0; }
 static void cellGcm_flip_lat_present(int phase) { note(phase ? 'b' : 'a'); }
 static void gcm_flip_complete_taken(u64 min_interval_ns) { (void)min_interval_ns; note('k'); }
+static void lv2_timebase_frame(void) {}   /* PS3_TIMEBASE_PIN: sys_timer.c is not part of this fixture */
 '''
 MIDDLE = r'''
 /* The host backend and the loop around the production iteration. */

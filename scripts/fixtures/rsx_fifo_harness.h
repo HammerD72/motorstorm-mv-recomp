@@ -45,6 +45,7 @@ void spu_lockline_unlock(void) {}
 uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
 void rsx_fps_stats_on_flip(void) {}
 void lv2_sync_wake(void) {}
+void lv2_timebase_frame(void) {}   /* PS3_TIMEBASE_PIN: sys_timer.c is not part of this fixture */
 #ifndef FIFO_HARNESS_REAL_DECODER
 u32 g_rsx_last_reference;
 #endif

@@ -1707,6 +1707,8 @@ int cellGcm_take_flip_pending_synced(void)
     ReleaseSRWLockExclusive(&s_flip_lock);
     cellGcm_flip_lat_present(0);
     gcm_flip_complete_taken(GCM_VBLANK_PERIOD_NS);
+    /* PS3_TIMEBASE_PIN=1: the guest clock starts at the first guest frame. */
+    lv2_timebase_frame();
     return 1;
 }
 

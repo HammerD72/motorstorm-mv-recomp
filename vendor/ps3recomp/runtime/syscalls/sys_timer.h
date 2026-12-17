@@ -32,6 +32,12 @@ extern "C" {
  * to the PS3 timebase. Called from every lifted mftb site (ppu_lifter.py). */
 uint64_t ppu_timebase_now(void);
 
+/* PS3_TIMEBASE_PIN=1: the host frame clock calls this for each guest frame it
+ * takes for present (cellGcm_take_flip_pending_synced). The first call starts
+ * the pinned guest clock: until then the clock returns a fixed base
+ * (sys_timer.c). */
+void lv2_timebase_frame(void);
+
 #ifdef _WIN32
 /* Sub-millisecond timed-wait support for the lv2 sync primitives.
  * SleepConditionVariableCS / WaitForSingleObject floor a timed wait to 1 ms,
