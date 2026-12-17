@@ -929,7 +929,12 @@ def toolchain():
         environment.pop(name, None)
     cxx = environment.get('MV_CXX') or environment.get('CXX') or 'c++'
     c = environment.get('MV_CLANG') or environment.get('CC') or ('cl' if os.name == 'nt' else 'cc')
-    msvc = Path(cxx).name.lower() in {'cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'}
+    # The Windows build sets MV_CLANG (clang-cl) and no CXX. clang-cl compiles
+    # C++ by file extension, so it is the C++ driver too.
+    if os.name == 'nt' and not (environment.get('MV_CXX') or environment.get('CXX')):
+        cxx = c
+    names = {Path(c).name.lower(), Path(cxx).name.lower()}
+    msvc = bool(names & {'cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'})
     return environment, c, cxx, msvc
 
 
