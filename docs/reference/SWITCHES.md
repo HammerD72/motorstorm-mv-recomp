@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1158 switch names in 4 tables.
-453 rows have a complete mention. 705 rows have none.
+Scan result: 1159 switch names in 4 tables.
+453 rows have a complete mention. 706 rows have none.
 
 Exclusions of the scan:
 
@@ -603,8 +603,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:800 |  |  |
 | `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:749 |  | `docs/OPERATIONS.md` |
 | `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3061 |  |  |
-| `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:129 |  |  |
-| `POKESEM` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:91 |  |  |
+| `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:132 |  |  |
+| `POKESEM` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:94 |  |  |
 | `POLLSITE` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:442 |  |  |
 | `PPU_CASWATCH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1231 |  |  |
 | `PPU_CAS_FAIL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1244 |  |  |
@@ -747,7 +747,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_SCTRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:288 |  |  |
 | `PS3_SCTRACE_TID` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4161 |  |  |
 | `PS3_SDK_VERSION` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:2254 |  |  |
-| `PS3_SEMTRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:554 |  |  |
+| `PS3_SEMTRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:783 |  |  |
 | `PS3_SPU_PCWATCH` | env | vendor/ps3recomp/runtime/spu/spu_dispatch_mt.c:34 |  |  |
 | `PS3_SYNCLOG` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:140 |  |  |
 | `PS3_THRLOG` | env | vendor/ps3recomp/runtime/platform/thread_name.c:27 |  |  |
@@ -925,11 +925,12 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SCREENCOPY_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7558 |  |  |
 | `SCREENTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8496 |  |  |
 | `SCREEN_AS_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7514 |  |  |
-| `SEMCHAIN` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:376 |  | `docs/VENDOR.md` |
-| `SEMTID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:359 |  | `docs/VENDOR.md` |
-| `SEM_BADID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:205 |  |  |
-| `SEM_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:339 |  |  |
-| `SEM_WAITDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:347 |  | `docs/research/GRAPHICS_AUDIO.md` |
+| `SEMAPHORE_WAIT_TRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:370 |  |  |
+| `SEMCHAIN` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:605 |  | `docs/VENDOR.md` |
+| `SEMTID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:588 |  | `docs/VENDOR.md` |
+| `SEM_BADID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:208 |  |  |
+| `SEM_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:560 |  |  |
+| `SEM_WAITDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:576 |  | `docs/research/GRAPHICS_AUDIO.md` |
 | `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:469 |  |  |
 | `SPURS_EF_FORCE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2539 |  |  |
 | `SPURS_EF_OBJ_DELIVER` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:444 |  |  |

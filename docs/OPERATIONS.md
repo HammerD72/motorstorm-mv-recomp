@@ -1792,6 +1792,21 @@ object id, caller address, start, end and frequency in QPC ticks. Set
 shortest wait; `0` writes a line for each call. The profile adds two clock
 reads per wait. Do not time a frame interval with it. Game-free coverage:
 [check_ppu_wait_profile.py](../scripts/check_ppu_wait_profile.py).
+`RSX_DECODE_TABLE=0` turns off the method table of the RSX decoder. The default
+is on. `rsx_process_method` in `vendor/ps3recomp/libs/video/rsx_commands.c`
+then reads one kind per method slot: a method of the hot list jumps to its
+handler, a method without a handler returns at once, and every other method
+goes through the ladder of method tests as before. The two paths give the same
+state. With `RSX_DECODE_TABLE=0` every word goes through the ladder. See
+[RSX decode table and cold ladder (#333)](VENDOR.md#rsx-decode-table-and-cold-ladder-333).
+Game-free coverage: [check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py).
+
+`RSX_FIFO_BLOCK=0` turns off the FIFO block decode. The default is on. The
+drain of the FIFO in `vendor/ps3recomp/libs/video/cellGcmSys.c` reads the
+words of one packet of subchannel 0 that lies in one IO page with one read, then
+`rsx_process_block` gives each word with a method to `rsx_process_method`. A
+word without a handler (`K_NONE` of the decode table) returns `-1` before it
+writes, so the block path does not call the function for that word. The
 
 `RSX_VP_COMPACT=1` lets the D3D12 VP path upload only the attribute slots
 that the vertex program reads when it can identify all of them. The default
