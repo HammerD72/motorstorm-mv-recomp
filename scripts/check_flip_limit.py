@@ -302,42 +302,44 @@ static void state_no_block(void) {
     expect_u64("the drain ran in each iteration", (u64)drains, (u64)(i + 2));
 }
 
-/* GCM_FLIP_LIMIT_FPS=60. A present taken 17 ms after the previous one,
- * less than one eighth of a period late, moves the grid by one period
- * (116.667 ms) with GCM_FLIP_LIMIT_GRID=1 and restarts it at the take
- * (117 ms) without. A frame at 133.5 ms is due on the grid and early without. */
+/* GCM_FLIP_LIMIT_FPS=60. All times are whole ms, which the POSIX frame clock
+ * reads exactly. A present taken 18 ms after the previous one, less than one
+ * eighth of a period late (18.75 ms), moves the grid by one period (to
+ * 116.667 ms) with GCM_FLIP_LIMIT_GRID=1 and restarts it at the take (118 ms)
+ * without. A frame at 134 ms is due on the grid (133.333 ms) and early
+ * without (134.667 ms). */
 static void grid_start(unsigned fps) {
     at(100 * MS); frame_ready(1); iterate(fps);
     expect_u64("the first flip presents at once", (u64)presented(), 1);
     at(101 * MS); frame_ready(1); iterate(fps);
     expect_u64("an early flip waits", (u64)presented(), 1);
-    at(117 * MS); iterate(fps);
+    at(118 * MS); iterate(fps);
     expect_u64("the held flip presents after its period", (u64)presented(), 2);
-    at(118 * MS); frame_ready(1); iterate(fps);
+    at(119 * MS); frame_ready(1); iterate(fps);
     expect_u64("the next flip waits", (u64)presented(), 2);
 }
 static void state_grid(void) {
     unsigned fps = cellGcm_flip_limit_fps();
     grid_start(fps);
-    at(133500000ull); iterate(fps);
-    expect_u64("the grid: due at 133.333 ms, presents at 133.5 ms", (u64)presented(), 3);
+    at(134 * MS); iterate(fps);
+    expect_u64("the grid: due at 133.333 ms, presents at 134 ms", (u64)presented(), 3);
     /* 160 ms is 26.7 ms after the deadline of 133.333 ms: more than one
      * eighth of a period, so the grid restarts at the take; no catch-up. */
     at(160 * MS); frame_ready(1); iterate(fps);
     expect_u64("a late flip presents at once", (u64)presented(), 4);
     at(161 * MS); frame_ready(1); iterate(fps);
-    at(176500000ull); iterate(fps);
-    expect_u64("after a late frame the grid starts at its take: 176.5 ms is early", (u64)presented(), 4);
-    at(176700000ull); iterate(fps);
-    expect_u64("176.7 ms is due", (u64)presented(), 5);
+    at(176 * MS); iterate(fps);
+    expect_u64("after a late frame the grid starts at its take: 176 ms is early", (u64)presented(), 4);
+    at(177 * MS); iterate(fps);
+    expect_u64("177 ms is due (176.667 ms)", (u64)presented(), 5);
 }
 static void state_nogrid(void) {
     unsigned fps = cellGcm_flip_limit_fps();
     grid_start(fps);
-    at(133500000ull); iterate(fps);
-    expect_u64("without the grid the period starts at the take of 117 ms: 133.5 ms is early", (u64)presented(), 2);
     at(134 * MS); iterate(fps);
-    expect_u64("due at 133.667 ms", (u64)presented(), 3);
+    expect_u64("without the grid the period starts at the take of 118 ms: 134 ms is early", (u64)presented(), 2);
+    at(135 * MS); iterate(fps);
+    expect_u64("due at 134.667 ms", (u64)presented(), 3);
 }
 
 int main(int argc, char** argv) {
