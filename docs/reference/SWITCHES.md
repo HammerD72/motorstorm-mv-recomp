@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1101 switch names in 4 tables.
-399 rows have a complete mention. 702 rows have none.
+Scan result: 1102 switch names in 4 tables.
+400 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -413,7 +413,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FPS_STATS_CSV` | env | vendor/ps3recomp/libs/video/rsx_fps_stats.c:183 |  |  |
 | `FP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3983 |  |  |
 | `FP_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4083 |  |  |
-| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1379 |  |  |
+| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1408 |  |  |
 | `FP_KILL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4063 |  |  |
 | `FP_LIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3967 |  |  |
 | `FP_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3810 |  |  |
@@ -796,6 +796,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5345 |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7682 |  |  |
 | `RSX_FP_CTRL_AUTO` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:4227 |  |  |
+| `RSX_FP_DEPTH_EXPORT` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:467 |  | `docs/OPERATIONS.md` |
 | `RSX_FXC_THREADS` | env | vendor/ps3recomp/libs/video/rsx_shader_pool_backend.h:28 |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2183 |  | `docs/VENDOR.md` |
 | `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1203 |  | `docs/VENDOR.md` |
