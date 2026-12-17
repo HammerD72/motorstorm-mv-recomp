@@ -3038,6 +3038,149 @@ def value_self_test():
           "rotate forms and proves the allocation idioms")
 
 
+# The physics fidelity test (docs/NATIVE_GAME.md): text mutants of the two
+# headers. Each anchor must be in the header once; a case of the fixture must
+# fail on every mutant.
+PATTERN_HEADER_MUTANTS = (
+    # The list does not cycle: every frame takes its first number.
+    ("pattern-list-not-cycled", "    patternNext() = (patternNext() + 1) % pattern.count;\n", ""),
+    # A 0 in the list plans frames without a tick.
+    ("pattern-zero-accepted", "if (number < 1 || number > maxTicks || p.count == maxTicks * 8)",
+     "if (number > maxTicks || p.count == maxTicks * 8)"),
+    # A value above the cap of the plan.
+    ("pattern-cap-ignored", "if (number < 1 || number > maxTicks || p.count == maxTicks * 8)",
+     "if (number < 1 || number > 99 || p.count == maxTicks * 8)"),
+    # The pattern runs on the measured step too.
+    ("pattern-needs-no-clock",
+     '        if (!wholeTickFrames())\n            throw std::runtime_error("MS_TICK_PATTERN needs '
+     'MS_FRAME_TICKS=1");\n', ""),
+    # The frame time is not the ticks times the tick time.
+    ("pattern-frame-time-of-wall", "    plan.frameUs = patternFrameUs(plan.ticks);\n",
+     "    plan.frameUs = patternFrameUs(plan.ticks) + (planCount() % 2);\n"),
+    # The pattern drops time.
+    ("pattern-drops-time", "    plan.frameUs = patternFrameUs(plan.ticks);\n",
+     "    plan.frameUs = patternFrameUs(plan.ticks);\n    plan.droppedUs = 1;\n"),
+    # The first tick is not one tick of the rate.
+    ("pattern-first-seconds-of-wall", "    plan.firstSeconds = static_cast<float>(rate / hz);\n",
+     "    plan.firstSeconds = static_cast<float>(2 * rate / hz);\n"),
+    # The pattern also runs with the switch off.
+    ("pattern-off-uses-list", "    if (const Pattern* pattern = tickPattern()) {\n",
+     "    static const Pattern off = [] {\n        Pattern p;\n        p.count = 1;\n        p.ticks[0] = 1;\n"
+     '        std::strcpy(p.text, "1");\n        return p;\n    }();\n'
+     "    if (const Pattern* pattern = tickPattern() ? tickPattern() : &off) {\n"),
+    # Every plan prints the pattern line.
+    ("pattern-line-every-plan",
+     '    if (const Pattern* pattern = tickPattern()) {\n        if (planCount() == 1)\n',
+     '    if (const Pattern* pattern = tickPattern()) {\n        if (planCount())\n'),
+)
+FIDELITY_HEADER_MUTANTS = (
+    # The id of a vehicle is not in the hash.
+    ("fidelity-hash-skips-vehicle-id", "        fnv(h, &s.vehicles[i].id, sizeof s.vehicles[i].id);\n", ""),
+    # Fewer digits: the compare of two runs is not exact.
+    ("fidelity-six-digits", "qw=%.9g ", "qw=%.6g "),
+    # Every orientation is the identity.
+    ("fidelity-orientation-identity", "    const auto m = [rotation](unsigned row, unsigned column) { return rotation[3 * column + row]; };",
+     "    const auto m = [rotation](unsigned row, unsigned column) {\n"
+     "        return rotation[3 * column + row] == 12345.0f ? 0.0f : (row == column ? 1.0f : 0.0f);\n    };"),
+    # The last vehicle is not in the line block.
+    ("fidelity-last-vehicle-dropped",
+     "    for (unsigned i = 0; i < s.vehicleCount && i < maxVehicles; ++i) {\n        const Vehicle& v = s.vehicles[i];",
+     "    for (unsigned i = 0; i + 1 < s.vehicleCount && i < maxVehicles; ++i) {\n        const Vehicle& v = s.vehicles[i];"),
+    # The camera line is not printed.
+    ("fidelity-camera-line-dropped",
+     '    if (s.camera) {\n        add(std::snprintf(out + used, size - used,\n                          "[fidc] k=%llu',
+     '    if (!s.camera) {\n        add(std::snprintf(out + used, size - used,\n                          "[fidc] k=%llu'),
+)
+
+
+def fidelity_fixtures(out, env, compiler, msvc, include):
+    """The two fixtures of the physics fidelity test:
+    scripts/fixtures/physics_pattern.cpp with physics_clock.h (MS_TICK_PATTERN)
+    and scripts/fixtures/fidelity_log.cpp with fidelity_log.h (the lines of
+    MS_FIDELITY_LOG). Each runs with the source header, then with one text
+    mutant of the header at a time. The copy of the header lies in a directory
+    that the include path names before src/motorstorm. Returns the names of
+    the rejected mutants."""
+    import struct
+
+    def f32(value):
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+
+    def fnv(data):
+        h = 0xcbf29ce484222325
+        for byte in data:
+            h = ((h ^ byte) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+        return h
+
+    def words(*values):
+        return b"".join(struct.pack("<f", value) for value in values)
+
+    # The sample of authored() of the fidelity fixture, as the header hashes it.
+    expected = fnv(struct.pack("<I", 0x00F0C0FF) + words(0.1, -1234.5, 0.0) + words(0, 0, 0, f32(1 / 3))
+                   + words(0, 0, 12.5) + words(0, 0, 0)
+                   + struct.pack("<I", 0x00F0C100) + words(0, 0, 0) + words(0, 0, 0, 0) + words(0, 0, 0)
+                   + words(-0.03125, 0, 0)
+                   + struct.pack("<I", 0x00F0C0FF) + struct.pack("<I", 0x01020304)
+                   + words(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.5)
+                   + words(f32(100 / 3), 0, 0) + words(0, -1, 0))
+
+    def flags(directories, sources, exe, work):
+        if msvc:
+            return [compiler, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS",
+                    *(f"/I{d}" for d in directories), *map(str, sources), f"/Fe:{exe}", f"/Fo{work}{os.sep}"]
+        return [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                *(part for d in directories for part in ("-I", str(d))), *map(str, sources), "-o", str(exe)]
+
+    def build(work, directories, sources):
+        work.mkdir(parents=True, exist_ok=True)
+        exe = work / ("fixture.exe" if os.name == "nt" else "fixture")
+        built = subprocess.run(flags(directories, sources, exe, work), env=env, capture_output=True, text=True)
+        (work / "build.log").write_text(built.stdout + built.stderr, encoding="utf-8")
+        assert built.returncode == 0, f"{work.name}: {built.stdout + built.stderr}"
+        return exe
+
+    def failures(exe, cases):
+        bad = []
+        for name, arguments, accepts in cases:
+            run = subprocess.run([str(exe), name, *arguments], env=env, capture_output=True, text=True,
+                                 timeout=120)
+            if not accepts(run.returncode, run.stdout, run.stderr):
+                bad.append(name)
+        return bad
+
+    def ok(code, stdout, stderr):
+        return code == 0 and " ok\n" in stdout
+
+    def one_line(code, stdout, stderr):
+        return code == 0 and stderr.count("[physics] pattern=1,1,1,2") == 1
+
+    def mutant(text, name, before, after):
+        assert text.count(before) == 1, f"anchor of {name}: {text.count(before)} in the header"
+        return text.replace(before, after)
+
+    rejected = []
+    for fixture, header, mutants, cases in (
+        ("fidelity_log.cpp", "motorstorm/fidelity_log.h", FIDELITY_HEADER_MUTANTS,
+         [(name, [f"{expected:016x}"] if name == "hash" else [], ok)
+          for name in ("fields", "hash", "count", "quaternion", "buffer")]),
+        ("physics_pattern.cpp", "physics_clock.h", PATTERN_HEADER_MUTANTS,
+         [(name, [], one_line if name == "line" else ok)
+          for name in ("one", "cycle", "switch-off", "zero", "nine", "needs-clock", "line")]),
+    ):
+        text = (include / Path(header).name).read_text(encoding="utf-8")
+        for name, before, after in [(None, None, None), *mutants]:
+            work = out / Path(fixture).stem / ("source" if name is None else name)
+            copy = work / header
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text(text if name is None else mutant(text, name, before, after), encoding="utf-8")
+            exe = build(work, [work, include], [ROOT / "scripts/fixtures" / fixture])
+            bad = failures(exe, cases)
+            assert bad if name else not bad, f"{fixture} {name}: fails {bad}"
+            if name:
+                rejected.append(name)
+    return rejected
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the frame-time natives and their eight time words.")
     parser.add_argument("--elf", type=Path,
@@ -3826,6 +3969,8 @@ def main():
             (out / "physics_clock.h").unlink()
         assert any(failures), name
         rejected.append(name)
+    # The physics fidelity test: MS_TICK_PATTERN and the lines of MS_FIDELITY_LOG.
+    rejected.extend(fidelity_fixtures(out, env, compiler, msvc, native.parent))
     report = dict(
         commands=commands,
         cases=results,
@@ -3848,7 +3993,8 @@ def main():
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
         f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
         "the grids of 60 Hz and 240 Hz with the time rate, whole ticks of T1 with "
-        f"one clock for all, and {len(rejected)} mutants"
+        f"one clock for all, the fidelity fixtures of the tick pattern and the fidelity log, "
+        f"and {len(rejected)} mutants"
     )
 
 

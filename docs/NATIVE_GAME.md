@@ -1785,3 +1785,84 @@ ticks.
 
 Measured result: no frame time is measured on this commit alone. See
 [Native frame time](OPERATIONS.md#native-frame-time).
+
+## Physics fidelity test
+
+The reference. There is no PlayStation 3. The reference is the lifted game
+code itself under the console cadence: one 1/30 s tick per frame, 30 updates
+per second, every native replacement off. Two classes of defects exist. The
+Deck presents 25 frames per second with the plan 1,1,1,2, so the per-frame
+game logic and the ragdoll drive run outside that cadence. And a native
+replacement can change a physics result. This test measures both classes.
+
+`MS_TICK_PATTERN=<list>` (default off), for example `1` or `1,1,1,2`. With it
+`planFrame` takes the ticks of each frame from the list, cycling, and the
+wall time does not take part in the plan: `frameUs` is ticks x tickUs,
+`droppedUs` is 0, and `firstSeconds` and `tickSeconds` are one tick of the
+time rate. The simulation is then a function of the inputs and the pattern,
+not of the frame time. The switch needs `MS_FRAME_TICKS=1` and
+`MS_PHYSICS_HZ=30`. Another state stops with an error that names the switch.
+A 0 in the list and a value above 8 are refused. An empty value is the switch
+off. The first plan prints one line `[physics] pattern=1,1,1,2`. Source:
+`src/motorstorm/physics_clock.h`.
+The launcher sets the switch with `--tick-pattern 1` (an empty value removes
+the switch from the environment) and stops before the launch when
+`--physics-hz 30` or `--frame-ticks 1` is missing.
+
+`MS_FIDELITY_LOG=1` (default off). After each tick of the world step
+(`advanceWorld` and `advancePlannedWorld` of `src/motorstorm/vehicle_step_log.cpp`)
+the Havok wrapper prints the state of the tick with raw floats (`%.9g`), so
+that the compare is exact:
+
+- `[fid] k=<tick> h=<hash>`: the tick and FNV-1a 64 over the raw bytes of
+  the fields of the lines below, in their order.
+- `[fidv] k= id= px py pz qx qy qz qw vx vy vz wx wy wz`: one line for each
+  vehicle of the vehicle batch (each active slot of the vehicle system:
+  player and AI). The position is in m. The orientation is the quaternion of
+  the rotation matrix of the body. The linear velocity is in m/s and the
+  angular velocity in rad/s.
+- `[fidb] k= id= ch= b0 b1 b2 b3`: one line for each rider, a Character on a
+  vehicle of the batch. `b0` and `b1` are the mid bone and the end bone of
+  the first arm, `b2` and `b3` those of the second arm, in the pose, in m.
+- `[fidc] k= px py pz dx dy dz`: the chase camera after its last update.
+  [INFERENCE] `px py pz` is the second spring of the camera (`+0x3D0`) and
+  `dx dy dz` goes from there to the look target (`+0x3C0`).
+
+`k` is 0 at the first tick after the `[dt5] countdown end` line: the frame
+wrapper (`src/motorstorm/frame_time.cpp`) sets the tick counter to 0 there
+and the Havok wrapper takes one count for each tick. The lines come from one
+thread-local buffer: there is no heap allocation per tick. Source:
+`src/motorstorm/fidelity_log.h`. The launcher sets the switch with
+`--fidelity-log 1`.
+
+Compare. `python scripts/fid_compare.py RUN_A RUN_B [--pos-mm 1]
+[--speed-mm 1] [--deg 0.01] [--dead-mm 2] [--json FILE]`. A run is a folder
+that holds `native.err`, or a file. The tool aligns the two runs by `k`. Per
+field group (vehicle position in mm, vehicle speed in mm/s, vehicle
+orientation in degrees, rider bones in mm, camera in mm) it prints the
+maximum and the mean absolute difference, the first `k` above the threshold
+and the count of the equal ticks. Per run it prints a jitter table in tick
+space: the sign reversals of the second difference per 100 ticks for each
+vehicle position component and each rider bone component, with a dead band of
+2 mm. `python scripts/fid_compare.py --test` runs five cases with authored
+logs: identical logs, one changed float, a missing tick, the dead band, and
+a known count of reversals.
+
+Matrix of the runs on the Deck:
+
+| run | switches | result read |
+|---|---|---|
+| T0 determinism | `MS_TICK_PATTERN=1`, two rides, same exe | the two logs are equal tick by tick |
+| T1 cadence | `MS_TICK_PATTERN=1` against `1,1,1,2`, and against the measured plan (switch off) | the deviation per tick and the jitter tables |
+| T2 native replacements | `MS_TICK_PATTERN=1`, each switch on against off: `MS_NATIVE_VEHICLE_UPDATE`, `MS_NATIVE_VISIBILITY_BATCH`, `MS_NATIVE_PARTICLE_KERNEL`, `MS_ARM_RAGDOLL_DT_PLAN` | bit-identical for a module that must not change physics |
+
+Check: `python scripts/check_frame_time.py` runs `scripts/fixtures/physics_pattern.cpp`
+with `physics_clock.h` and `scripts/fixtures/fidelity_log.cpp` with
+`fidelity_log.h`, then one text mutant of a header at a time. The pattern
+fixture covers the list `1`, the list `1,1,1,2`, the wall time that does not
+take part, the plan of the switch off against the wall-time planner, a 0, a
+value above 8, the switch without the clock, and the one pattern line.
+`python scripts/check_vehicle_step_log.py` runs the Havok wrapper with the
+pattern `1` and the fidelity log (case `fidelity log`): the frames 2, 3 and
+4 run one tick each, with the tick numbers 7, 8 and 9, and the lines hold
+the two vehicles with a body.

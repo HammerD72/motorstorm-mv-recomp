@@ -568,6 +568,8 @@ void motorstorm_countdown_time(ppu_context* context) {
     if (!countdownActive) return;
     if (after != kStateCountdown) {
         countdownActive = false;
+        // The fidelity log counts its ticks from here.
+        physics_clock::fidelityTick().store(0);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             hostTime() - countdownStartHost).count();
         std::fprintf(stderr, "[dt5] countdown end frames=%lld us=%lld wall_ms=%lld\n",

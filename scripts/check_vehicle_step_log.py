@@ -860,6 +860,63 @@ void trajectoryTest() {
     std::puts("trajectory ok");
 }
 
+// The fidelity log (MS_FIDELITY_LOG=1) with the tick pattern MS_TICK_PATTERN=1:
+// each frame plans one tick, whatever its wall time. The vehicles of the
+// trajectory test stand still: the identity rotation. The frames 2, 3 and 4
+// run the tick of the frame before. The tick counter starts at 7. No IKFixUp
+// and no chase update runs: no rider and no camera.
+void fidelityTest() {
+    const std::uint64_t system = 0x3000, car = 0x7000, bike = 0x7200;
+    put(system + 0x08, 0x6000);
+    put(system + 0x10, 1);
+    put(system + 0x14, 0x5000);
+    put(system + 0x18, 0x00F0C0FF);
+    put(system + 0x58 + 0x14, 0x5000);
+    put(system + 5 * 0x58 + 0x08, 0x6004);
+    put(system + 5 * 0x58 + 0x10, 1);
+    put(system + 5 * 0x58 + 0x14, 0x5100);
+    put(system + 5 * 0x58 + 0x18, 0x00F0C104);
+    put(system + 7 * 0x58 + 0x10, 1);
+    put(system + 12 * 0x58 + 0x10, 1);
+    put(system + 12 * 0x58 + 0x14, 0x5200);
+    put(0x5000 + 0x08, static_cast<std::uint32_t>(car));
+    put(0x5100 + 0x08, static_cast<std::uint32_t>(bike));
+    put(0x6000, 2);
+    put(0x6004, 1);
+    // Position, the identity rotation, linear velocity and angular velocity.
+    const float carState[] = {1.5f, -2.25f, 300.125f, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+                              .5f, -.25f, 12.75f, .125f, -.5f, 2.5f};
+    const float bikeState[] = {-40.75f, 3.5f, -1200.5f, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+                               1.25f, .75f, -8.5f, -.75f, .625f, -1.125f};
+    for (std::uint64_t i = 0; i != 3; ++i) {
+        putFloat(car + 0xE0 + 4 * i, carState[i]);
+        putFloat(bike + 0xE0 + 4 * i, bikeState[i]);
+        putFloat(car + 0x180 + 4 * i, carState[12 + i]);
+        putFloat(bike + 0x180 + 4 * i, bikeState[12 + i]);
+        putFloat(car + 0x190 + 4 * i, carState[15 + i]);
+        putFloat(bike + 0x190 + 4 * i, bikeState[15 + i]);
+        for (std::uint64_t column = 0; column != 3; ++column) {
+            putFloat(car + 0xB0 + 0x10 * column + 4 * i, carState[3 + 3 * column + i]);
+            putFloat(bike + 0xB0 + 0x10 * column + 4 * i, bikeState[3 + 3 * column + i]);
+        }
+    }
+    // Two drivers. The player is the second.
+    put(0x4000 + 4, 2);
+    put(0x4000 + 0x66E0, 1);
+    put(0x4000 + 0x10 + 0x450 + 0x7C, 0x00F0C104);
+    put(0x801C, 0x9000);
+    put(0x91C4, 17);
+    guestMapped = true;
+    physics_clock::fidelityTick().store(7);
+    // A wall time of 100000 us plans one tick, not three.
+    advance(100000);
+    advance(10000);
+    advance(23334);
+    advance(0);
+    if (ticks != 3 || calls[1] != 3) std::abort();
+    std::puts("fidelity ok");
+}
+
 // One clock for all (MS_FRAME_TICKS=1): the hook takes the plan of the frame
 // before. Frame 1 plans one tick. Its entry has no previous plan and runs no
 // tick. Frame 2 plans nothing. Its entry runs the tick of frame 1. A second
@@ -1676,6 +1733,12 @@ int main() {
             return 0;
         }
         // The other values of MS_VEHICLE_TRAJECTORY go through the hook.
+        // The fidelity log of MS_VEHICLE_FIDELITY=1 goes through the hook.
+        const char* fidelity = std::getenv("MS_VEHICLE_FIDELITY");
+        if (fidelity && std::strcmp(fidelity, "1") == 0) {
+            fidelityTest();
+            return 0;
+        }
         const char* trajectory = std::getenv("MS_VEHICLE_TRAJECTORY");
         if (trajectory && std::strcmp(trajectory, "1") == 0) {
             trajectoryTest();
@@ -1758,6 +1821,29 @@ ONE_CLOCK_TRAJECTORY = (ONE_CLOCK_SKIP_CAMERA
                         + CAMERA % 2 + STEP % (4, 4))
 TRAJECTORY_REJECTED = f"message={TRAJECTORY_VARIABLE} must be 0 or 1\n"
 TRAJECTORY_CLOCK = f"message={TRAJECTORY_VARIABLE} needs MS_PHYSICS_HZ=30\n"
+# The fidelity log with MS_TICK_PATTERN=1 (MS_VEHICLE_FIDELITY=1): the line
+# of the pattern, then the tick line and one vehicle line per tick. The
+# frames 2, 3 and 4 run one tick each. The tick counter starts at 7. The hash
+# is FNV-1a 64 over the id and the 13 floats of each vehicle with a body.
+
+
+def fidelity_fnv(data):
+    value = 14695981039346656037
+    for byte in data:
+        value = ((value ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return value
+
+
+FIDELITY_HASH = fidelity_fnv(struct.pack(
+    "<I3f4f3f3fI3f4f3f3f", 0x00F0C0FF, 1.5, -2.25, 300.125, 0, 0, 0, 1, .5, -.25, 12.75, .125, -.5, 2.5,
+    0x00F0C104, -40.75, 3.5, -1200.5, 0, 0, 0, 1, 1.25, .75, -8.5, -.75, .625, -1.125))
+FIDELITY_VEHICLES = (
+    "[fidv] k=%d id=00F0C0FF px=1.5 py=-2.25 pz=300.125 qx=0 qy=0 qz=0 qw=1 "
+    "vx=0.5 vy=-0.25 vz=12.75 wx=0.125 wy=-0.5 wz=2.5\n"
+    "[fidv] k=%d id=00F0C104 px=-40.75 py=3.5 pz=-1200.5 qx=0 qy=0 qz=0 qw=1 "
+    "vx=1.25 vy=0.75 vz=-8.5 wx=-0.75 wy=0.625 wz=-1.125\n")
+FIDELITY = "[physics] pattern=1\n" + "".join(
+    f"[fid] k={k} h={FIDELITY_HASH:016x}\n" + FIDELITY_VEHICLES % (k, k) for k in (7, 8, 9))
 # The arm trace of the fixture: one line for the rider of the player. Each
 # thread hash (st, nt, lt) reads as T1, T2 and so on, in order of value.
 ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00020005 self=0000B000 h=00008800"
@@ -2102,6 +2188,10 @@ CASES = {
     "one clock, switch one": (None, *ONE_CLOCK, {"MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
     "one clock, trajectory zero": (None, *ONE_CLOCK,
                                    {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "0"}),
+    # The fidelity log with the tick pattern 1: every frame plans one tick.
+    "fidelity log": (None, "fidelity ok\n", FIDELITY,
+                     {"MS_VEHICLE_FIDELITY": "1", "MS_FIDELITY_LOG": "1", "MS_TICK_PATTERN": "1",
+                      "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
     "one clock, trajectory": (None, "trajectory ok\n", ONE_CLOCK_TRAJECTORY,
                               {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "1"}),
     "trajectory without the clock": (None, TRAJECTORY_CLOCK, "", {TRAJECTORY_VARIABLE: "1"}),
@@ -2563,6 +2653,30 @@ HOOK_MUTANTS = {
     "chase reads the plan of its own frame": [
         ("    presentPlan = {trajectoryFrame, plan.ticks};",
          "    presentPlan = {trajectoryFrame, physics_clock::clock().plan.ticks};")],
+    # The fidelity log (MS_VEHICLE_FIDELITY=1): the planned loop prints no tick.
+    "fidelity prints no tick": [(
+        "        if (armTrace()) publishTick();\n"
+        "        if (fidelityLogOn()) fidelityTickLine(context);\n"
+        "        if (armRagdollDtTickOn()) armRagdollDtTick(seconds);\n"
+        "        if (armRagdollTickDriveOn()) armRagdollTickDriveTick(context, seconds, tick + 1 == plan.ticks);\n",
+        "        if (armTrace()) publishTick();\n"
+        "        if (armRagdollDtTickOn()) armRagdollDtTick(seconds);\n"
+        "        if (armRagdollTickDriveOn()) armRagdollTickDriveTick(context, seconds, tick + 1 == plan.ticks);\n")],
+    "fidelity tick number stays": [
+        ("    s.tick = physics_clock::fidelityTick().fetch_add(1, relaxed);\n", "    s.tick = 0;\n")],
+    "fidelity lists a vehicle without a body": [
+        ("        if (!body) continue;\n        if (s.vehicleCount == fidelity_log::maxVehicles) break;\n",
+         "        if (s.vehicleCount == fidelity_log::maxVehicles) break;\n")],
+    "fidelity speed is the position": [
+        ("        readPosition(static_cast<std::uint32_t>(body + bodyLinear), v.linear);\n",
+         "        readPosition(static_cast<std::uint32_t>(body + bodyPosition), v.linear);\n")],
+    "fidelity rotation is not read": [
+        ("        fidelity_log::orientation(rotation, v.orientation);\n", "        (void)rotation;\n")],
+    "fidelity switch ignored": [
+        ('bool fidelityLogOn() {\n    static const bool value = [] {\n'
+         '        const char* mode = std::getenv("MS_FIDELITY_LOG");\n',
+         'bool fidelityLogOn() {\n    static const bool value = [] {\n'
+         '        const char* mode = "1";\n')],
 }
 
 
@@ -2579,7 +2693,8 @@ CLOCK_MUTANTS = {
          "    if (predicted.ticks) return horizonOf(predicted);\n", "")],
     "drive horizon predicts on the clock": [("    Clock next = clock();\n", "    Clock& next = clock();\n")],
     "drive horizon of no tick is zero": [("    return static_cast<float>(1.0 / hz);\n", "    return 0.0f;\n")],
-    "plan clock keeps no wall time": [("    c.lastWallUs = wallUs;\n", "    c.lastWallUs = 0;\n")],
+    # keepPlan takes the wall time: the mutant keeps the parameter in use.
+    "plan clock keeps no wall time": [("    c.lastWallUs = wallUs;\n", "    c.lastWallUs = 0 * wallUs;\n")],
 }
 
 
@@ -2635,6 +2750,9 @@ def failing_cases(exe, environment):
         child.pop("MS_FRAME_TICKS", None)
         child.pop("MS_ARM_TRACE", None)
         child.pop("MS_VEHICLE_STEP_FIXTURE_TEST", None)
+        child.pop("MS_VEHICLE_FIDELITY", None)
+        child.pop("MS_FIDELITY_LOG", None)
+        child.pop("MS_TICK_PATTERN", None)
         if value is not None:
             child[VARIABLE] = value
         child.update(other)

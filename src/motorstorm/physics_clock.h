@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -80,6 +81,7 @@ struct Clock {
     unsigned plannedTicks = 0;  // ticks of the last plan; takePrevious() keeps this count
     std::int64_t lastWallUs = 0; // wall time of the last plan
     double lastRate = 0;         // time rate of the last plan
+    unsigned patternIndex = 0;   // next entry of MS_TICK_PATTERN
 };
 
 // One clock for each thread. The function is inline: both wrappers of one
@@ -98,6 +100,88 @@ inline void resetFrame() { clock() = Clock{}; }
 inline unsigned& planCount() {
     static thread_local unsigned value = 0;
     return value;
+}
+
+// The tick counter of the fidelity log (MS_FIDELITY_LOG, vehicle_step_log.cpp).
+// The frame wrapper stores 0 at the countdown end. The Havok wrapper takes
+// one count for each tick of the world step.
+inline std::atomic<std::uint64_t>& fidelityTick() {
+    static std::atomic<std::uint64_t> value{0};
+    return value;
+}
+
+// MS_TICK_PATTERN=<list>: the physics fidelity test (docs/NATIVE_GAME.md).
+// The ticks of a frame come from the list, cycling: 1,1,1,2 gives one tick in
+// three frames and two in the fourth. The plan does not read the wall time,
+// so the simulation is a function of the inputs and of the list. The switch
+// needs MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30. Without the switch the plan
+// is planClock.
+struct Pattern {
+    char text[maxTicks * 8];       // the list as the switch gives it
+    unsigned count = 0;            // entries of the list
+    unsigned ticks[maxTicks * 8];  // the entries
+};
+
+// The list of the switch, or nullptr without the switch (also with an empty
+// value). The first plan throws on a bad list: a 0, a value above the cap
+// of the plan or another character.
+inline const Pattern* tickPattern() {
+    static const Pattern* value = [] {
+        const char* mode = std::getenv("MS_TICK_PATTERN");
+        if (!mode || !*mode) return static_cast<Pattern*>(nullptr);
+        if (!wholeTickFrames())
+            throw std::runtime_error("MS_TICK_PATTERN needs MS_FRAME_TICKS=1");
+        Pattern p;
+        const std::size_t size = std::strlen(mode);
+        if (size >= sizeof p.text || mode[size - 1] == ',')
+            throw std::runtime_error("MS_TICK_PATTERN: a list of tick counts, such as 1,1,1,2");
+        std::memcpy(p.text, mode, size + 1);
+        for (const char* at = p.text; *at;) {
+            char* end = nullptr;
+            const unsigned long number = std::strtoul(at, &end, 10);
+            if (number < 1 || number > maxTicks || p.count == maxTicks * 8)
+                throw std::runtime_error("MS_TICK_PATTERN: each entry is a tick count from 1 to 8");
+            p.ticks[p.count++] = static_cast<unsigned>(number);
+            at = *end == ',' ? end + 1 : end;
+        }
+        return new Pattern(p);
+    }();
+    return value;
+}
+
+// The next entry of the list, for the thread that plans. It is part of the
+// clock: resetFrame starts the list again.
+inline unsigned& patternNext() { return clock().patternIndex; }
+
+// The frame time of the ticks: T1 gets whole microseconds.
+inline std::int64_t patternFrameUs(unsigned ticks) { return static_cast<std::int64_t>(ticks) * tickUs; }
+
+// Timer::Step runs after the present, so the game reads the step of T1 of
+// the frame before. Its gate of HavokUpdate passes when that step holds a
+// tick. The entry of a frame therefore runs the plan of the frame before:
+// an entry never takes the plan of its own frame, and the plan keeps its
+// ticks for the next frame. Every plan ends here: the plan of the wall time
+// and a plan of the list.
+inline void keepPlan(Clock& c, const FramePlan& plan, std::int64_t wallUs, double rate) {
+    c.previous = c.plan;
+    c.plan = plan;
+    c.plannedTicks = plan.ticks;
+    c.lastWallUs = wallUs;
+    c.lastRate = rate;
+}
+
+// A plan of the list: the next entry gives the ticks. One tick is rate / hz
+// seconds, also for the first tick: the clock has no partial tick. The wall
+// time is not read. The clock keeps the plan, as planClock does.
+inline FramePlan planPattern(const Pattern& pattern, Clock& c, std::int64_t wallUs, double rate) {
+    FramePlan plan;
+    plan.ticks = pattern.ticks[patternNext()];
+    patternNext() = (patternNext() + 1) % pattern.count;
+    plan.frameUs = patternFrameUs(plan.ticks);
+    plan.firstSeconds = static_cast<float>(rate / hz);
+    plan.tickSeconds = static_cast<float>(rate / hz);
+    keepPlan(c, plan, wallUs, rate);
+    return plan;
 }
 
 // Plans a frame of `wallUs` microseconds at the time rate `rate`. The frame
@@ -145,16 +229,7 @@ inline FramePlan planClock(Clock& c, std::int64_t wallUs, double rate) {
         ++plan.frameUs;
         c.micro -= 1.0;
     }
-    // Timer::Step runs after the present, so the game reads the step of T1 of
-    // the frame before. Its gate of HavokUpdate passes when that step holds a
-    // tick. The entry of a frame therefore runs the plan of the frame before:
-    // an entry never takes the plan of its own frame, and the plan keeps its
-    // ticks for the next frame.
-    c.previous = c.plan;
-    c.plan = plan;
-    c.plannedTicks = plan.ticks;
-    c.lastWallUs = wallUs;
-    c.lastRate = rate;
+    keepPlan(c, plan, wallUs, rate);
     return plan;
 }
 
@@ -164,6 +239,11 @@ inline FramePlan planClock(Clock& c, std::int64_t wallUs, double rate) {
 // the rate of the plan.
 inline FramePlan planFrame(std::int64_t wallUs, double rate) {
     ++planCount();
+    if (const Pattern* pattern = tickPattern()) {
+        if (planCount() == 1)
+            std::fprintf(stderr, "[physics] pattern=%s\n", pattern->text);
+        return planPattern(*pattern, clock(), wallUs, rate);
+    }
     return planClock(clock(), wallUs, rate);
 }
 

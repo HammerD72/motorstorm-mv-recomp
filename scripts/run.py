@@ -171,6 +171,8 @@ def main():
     target.add_argument('--target-cores',type=int,default=4,help='Physical cores with their SMT siblings for --target-profile deck (default 4)')
     target.add_argument('--target-memory-gib',type=float,default=8.0,help='Commit limit of the game in GiB for --target-profile deck (default 8)')
     target.add_argument('--target-cpu-scale',type=float,default=2.0,help='How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)')
+    ap.add_argument('--tick-pattern',default='',help='Physics fidelity test: the ticks of each frame come from this list, cycling, such as 1 or 1,1,1,2 (MS_TICK_PATTERN); requires --physics-hz 30 with --frame-ticks 1; empty keeps the plan of the wall time; prints one [physics] pattern line')
+    ap.add_argument('--fidelity-log',choices=('0','1'),default='0',help='Physics fidelity test: 1 prints one [fid] line per tick of the world step with the vehicles, the riders and the chase camera (MS_FIDELITY_LOG=1); k is 0 at the countdown end; use scripts/fid_compare.py on two runs')
     preset_defaults={}
     if chosen() in PRESETS:preset_defaults=mark(ap,chosen())
     args=ap.parse_args()
@@ -331,6 +333,8 @@ def main():
             raise SystemExit('Pose interpolation requires a matching --pose-interp 1 build; no process launched')
     if args.pose_interp != '0' and (args.physics_hz != '30' or args.frame_ticks != '1'):
         raise SystemExit('Pose interpolation requires --physics-hz 30 with --frame-ticks 1; no process launched')
+    if args.tick_pattern and (args.physics_hz != '30' or args.frame_ticks != '1'):
+        raise SystemExit('Tick pattern requires --physics-hz 30 with --frame-ticks 1; no process launched')
     if args.capture_jobs:
         identity = admitted['build_identity']
         if not identity.get('job_capture') or not identity.get('queue_call_observation'):
@@ -368,6 +372,11 @@ def main():
     env['MS_PHYSICS_HZ']=args.physics_hz
     env['MS_VEHICLE_TRAJECTORY']=args.vehicle_trajectory
     env['MS_FRAME_TICKS']=args.frame_ticks
+    env['MS_FIDELITY_LOG']=args.fidelity_log
+    if args.tick_pattern:
+        env['MS_TICK_PATTERN']=args.tick_pattern
+    else:
+        env.pop('MS_TICK_PATTERN', None)
     env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy
     env['MS_NATIVE_MEMORY_COPY_PROFILE']='1' if args.native_memory_copy_profile else '0'
     env['MS_NATIVE_BIND_AUTO']=args.native_bind_auto
@@ -585,6 +594,9 @@ def main():
     record['environment']['MS_PHYSICS_HZ'] = env['MS_PHYSICS_HZ']
     record['environment']['MS_VEHICLE_TRAJECTORY'] = env['MS_VEHICLE_TRAJECTORY']
     record['environment']['MS_FRAME_TICKS'] = env['MS_FRAME_TICKS']
+    record['environment']['MS_FIDELITY_LOG'] = env['MS_FIDELITY_LOG']
+    if 'MS_TICK_PATTERN' in env:
+        record['environment']['MS_TICK_PATTERN'] = env['MS_TICK_PATTERN']
     record['environment']['MS_NATIVE_MEMORY_COPY'] = env['MS_NATIVE_MEMORY_COPY']
     record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'] = env['MS_NATIVE_MEMORY_COPY_PROFILE']
     record['environment']['MS_NATIVE_BIND_AUTO'] = env['MS_NATIVE_BIND_AUTO']

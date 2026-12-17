@@ -1,5 +1,6 @@
 #include "ppu_recomp.h"
 #include "physics_clock.h"
+#include "fidelity_log.h"
 #include "transform_jobs.h"
 #include <algorithm>
 #include <cmath>
@@ -317,6 +318,11 @@ thread_local ChaseSample lastChase;
 // no Havok entry and has zeros in the thread-local counters above.
 std::atomic<std::uint64_t> publishedFrame{0}, publishedTick{0};
 bool armTrace();
+// The fidelity log (MS_FIDELITY_LOG): the lines of one tick of the world step.
+bool fidelityLogOn();
+void fidelityTickLine(ppu_context* context);
+void fidelityRider(ppu_context* context);
+void fidelityCameraSample(std::uint32_t camera);
 void publishTick() {
     publishedTick.store(trajectoryTick, relaxed);
     publishedFrame.store(trajectoryFrame, relaxed);
@@ -452,6 +458,7 @@ void advanceWorld(ppu_context* context, bool trace) {
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
+        if (fidelityLogOn()) fidelityTickLine(context);
         if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
         if (armRagdollTickDriveOn())
             armRagdollTickDriveTick(context, seconds, remaining + physics_clock::hz < tick);
@@ -497,6 +504,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         game_original_havok_update(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
+        if (fidelityLogOn()) fidelityTickLine(context);
         if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
         if (armRagdollTickDriveOn()) armRagdollTickDriveTick(context, seconds, tick + 1 == plan.ticks);
         if (armRagdollPerTickOn()) armRagdollPerTickTick(context, seconds, tick + 1 == plan.ticks);
@@ -811,6 +819,7 @@ void motorstorm_observe_chase_update(ppu_context* context) {
         liveTicks = 1;
     }
     game_original_chase_update(context, liveTicks, nullptr);
+    if (fidelityLogOn()) fidelityCameraSample(camera);
     if (!trace) return;
     // The frame line of the previous frame, before this frame changes the camera.
     if (finalCamera.calls && finalCamera.frame != trajectoryFrame) {
@@ -1232,6 +1241,115 @@ void readMidBones(std::uint32_t self, float (*position)[3]) {
         if (transforms && mid >= 0 && static_cast<std::uint32_t>(mid) < boneLimit)
             readPosition(transforms + boneBytes * static_cast<std::uint32_t>(mid), position[a]);
     }
+}
+
+// MS_FIDELITY_LOG=1 prints the state of each tick of the world step: the
+// physics fidelity test (docs/NATIVE_GAME.md). The lines come from
+// fidelity_log.h: the tick line, one line per vehicle, per rider and the
+// camera line. The state lives in thread-local storage: no allocation per
+// tick.
+bool fidelityLogOn() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_FIDELITY_LOG");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_FIDELITY_LOG must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+// The characters that IKFixUp saw in the last Havok frame and that can be
+// riders, and the camera after its last update.
+struct FidelityRider {
+    std::uint32_t vehicle = 0, character = 0;
+};
+thread_local FidelityRider fidelityRiderList[fidelity_log::maxRiders];
+thread_local unsigned fidelityRiderCount = 0;
+thread_local std::uint64_t fidelityRiderFrame = 0;
+thread_local float fidelityCamera[6] = {};
+thread_local bool fidelityCameraValid = false;
+thread_local fidelity_log::Sample fidelitySample;
+
+// IKFixUp runs for the characters of a frame. The list holds the characters
+// of one Havok frame: a new frame number starts a new list.
+void fidelityRider(ppu_context* context) {
+    const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    if (!self) return;
+    if (fidelityRiderFrame != trajectoryFrame) {
+        fidelityRiderFrame = trajectoryFrame;
+        fidelityRiderCount = 0;
+    }
+    for (unsigned i = 0; i < fidelityRiderCount; ++i)
+        if (fidelityRiderList[i].character == self) return;
+    if (fidelityRiderCount == fidelity_log::maxRiders) return;
+    fidelityRiderList[fidelityRiderCount++] = {vm_read32(self + characterVehicle), self};
+}
+
+// The bones of the arm trace set of a character in the world: for each arm
+// the middle bone and the end bone (the bone indices that IKFixUp uses).
+void fidelityBones(std::uint32_t self, float (*position)[3]) {
+    const auto controller = vm_read32(self + characterController);
+    const auto pose = vm_read32(self + characterPose);
+    const std::uint32_t transforms = pose ? vm_read32(pose + 0x10) : 0;
+    for (unsigned a = 0; a < arms; ++a) {
+        const int mid = controller ? guestInt(controller + 8 + 4 * a) : -1;
+        const int end = controller ? guestInt(controller + 0x10 + 4 * a) : -1;
+        if (transforms && mid >= 0 && static_cast<std::uint32_t>(mid) < boneLimit)
+            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(mid), position[2 * a]);
+        if (transforms && end >= 0 && static_cast<std::uint32_t>(end) < boneLimit)
+            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(end), position[2 * a + 1]);
+    }
+}
+
+// The camera after its update: the position is the second spring, the
+// direction goes from there to the look point.
+void fidelityCameraSample(std::uint32_t camera) {
+    readPosition(static_cast<std::uint32_t>(camera + spring2Offset), fidelityCamera);
+    readPosition(static_cast<std::uint32_t>(camera + lookOffset), fidelityCamera + 3);
+    for (unsigned i = 0; i < 3; ++i) fidelityCamera[3 + i] -= fidelityCamera[i];
+    fidelityCameraValid = true;
+}
+
+// The lines of one tick. Every active slot of the vehicle system with a body
+// is a vehicle. The riders are the characters of the list that ride one of
+// these vehicles. The tick number comes from physics_clock.
+void fidelityTickLine(ppu_context* context) {
+    fidelity_log::Sample& s = fidelitySample;
+    s = fidelity_log::Sample{};
+    s.tick = physics_clock::fidelityTick().fetch_add(1, relaxed);
+    const std::uint64_t system = vm_read32(vm_read32(context->gpr[2] + vehicleSystemSlot));
+    for (unsigned slot = 0; system && slot != vehicleSlots; ++slot) {
+        const std::uint64_t state = system + slot * slotStride;
+        const std::uint64_t action = vm_read8(state + activeOffset) ? vm_read32(state + actionOffset) : 0;
+        const std::uint64_t body = action ? vm_read32(action + actionBodyOffset) : 0;
+        if (!body) continue;
+        if (s.vehicleCount == fidelity_log::maxVehicles) break;
+        auto& v = s.vehicles[s.vehicleCount++];
+        v.id = vm_read32(state + idOffset);
+        readPosition(static_cast<std::uint32_t>(body + bodyPosition), v.position);
+        float rotation[9];
+        for (unsigned column = 0; column != 3; ++column)
+            readPosition(static_cast<std::uint32_t>(body + bodyRotation + 16 * column), rotation + 3 * column);
+        fidelity_log::orientation(rotation, v.orientation);
+        readPosition(static_cast<std::uint32_t>(body + bodyLinear), v.linear);
+        readPosition(static_cast<std::uint32_t>(body + bodyAngular), v.angular);
+    }
+    for (unsigned i = 0; i < fidelityRiderCount; ++i) {
+        const FidelityRider& rider = fidelityRiderList[i];
+        bool rides = false;
+        for (unsigned n = 0; n < s.vehicleCount; ++n) rides = rides || s.vehicles[n].id == rider.vehicle;
+        if (!rides || s.riderCount == fidelity_log::maxRiders) continue;
+        auto& r = s.riders[s.riderCount++];
+        r.vehicle = rider.vehicle;
+        r.character = rider.character;
+        fidelityBones(rider.character, r.bone);
+    }
+    s.camera = fidelityCameraValid;
+    for (unsigned i = 0; i < 3; ++i) {
+        s.cameraPosition[i] = fidelityCamera[i];
+        s.cameraDirection[i] = fidelityCamera[3 + i];
+    }
+    fidelity_log::print(s);
 }
 
 // The hkRagdollInstance of the character. RagDollController keeps it at +0x14
@@ -2563,6 +2681,7 @@ void motorstorm_observe_transform_local_to_world(ppu_context* context) {
 // Character::IKFixUp 0x236920. The line prints for the rider of the vehicle
 // of the player when a call of DoArmIK ran.
 void motorstorm_observe_ik_fixup(ppu_context* context) {
+    if (fidelityLogOn()) fidelityRider(context);
     if (!armTrace()) {
         game_original_ik_fixup(context);
         return;
