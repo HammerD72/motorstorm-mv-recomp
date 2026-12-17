@@ -1579,11 +1579,17 @@ last natural call and one tick as dt. The first tick of an entry gets no call.
 At one tick per frame no extra call runs. `driveToPose` reads `r3`, `f1` and
 `r6` only. `r6` points to the 0x30 bytes of the worldFromRoot transform. The
 observer copies these bytes at the natural call: their place is the frame of
-`DoRagdollFeedback`, which is dead at the next line. The extra call writes the
-copy below the stack pointer of the entry. Risk: guest code that runs in the
-call and writes there changes the target of that call. The switch applies to
-the rider of the player only. It needs `MS_PHYSICS_HZ=30` (`--physics-hz 30`)
-and `MS_FRAME_TICKS=1`. It does not run together with
+`DoRagdollFeedback`, which is dead at the next line. The extra call runs on a
+copy of the context and writes the copy in a frame of that copy. The frame
+starts at `r1 - 0x90` of the entry (rounded down to 16 bytes) with the back
+chain to `r1`. The copy is the top 0x30 bytes of the frame. The frame of
+`driveToPose` and the linkage area of the callee stay free. The first build
+wrote the copy at `r1 - 0x40`, which is the frame of `driveToPose`: its store
+at 0x9A0308 replaced word 0x24 of the target in each extra call. Risk: guest
+code that runs in the call and writes in that frame changes the target of that
+call. An extra call with a NaN or inf word in the copy does not run. The
+switch applies to the rider of the player only. It needs `MS_PHYSICS_HZ=30`
+(`--physics-hz 30`) and `MS_FRAME_TICKS=1`. It does not run together with
 `MS_ARM_RAGDOLL_PER_TICK=1`: both on throw at start-up. An unset value or 0
 switches it off. Measured rides: 0.
 
@@ -1592,12 +1598,20 @@ One `[armtdrive]` line per game second holds the counters of the second.
 with an extra call. `ticks_in_extra`: the ticks of those entries. `bones`: the
 bone count of the last saved call. `pointer_mismatch`: natural calls of the
 rider with another driver in `r3`. `saved_missing`: ticks from the second on
-without a saved call of the line before.
+without a saved call of the line before. `nonfinite`: such ticks without an
+extra call because the copy has a NaN or inf word. `other_calls`: calls from
+the feedback of a character that is not the rider. `lr_miss`: calls from
+another site. `bad_bones` and `bad_align`: calls of the rider that the
+observer rejects without a save.
 
 Check: the `arm tick drive` cases of
 `python scripts/check_vehicle_step_log.py`. The fixture overwrites the
 transform in the guest memory after each natural call: the extra call must use
-the saved bytes.
+the saved bytes. The case `arm tick drive frame` lets the stand-in of
+`driveToPose` write its frame and the linkage area of the callee before it
+reads the copy: the frame rule must hold and the bytes must be the saved
+bytes. The case `arm tick drive non-finite` puts inf and NaN in the copy: the
+extra call must not run.
 
 Ragdoll drive with the tick as dt. `MS_ARM_RAGDOLL_DT_TICK=1` (launcher
 option `--arm-ragdoll-dt-tick 1`) gives the time of one Havok tick as dt to

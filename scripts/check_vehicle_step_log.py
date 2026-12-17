@@ -249,7 +249,8 @@ HEADER = ("#pragma once\n#include <cstdint>\n"
           "std::uint32_t vm_read32(std::uint64_t address);\n"
           "std::uint64_t vm_read64(std::uint64_t address);\n"
           "std::uint8_t vm_read8(std::uint64_t address);\n"
-          "void vm_write32(std::uint64_t address, std::uint32_t value);\n")
+          "void vm_write32(std::uint64_t address, std::uint32_t value);\n"
+          "void vm_write64(std::uint64_t address, std::uint64_t value);\n")
 FIXTURE = r'''#include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "transform_jobs.h"
@@ -345,6 +346,11 @@ void vm_write32(unsigned offset, float value) {
 }
 // The hook writes the blend weight of the ragdoll through the real signature.
 void vm_write32(std::uint64_t address, std::uint32_t value) { guest[address / 4] = value; }
+// The extra call of the drive writes the back chain of its frame (8 bytes).
+void vm_write64(std::uint64_t address, std::uint64_t value) {
+    guest[address / 4] = static_cast<std::uint32_t>(value);
+    guest[address / 4 + 1] = static_cast<std::uint32_t>(value >> 32);
+}
 
 // The chase body reads four fields of the chassis. Each tick writes them.
 // The views start with the values of the last tick: with one clock for all,
@@ -1006,6 +1012,12 @@ int dtRound = 0, dtWrongController = 0, dtRoundNumber = 0;
 // rounds 1, 5, 9 and so on pass another driver (0x9600). The test sets
 // driveRound, driveRoundNumber and driveWrongDriver.
 int driveRound = 0, driveWrongDriver = 0, driveSkipCall = 0, driveRoundNumber = 0;
+// MS_VEHICLE_STEP_DRIVE_FRAME: the stand-in of driveToPose reads the frame of
+// each extra call. checked: the extra calls. bad: the calls with a broken
+// layout rule or with bytes that are not the saved bytes. driveSaved: the
+// 0x30 bytes of the last natural call of the rider.
+int driveFrame = 0, driveFrameChecked = 0, driveFrameBad = 0, driveNonFinite = 0;
+std::uint32_t driveSaved[12] = {};
 const std::uint32_t driveWorld = 0x9400;
 void game_original_ragdoll_feedback(ppu_context* ctx) {
     const float dt = static_cast<float>(ctx->fpr[1]);
@@ -1023,6 +1035,12 @@ void game_original_ragdoll_feedback(ppu_context* ctx) {
         drive.gpr[6] = driveWorld;
         for (int i = 0; i != 12; ++i)
             putFloat(driveWorld + 4 * i, i ? 0.0f : static_cast<float>(driveRoundNumber + 1));
+        // MS_VEHICLE_STEP_DRIVE_NAN: the rounds r % 4 == 1 hold inf in word 5
+        // and NaN in word 9 of the transform.
+        if (driveNonFinite && driveRoundNumber % 4 == 1) {
+            put(driveWorld + 4 * 5, 0x7F800000u);
+            put(driveWorld + 4 * 9, 0x7FC00000u);
+        }
         motorstorm_observe_drive_to_pose(&drive);
     }
     // A callee changes the volatile registers.
@@ -1030,9 +1048,41 @@ void game_original_ragdoll_feedback(ppu_context* ctx) {
 }
 
 // driveToPose reads r3, f1 and the 0x30 bytes at r6. extra: the call is not
-// the call of DoRagdollFeedback (lr is not 0x243ADC).
+// the call of DoRagdollFeedback (lr is not 0x243ADC). At the natural call of
+// the rider (ctl 0x9200) it keeps the 0x30 bytes: each extra call must read
+// them back.
+// MS_VEHICLE_STEP_DRIVE_FRAME: the body of driveToPose reads the 0x30 bytes
+// at r6 after it writes its frame, and after the import stub writes the
+// linkage area of the callee. The extra call has a frame in the copy of the
+// context. Read at the entry, with r1 = ctx->gpr[1]: the back chain [r1] is
+// 16 byte aligned and above r1; the linkage area of the callee is free
+// (r1 + 0x50 <= r6); the transform ends at the back chain at most
+// (r6 + 0x30 <= back chain). Then the stores: r1 + 0x08, r1 + 0x10, r1 + 0x18
+// and r1 + 0x28 (the TOC at 0x245E68), r1 - 0x1C (stw r0, 0xA4(r1) at
+// 0x9A0308) and r1 - 0xC0 (the back chain slot of the frame of stdu at
+// 0x9A02E4). Then the 12 words at r6 are the saved words. The natural calls
+// of the fixture have no frame: the rule is read at the extra calls only.
+void driveFrameRead(ppu_context* ctx, std::uint32_t world) {
+    const auto r1 = ctx->gpr[1];
+    const auto back = static_cast<std::uint64_t>(vm_read32(r1)) |
+                      static_cast<std::uint64_t>(vm_read32(r1 + 4)) << 32;
+    const std::uint64_t r6 = ctx->gpr[6];
+    bool good = !(back & 0xF) && back > r1 && r1 + 0x50 <= r6 && r6 + 0x30 <= back;
+    vm_write32(r1 + 0x08, 0x5A5A0008u);
+    vm_write32(r1 + 0x10, 0x5A5A0010u);
+    vm_write32(r1 + 0x18, 0x5A5A0018u);
+    vm_write32(r1 + 0x28, 0x5A5A0028u);
+    vm_write32(r1 - 0x1C, 0x5A5A0A04u);
+    vm_write32(r1 - 0xC0, 0x5A5A0000u);
+    for (int i = 0; i != 12; ++i) good = good && vm_read32(world + 4 * i) == driveSaved[i];
+    ++driveFrameChecked;
+    driveFrameBad += !good;
+}
 void game_original_drive_to_pose(ppu_context* ctx) {
     const auto world = static_cast<std::uint32_t>(ctx->gpr[6]);
+    if (ctx->lr == 0x00243ADC && ctx->gpr[3] == 0x9200u)
+        for (int i = 0; i != 12; ++i) driveSaved[i] = vm_read32(world + 4 * i);
+    if (driveFrame && ctx->lr != 0x00243ADC) driveFrameRead(ctx, world);
     std::printf("[fd] ctl=%X dt=%.4f wf=%.3f,%.3f,%.3f r=%X,%X,%X extra=%d\n",
                 static_cast<unsigned>(ctx->gpr[3]), static_cast<double>(static_cast<float>(ctx->fpr[1])),
                 static_cast<double>(guestFloatAt(world)), static_cast<double>(guestFloatAt(world + 4)),
@@ -1481,7 +1531,8 @@ void armDtCountTest() {
 // the test overwrites the transform in the guest memory (0x9400) with 77:
 // the frame of DoRagdollFeedback is dead at the next line. The game second
 // changes at the tick 60, in the round 56. The entry context has the stack
-// pointer 0xB000: the extra call writes the saved transform at 0xAFC0.
+// pointer 0xB000: the extra call sets r1 to 0xAF70, writes the back chain
+// 0xB000 there, and writes the saved transform at 0xAFD0 to 0xB000.
 void armDriveTest() {
     armDtGuest();
     put(0x9100 + 0x18, 0x9200);
@@ -1492,6 +1543,8 @@ void armDriveTest() {
     driveRound = 1;
     driveWrongDriver = std::getenv("MS_VEHICLE_STEP_DRIVE_WRONG") != nullptr;
     driveSkipCall = std::getenv("MS_VEHICLE_STEP_DRIVE_SKIP") != nullptr;
+    driveFrame = std::getenv("MS_VEHICLE_STEP_DRIVE_FRAME") != nullptr;
+    driveNonFinite = std::getenv("MS_VEHICLE_STEP_DRIVE_NAN") != nullptr;
     ppu_context call{};
     call.gpr[2] = 0;
     ppu_context step{};
@@ -1516,6 +1569,7 @@ void armDriveTest() {
         motorstorm_observe_apply_ragdoll(&call);
         putFloat(driveWorld, 77.0f);
     }
+    if (driveFrame) std::printf("[fdr] checked=%d bad=%d\n", driveFrameChecked, driveFrameBad);
     std::puts("ardrive ok");
 }
 
@@ -1762,23 +1816,30 @@ ARDT_COUNT_NOTRACE = "".join(line for _, line in count_lines(False))
 # observer saves nothing there. The first entry (3 ticks) follows no natural
 # call: saved_missing is 2. The entry of round 4 runs 2 ticks and the entry
 # of round 6 runs 3 ticks. The game second changes at the tick 30 (end of
-# round 26) and at the tick 60 (end of round 56): two [armtdrive] lines.
+# round 26) and at the tick 60 (end of round 56): two [armtdrive] lines. The
+# other character makes one call in each round, after the line of its second:
+# other_calls is 26 and 30. lr_miss, bad_bones and bad_align stay 0.
 DRIVE_ROUNDS = DT_TEST + tuple((0.0333, 1, 0, 0) for _ in range(50))
 DRIVE_WRONG = tuple(r for r in range(len(DRIVE_ROUNDS)) if r % 4 == 1)
 DRIVE_CALL = "[fd] ctl=%s dt=%s wf=%d.000,0.000,0.000 r=1111,2222,3333 extra=%d\n"
 DRIVE_LINE = ("[armtdrive] calls=%d extra=%d frames_extra=%d ticks_in_extra=%d bones=%d "
-              "pointer_mismatch=%d saved_missing=%d tid=N\n")
+              "pointer_mismatch=%d saved_missing=%d nonfinite=%d other_calls=%d lr_miss=%d bad_bones=%d "
+              "bad_align=%d tid=N\n")
 
 
-def drive_output(rounds, on, wrong=(), skip=()):
+def drive_output(rounds, on, wrong=(), skip=(), frame=False, nonfinite=()):
     """stdout and stderr of the drive test. `on`: MS_ARM_RAGDOLL_TICK_DRIVE=1.
     The rounds in `wrong` pass the driver 0x9600 to the drive of the rider.
-    The rounds in `skip` run no ApplyRagdoll of the rider."""
+    The rounds in `skip` run no ApplyRagdoll of the rider. `frame`: the test
+    MS_VEHICLE_STEP_DRIVE_FRAME; its [fdr] line counts the extra calls. The
+    saved call of a round in `nonfinite` has a NaN or inf word: an extra call
+    that would use it does not run."""
     out = ""
     tick = saved_tick = 0
     saved = None
-    calls = extra = frames = ticks_extra = mismatch = missing = 0
+    calls = extra = frames = ticks_extra = mismatch = missing = others = refused = 0
     lines = ""
+    checked = 0
     for r, (dt, ticks, _frame, _tick) in enumerate(rounds):
         for index in range(ticks):
             tick += 1
@@ -1787,14 +1848,18 @@ def drive_output(rounds, on, wrong=(), skip=()):
             if saved is None or tick != saved_tick + index + 1:
                 missing += 1
                 continue
+            if saved in nonfinite:
+                refused += 1  # a NaN or inf word in the saved transform
+                continue
             out += DRIVE_CALL % ("9200", "0.0333", saved + 1, 1)
             extra += 1
+            checked += 1
             if index == 1:
                 frames += 1
                 ticks_extra += ticks
         if on and tick and tick % 30 == 0:
-            lines += DRIVE_LINE % (calls, extra, frames, ticks_extra, 4, mismatch, missing)
-            calls = extra = frames = ticks_extra = mismatch = missing = 0
+            lines += DRIVE_LINE % (calls, extra, frames, ticks_extra, 4, mismatch, missing, refused, others, 0, 0, 0)
+            calls = extra = frames = ticks_extra = mismatch = missing = others = refused = 0
         other = r in wrong
         if r not in skip:
             natural = "0.0333" if on and ticks else "%.4f" % dt
@@ -1809,6 +1874,9 @@ def drive_output(rounds, on, wrong=(), skip=()):
         out += "[fe] ctl=9900 dt=%.4f\n" % dt
         out += DRIVE_CALL % ("9600" if other else "9700", "%.4f" % dt, r + 1, 0)
         out += "[fa] self=A000 dt=%.4f\n" % dt
+        others += 1  # the other character made one call that is not from the rider
+    if frame:
+        out += "[fdr] checked=%d bad=0\n" % checked
     return out + "ardrive ok\n", lines
 
 
@@ -1817,6 +1885,15 @@ DRIVE_OUT_OFF, DRIVE_OFF = drive_output(DRIVE_ROUNDS, False)
 DRIVE_OUT_WRONG, DRIVE_WRONG_LINES = drive_output(DRIVE_ROUNDS, True, DRIVE_WRONG)
 DRIVE_SKIP = tuple(r for r in range(57) if r % 4 == 3)
 DRIVE_OUT_SKIP, DRIVE_SKIP_LINES = drive_output(DRIVE_ROUNDS, True, (), DRIVE_SKIP)
+# The frame of the extra call (MS_VEHICLE_STEP_DRIVE_FRAME): the same lines,
+# and one [fdr] line before `ardrive ok` with the three extra calls.
+DRIVE_OUT_FRAME, DRIVE_FRAME = drive_output(DRIVE_ROUNDS, True, frame=True)
+# The finite guard (MS_VEHICLE_STEP_DRIVE_NAN): the rounds r % 4 == 1 pass inf
+# in word 5 and NaN in word 9. The saved call of round 5 is such a call: the
+# two extra calls of the entry of round 6 do not run. extra is 1, nonfinite is
+# 2, and the entry of round 6 has no frame_extra.
+DRIVE_NAN_ROUNDS = tuple(r for r in range(len(DRIVE_ROUNDS)) if r % 4 == 1)
+DRIVE_OUT_NAN, DRIVE_NAN = drive_output(DRIVE_ROUNDS, True, nonfinite=DRIVE_NAN_ROUNDS)
 DRIVE_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardrive", "MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30"}
 # The cap of the blend weight (MS_VEHICLE_STEP_FIXTURE_TEST=ablend): the
 # game values of the weight, the target and the step of the two controllers
@@ -1905,6 +1982,10 @@ CASES = {
                         dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="2")),
     # The ragdoll drive refreshed at each further tick (MS_VEHICLE_STEP_FIXTURE_TEST=ardrive).
     "arm tick drive": (None, DRIVE_OUT, DRIVE, dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="1")),
+    "arm tick drive frame": (None, DRIVE_OUT_FRAME, DRIVE_FRAME,
+                             dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="1", MS_VEHICLE_STEP_DRIVE_FRAME="1")),
+    "arm tick drive non-finite": (None, DRIVE_OUT_NAN, DRIVE_NAN,
+                                  dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="1", MS_VEHICLE_STEP_DRIVE_NAN="1")),
     "arm tick drive off": (None, DRIVE_OUT_OFF, DRIVE_OFF, dict(DRIVE_ENV, MS_ARM_RAGDOLL_TICK_DRIVE="0")),
     "arm tick drive unset": (None, DRIVE_OUT_OFF, DRIVE_OFF, DRIVE_ENV),
     "arm tick drive other driver": (None, DRIVE_OUT_WRONG, DRIVE_WRONG_LINES,
@@ -1982,6 +2063,27 @@ HOOK_MUTANTS = {
         "    drive.second = second;\n"
         "    if (!report) return;\n",
         "    drive.second = second;\n    return;\n")],
+    # The frame of the extra call (MS_VEHICLE_STEP_DRIVE_FRAME) and its finite
+    # guard (MS_VEHICLE_STEP_DRIVE_NAN). The first three mutants move the copy
+    # into the frame of driveToPose, into the linkage area, or below the frame
+    # without a back chain: the stand-in of driveToPose reads the rule.
+    "tick drive buffer at r1 - 0x40": [(
+        "        const auto entrySp = context->gpr[1];\n"
+        "        const auto frame = (entrySp - 0x90) & ~std::uint64_t(0xF);\n"
+        "        vm_write64(frame, entrySp);  // back chain\n"
+        "        const auto buffer = static_cast<std::uint32_t>(frame + 0x60);  // 0x30 bytes\n",
+        "        const auto buffer = static_cast<std::uint32_t>((context->gpr[1] - 0x40) & ~std::uint64_t(0xF));\n"),
+        ("    call.gpr[1] = frame;\n", "")],
+    "tick drive buffer in the linkage area": [
+        ("frame + 0x60);  // 0x30 bytes", "frame + 0x10);  // 0x30 bytes")],
+    "tick drive buffer at r1 - 0x100": [(
+        "        const auto entrySp = context->gpr[1];\n"
+        "        const auto frame = (entrySp - 0x90) & ~std::uint64_t(0xF);\n"
+        "        vm_write64(frame, entrySp);  // back chain\n"
+        "        const auto buffer = static_cast<std::uint32_t>(frame + 0x60);  // 0x30 bytes\n",
+        "        const auto buffer = static_cast<std::uint32_t>((context->gpr[1] - 0x100) & ~std::uint64_t(0xF));\n"),
+        ("    call.gpr[1] = frame;\n", "")],
+    "tick drive without the finite guard": [("    } else if (!drive.finite) {\n", "    } else if (false) {\n")],
     # The controller of the feedback call and the counters of the path.
     "ragdoll dt compares r3 with the address of the field": [
         ("context->gpr[3] != controller", "context->gpr[3] != dt.self + characterRagdoll")],

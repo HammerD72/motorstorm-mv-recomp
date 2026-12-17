@@ -2151,20 +2151,20 @@ void armRagdollBlendLine() {
 // of the call is the word at r3 + 0x18 (0x9A033C). At the natural call r6 is
 // r1 + 0x90 of the frame of DoRagdollFeedback (stdu r1, -0x250), which is
 // dead at the next line: the observer copies the 0x30 bytes to a host buffer.
-// The extra call writes them at r1 - 0x40 of the entry context, below its
-// stack pointer. driveToPose loads the three vectors before it writes its
-// frame there (the stores at 0x9A0330 and 0x9A0334), and r6 is overwritten
-// at 0x9A0354 before its only call. Risk: guest code that runs in the call
-// and writes the 0x30 bytes below the entry stack pointer changes the target
-// of that call. The buffer lives for one lifted call. No allocator.
+// The extra call writes them in a frame of the copy of the context (the rule
+// is at the buffer), not at r1 - 0x40 of the entry: that is the frame of
+// driveToPose (stdu r1, -0xC0 at 0x9A02E4), and its store at 0x9A0308 (stw r0,
+// 0xA4(r1), r1 - 0x1C) runs before the third vector load at 0x9A0320. Word
+// 0x24 of the target was replaced in each extra call of the first build. Risk:
+// guest code that runs in the call and writes in that frame changes the
+// target of that call. The buffer lives for one lifted call. No allocator.
 // The observer accepts a call only when lr is 0x243ADC and r3 is the word at
 // controller + 0x18 of the rider: the driver pointer, not the address of the
 // field. One [armtdrive] line per game second holds the counters of the
-// second: `calls`: saved natural calls; `extra`: extra calls; `frames_extra`:
-// entries with an extra call; `ticks_in_extra`: the ticks of those entries;
-// `bones`: the bone count of the last saved call; `pointer_mismatch`: natural
-// calls of the rider with another driver in r3; `saved_missing`: ticks from
-// the second on without a saved call of the line before.
+// second (the list is at armRagdollTickDriveLine): `calls` and `extra` count
+// the saved natural calls and the extra calls; `saved_missing` and `nonfinite`
+// the ticks without one; `other_calls`, `lr_miss`, `bad_bones` and `bad_align`
+// the calls that get no save.
 // MS_ARM_RAGDOLL_PER_TICK=1 does not run together with this switch: both on
 // throw at start-up. An unset value or 0 switches it off. Measured rides: 0.
 [[maybe_unused]] bool armRagdollTickDriveOn() {
@@ -2189,6 +2189,7 @@ struct RagdollTickDrive {
     std::uint32_t world[ragdollDriveWords] = {};
     std::uint64_t tick = 0;
     bool saved = false, called = false;
+    bool finite = false;  // the saved transform has no NaN or inf word
     // The entry of HavokUpdate: its ticks so far and the time of its last tick.
     unsigned entryTicks = 0;
     std::uint64_t ticks = 0;
@@ -2196,7 +2197,8 @@ struct RagdollTickDrive {
     bool frameExtra = false;  // the entry got an extra call
     // The counters of the game second.
     std::uint64_t calls = 0, extra = 0, framesExtra = 0, ticksInExtra = 0, pointerMismatch = 0,
-                  savedMissing = 0, second = ~std::uint64_t(0);
+                  savedMissing = 0, nonfinite = 0, otherCalls = 0, lrMiss = 0, badBones = 0, badAlign = 0,
+                  second = ~std::uint64_t(0);
 };
 thread_local RagdollTickDrive ragdollTickDrive;
 
@@ -2216,11 +2218,24 @@ void armRagdollTickDriveTick(ppu_context* context, float seconds, bool last) {
     if (count == 1) return;  // the first tick keeps the command of the line before
     if (!drive.saved || trajectoryTick != drive.tick + count) {
         ++drive.savedMissing;
+    } else if (!drive.finite) {
+        ++drive.nonfinite;  // a NaN or inf word in the saved transform
     } else {
         // The entry keeps its registers: the call runs on a copy of its context.
+        // The copy gets a frame below the stack pointer of the entry. The frame
+        // of the callee and the stores of the lifted stubs stay below the frame
+        // and in its linkage area (frame to frame + 0x50). The transform is the
+        // top of the frame. The first build wrote it at r1 - 0x40 of the entry,
+        // which is the frame of driveToPose (r1 - 0xC0 to r1): the store at
+        // 0x9A0308 (stw r0, 0xA4(r1), r1 - 0x1C) replaced word 0x24 before the
+        // third vector load at 0x9A0320.
         ppu_context call = *context;
-        const auto buffer = static_cast<std::uint32_t>((context->gpr[1] - 0x40) & ~std::uint64_t(0xF));
+        const auto entrySp = context->gpr[1];
+        const auto frame = (entrySp - 0x90) & ~std::uint64_t(0xF);
+        vm_write64(frame, entrySp);  // back chain
+        const auto buffer = static_cast<std::uint32_t>(frame + 0x60);  // 0x30 bytes
         for (unsigned i = 0; i != ragdollDriveWords; ++i) vm_write32(buffer + 4 * i, drive.world[i]);
+        call.gpr[1] = frame;
         call.gpr[2] = drive.toc;
         call.gpr[3] = drive.driver;
         call.gpr[4] = drive.r4;
@@ -2242,6 +2257,17 @@ void armRagdollTickDriveTick(ppu_context* context, float seconds, bool last) {
 
 // The end of the entry of HavokUpdate. A new game second prints the line of
 // the second before. One write: the lines of two threads do not interleave.
+// The counters of the second: `calls`: saved natural calls; `extra`: extra
+// calls; `frames_extra`: entries with an extra call; `ticks_in_extra`: the
+// ticks of those entries; `bones`: the bone count of the last saved call;
+// `pointer_mismatch`: natural calls of the rider with another driver in r3;
+// `saved_missing`: ticks from the second on without a saved call of the line
+// before; `nonfinite`: such ticks without an extra call because the saved
+// transform has a NaN or inf word; `other_calls`: calls of DoRagdollFeedback
+// of a character that is not the rider; `lr_miss`: calls of driveToPose from
+// another site than 0x243AD8; `bad_bones`, `bad_align`: calls of the rider
+// that the observer does not save (bone count 0 or above 4096, r6 not 16
+// byte aligned).
 void armRagdollTickDriveLine() {
     RagdollTickDrive& drive = ragdollTickDrive;
     const std::uint64_t second = trajectoryTick / 30;
@@ -2249,20 +2275,27 @@ void armRagdollTickDriveLine() {
     const bool report = drive.second != ~std::uint64_t(0);
     drive.second = second;
     if (!report) return;
-    char line[320];
+    char line[512];  // the longest line is 415 bytes: 13 counters of 20 digits
     const int written = std::snprintf(line, sizeof(line),
                                       "[armtdrive] calls=%llu extra=%llu frames_extra=%llu ticks_in_extra=%llu "
-                                      "bones=%llu pointer_mismatch=%llu saved_missing=%llu tid=%llu\n",
+                                      "bones=%llu pointer_mismatch=%llu saved_missing=%llu nonfinite=%llu "
+                                      "other_calls=%llu lr_miss=%llu bad_bones=%llu bad_align=%llu tid=%llu\n",
                                       static_cast<unsigned long long>(drive.calls), static_cast<unsigned long long>(drive.extra),
                                       static_cast<unsigned long long>(drive.framesExtra),
                                       static_cast<unsigned long long>(drive.ticksInExtra),
                                       static_cast<unsigned long long>(drive.bones),
                                       static_cast<unsigned long long>(drive.pointerMismatch),
                                       static_cast<unsigned long long>(drive.savedMissing),
+                                      static_cast<unsigned long long>(drive.nonfinite),
+                                      static_cast<unsigned long long>(drive.otherCalls),
+                                      static_cast<unsigned long long>(drive.lrMiss),
+                                      static_cast<unsigned long long>(drive.badBones),
+                                      static_cast<unsigned long long>(drive.badAlign),
                                       static_cast<unsigned long long>(hostThreadId()));
     std::fwrite(line, 1, static_cast<std::size_t>(written > 0 ? written : 0), stderr);
     drive.calls = drive.extra = drive.framesExtra = drive.ticksInExtra = 0;
-    drive.pointerMismatch = drive.savedMissing = 0;
+    drive.pointerMismatch = drive.savedMissing = drive.nonfinite = 0;
+    drive.otherCalls = drive.lrMiss = drive.badBones = drive.badAlign = 0;
 }
 
 // The entry of ApplyRagdoll. The rider of the vehicle of the player is the
@@ -2293,7 +2326,14 @@ void armRagdollTickDriveFeedback(ppu_context* context) {
 // controller: the word at controller + 0x18, not the address of the field.
 void armRagdollTickDriveSave(ppu_context* context) {
     RagdollTickDrive& drive = ragdollTickDrive;
-    if (!drive.called || context->lr != 0x00243ADC) return;
+    if (context->lr != 0x00243ADC) {
+        ++drive.lrMiss;
+        return;
+    }
+    if (!drive.called) {
+        ++drive.otherCalls;  // the feedback of a character that is not the rider
+        return;
+    }
     const auto driver = static_cast<std::uint32_t>(context->gpr[3]);
     if (driver != vm_read32(drive.controller + 0x18)) {
         ++drive.pointerMismatch;
@@ -2301,8 +2341,20 @@ void armRagdollTickDriveSave(ppu_context* context) {
     }
     const std::uint32_t bones = vm_read32(driver + 0x18);
     const auto world = static_cast<std::uint32_t>(context->gpr[6]);
-    if (!bones || bones > 4096 || world & 0xF) return;
+    if (!bones || bones > 4096) {
+        ++drive.badBones;
+        return;
+    }
+    if (world & 0xF) {
+        ++drive.badAlign;
+        return;
+    }
     for (unsigned i = 0; i != ragdollDriveWords; ++i) drive.world[i] = vm_read32(world + 4 * i);
+    // A NaN or inf word has the eight exponent bits set: no extra call then.
+    bool finite = true;
+    for (unsigned i = 0; i != ragdollDriveWords; ++i)
+        finite = finite && (drive.world[i] & 0x7F800000u) != 0x7F800000u;
+    drive.finite = finite;
     drive.driver = driver;
     drive.r4 = static_cast<std::uint32_t>(context->gpr[4]);
     drive.r5 = static_cast<std::uint32_t>(context->gpr[5]);
