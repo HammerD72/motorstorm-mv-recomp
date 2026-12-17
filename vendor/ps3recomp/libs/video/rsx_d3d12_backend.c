@@ -3469,18 +3469,30 @@ static int dr_num_rts(const D3D12DrawRecord* dr)
  * 16x16x16 / 8x8x8 B8 volume with three coordinates (#272); reading it as a
  * 2D image mixed Z slices into the mask and dropped the third coordinate, so
  * the box showed its sides or filled in completely. Compressed (VTC) volumes
- * keep the old path and are reported once by vp_upload_tex_slot. */
+ * keep the old path unless RSX_TEX3D_BC=1 (below). */
 static int tex3d_on(void)
 {
     static int v = -1;
     if (v < 0) { const char* e = getenv("RSX_TEX3D"); v = !(e && e[0] == '0'); }
     return v;
 }
+/* RSX_TEX3D_BC=1: block-compressed (DXT1/23/45) volumes take the 3D path too,
+ * out of their VTC layout (rsx_texture_decode_volume). Off, they keep the 2D
+ * treatment, which samples only the first slice. MotorStorm's boost fire
+ * trail (ParticleFire_PS, particleDiffuseMap3D) is a DXT1 volume whose first
+ * slices are black, so on the 2D path the flames never show. */
+static int tex3d_bc_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("RSX_TEX3D_BC"); v = e && e[0] == '1'; }
+    return v;
+}
 static int tex_unit_volume(const D3D12DrawRecord* dr, int u)
 {
     const u32 base = dr->tex[u].fmt & 0x9Fu;
+    const int bc = base == 0x86u || base == 0x87u || base == 0x88u;
     return tex3d_on() && dr->tex[u].set && !dr->tex[u].cube && dr->tex[u].depth > 1u &&
-           base != 0x86u && base != 0x87u && base != 0x88u;
+           (!bc || tex3d_bc_on());
 }
 static u32 dr_cube_mask(const D3D12DrawRecord* dr)
 {
@@ -4578,7 +4590,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
      * never Morton-swizzled on RSX). Row of blocks = (w/4)*blocksize. */
     u32 blkrow  = dxt ? tl.row_bytes : 0;
     u32 blkrows = dxt ? tl.rows      : 0;
-    if (depth < 1u || cube || dxt) depth = 1u;   /* volumes: uncompressed, non-cube */
+    if (depth < 1u || cube || (dxt && !tex3d_bc_on())) depth = 1u;   /* volumes: non-cube; DXT only with RSX_TEX3D_BC */
     const int vol = depth > 1u;
     if (vol && (w > 256u || h > 256u || depth > 256u || (tl.swizzled && (depth & (depth - 1u))))) {
         static int warned;
@@ -4595,7 +4607,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     if (!levels) return -1;
     const u32 src_bytes = levels > 1u
         ? mip_lv[levels - 1u].offset + mip_lv[levels - 1u].tl.face_bytes
-        : (dxt ? (blkrow * blkrows) : (w * h * bpp * depth));
+        : (dxt ? (blkrow * blkrows * depth) : (w * h * bpp * depth));
     const u32 key_off = off;         /* lookup key: the offset as bound */
     /* Sparse checksum of a texture's source bytes -- enough to notice an
      * animated surface changing, cheap enough to run on every bind. */
@@ -4951,10 +4963,10 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
      * semantics and lives in rsx_texture_layout.c, so a second backend gets
      * it by calling this rather than porting the loops again. */
     if (vol) {
-        /* All depth slices, rows `pitch` apart and slices pitch*h apart --
+        /* All depth slices, rows `pitch` apart and slices pitch*h (block rows: pitch*blkrows) apart --
          * the placed footprint the Texture3D copy below reads. */
-        if ((u64)off + (u64)tl.row_bytes * h * depth > (UINT64_C(1) << 32) ||
-            rsx_texture_decode_volume(mapped, pitch, pitch * h, vm_base + off, w, h, depth, &tl,
+        if ((u64)off + (u64)tl.face_bytes * depth > (UINT64_C(1) << 32) ||
+            rsx_texture_decode_volume(mapped, pitch, pitch * (dxt ? blkrows : h), vm_base + off, w, h, depth, &tl,
                                       rsx_texture_argb_is_rgba()) != 0) {
             fprintf(stderr, "[RSXTEXTURE] 3D volume decode failed off=%08X %ux%ux%u fmt=%02X\n", off, w, h, depth, fmt);
             abort();
