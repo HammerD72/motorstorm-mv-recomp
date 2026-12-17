@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1171 switch names in 4 tables.
-468 rows have a complete mention. 703 rows have none.
+Scan result: 1174 switch names in 4 tables.
+470 rows have a complete mention. 704 rows have none.
 
 Exclusions of the scan:
 
@@ -60,6 +60,7 @@ order of the first file in repository path order, and the `help=` text of that c
 |---|---|---|---|---|
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py:20 |  |  |
 | `--against` | flag | scripts/bench_rsx_decode.py:138 | `measure the worktree decoder against this Git revision` | `docs/VENDOR.md` |
+| `--align` | flag | scripts/fid_compare.py:495 | `k = 0 at GO (default), at the countdown end before the race, or as logged` | `docs/NATIVE_GAME.md` |
 | `--all` | flag | scripts/gen_hle_nids.py:65 | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
 | `--allow-stale-lift` | flag | scripts/project.py:122 | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py:156 |  | `docs/RUN_RETENTION.md` |
@@ -73,6 +74,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--baseline` | flag | scripts/check_rsx_record_cb_extent.py:118 | `revision whose vp_record_cb is compiled for the digest comparison` | `docs/BUILDING.md` |
 | `--bench` | flag | scripts/check_particle_bound_entries.py:338 | `measure lifted against native with this many passes` | `docs/VENDOR.md` |
 | `--benchmark` | flag | scripts/check_fp_snapshot.py:10 |  |  |
+| `--brief` | flag | scripts/fid_compare.py:503 | `no detailed jitter tables` | `docs/NATIVE_GAME.md` |
 | `--build` | flag | scripts/check_pvs_kernel.py:41 | `compile the engines before the check` |  |
 | `--build-dir` | flag | scripts/project.py:84 | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
 | `--cache` | flag | scripts/bench_spu_call_path.py:311 | `measure the admission cache fixture of scripts/fixtures/spu_owned_cache.h in the gate of the hop loop against the worktree` |  |
@@ -102,9 +104,9 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--d3d12-debug` | flag | scripts/run.py:93 | `Explicit API validation selection; default preserves build policy and assertions stay enabled` | `docs/OPERATIONS.md` |
 | `--dat` | flag | scripts/analysis/audit_ms1_asset_names.py:18 |  | `docs/BUILDING.md` |
 | `--days` | flag | scripts/prune_runs.py:221 |  |  |
-| `--dead-mm` | flag | scripts/fid_compare.py:279 | `dead band of the jitter table in mm` | `docs/NATIVE_GAME.md` |
+| `--dead-m` | flag | scripts/fid_compare.py:500 | `dead bands of the jitter tables in m` | `docs/NATIVE_GAME.md` |
 | `--deck-csv` | flag | scripts/check_rsx_native_pass.py:336 | `rsx_draws.csv of the Deck run` |  |
-| `--deg` | flag | scripts/fid_compare.py:278 | `threshold of an orientation in degrees` | `docs/NATIVE_GAME.md` |
+| `--deg` | flag | scripts/fid_compare.py:499 | `limit of an orientation difference in degrees` | `docs/NATIVE_GAME.md` |
 | `--depth-observer` | flag | scripts/native_game_binding.py:763 |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py:41 | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
 | `--disc` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
@@ -158,6 +160,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--images` | flag | scripts/spu/extract_ms1_named.py:240 | `also place the wrapped PM ELF beside the class-A SPU ELFs` | `docs/BUILDING.md` |
 | `--index` | flag | scripts/analysis/audit_ms1_asset_names.py:16 |  | `docs/BUILDING.md` |
 | `--iterations` | flag | scripts/check_spu_stage_probe.py:639 |  | `docs/VENDOR.md` |
+| `--jitter-only` | flag | scripts/fid_compare.py:502 | `only the jitter lines of one or two runs` |  |
 | `--job-capture-execution-pc` | flag | scripts/run.py:80 | `Retain execution events matching a raw source or target SPU PC; repeat up to 32 times` | `docs/OPERATIONS.md` |
 | `--job-capture-seconds` | flag | scripts/run.py:79 | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
 | `--job-dump` | flag | scripts/run.py:168 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
@@ -166,7 +169,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--jobmod-header-fnv` | flag | scripts/run.py:148 | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py:660 | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
 | `--jobs` | flag | scripts/check_pvs_kernel.py:38 | `number of complete jobs (default: all)` | `docs/BUILDING.md` |
-| `--json` | flag | scripts/fid_compare.py:280 | `write the report to this file` | `docs/NATIVE_GAME.md` |
+| `--json` | flag | scripts/fid_compare.py:504 | `write the report to this file` | `docs/NATIVE_GAME.md` |
 | `--keep` | flag | scripts/bench_rsx_fifo.py:97 | `keep the build directory` |  |
 | `--keys-dir` | flag | scripts/project.py:69 | `Private headers and optional keys.json` | `docs/BUILDING.md` |
 | `--label` | flag | scripts/native_pad.py:268 |  |  |
@@ -255,7 +258,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--pm-native-services` | flag | scripts/run.py:149 | `Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
 | `--pm-svc-verify` | flag | scripts/run.py:150 | `Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services` | `docs/OPERATIONS.md` |
 | `--polls` | flag | scripts/native_pad.py:267 |  |  |
-| `--pos-mm` | flag | scripts/fid_compare.py:276 | `threshold of a position in mm` | `docs/NATIVE_GAME.md` |
+| `--pos-m` | flag | scripts/fid_compare.py:497 | `limit of a position difference in m` | `docs/NATIVE_GAME.md` |
 | `--pose-interp` | flag | scripts/project.py:119 | `1 binds the nine render pose interpolation hooks of issue 333 and compiles src/motorstorm/pose_interpolation.cpp; 0, the default: no binding, no source and no definition change` | `docs/NATIVE_GAME.md` |
 | `--pose-interp-log` | flag | scripts/run.py:163 | `Pose interpolation log: 1 prints one [pose] line per vehicle and present and the [pose-facts] lines of step 1, with or without --pose-interp 1; requires a matching --pose-interp 1 build` | `docs/OPERATIONS.md` |
 | `--pose-interpolation` | flag | scripts/native_game_binding.py:789 | `Bind the nine pose interpolation hooks of issue 333` |  |
@@ -307,7 +310,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-mutants` | flag | scripts/check_native_shadow_pass.py:621 |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py:663 | `read each production file below this directory when it exists there` |  |
-| `--speed-mm` | flag | scripts/fid_compare.py:277 | `threshold of a speed in mm/s` | `docs/NATIVE_GAME.md` |
+| `--speed-m` | flag | scripts/fid_compare.py:498 | `limit of a speed difference in m/s` | `docs/NATIVE_GAME.md` |
 | `--spu-dma-fast` | flag | scripts/run.py:153 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py:124 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-float-trust-scope` | flag | scripts/project.py:77 | `1 defines SPU_FLOAT_TRUST_SCOPE=1 for every unit: the SPU float fast forms trust the mode of a float scope and skip the MXCSR probe; 0, the default: no definition, each call probes MXCSR` | `docs/BUILDING.md` |
@@ -336,7 +339,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--target-cpu-scale` | flag | scripts/run.py:173 | `How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)` | `docs/OPERATIONS.md` |
 | `--target-memory-gib` | flag | scripts/run.py:172 | `Commit limit of the game in GiB for --target-profile deck (default 8)` | `docs/OPERATIONS.md` |
 | `--target-profile` | flag | scripts/run.py:170 | `Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit` | `docs/OPERATIONS.md` |
-| `--test` | flag | scripts/fid_compare.py:281 | `run the five cases with authored logs` | `docs/NATIVE_GAME.md` |
+| `--test` | flag | scripts/fid_compare.py:505 | `run the cases with authored logs` | `docs/NATIVE_GAME.md` |
 | `--texture-cache-mib` | flag | scripts/run.py:137 | `Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it` | `docs/OPERATIONS.md` |
 | `--texture-mips` | flag | scripts/run.py:138 | `Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)` | `docs/OPERATIONS.md` |
 | `--texture-retention` | flag | scripts/run.py:134 | `Explicit reference or bounded persistent DX12 texture cache` | `docs/OPERATIONS.md` |
@@ -543,14 +546,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_ANSWER` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:218 |  |  |
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:73 |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:171 |  |  |
-| `MS_ARM_RAGDOLL_BLEND` | env | src/motorstorm/vehicle_step_log.cpp:2293 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_BLEND` | env | src/motorstorm/vehicle_step_log.cpp:2314 |  | `docs/NATIVE_GAME.md` |
 | `MS_ARM_RAGDOLL_BLEND_ZERO` | env | src/motorstorm/vehicle_step_log.cpp:1087 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_DT_PLAN` | env | src/motorstorm/vehicle_step_log.cpp:2098 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_DT_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2063 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_PER_TICK` | env | src/motorstorm/vehicle_step_log.cpp:1826 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_POS_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1648 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_ROT_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1649 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_TICK_DRIVE` | env | src/motorstorm/vehicle_step_log.cpp:2398 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_DT_PLAN` | env | src/motorstorm/vehicle_step_log.cpp:2119 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_DT_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2084 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_PER_TICK` | env | src/motorstorm/vehicle_step_log.cpp:1847 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_POS_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1669 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_ROT_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1670 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_TICK_DRIVE` | env | src/motorstorm/vehicle_step_log.cpp:2419 |  | `docs/NATIVE_GAME.md` |
 | `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1072 |  | `docs/NATIVE_GAME.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:167 |  | `docs/OPERATIONS.md` |

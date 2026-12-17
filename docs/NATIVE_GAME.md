@@ -1835,18 +1835,26 @@ thread-local buffer: there is no heap allocation per tick. Source:
 `src/motorstorm/fidelity_log.h`. The launcher sets the switch with
 `--fidelity-log 1`.
 
-Compare. `python scripts/fid_compare.py RUN_A RUN_B [--pos-mm 1]
-[--speed-mm 1] [--deg 0.01] [--dead-mm 2] [--json FILE]`. A run is a folder
-that holds `native.err`, or a file. The tool aligns the two runs by `k`. Per
-field group (vehicle position in mm, vehicle speed in mm/s, vehicle
-orientation in degrees, rider bones in mm, camera in mm) it prints the
-maximum and the mean absolute difference, the first `k` above the threshold
-and the count of the equal ticks. Per run it prints a jitter table in tick
-space: the sign reversals of the second difference per 100 ticks for each
-vehicle position component and each rider bone component, with a dead band of
-2 mm. `python scripts/fid_compare.py --test` runs five cases with authored
-logs: identical logs, one changed float, a missing tick, the dead band, and
-a known count of reversals.
+Compare. `python scripts/fid_compare.py RUN_A RUN_B
+[--align go|countdown|block] [--pos-m 0.001] [--speed-m 0.001] [--deg 0.01]
+[--dead-m 0.002 0.01] [--brief] [--json FILE]`. A run is a folder that holds
+`native.err`, or a file. The tool uses the last block of each log (the ticks
+after the last `[dt5] countdown end` marker) and aligns the two runs in one
+of three modes. `go`: `k` is 0 at GO, the first tick of the last block at
+which the median speed of the vehicles is above 0.2 m/s. `countdown`: `k` is
+0 at the countdown end before the race. `block`: `k` as logged. Per field
+group (vehicle position in m, vehicle speed in m/s, vehicle orientation in
+degrees, rider bones in m, camera in m) the tool prints the maximum and the
+mean absolute difference, the first `k` above the limit and the count of the
+equal ticks. The chaos report prints the largest difference over the 80
+ticks before GO, the difference over the 10 ticks before GO, the position
+difference of each vehicle at GO, the growth of the mean difference per tick
+(least squares of log10 over GO+3 to GO+30) and the first ticks at which the
+mean difference passes 0.01 m, 0.1 m and 1 m. Per run it prints one jitter
+summary line and one jitter table per dead band: the sign reversals of the
+second difference per 100 ticks for each vehicle position component and each
+rider bone component, in m. `python scripts/fid_compare.py --test` runs ten
+cases with authored logs.
 
 Matrix of the runs on the Deck:
 

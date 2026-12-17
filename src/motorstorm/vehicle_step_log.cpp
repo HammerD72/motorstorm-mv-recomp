@@ -1259,9 +1259,10 @@ bool fidelityLogOn() {
 }
 
 // The characters that IKFixUp saw in the last Havok frame and that can be
-// riders, and the camera after its last update.
+// riders, and the camera after its last update. `eid` is the EID of the
+// vehicle of the character (its word +0x310).
 struct FidelityRider {
-    std::uint32_t vehicle = 0, character = 0;
+    std::uint32_t eid = 0, character = 0;
 };
 thread_local FidelityRider fidelityRiderList[fidelity_log::maxRiders];
 thread_local unsigned fidelityRiderCount = 0;
@@ -1310,9 +1311,28 @@ void fidelityCameraSample(std::uint32_t camera) {
     fidelityCameraValid = true;
 }
 
+// The vehicleID of the driver entry with this EID. Character +0x310 holds the
+// EID of the vehicle of a rider, not the vehicleID. AIRACEMANAGER::
+// GetDriverPtrFromEID (0x15161C) finds the entry by the word +0x78 of each
+// driver entry; the entry keeps its vehicleID at +0x7C. 0 without a race
+// manager, without an entry for the EID, or for the EID 0.
+constexpr std::int32_t driverLimit = 32;
+std::uint32_t driverVehicleOfEid(ppu_context* context, std::uint32_t eid) {
+    if (!eid) return 0;
+    const std::uint64_t manager = vm_read32(vm_read32(context->gpr[2] - raceManagerSlot));
+    if (!manager) return 0;
+    const auto stored = static_cast<std::int32_t>(vm_read32(manager + managerDrivers));
+    const std::int32_t drivers = stored < driverLimit ? stored : driverLimit;
+    for (std::int32_t i = 0; i < drivers; ++i) {
+        const std::uint64_t entry = manager + static_cast<std::uint64_t>(i) * driverStride;
+        if (vm_read32(entry + driverEid) == eid) return vm_read32(entry + driverVehicle);
+    }
+    return 0;
+}
+
 // The lines of one tick. Every active slot of the vehicle system with a body
-// is a vehicle. The riders are the characters of the list that ride one of
-// these vehicles. The tick number comes from physics_clock.
+// is a vehicle. The riders are the characters of the list whose EID leads to
+// one of these vehicles. The tick number comes from physics_clock.
 void fidelityTickLine(ppu_context* context) {
     fidelity_log::Sample& s = fidelitySample;
     s = fidelity_log::Sample{};
@@ -1336,11 +1356,12 @@ void fidelityTickLine(ppu_context* context) {
     }
     for (unsigned i = 0; i < fidelityRiderCount; ++i) {
         const FidelityRider& rider = fidelityRiderList[i];
+        const std::uint32_t vehicle = driverVehicleOfEid(context, rider.eid);
         bool rides = false;
-        for (unsigned n = 0; n < s.vehicleCount; ++n) rides = rides || s.vehicles[n].id == rider.vehicle;
+        for (unsigned n = 0; n < s.vehicleCount; ++n) rides = rides || s.vehicles[n].id == vehicle;
         if (!rides || s.riderCount == fidelity_log::maxRiders) continue;
         auto& r = s.riders[s.riderCount++];
-        r.vehicle = rider.vehicle;
+        r.vehicle = vehicle;
         r.character = rider.character;
         fidelityBones(rider.character, r.bone);
     }

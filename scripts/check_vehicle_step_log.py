@@ -860,12 +860,11 @@ void trajectoryTest() {
     std::puts("trajectory ok");
 }
 
-// The fidelity log (MS_FIDELITY_LOG=1) with the tick pattern MS_TICK_PATTERN=1:
-// each frame plans one tick, whatever its wall time. The vehicles of the
-// trajectory test stand still: the identity rotation. The frames 2, 3 and 4
-// run the tick of the frame before. The tick counter starts at 7. No IKFixUp
-// and no chase update runs: no rider and no camera.
-void fidelityTest() {
+// The vehicles of the fidelity tests stand still with the identity rotation:
+// the car (slot 0, id 00F0C0FF) and the bike (slot 5, id 00F0C104). Slot 7
+// is active without an action; slot 12 has an action without a body. The
+// race manager is at 0x4000.
+void fidelityVehicles() {
     const std::uint64_t system = 0x3000, car = 0x7000, bike = 0x7200;
     put(system + 0x08, 0x6000);
     put(system + 0x10, 1);
@@ -907,6 +906,14 @@ void fidelityTest() {
     put(0x801C, 0x9000);
     put(0x91C4, 17);
     guestMapped = true;
+}
+
+// The fidelity log (MS_FIDELITY_LOG=1) with the tick pattern MS_TICK_PATTERN=1
+// (MS_VEHICLE_FIDELITY=1): each frame plans one tick, whatever its wall time.
+// The frames 2, 3 and 4 run the tick of the frame before. The tick counter
+// starts at 7. No IKFixUp and no chase update runs: no rider and no camera.
+void fidelityTest() {
+    fidelityVehicles();
     physics_clock::fidelityTick().store(7);
     // A wall time of 100000 us plans one tick, not three.
     advance(100000);
@@ -915,6 +922,75 @@ void fidelityTest() {
     advance(0);
     if (ticks != 3 || calls[1] != 3) std::abort();
     std::puts("fidelity ok");
+}
+
+// IKFixUp of one character. The arm IK of the lifted code stays off.
+void riderOf(std::uint32_t self) {
+    extern bool armPlaysArms;
+    armPlaysArms = false;
+    ppu_context ctx{};
+    ctx.gpr[2] = 0; // The race manager of the fixture stands at TOC - 0x6178.
+    ctx.gpr[3] = self;
+    motorstorm_observe_ik_fixup(&ctx);
+}
+
+// The fidelity log with riders (MS_VEHICLE_FIDELITY=2). Character +0x310
+// holds the EID of the vehicle of the rider. The driver entries of the race
+// manager give the vehicleID: driver 0 has the EID 00020005 and rides the
+// car; driver 1 has the EID 00020099 and rides the bike. The rider of the
+// car is the character 0xB000, the rider of the bike 0xA000. The character
+// 0xB800 has the EID 00020044: no driver entry has it.
+// IKFixUp runs for the three characters in the frames 1 and 2 and for the
+// third alone in frame 3. The entry of frame 2 runs the tick 7 with the
+// riders of frame 1, the entry of frame 3 runs the tick 8 with the riders of
+// frame 2 and the entry of frame 4 runs the tick 9 with the riders of frame
+// 3. Ticks 8 and 9 print no rider.
+void fidelityRiderTest() {
+    fidelityVehicles();
+    put(0x4000 + 0x10 + 0x78, 0x00020005);
+    put(0x4000 + 0x10 + 0x7C, 0x00F0C0FF);
+    put(0x4000 + 0x10 + 0x450 + 0x78, 0x00020099);
+    put(0x4000 + 0x10 + 0x450 + 0x7C, 0x00F0C104);
+    put(0xB000 + 0x310, 0x00020005); // Character::SetAttachedVehicle stores the EID.
+    put(0xA000 + 0x310, 0x00020099);
+    put(0xB800 + 0x310, 0x00020044);
+    put(0xB000 + 0x5C, 0x8500);
+    put(0xA000 + 0x5C, 0x8500);
+    put(0x8500 + 0x10, 0x8600);
+    // The IK controllers 0x8400 and 0x8480 hold the mid bone and the end bone
+    // of each arm.
+    put(0xB000 + 0x34C, 0x8400);
+    put(0xA000 + 0x34C, 0x8480);
+    const std::uint32_t carBones[] = {20, 22, 24, 26}, bikeBones[] = {30, 32, 34, 36};
+    for (unsigned arm = 0; arm != 2; ++arm) {
+        put(0x8400 + 8 + 4 * arm, carBones[2 * arm]);
+        put(0x8400 + 0x10 + 4 * arm, carBones[2 * arm + 1]);
+        put(0x8480 + 8 + 4 * arm, bikeBones[2 * arm]);
+        put(0x8480 + 0x10 + 4 * arm, bikeBones[2 * arm + 1]);
+    }
+    const float carPose[4][3] = {{1.25f, -2.5f, 3.75f}, {4.5f, 5.25f, -6.125f}, {7, 8, 9},
+                                 {-.5f, .25f, -.125f}};
+    const float bikePose[4][3] = {{10, 20, 30}, {40, 50, 60}, {-70, -80, -90}, {.1f, .2f, .3f}};
+    for (unsigned bone = 0; bone != 4; ++bone) {
+        for (unsigned c = 0; c != 3; ++c) {
+            putFloat(0x8600 + 48 * carBones[bone] + 4 * c, carPose[bone][c]);
+            putFloat(0x8600 + 48 * bikeBones[bone] + 4 * c, bikePose[bone][c]);
+        }
+    }
+    physics_clock::fidelityTick().store(7);
+    riderOf(0xB000);
+    riderOf(0xA000);
+    riderOf(0xB800);
+    advance(100000);
+    riderOf(0xB000);
+    riderOf(0xA000);
+    riderOf(0xB800);
+    advance(10000);
+    riderOf(0xB800);
+    advance(23334);
+    advance(0);
+    if (ticks != 3 || calls[1] != 3) std::abort();
+    std::puts("fidelity riders ok");
 }
 
 // One clock for all (MS_FRAME_TICKS=1): the hook takes the plan of the frame
@@ -1739,6 +1815,11 @@ int main() {
             fidelityTest();
             return 0;
         }
+        // The fidelity log with riders of MS_VEHICLE_FIDELITY=2 goes through the hook.
+        if (fidelity && std::strcmp(fidelity, "2") == 0) {
+            fidelityRiderTest();
+            return 0;
+        }
         const char* trajectory = std::getenv("MS_VEHICLE_TRAJECTORY");
         if (trajectory && std::strcmp(trajectory, "1") == 0) {
             trajectoryTest();
@@ -1834,9 +1915,10 @@ def fidelity_fnv(data):
     return value
 
 
-FIDELITY_HASH = fidelity_fnv(struct.pack(
+FIDELITY_BYTES = struct.pack(
     "<I3f4f3f3fI3f4f3f3f", 0x00F0C0FF, 1.5, -2.25, 300.125, 0, 0, 0, 1, .5, -.25, 12.75, .125, -.5, 2.5,
-    0x00F0C104, -40.75, 3.5, -1200.5, 0, 0, 0, 1, 1.25, .75, -8.5, -.75, .625, -1.125))
+    0x00F0C104, -40.75, 3.5, -1200.5, 0, 0, 0, 1, 1.25, .75, -8.5, -.75, .625, -1.125)
+FIDELITY_HASH = fidelity_fnv(FIDELITY_BYTES)
 FIDELITY_VEHICLES = (
     "[fidv] k=%d id=00F0C0FF px=1.5 py=-2.25 pz=300.125 qx=0 qy=0 qz=0 qw=1 "
     "vx=0.5 vy=-0.25 vz=12.75 wx=0.125 wy=-0.5 wz=2.5\n"
@@ -1844,6 +1926,23 @@ FIDELITY_VEHICLES = (
     "vx=1.25 vy=0.75 vz=-8.5 wx=-0.75 wy=0.625 wz=-1.125\n")
 FIDELITY = "[physics] pattern=1\n" + "".join(
     f"[fid] k={k} h={FIDELITY_HASH:016x}\n" + FIDELITY_VEHICLES % (k, k) for k in (7, 8, 9))
+# The fidelity log with riders (MS_VEHICLE_FIDELITY=2): the tick 7 holds the
+# rider of the car and the rider of the bike with the vehicleID of their
+# driver entry, and their four bones (mid and end bone of arm 0, then of arm
+# 1). The ticks 8 and 9 hold no rider.
+RIDER_HASH = fidelity_fnv(FIDELITY_BYTES + struct.pack(
+    "<II12fII12f", 0x00F0C0FF, 0xB000, 1.25, -2.5, 3.75, 4.5, 5.25, -6.125, 7, 8, 9, -.5, .25, -.125,
+    0x00F0C104, 0xA000, 10, 20, 30, 40, 50, 60, -70, -80, -90, .1, .2, .3))
+FIDELITY_RIDERS = (
+    "[fidb] k=%d id=00F0C0FF ch=0000B000 b0=1.25,-2.5,3.75 b1=4.5,5.25,-6.125 b2=7,8,9 "
+    "b3=-0.5,0.25,-0.125\n"
+    "[fidb] k=%d id=00F0C104 ch=0000A000 b0=10,20,30 b1=40,50,60 b2=-70,-80,-90 "
+    "b3=0.100000001,0.200000003,0.300000012\n")
+FIDELITY_WITH_RIDERS = ("[physics] pattern=1\n"
+                        + f"[fid] k=7 h={RIDER_HASH:016x}\n" + FIDELITY_VEHICLES % (7, 7)
+                        + FIDELITY_RIDERS % (7, 7)
+                        + "".join(f"[fid] k={k} h={FIDELITY_HASH:016x}\n" + FIDELITY_VEHICLES % (k, k)
+                                  for k in (8, 9)))
 # The arm trace of the fixture: one line for the rider of the player. Each
 # thread hash (st, nt, lt) reads as T1, T2 and so on, in order of value.
 ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00020005 self=0000B000 h=00008800"
@@ -2192,6 +2291,9 @@ CASES = {
     "fidelity log": (None, "fidelity ok\n", FIDELITY,
                      {"MS_VEHICLE_FIDELITY": "1", "MS_FIDELITY_LOG": "1", "MS_TICK_PATTERN": "1",
                       "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    "fidelity riders": (None, "fidelity riders ok\n", FIDELITY_WITH_RIDERS,
+                        {"MS_VEHICLE_FIDELITY": "2", "MS_FIDELITY_LOG": "1", "MS_TICK_PATTERN": "1",
+                         "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
     "one clock, trajectory": (None, "trajectory ok\n", ONE_CLOCK_TRAJECTORY,
                               {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "1"}),
     "trajectory without the clock": (None, TRAJECTORY_CLOCK, "", {TRAJECTORY_VARIABLE: "1"}),
@@ -2677,6 +2779,23 @@ HOOK_MUTANTS = {
          '        const char* mode = std::getenv("MS_FIDELITY_LOG");\n',
          'bool fidelityLogOn() {\n    static const bool value = [] {\n'
          '        const char* mode = "1";\n')],
+    # The rider lines (MS_VEHICLE_FIDELITY=2): the word of the Character is an
+    # EID; the driver entry with that EID gives the vehicleID.
+    "fidelity rider compares the eid": [
+        ("        const std::uint32_t vehicle = driverVehicleOfEid(context, rider.eid);\n",
+         "        const std::uint32_t vehicle = rider.eid ? rider.eid : driverVehicleOfEid(context, rider.eid);\n")],
+    "fidelity rider line names the eid": [
+        ("        r.vehicle = vehicle;\n", "        r.vehicle = rider.eid;\n")],
+    "fidelity rider takes driver zero": [
+        ("        if (vm_read32(entry + driverEid) == eid) return vm_read32(entry + driverVehicle);\n",
+         "        if (vm_read32(entry + driverEid) == eid) return vm_read32(manager + driverVehicle);\n")],
+    "fidelity rider list keeps the frame": [
+        ("    if (fidelityRiderFrame != trajectoryFrame) {\n        fidelityRiderFrame = trajectoryFrame;\n"
+         "        fidelityRiderCount = 0;\n    }\n",
+         "    if (fidelityRiderFrame != trajectoryFrame) fidelityRiderFrame = trajectoryFrame;\n")],
+    "fidelity rider end bone is the mid bone": [
+        ("            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(end), position[2 * a + 1]);\n",
+         "            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(mid), position[2 * a + 1]);\n")],
 }
 
 
