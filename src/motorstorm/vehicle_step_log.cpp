@@ -1,5 +1,6 @@
 #include "ppu_recomp.h"
 #include "physics_clock.h"
+#include "character_tick.h"
 #include "fidelity_log.h"
 #include "transform_jobs.h"
 #include <algorithm>
@@ -456,6 +457,7 @@ void advanceWorld(ppu_context* context, bool trace) {
         // The guest function returns void and can overwrite its r3 argument.
         context->gpr[3] = construct;
         game_original_havok_update(context, seconds);
+        character_tick::tick(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
         if (fidelityLogOn()) fidelityTickLine(context);
@@ -502,6 +504,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         // The guest function returns void and can overwrite its r3 argument.
         context->gpr[3] = construct;
         game_original_havok_update(context, seconds);
+        character_tick::tick(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
         if (fidelityLogOn()) fidelityTickLine(context);
@@ -685,6 +688,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
         entryFact.dt = static_cast<float>(context->fpr[1]);
         entryFact.tickAtEntry = trajectoryTick;
     }
+    character_tick::frame();
     if (physics_clock::enabled())
         advanceWorld(context, trace);
     else

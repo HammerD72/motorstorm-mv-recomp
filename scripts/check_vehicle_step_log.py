@@ -3032,11 +3032,14 @@ def main():
         hook_mutants.append(name)
 
     # The plan of the frame before lives in physics_clock.h. A clock mutant
-    # builds the hook, the header and the fixture from one directory: the
-    # quoted include of each of the three finds the mutant header.
+    # builds the hook, the headers and the fixture from one directory: the
+    # quoted include of each finds the mutant header. character_tick.h sits
+    # beside physics_clock.h in the tree and includes it: its copy here makes
+    # that include find the mutant header too.
     clock = (HOOK.parent / "physics_clock.h").read_text(encoding="utf-8")
     clock_out = out / "clock"
     clock_out.mkdir(exist_ok=True)
+    (clock_out / "character_tick.h").write_bytes((HOOK.parent / "character_tick.h").read_bytes())
     (clock_out / "fixture.cpp").write_bytes(
         fixture.read_bytes().replace(b'#include "motorstorm/physics_clock.h"\n', b''))
     clock_mutants = []
@@ -3050,6 +3053,7 @@ def main():
         assert failing_cases(exe, environment), f"clock mutant survived: {name}"
         clock_mutants.append(name)
     (clock_out / "physics_clock.h").unlink()
+    (clock_out / "character_tick.h").unlink()
 
     trees = lifted_trees(argument)
     units = [audit_body(tree) for tree in trees]
