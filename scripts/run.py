@@ -174,6 +174,7 @@ def main():
     ap.add_argument('--tick-pattern',default='',help='Physics fidelity test: the ticks of each frame come from this list, cycling, such as 1 or 1,1,1,2 (MS_TICK_PATTERN); requires --physics-hz 30 with --frame-ticks 1; empty keeps the plan of the wall time; prints one [physics] pattern line')
     ap.add_argument('--fidelity-log',choices=('0','1'),default='0',help='Physics fidelity test: 1 prints one [fid] line per tick of the world step with the vehicles, the riders and the chase camera (MS_FIDELITY_LOG=1); k is 0 at the countdown end; use scripts/fid_compare.py on two runs')
     ap.add_argument('--character-per-tick',choices=('0','1'),default='0',help='Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 with --frame-ticks 1; does not run together with --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1')
+    ap.add_argument('--character-sync-per-tick',choices=('0','1'),default='0',help='Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs= and sync_stale= in the [chartick] line (MS_CHARACTER_SYNC_PER_TICK)')
     preset_defaults={}
     if chosen() in PRESETS:preset_defaults=mark(ap,chosen())
     args=ap.parse_args()
@@ -341,6 +342,8 @@ def main():
     if args.character_per_tick != '0' and (args.arm_ragdoll_dt_tick != '0' or args.arm_ragdoll_dt_plan != '0'
                                            or args.arm_ragdoll_tick_drive != '0'):
         raise SystemExit('Character update per tick does not run together with --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1 or --arm-ragdoll-tick-drive 1; no process launched')
+    if args.character_sync_per_tick != '0' and args.character_per_tick != '1':
+        raise SystemExit('Character sync per tick requires --character-per-tick 1; no process launched')
     if args.capture_jobs:
         identity = admitted['build_identity']
         if not identity.get('job_capture') or not identity.get('queue_call_observation'):
@@ -394,6 +397,7 @@ def main():
     env['MS_ARM_RAGDOLL_BLEND']=args.arm_ragdoll_blend
     env['MS_ARM_RAGDOLL_TICK_DRIVE']=args.arm_ragdoll_tick_drive
     env['MS_CHARACTER_PER_TICK']=args.character_per_tick
+    env['MS_CHARACTER_SYNC_PER_TICK']=args.character_sync_per_tick
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
     env.pop('LLVM_PROFILE_FILE',None)
     if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
@@ -614,6 +618,7 @@ def main():
     record['environment']['MS_ARM_RAGDOLL_DT_PLAN'] = env['MS_ARM_RAGDOLL_DT_PLAN']
     record['environment']['MS_ARM_RAGDOLL_TICK_DRIVE'] = env['MS_ARM_RAGDOLL_TICK_DRIVE']
     record['environment']['MS_CHARACTER_PER_TICK'] = env['MS_CHARACTER_PER_TICK']
+    record['environment']['MS_CHARACTER_SYNC_PER_TICK'] = env['MS_CHARACTER_SYNC_PER_TICK']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc

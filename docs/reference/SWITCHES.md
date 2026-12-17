@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1179 switch names in 4 tables.
-474 rows have a complete mention. 705 rows have none.
+Scan result: 1181 switch names in 4 tables.
+477 rows have a complete mention. 704 rows have none.
 
 Exclusions of the scan:
 
@@ -89,6 +89,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--case-index` | flag | scripts/check_native_world_properties.py:43 | `explore just one case (0..511); mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--cc` | flag | scripts/check_native_shadow_pass.py:620 |  | `docs/BUILDING.md` |
 | `--character-per-tick` | flag | scripts/run.py:176 | `Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 w...` | `docs/NATIVE_GAME.md` |
+| `--character-sync-per-tick` | flag | scripts/run.py:177 | `Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs=...` | `docs/NATIVE_GAME.md` |
 | `--check` | flag | scripts/list_switches.py:900 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
 | `--chunk` | flag | scripts/check_pvs_kernel.py:39 | `jobs per engine process` |  |
 | `--cnk` | flag | scripts/analysis/audit_ms1_asset_names.py:19 |  | `docs/BUILDING.md` |
@@ -140,7 +141,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--frame-time` | flag | scripts/native_game_binding.py:765 | `Bind the measured game step, race countdown and UI step` |  |
 | `--functions` | flag | scripts/check_ppu_jumptables.py:258 | `function list of the lift (named.functions.json); default: the header` |  |
 | `--gcm-sync-wait` | flag | scripts/run.py:126 | `1: the main thread waits for the reference publish of the renderer instead of spinning in sys_timer_usleep (GCM sync wait), the default; 0: GCM_SYNC_WAIT=0 keeps the spin` | `docs/NATIVE_GAME.md` |
-| `--generated` | flag | scripts/check_character_tick.py:288 | `lifted tree, the directory that holds ppu_recomp.h` |  |
+| `--generated` | flag | scripts/check_character_tick.py:419 | `lifted tree, the directory that holds ppu_recomp.h` | `docs/NATIVE_GAME.md` |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py:10 |  | `docs/NATIVE_GAME.md` |
 | `--gpu-clock` | flag | scripts/run.py:95 | `SteamOS only, opt-in: hold the GPU at this manual clock for the game session (steamosctl, 100..2000). The automatic performance level returns on every exit path. Refused without steamosctl` | `docs/OPERATIONS.md` |
 | `--hardware` | flag | scripts/check_rsx_headless.py:939 | `Use default hardware adapter instead of WARP.` |  |
@@ -559,7 +560,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_ARM_RAGDOLL_TICK_DRIVE` | env | src/motorstorm/vehicle_step_log.cpp:2423 |  | `docs/NATIVE_GAME.md` |
 | `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1076 |  | `docs/NATIVE_GAME.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
-| `MS_CHARACTER_PER_TICK` | env | src/motorstorm/character_tick.h:80 |  | `docs/NATIVE_GAME.md` |
+| `MS_CHARACTER_PER_TICK` | env | src/motorstorm/character_tick.h:107 |  | `docs/NATIVE_GAME.md` |
+| `MS_CHARACTER_SYNC_PER_TICK` | env | src/motorstorm/character_tick.h:122 |  | `docs/NATIVE_GAME.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:167 |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:180 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
@@ -1258,8 +1260,8 @@ switches of the game.
 | `CXX` | env host | scripts/check_deformation_depth.py:64 |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
 | `LIB` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
-| `MS_FIXED_STEP` | env host | scripts/run.py:300 |  | `docs/NATIVE_GAME.md` |
-| `MS_FRAME_TIME` | env host | scripts/run.py:300 |  | `docs/BUILDING.md` |
+| `MS_FIXED_STEP` | env host | scripts/run.py:301 |  | `docs/NATIVE_GAME.md` |
+| `MS_FRAME_TIME` | env host | scripts/run.py:301 |  | `docs/BUILDING.md` |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
 | `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |

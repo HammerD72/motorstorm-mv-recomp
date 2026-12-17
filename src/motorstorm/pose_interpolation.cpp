@@ -977,11 +977,27 @@ void run_window(ppu_context* ctx, unsigned bit, bool keep_hierarchy, void (*orig
     end_window(s, keep_hierarchy);
 }
 
+// MotorStormRender::SyncWorldTransforms for the tick loop (character_tick.h,
+// MS_CHARACTER_SYNC_PER_TICK=1). The final restore of a pending evaluate window
+// comes first, as in the hook of the sync of the game: the lifted sync reads the
+// hierarchy nodes, and they hold the true pose after the restore. The module
+// counts no sync for this call: its syncs stay the syncs of the game.
+void pose_tick_sync(ppu_context* ctx) {
+    if (tracking()) {
+        State& s = state();
+        if (s.hierarchy_pending) final_restore(s, ctx);
+    }
+    game_original_pose_sync(ctx);
+}
+
 } // namespace
 
 // MotorStormRender::SyncWorldTransforms 0x0026C4F8. Start and end of the pose
 // sync of the frame.
 void motorstorm_pose_sync(ppu_context* ctx) {
+    // MS_CHARACTER_SYNC_PER_TICK=1: the tick loop runs the sync before each
+    // character update of a tick, through pose_tick_sync.
+    character_tick::capture_sync(ctx, pose_tick_sync);
     if (!tracking()) {
         game_original_pose_sync(ctx);
         return;

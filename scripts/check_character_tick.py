@@ -1,15 +1,19 @@
-"""Check MS_CHARACTER_PER_TICK (candidate I of issue 333, the rider arm pulses).
+"""Check MS_CHARACTER_PER_TICK (candidate I of issue 333, the rider arm pulses)
+and MS_CHARACTER_SYNC_PER_TICK (candidate I3, the sync before each per-tick
+character update).
 
 1. src/motorstorm/character_tick.h with scripts/fixtures/character_tick_fixture.cpp
-   and a stand-in of ppu_recomp.h. The modes are off, off with 0, on and the
-   rejected values. The mutants of the header must fail a mode.
-2. The text audits: the hook of the call of the game in
-   src/motorstorm/pose_interpolation.cpp, the launcher lines of scripts/run.py
-   and the call sites of src/motorstorm/vehicle_step_log.cpp. The mutants of
-   each must fail its audit. The call site audit checks the model of the call
-   sites while they are pending (the include is not in the file), and the file
-   from the include on.
-3. With --generated, the header compiles alone against the lifted tree.
+   and a stand-in of ppu_recomp.h. The modes are off, off with 0, on, on with
+   the sync, the sync without the switch and the rejected values. The mutants
+   of the header must fail a mode.
+2. The text audits: the hooks of the call of the game and of the sync of the
+   game in src/motorstorm/pose_interpolation.cpp, the launcher lines of
+   scripts/run.py and the call sites of src/motorstorm/vehicle_step_log.cpp.
+   The mutants of each must fail its audit. The call site audit checks the
+   model of the call sites while they are pending (the include is not in the
+   file), and the file from the include on.
+3. With --generated, the header compiles alone against the lifted tree, and
+   the three lifted bodies of the sync hold no reservation and no job.
 
 Run: python scripts/check_character_tick.py [--generated DIR]
 """
@@ -32,13 +36,20 @@ FIXTURE = ROOT / "scripts/fixtures/character_tick_fixture.cpp"
 
 VARIABLE = "MS_CHARACTER_PER_TICK"
 VALUE_MESSAGE = "MS_CHARACTER_PER_TICK must be 0 or 1"
+SYNC_VARIABLE = "MS_CHARACTER_SYNC_PER_TICK"
+SYNC_VALUE_MESSAGE = "MS_CHARACTER_SYNC_PER_TICK must be 0 or 1"
 NEEDS_MESSAGE = "MS_CHARACTER_PER_TICK needs MS_FRAME_TICKS=1 and MS_PHYSICS_HZ=30"
 CLOCK = {"MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}
 # The value of the environment and the stdout of the fixture.
 MODES = {
-    "off": ({}, "mode=off\nPASS\n"),
-    "off with 0": ({VARIABLE: "0"}, "mode=off\nPASS\n"),
-    "on": ({VARIABLE: "1"}, "mode=on\nPASS\n"),
+    "off": ({}, "mode=off sync=off\nPASS\n"),
+    "off with 0": ({VARIABLE: "0"}, "mode=off sync=off\nPASS\n"),
+    "on": ({VARIABLE: "1"}, "mode=on sync=off\nPASS\n"),
+    "on with the sync": ({VARIABLE: "1", SYNC_VARIABLE: "1"}, "mode=on sync=on\nPASS\n"),
+    "on with sync 0": ({VARIABLE: "1", SYNC_VARIABLE: "0"}, "mode=on sync=off\nPASS\n"),
+    "sync without the switch": ({SYNC_VARIABLE: "1"}, "mode=off sync=off\nPASS\n"),
+    "reject sync value 2": ({SYNC_VARIABLE: "2"}, f"X message={SYNC_VALUE_MESSAGE}\n"),
+    "reject sync empty value": ({SYNC_VARIABLE: ""}, f"X message={SYNC_VALUE_MESSAGE}\n"),
     "reject value 2": ({VARIABLE: "2"}, f"X message={VALUE_MESSAGE}\n"),
     "reject empty value": ({VARIABLE: ""}, f"X message={VALUE_MESSAGE}\n"),
     "reject frame ticks 0": ({VARIABLE: "1", "MS_FRAME_TICKS": "0"}, f"X message={NEEDS_MESSAGE}\n"),
@@ -81,8 +92,45 @@ MODULE_MUTANTS = [
     ("entry keeps the count of the frame before",
      [("    s.updates = 0;\n    ++s.frames;\n", "    ++s.frames;\n", 1)]),
     ("line prints ticks as calls",
-     [("{s.frames, s.ticks, s.calls, s.skipped, s.natural, s.stale, s.zero}",
-       "{s.frames, s.ticks, s.ticks, s.skipped, s.natural, s.stale, s.zero}", 1)]),
+     [("s.frames, s.ticks, s.calls, s.skipped, s.natural, s.stale, s.zero,",
+       "s.frames, s.ticks, s.ticks, s.skipped, s.natural, s.stale, s.zero,", 1)]),
+    ("line prints calls as syncs", [("s.syncs, s.sync_stale}", "s.calls, s.sync_stale}", 1)]),
+    ("line prints zero ticks as sync stale", [("s.syncs, s.sync_stale}", "s.syncs, s.zero}", 1)]),
+    # The sync per tick.
+    ("sync after the character update",
+     [("    if (sync_on()) sync(context);\n", "", 1),
+      ("    ++s.updates;\n", "    ++s.updates;\n    if (sync_on()) sync(context);\n", 1)]),
+    ("sync before the checks of the tick",
+     [("    if (sync_on()) sync(context);\n", "", 1),
+      ("    ++s.ticks;\n", "    ++s.ticks;\n    if (sync_on()) sync(context);\n", 1)]),
+    ("sync without a capture", [("    if (!s.sync.captured) return;\n", "", 1)]),
+    ("sync with the switch off", [("    if (sync_on()) sync(context);\n", "    sync(context);\n", 1)]),
+    ("sync keeps the stack of the call", [("    context->gpr[1] = stack;\n", "    (void)stack;\n", 1)]),
+    ("sync keeps r2 of the call", [("    context->gpr[2] = toc;\n", "    (void)toc;\n", 1)]),
+    ("sync keeps r3 of the call", [("    context->gpr[3] = self;\n", "    (void)self;\n", 1)]),
+    ("sync keeps lr of the call", [("    context->lr = link;\n", "    (void)link;\n", 1)]),
+    ("sync keeps f1 of the call", [("    context->fpr[1] = dt;\n", "    (void)dt;\n", 1)]),
+    ("sync runs twice", [("    s.sync.body(context);\n", "    s.sync.body(context);\n    s.sync.body(context);\n", 1)]),
+    ("sync calls the TOC as the instance", [("    context->gpr[3] = s.sync.self;\n", "    context->gpr[3] = s.sync.toc;\n", 1)]),
+    ("sync counts a tick without a sync", [("        ++s.sync_stale;\n", "        ++s.sync_stale;\n        ++s.syncs;\n", 1)]),
+    ("sync drops a stale capture",
+     [("        ++s.sync_stale;\n", "        ++s.sync_stale;\n        s.sync.captured = false;\n", 1)]),
+    ("sync ignores another instance",
+     [("if (vm_read32(vm_read32(s.sync.toc + module_cell) + 4) != s.sync.self)", "if (false)", 1)]),
+    ("sync without the character switch",
+     [("    static const bool value = sync_wanted() && on();\n", "    static const bool value = sync_wanted();\n", 1)]),
+    ("sync switch on without a value",
+     [('        return asked && std::strcmp(asked, "0") != 0;', '        return !asked || std::strcmp(asked, "0") != 0;', 1)]),
+    ("sync value 2 accepted",
+     [('if (asked && std::strcmp(asked, "0") && std::strcmp(asked, "1"))', "if (false)", 1)]),
+    ("sync ignored line per frame",
+     [("        if (sync_wanted() && !s.sync_ignored) {\n", "        if (sync_wanted()) {\n", 1)]),
+    ("sync ignored line without the switch",
+     [("        if (sync_wanted() && !s.sync_ignored) {\n", "        if (!s.sync_ignored) {\n", 1)]),
+    ("capture keeps the old instance",
+     [("    s.sync.self = static_cast<std::uint32_t>(context->gpr[3]);\n", "", 1)]),
+    ("capture keeps the old TOC", [("    s.sync.toc = static_cast<std::uint32_t>(context->gpr[2]);\n", "", 1)]),
+    ("capture keeps the old body", [("    s.sync.body = body;\n", "    (void)body;\n", 1)]),
     ("off line per call",
      [('        if (s.announced) return;\n        std::fprintf(stderr, "[chartick] mode=off\\n");',
        '        std::fprintf(stderr, "[chartick] mode=off\\n");', 1)]),
@@ -108,6 +156,46 @@ HOOK_MUTANTS = [
     ("hook without the include", [(HOOK_INCLUDE, "", 1)]),
 ]
 
+# The hook of the sync of the game and the function that the tick loop runs.
+SYNC_CAPTURE = "    character_tick::capture_sync(ctx, pose_tick_sync);\n"
+TICK_SYNC = ("// MotorStormRender::SyncWorldTransforms for the tick loop (character_tick.h,\n"
+             "// MS_CHARACTER_SYNC_PER_TICK=1). The final restore of a pending evaluate window\n"
+             "// comes first, as in the hook of the sync of the game: the lifted sync reads the\n"
+             "// hierarchy nodes, and they hold the true pose after the restore. The module\n"
+             "// counts no sync for this call: its syncs stay the syncs of the game.\n"
+             "void pose_tick_sync(ppu_context* ctx) {\n"
+             "    if (tracking()) {\n"
+             "        State& s = state();\n"
+             "        if (s.hierarchy_pending) final_restore(s, ctx);\n"
+             "    }\n"
+             "    game_original_pose_sync(ctx);\n"
+             "}\n")
+SYNC_HOOK = ("// MotorStormRender::SyncWorldTransforms 0x0026C4F8. Start and end of the pose\n"
+             "// sync of the frame.\n"
+             "void motorstorm_pose_sync(ppu_context* ctx) {\n"
+             "    // MS_CHARACTER_SYNC_PER_TICK=1: the tick loop runs the sync before each\n"
+             "    // character update of a tick, through pose_tick_sync.\n"
+             + SYNC_CAPTURE +
+             "    if (!tracking()) {\n")
+SYNC_HOOK_MUTANTS = [
+    ("sync hook without the capture", [(SYNC_CAPTURE, "", 1)]),
+    ("sync hook captures after the tracking test",
+     [(SYNC_CAPTURE + "    if (!tracking()) {\n", "    if (!tracking()) {\n", 1),
+      ("    State& s = state();\n    if (s.hierarchy_pending) final_restore(s, ctx);\n"
+       "    begin_sync(s, steady_us());\n",
+       "    State& s = state();\n" + SYNC_CAPTURE +
+       "    if (s.hierarchy_pending) final_restore(s, ctx);\n    begin_sync(s, steady_us());\n", 1)]),
+    ("sync hook captures the lifted body",
+     [(SYNC_CAPTURE, SYNC_CAPTURE.replace("pose_tick_sync", "game_original_pose_sync"), 1)]),
+    ("tick sync without the restore",
+     [("        if (s.hierarchy_pending) final_restore(s, ctx);\n    }\n    game_original_pose_sync(ctx);\n",
+       "    }\n    game_original_pose_sync(ctx);\n", 1)]),
+    ("tick sync without the tracking test",
+     [("    if (tracking()) {\n        State& s = state();\n", "    {\n        State& s = state();\n", 1)]),
+    ("tick sync without the lifted body",
+     [("    }\n    game_original_pose_sync(ctx);\n}\n", "    }\n}\n", 1)]),
+]
+
 # The launcher.
 FLAG = "    ap.add_argument('--character-per-tick',"
 NEEDS = ("    if args.character_per_tick != '0' and (args.physics_hz != '30' or args.frame_ticks != '1'):\n"
@@ -119,6 +207,11 @@ CONFLICT = ("    if args.character_per_tick != '0' and (args.arm_ragdoll_dt_tick
             "--arm-ragdoll-dt-plan 1 or --arm-ragdoll-tick-drive 1; no process launched')\n")
 ENV = "    env['MS_CHARACTER_PER_TICK']=args.character_per_tick\n"
 RECORD = "    record['environment']['MS_CHARACTER_PER_TICK'] = env['MS_CHARACTER_PER_TICK']\n"
+SYNC_FLAG = "    ap.add_argument('--character-sync-per-tick',"
+SYNC_NEEDS = ("    if args.character_sync_per_tick != '0' and args.character_per_tick != '1':\n"
+              "        raise SystemExit('Character sync per tick requires --character-per-tick 1; no process launched')\n")
+SYNC_ENV = "    env['MS_CHARACTER_SYNC_PER_TICK']=args.character_sync_per_tick\n"
+SYNC_RECORD = "    record['environment']['MS_CHARACTER_SYNC_PER_TICK'] = env['MS_CHARACTER_SYNC_PER_TICK']\n"
 LAUNCHER_MUTANTS = [
     ("launcher switch on by default",
      [(FLAG + "choices=('0','1'),default='0',", FLAG + "choices=('0','1'),default='1',", 1)]),
@@ -128,23 +221,61 @@ LAUNCHER_MUTANTS = [
     ("launcher sets another switch",
      [(ENV, "    env['MS_CHARACTER_PER_TICK']=args.arm_ragdoll_dt_tick\n", 1)]),
     ("launcher without the record line", [(RECORD, "", 1)]),
+    ("launcher sync on by default",
+     [(SYNC_FLAG + "choices=('0','1'),default='0',", SYNC_FLAG + "choices=('0','1'),default='1',", 1)]),
+    ("launcher without the sync guard", [(SYNC_NEEDS, "", 1)]),
+    ("launcher sync guard on the clock",
+     [(SYNC_NEEDS, SYNC_NEEDS.replace("args.character_per_tick != '1'", "args.physics_hz != '30'"), 1)]),
+    ("launcher sync without the environment line", [(SYNC_ENV, "", 1)]),
+    ("launcher sync sets another switch",
+     [(SYNC_ENV, "    env['MS_CHARACTER_SYNC_PER_TICK']=args.character_per_tick\n", 1)]),
+    ("launcher sync without the record line", [(SYNC_RECORD, "", 1)]),
 ]
 
 
 def audit_launcher(text):
-    """The launcher holds the option, its two guards, the environment line and the record."""
+    """The launcher holds the two options, their guards, the environment lines and the records."""
     for name, wanted in (("option", FLAG), ("clock guard", NEEDS), ("conflict guard", CONFLICT),
-                         ("environment line", ENV), ("record line", RECORD)):
+                         ("environment line", ENV), ("record line", RECORD), ("sync option", SYNC_FLAG),
+                         ("sync guard", SYNC_NEEDS), ("sync environment line", SYNC_ENV),
+                         ("sync record line", SYNC_RECORD)):
         assert text.count(wanted) == 1, f"launcher: {name} is not there once"
-    help_line = [line for line in text.splitlines(True) if line.startswith(FLAG)]
-    assert "choices=('0','1'),default='0'," in help_line[0], "launcher: the option takes 0 or 1 and is off"
-    assert VARIABLE in help_line[0] or "[chartick]" in help_line[0], "launcher: the help names the line"
+    for option, variable in ((FLAG, VARIABLE), (SYNC_FLAG, SYNC_VARIABLE)):
+        help_line = [line for line in text.splitlines(True) if line.startswith(option)]
+        assert "choices=('0','1'),default='0'," in help_line[0], "launcher: the option takes 0 or 1 and is off"
+        assert variable in help_line[0] or "[chartick]" in help_line[0], "launcher: the help names the line"
 
 
 def audit_hook(text):
     """The call of the game skips first, with the lifted body of CharacterSystem::Update."""
     assert text.count(HOOK_INCLUDE) == 1, "pose_interpolation.cpp: no include of character_tick.h"
     assert text.count(HOOK) == 1, "pose_interpolation.cpp: the hook of CharacterSystem::Update changed"
+
+
+def audit_sync_hook(text):
+    """The hook of the sync of the game captures pose_tick_sync: the final restore, then the lifted body."""
+    assert text.count(TICK_SYNC) == 1, "pose_interpolation.cpp: pose_tick_sync changed"
+    assert text.count(SYNC_HOOK) == 1, "pose_interpolation.cpp: the hook of the sync of the game changed"
+
+
+# The lifted bodies that the sync runs: the sync and its two record hooks. The
+# lifter emits ctx->reserve_addr and ppu_stwcx32 for a reservation instruction.
+SYNC_BODIES = ("game_original_pose_sync", "game_original_pose_rider_sync", "game_original_pose_vehicle_sync")
+
+
+def audit_lifted_sync(tree):
+    """Each lifted body of the sync is there once and holds no reservation and no job."""
+    found = dict.fromkeys(SYNC_BODIES, 0)
+    for unit in sorted(tree.glob("ppu_recomp.cpp_*.cpp")):
+        text = unit.read_text(encoding="utf-8", errors="replace")
+        for name in SYNC_BODIES:
+            for match in re.finditer(r"^void\s+" + name + r"\s*\(\s*ppu_context\s*\*\s*ctx\s*\)\s*\{\n(.*?)^\}",
+                                     text, re.S | re.M):
+                found[name] += 1
+                body = match.group(1).replace("\r", "")
+                for word in ("reserve_addr", "ppu_stwcx32", "ppu_stdcx64", "AddJob"):
+                    assert word not in body, f"{unit.name}: {name} holds {word}"
+    assert all(count == 1 for count in found.values()), f"lifted bodies of the sync: {found}"
 
 
 # The call sites of vehicle_step_log.cpp.
@@ -257,7 +388,7 @@ def run_mode(exe, environment, mode):
     """The problem of one mode, or None."""
     values, expected = MODES[mode]
     child = {key: value for key, value in environment.items()
-             if key not in (VARIABLE, "MS_FRAME_TICKS", "MS_PHYSICS_HZ")}
+             if key not in (VARIABLE, SYNC_VARIABLE, "MS_FRAME_TICKS", "MS_PHYSICS_HZ")}
     child.update(CLOCK)
     child.update(values)
     try:
@@ -317,7 +448,9 @@ def main():
         assert failed, f"mutant accepted: {name}"
         module_mutants.append(name)
 
-    hook_mutants = rejects(POSE.read_text(encoding="utf-8"), audit_hook, HOOK_MUTANTS)
+    pose = POSE.read_text(encoding="utf-8")
+    hook_mutants = rejects(pose, audit_hook, HOOK_MUTANTS)
+    sync_hook_mutants = rejects(pose, audit_sync_hook, SYNC_HOOK_MUTANTS)
     launcher_mutants = rejects(LAUNCHER.read_text(encoding="utf-8"), audit_launcher, LAUNCHER_MUTANTS)
     step_text = STEP.read_text(encoding="utf-8")
     call_sites = audit_call_sites(step_text)
@@ -333,13 +466,15 @@ def main():
     alone.write_text('#include "character_tick.h"\n', encoding="utf-8")
     for tree in trees:
         build([alone], "syntax.log", [tree, VENDOR, ROOT / "src/motorstorm"], True)
+        audit_lifted_sync(tree)
     result = {"modes": list(MODES), "scenarios": scenarios, "module mutants": module_mutants,
-              "hook mutants": hook_mutants, "launcher mutants": launcher_mutants,
-              "call site mutants": site_mutants, "call sites": call_sites,
+              "hook mutants": hook_mutants, "sync hook mutants": sync_hook_mutants,
+              "launcher mutants": launcher_mutants, "call site mutants": site_mutants, "call sites": call_sites,
               "lifted trees": [str(tree) for tree in trees]}
     (out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"PASS character tick: {len(MODES)} modes, {scenarios} scenarios, {len(module_mutants)} module mutants, "
-          f"{len(hook_mutants)} hook mutants, {len(launcher_mutants)} launcher mutants, "
+          f"{len(hook_mutants)} hook mutants, {len(sync_hook_mutants)} sync hook mutants, "
+          f"{len(launcher_mutants)} launcher mutants, "
           f"{len(site_mutants)} call site mutants, call sites {call_sites}, {len(trees)} lifted trees")
 
 

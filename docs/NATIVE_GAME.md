@@ -1828,9 +1828,10 @@ callee that writes outside the character tree (an event, audio) then runs once
 per tick instead of once per frame.
 
 Check: `python scripts/check_character_tick.py`. The fixture of
-`scripts/fixtures/character_tick_fixture.cpp` rides nine scenarios: `two
-ticks`, `first frame` (ticks before the first call of the game), `viewer`,
-`stale`, `zero dt`, `no call of the game`, `eight ticks`, `second thread` and
+`scripts/fixtures/character_tick_fixture.cpp` rides nine scenarios without
+the sync: `two ticks`, `first frame` (ticks before the first call of the
+game), `viewer`, `stale`, `zero dt`, `no call of the game`, `eight ticks`,
+`second thread` and
 `off` (the plan 1, 1, 2 with the switch off). The modes `off`, `off with 0`
 and `on` pass. `reject value 2`, `reject empty value`, `reject frame ticks 0`
 and `reject physics rate 0` print the message. The mutants `switch on without
@@ -1844,6 +1845,70 @@ system`, `natural call skipped without a tick`, `viewer call skipped`, `entry
 keeps the count of the frame before`, `line prints ticks as calls`, `off line
 per call`, the four `hook` mutants, the six `launcher` mutants and the five
 `call site` mutants must fail. An unset value or 0 switches it off.
+
+Character sync per tick. `MS_CHARACTER_SYNC_PER_TICK=1` (launcher option
+`--character-sync-per-tick 1`) runs `MotorStormRender::SyncWorldTransforms`
+0x0026C4F8 before the character update of each Havok tick. A tick then has
+the order of the console: step, sync, update. The switch needs
+`MS_CHARACTER_PER_TICK=1`. The launcher refuses it without
+`--character-per-tick 1`. The environment variable alone, without
+`MS_CHARACTER_PER_TICK=1`, prints one `[chartick] sync=ignored` line and does
+nothing. The module is `src/motorstorm/character_tick.h`.
+
+Off, the game runs the sync once per frame, from
+`ModuleManager::SyncWorldTransforms` 0x002686D8 (return address 0x00268710).
+It runs after the Havok entry of the frame and before the character update
+of the frame. The sync writes the base matrices of the riders
+(`Character::UpdatePosition` 0x002340CC). `Character::IKFixUp` 0x00236920
+builds the hand and the elbow targets from them. With
+`MS_CHARACTER_PER_TICK=1` alone, the character updates of the ticks run
+before the sync of their frame: the IK targets of tick n come from the
+vehicle state before tick 1 of the frame.
+
+On, the tick loop calls the captured function before the character update of
+a tick. Only a tick with a character update gets a sync. The call runs on
+the entry context of the thread. The module saves and restores r1, r2, r3,
+lr and f1 of the entry. The function, the instance (r3) and the TOC (r2)
+come from the last call of the game at the entry of the hook of the sync
+(`src/motorstorm/pose_interpolation.cpp`). Each tick compares the instance
+with the game (`*(*(TOC + 0x1878) + 4)`, the `ModuleManager` and its render
+module). A mismatch makes no sync and counts it. The capture stays. The
+per-frame sync of the game does not change.
+
+The lifted sync and its two record hooks,
+`VehicleComponent::onMsgSyncTransforms` 0x003304E8 and
+`Character::UpdatePosition`, hold no reservation instruction in the ELF.
+`python scripts/check_character_tick.py --generated DIR` audits the three
+lifted bodies.
+
+Pose interpolation. With `MS_POSE_INTERPOLATION=1` or `2`, or with its log,
+the record hooks inside the sync run per tick too. The module counts no sync
+for the per-tick call: `begin_sync` and `end_sync` run in the hook of the
+game only, and its sync count stays one per frame. The per-tick call runs
+the final restore of a pending evaluate window before the lifted body, as
+the hook of the game does. The lifted sync then reads the true hierarchy
+nodes. With `MS_CHARACTER_PER_TICK=1` the tick loop runs the character
+update without the character window.
+
+Lines. `syncs` in the `[chartick]` line counts the syncs of the tick loop.
+`sync_stale` counts the ticks without a sync because of another instance.
+In a ride `syncs` equals `calls`, and `sync_stale` is 0.
+
+Cost. `SyncWorldTransforms` is 0.43 ms per frame in a ride
+(`docs/research/RIDE_FRAME_BUDGET.md`). The sync then runs once per tick
+instead of once per frame: 0.43 ms more in a frame of two ticks, and 0.14 ms
+per frame on average with the plan 1, 1, 2. Not measured on the Deck. Risk.
+`hkEntity::activate` and `hkRigidBody::setTransform` then run once per tick.
+Their effect on the bodies is not measured.
+
+Check: `python scripts/check_character_tick.py`. With the sync on, the
+fixture adds three scenarios: `sync order` (one sync before each update of
+the ticks of a frame), `sync without a capture` and `sync of another
+instance` (two ticks without a sync, then the capture is valid again). The
+modes `on with the sync`, `on with sync 0` and `sync without the switch`
+pass. `reject sync value 2` and `reject sync empty value` print the message.
+The 24 `sync` and `capture` mutants of the header, the six `sync hook` and
+`tick sync` mutants and the six `launcher sync` mutants must fail.
 
 Blend cap of the ragdoll feedback. `MS_ARM_RAGDOLL_BLEND` (launcher option
 `--arm-ragdoll-blend N`) holds the blend weight, the target and the step of
