@@ -1570,20 +1570,64 @@ Ragdoll drive with the tick as dt. `MS_ARM_RAGDOLL_DT_TICK=1` (launcher
 option `--arm-ragdoll-dt-tick 1`) gives the time of one Havok tick as dt to
 the natural call of `RagDollController::DoRagdollFeedback` 0x2432B0 of the
 player rider. The call gets the tick seconds that the Havok wrapper gave
-`game_original_havok_update` in the frame. A frame without a tick keeps the
-frame time. Other characters keep the frame time. The switch needs
-`MS_PHYSICS_HZ=30` (`--physics-hz 30`): with `MS_PHYSICS_HZ=0` every call
-keeps the frame time and the switch does nothing. The switch does not run
-together with `MS_ARM_RAGDOLL_PER_TICK=1`: both on throw at start-up. With
-`MS_ARM_TRACE=1` one `[ardt]` line prints after each `[arm]` line of a
+`game_original_havok_update` in the frame. The switch applies to a call
+only when `r3` is the `RagDollController` of the player rider: the word at
++0x350 of the `Character`, which `ApplyRagdoll` loads there. A frame without
+a tick keeps the frame time. Other characters keep the frame time. The
+switch needs `MS_PHYSICS_HZ=30` (`--physics-hz 30`): with `MS_PHYSICS_HZ=0`
+every call keeps the frame time and the switch does nothing. The switch
+does not run together with `MS_ARM_RAGDOLL_PER_TICK=1`: both on throw at
+start-up. Measured rides: 0.
+
+One `[ardtc]` line per game second holds the counters of the path since the
+previous line, then the same counters of the ride after `total`. `starts`:
+calls of `Character::ApplyRagdoll`. `active_true`: calls of the player
+rider. `feedback_calls`: calls of `DoRagdollFeedback`. `pointer_mismatch`:
+calls of the player rider with another value in `r3`. `called_true`: calls
+that got the tick dt. `end_runs`: calls of the player rider whose feedback
+got the tick dt. `line_prints`: `[ardt]` lines. The line prints at the end
+of a call of `ApplyRagdoll` of the player rider in the first tick of a game
+second.
+
+With `MS_ARM_TRACE=1` one `[ardt]` line prints after each `[arm]` line of a
 frame whose `ApplyRagdoll` called the feedback: `f`, `k`, `hk`, `ticks`,
 `frame_dt`, `tick_dt`, `err0` and `err1`. The dt values are in ms. `errN`
 is the distance of the end bone and the mid bone of arm N in the pose after
 the call, in mm.
 
-Check: the `arm dt tick` cases of
-`python scripts/check_vehicle_step_log.py`. An unset value or 0 switches it
-off.
+Check: the `arm dt tick` and `arm dt counters` cases of
+`python scripts/check_vehicle_step_log.py`. The counter test of the fixture
+passes another controller in `r3` in 12 of its 60 rounds. Mutants `ragdoll
+dt compares r3 with the address of the field`, `ragdoll dt accepts another
+controller`, `ragdoll dt counters without the end of ApplyRagdoll`, `ragdoll
+dt counters print no line`, `ragdoll dt counters print at the first call`,
+`ragdoll dt counters without the pointer mismatch`, `ragdoll dt counters
+count an inactive character`, `ragdoll dt counters keep the counts of the
+second`, `ragdoll dt counters without the ride counts`, `ragdoll dt counters
+without the line count` must fail. An unset value or 0 switches it off.
+
+Blend cap of the ragdoll feedback. `MS_ARM_RAGDOLL_BLEND` (launcher option
+`--arm-ragdoll-blend N`) holds the blend weight, the target and the step of
+the ragdoll feedback of the player rider at N / 100: the three fields
++0xB4, +0xB8 and +0xBC of the `RagDollController`. The observer of
+`Character::ApplyRagdoll` writes the three fields before the body runs. A
+value below the cap stays. 0 to 79 act. 80 to 100 and an empty value keep
+the game values. The cap does not run together with
+`MS_ARM_RAGDOLL_BLEND_ZERO=1`: both on throw at start-up. One `[armblend]`
+line per game second holds the cap, the calls of the player rider, the
+lowest and the highest weight before the cap and the calls with a value
+above the cap. The line needs `MS_PHYSICS_HZ=30`. Measured rides: 0.
+
+Check: the `arm blend` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture caps the fields of
+the rider of the player only, with the arm trace on and off. Mutants `blend
+cap without the switch`, `blend cap of 80 and above acts`, `blend cap takes
+a tenth`, `blend cap keeps the game values`, `blend cap keeps the target`,
+`blend cap keeps the step`, `blend cap on a character that is not the
+player`, `blend cap runs with blend zero`, `blend cap accepts a text`,
+`blend line prints no line`, `blend line prints at each call`, `blend line
+without the capped calls`, `blend line without the lowest weight`, `blend
+line without the calls of the second` must fail.
 
 Check: the `arm per tick`, `arm per tick measured clock` and `arm per tick
 off` cases of `python scripts/check_vehicle_step_log.py`. The fixture runs

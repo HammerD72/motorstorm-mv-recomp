@@ -935,15 +935,18 @@ float guestFloatAt(std::uint32_t address) {
     std::memcpy(&value, &bits, 4);
     return value;
 }
-extern int dtRound;
+extern int dtRound, dtWrongController, dtRoundNumber;
 void game_original_apply_ragdoll(ppu_context* ctx) {
     for (int b = 3; b != 10; ++b) putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.75f);
     putFloat(0x8F20, 11.0f);
     if (limitRound) limitBody();
     if (dtRound) {
-        // DoRagdollFeedback gets the controller in r3 and the dt in f1.
+        // DoRagdollFeedback gets the controller in r3 and the dt in f1. The
+        // lifted ApplyRagdoll loads r3 from the field of the Character
+        // (lwz r3, 0x350(r30)): r3 is the word at self + 0x350.
         ppu_context feedback{};
-        feedback.gpr[3] = static_cast<std::uint32_t>(ctx->gpr[3]) + 0x350;
+        feedback.gpr[3] = vm_read32(static_cast<std::uint32_t>(ctx->gpr[3]) + 0x350);
+        if (dtWrongController && dtRoundNumber % 5 == 3) feedback.gpr[3] = 0x9500;
         feedback.fpr[1] = ctx->fpr[1];
         motorstorm_observe_ragdoll_feedback(&feedback);
         std::printf("[fa] self=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]),
@@ -961,8 +964,10 @@ void game_original_apply_ragdoll(ppu_context* ctx) {
 // The ragdoll drive with the tick as dt (MS_VEHICLE_STEP_FIXTURE_TEST=ardt).
 // dtRound makes the stand-in of ApplyRagdoll call the observer of
 // DoRagdollFeedback with the controller of the character and its dt, then
-// print the dt that ApplyRagdoll got. The test sets dtRound.
-int dtRound = 0;
+// print the dt that ApplyRagdoll got. The test sets dtRound. With
+// dtWrongController the rounds 3, 8, 13 and so on (dtRoundNumber) pass
+// another controller: the observer must keep the frame dt there.
+int dtRound = 0, dtWrongController = 0, dtRoundNumber = 0;
 void game_original_ragdoll_feedback(ppu_context* ctx) {
     std::printf("[fe] ctl=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]),
                 static_cast<double>(static_cast<float>(ctx->fpr[1])));
@@ -1316,25 +1321,15 @@ void perTickTest() {
     std::puts("armtick ok");
 }
 
-// The ragdoll drive with the tick as dt (MS_VEHICLE_STEP_FIXTURE_TEST=ardt).
-// The rider of the player at 0xB000 and another character at 0xA000 with
-// another vehicle. Each round is one frame: the Havok entry (advance), then
-// ApplyRagdoll of the rider with the frame time, IKFixUp of the rider, then
-// ApplyRagdoll of the other character. With one clock for all the entry of
-// round r runs the plan of round r - 1: the rounds have 3, 0, 1, 2, 0, 3
-// and 1 ticks; round 4 gives dt 0 to ApplyRagdoll. The IK controller holds the
-// bones start 2, mid 3, end 4 and next 5 of arm 0 and 7, 8, 9 and 4096 of
-// arm 1. The stand-ins print the dt of the feedback call and the dt of
-// ApplyRagdoll.
-// The entry of a frame runs the plan of the frame before. The first advance
-// holds the ticks of dtWall[r - 1]. The first advance warms the clock.
-const unsigned dtWall[] = {33334, 0, 33334, 66667, 0, 100000, 33334};
-const double dtFrame[] = {0.0333, 0.0667, 0.1, 0.0334, 0.0, 0.0333, 0.0667};
-void armDtTest() {
+// The guest memory of the dt tests (ardt, ardtcount and ablend): the rider
+// of the player at 0xB000 and another character at 0xA000 with another
+// vehicle and its controller 0x9900. The pose of the rider has 10 bones at
+// the positions of the arm errors. The IK controller holds the bones start
+// 2, mid 3, end 4 and next 5 of arm 0 and 7, 8, 9 and 4096 of arm 1.
+void armDtGuest() {
     guestMapped = true;
     armGuest();
     armPlaysArms = false;
-    dtRound = 1;
     put(0x8500 + 0x10, 0x8600);
     for (int b = 0; b != 10; ++b) {
         putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.5f);
@@ -1346,6 +1341,22 @@ void armDtTest() {
     put(0x8400 + 0x10, 4);
     put(0x8400 + 0x14, 9);
     put(0xA000 + 0x310, 0x00020099); // Another vehicle: not the player.
+    put(0xA000 + 0x350, 0x9900); // Its controller: the other character keeps the frame dt.
+}
+
+// The ragdoll drive with the tick as dt (MS_VEHICLE_STEP_FIXTURE_TEST=ardt).
+// Each round is one frame: the Havok entry (advance), then ApplyRagdoll of
+// the rider with the frame time, IKFixUp of the rider, then ApplyRagdoll of
+// the other character. With one clock for all the entry of round r runs the
+// plan of the entry before: the rounds have 3, 1, 0, 1, 2, 0 and 3 ticks;
+// round 4 gives dt 0 to ApplyRagdoll. The stand-ins print the dt of the
+// feedback call and the dt of ApplyRagdoll. The first advance warms the
+// clock.
+const unsigned dtWall[] = {33334, 0, 33334, 66667, 0, 100000, 33334};
+const double dtFrame[] = {0.0333, 0.0667, 0.1, 0.0334, 0.0, 0.0333, 0.0667};
+void armDtTest() {
+    armDtGuest();
+    dtRound = 1;
     ppu_context call{};
     call.gpr[2] = 0;
     ppu_context step{};
@@ -1365,6 +1376,68 @@ void armDtTest() {
     std::puts("ardt ok");
 }
 
+// The counters of the ragdoll drive with the tick as dt
+// (MS_VEHICLE_STEP_FIXTURE_TEST=ardtcount): the test ardt with 60 rounds of
+// one tick and the frame dt 0.0167. The tick is 3 in round 0 and r + 3 in
+// round r: the game second changes in the rounds 27 and 57. In the rounds 3,
+// 8, 13 and so on the stand-in passes another controller (0x9500) to the
+// feedback of the rider.
+void armDtCountTest() {
+    armDtGuest();
+    dtRound = 1;
+    dtWrongController = 1;
+    ppu_context call{};
+    call.gpr[2] = 0;
+    ppu_context step{};
+    step.gpr[2] = 0;
+    step.gpr[3] = 0xB000;
+    advance(100000);
+    for (int r = 0; r != 60; ++r) {
+        dtRoundNumber = r;
+        advance(33334);
+        call.gpr[3] = 0xB000;
+        call.fpr[1] = 0.0167;
+        motorstorm_observe_apply_ragdoll(&call);
+        motorstorm_observe_ik_fixup(&step);
+        call.gpr[3] = 0xA000;
+        motorstorm_observe_apply_ragdoll(&call);
+    }
+    std::puts("ardtcount ok");
+}
+
+// The cap of the blend weight (MS_VEHICLE_STEP_FIXTURE_TEST=ablend). Each
+// round sets the weight, the target and the step of the feedback of the two
+// controllers (0x9100 of the rider of the player, 0x9900 of the other
+// character): 0.3 in round 5, a step of 0.5 in round 7, 0.95 in round 9,
+// else 0.8, 0.8 and 0.025. Then one Havok entry with one tick and
+// ApplyRagdoll of the two characters. One [bl] line for each prints the
+// three fields after the call.
+void armBlendTest() {
+    armDtGuest();
+    ppu_context call{};
+    call.gpr[2] = 0;
+    advance(100000);
+    for (int r = 0; r != 30; ++r) {
+        for (const std::uint32_t controller : {0x9100u, 0x9900u}) {
+            putFloat(controller + 0xB4, r == 5 ? 0.3f : r == 9 ? 0.95f : 0.8f);
+            putFloat(controller + 0xB8, r == 5 ? 0.3f : r == 9 ? 0.95f : 0.8f);
+            putFloat(controller + 0xBC, r == 7 ? 0.5f : 0.025f);
+        }
+        advance(33334);
+        for (const std::uint32_t self : {0xB000u, 0xA000u}) {
+            call.gpr[3] = self;
+            call.fpr[1] = 0.0167;
+            motorstorm_observe_apply_ragdoll(&call);
+            const auto controller = vm_read32(self + 0x350);
+            std::printf("[bl] self=%X w=%.3f t=%.3f s=%.3f\n", static_cast<unsigned>(self),
+                        static_cast<double>(guestFloatAt(controller + 0xB4)),
+                        static_cast<double>(guestFloatAt(controller + 0xB8)),
+                        static_cast<double>(guestFloatAt(controller + 0xBC)));
+        }
+    }
+    std::puts("ablend ok");
+}
+
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
     fixtureClock += std::chrono::milliseconds(400);
     return std::chrono::steady_clock::time_point(fixtureClock);
@@ -1380,6 +1453,10 @@ int main() {
                 perTickTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardt") == 0)
                 armDtTest();
+            else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ardtcount") == 0)
+                armDtCountTest();
+            else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ablend") == 0)
+                armBlendTest();
             else
                 armTest();
             return 0;
@@ -1489,12 +1566,104 @@ ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00020005 self=0000B000 h=0000
        " bp=5.530,5.000,0.000 bv=0.250,-0.500,0.750 ap=11.000,5.000,0.000 av=0.250,-0.500,0.750"
        " | R1 -\n")
 ARM_ZERO = ARM.replace("step=0.025 after=0.800", "step=0.025 after=0.000")
-# The [ardt] lines of the fixture with MS_ARM_RAGDOLL_DT_TICK=1 and without it.
-ARDT_OUT = '[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\n[fe] ctl=B350 dt=0.1000\n[fa] self=B000 dt=0.1000\n[fe] ctl=A350 dt=0.1000\n[fa] self=A000 dt=0.1000\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0334\n[fe] ctl=A350 dt=0.0334\n[fa] self=A000 dt=0.0334\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0000\n[fe] ctl=A350 dt=0.0000\n[fa] self=A000 dt=0.0000\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\nardt ok\n'
-ARDT_OUT_OFF = '[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0667\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\n[fe] ctl=B350 dt=0.1000\n[fa] self=B000 dt=0.1000\n[fe] ctl=A350 dt=0.1000\n[fa] self=A000 dt=0.1000\n[fe] ctl=B350 dt=0.0334\n[fa] self=B000 dt=0.0334\n[fe] ctl=A350 dt=0.0334\n[fa] self=A000 dt=0.0334\n[fe] ctl=B350 dt=0.0000\n[fa] self=B000 dt=0.0000\n[fe] ctl=A350 dt=0.0000\n[fa] self=A000 dt=0.0000\n[fe] ctl=B350 dt=0.0333\n[fa] self=B000 dt=0.0333\n[fe] ctl=A350 dt=0.0333\n[fa] self=A000 dt=0.0333\n[fe] ctl=B350 dt=0.0667\n[fa] self=B000 dt=0.0667\n[fe] ctl=A350 dt=0.0667\n[fa] self=A000 dt=0.0667\nardt ok\n'
-ARDT = '[ardt] f=2 k=3 hk=3 ticks=3 frame_dt=33.300 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=3 k=4 hk=4 ticks=1 frame_dt=66.700 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=4 k=4 hk=4 ticks=0 frame_dt=100.000 tick_dt=100.000 err0=2449.490 err1=2449.490\n[ardt] f=5 k=5 hk=5 ticks=1 frame_dt=33.400 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=6 k=7 hk=7 ticks=2 frame_dt=0.000 tick_dt=33.333 err0=2449.490 err1=2449.490\n[ardt] f=7 k=7 hk=7 ticks=0 frame_dt=33.300 tick_dt=33.300 err0=2449.490 err1=2449.490\n[ardt] f=8 k=10 hk=10 ticks=3 frame_dt=66.700 tick_dt=33.333 err0=2449.490 err1=2449.490\n'
-ARDT_OFF = ''
+# The dt tests of the fixture (MS_VEHICLE_STEP_FIXTURE_TEST=ardt and
+# =ardtcount). Each round is one frame: ApplyRagdoll of the rider (controller
+# 0x9100) with the frame dt, IKFixUp of the rider, then ApplyRagdoll of the
+# other character (controller 0x9900). A round holds the frame dt, the ticks
+# of the Havok entry, the frame f and the tick k of the [ardt] line. The
+# stand-ins print the dt of the feedback call and the dt of ApplyRagdoll.
+# With the switch on and ticks in the entry the feedback of the rider gets
+# the tick dt (33.333 ms); the other rounds keep the frame dt.
+DT_TEST = ((0.0333, 3, 2, 3), (0.0667, 1, 3, 4), (0.1, 0, 4, 4), (0.0334, 1, 5, 5), (0.0, 2, 6, 7),
+           (0.0333, 0, 7, 7), (0.0667, 3, 8, 10))
+# The counter test: 60 rounds with the frame dt 0.0167. The first round runs
+# the three ticks of the plan of the warm-up, each other round one tick: the
+# tick k is 3 in round 0 and r + 3 in round r. The rounds 3, 8, 13 and so on
+# pass the controller 0x9500 to the feedback of both characters, with the
+# switch on or off: the observer must keep the frame dt of the rider.
+DT_COUNT_ROUNDS = tuple((0.0167, 3 if r == 0 else 1, r + 2, r + 3) for r in range(60))
+DT_COUNT_WRONG = tuple(r for r in range(60) if r % 5 == 3)
+COUNT_TEXT = ("starts=%d active_true=%d feedback_calls=%d pointer_mismatch=%d called_true=%d "
+              "end_runs=%d line_prints=%d")
+
+
+def count_line(counts, total):
+    """One [ardtc] line: the counters of the second, then those of the ride."""
+    return "[ardtc] " + COUNT_TEXT % counts + " total " + COUNT_TEXT % total + " tid=N\n"
+
+
+def count_lines(traced):
+    """The two counters lines of the counter test, each behind the number of
+    [ardt] lines that print before it. The game second changes in the rounds
+    27 and 57 (k = 30 and 60). The line prints at the end of the call of the
+    rider of that round: the call already counts its start, its feedback call
+    and its end. Its [ardt] line prints after it. `traced`: MS_ARM_TRACE=1
+    prints the [ardt] lines; without the trace line_prints is 0."""
+    first = (55, 28, 55, 5, 23, 23, 22 if traced else 0)
+    second = (60, 30, 60, 6, 24, 24, 24 if traced else 0)
+    return ((22, count_line(first, first)),
+            (46, count_line(second, tuple(a + b for a, b in zip(first, second)))))
+
+
+def dt_output(rounds, on, wrong=(), end="ardt ok\n", after=()):
+    """stdout and stderr of a dt test. `on`: MS_ARM_RAGDOLL_DT_TICK=1. The
+    rounds in `wrong` pass the controller 0x9500 to the feedback of the rider.
+    `after`: (count, text) pairs; a text follows the count-th stderr line."""
+    out = lines = ""
+    following = dict(after)
+    printed = 0
+    for r, (dt, ticks, frame, tick) in enumerate(rounds):
+        other = r in wrong
+        ticked = on and not other and ticks
+        feedback = "0.0333" if ticked else "%.4f" % dt
+        controller = "9500" if other else "9100"
+        out += f"[fe] ctl={controller} dt={feedback}\n[fa] self=B000 dt=%.4f\n" % dt
+        out += "[fe] ctl=%s dt=%.4f\n[fa] self=A000 dt=%.4f\n" % ("9500" if other else "9900", dt, dt)
+        if on and not other:
+            lines += ("[ardt] f=%d k=%d hk=%d ticks=%d frame_dt=%.3f tick_dt=%.3f "
+                      "err0=2449.490 err1=2449.490\n"
+                      % (frame, tick, tick, ticks, dt * 1000, (1 / 30) * 1000 if ticks else dt * 1000))
+            printed += 1
+            lines += following.get(printed, "")
+    return out + end, lines
+
+
+ARDT_OUT, ARDT = dt_output(DT_TEST, True)
+ARDT_OUT_OFF, ARDT_OFF = dt_output(DT_TEST, False)
+ARDT_COUNT_OUT, ARDT_COUNT = dt_output(DT_COUNT_ROUNDS, True, DT_COUNT_WRONG, "ardtcount ok\n", count_lines(True))
+ARDT_COUNT_OUT_OFF, ARDT_COUNT_OFF = dt_output(DT_COUNT_ROUNDS, False, DT_COUNT_WRONG, "ardtcount ok\n")
+ARDT_COUNT_NOTRACE = "".join(line for _, line in count_lines(False))
+# The cap of the blend weight (MS_VEHICLE_STEP_FIXTURE_TEST=ablend): the
+# game values of the weight, the target and the step of the two controllers
+# in the 30 rounds of the test.
+BLEND_ROUNDS = tuple((0.3, 0.3, 0.025) if r == 5 else (0.95, 0.95, 0.025) if r == 9 else
+                     (0.8, 0.8, 0.5) if r == 7 else (0.8, 0.8, 0.025) for r in range(30))
+# The [armblend] line: the cap, the calls of the rider of the player, the
+# lowest and the highest weight before the cap and the calls with a value
+# above the cap. The line prints at the end of the call of the rider of round
+# 27 (k = 30), after the count of that call.
+BLEND_LINES = {40: "[armblend] cap=40 calls=28 lowest=0.300 highest=0.950 capped=27 tid=N\n",
+               20: "[armblend] cap=20 calls=28 lowest=0.300 highest=0.950 capped=28 tid=N\n"}
+BLEND_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ablend", "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}
+BLEND_REJECTED = "message=MS_ARM_RAGDOLL_BLEND must be a number from 0 to 100\n"
+
+
+def blend_output(cap):
+    """stdout of the blend test. `cap` None keeps the game values; a number is
+    the cap in percent, for the rider of the player (0xB000) only."""
+    out = ""
+    for weight, target, step in BLEND_ROUNDS:
+        game = (weight, target, step)
+        held = game if cap is None else tuple(value if value <= cap / 100 else cap / 100 for value in game)
+        for self, fields in (("B000", held), ("A000", game)):
+            out += "[bl] self=%s w=%.3f t=%.3f s=%.3f\n" % ((self,) + fields)
+    return out + "ablend ok\n"
+
+
+BLEND_GAME = blend_output(None)
+BLEND_OUT = {cap: blend_output(cap) for cap in BLEND_LINES}
 DT_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardt", "MS_ARM_TRACE": "1", "MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30"}
+DT_COUNT_ENV = dict(DT_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ardtcount", MS_ARM_RAGDOLL_DT_TICK="1")
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
     "unset": (None, CALLED, "", {}),
@@ -1549,6 +1718,25 @@ CASES = {
                                   dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="1", MS_ARM_RAGDOLL_PER_TICK="1")),
     "arm dt tick two": (None, "message=MS_ARM_RAGDOLL_DT_TICK must be 0 or 1\n", "",
                         dict(DT_ENV, MS_ARM_RAGDOLL_DT_TICK="2")),
+    # The counters of the dt path (MS_VEHICLE_STEP_FIXTURE_TEST=ardtcount).
+    "arm dt counters": (None, ARDT_COUNT_OUT, ARDT_COUNT, DT_COUNT_ENV),
+    "arm dt counters without the trace": (None, ARDT_COUNT_OUT, ARDT_COUNT_NOTRACE,
+                                          {k: v for k, v in DT_COUNT_ENV.items() if k != "MS_ARM_TRACE"}),
+    "arm dt counters off": (None, ARDT_COUNT_OUT_OFF, ARDT_COUNT_OFF,
+                           dict(DT_COUNT_ENV, MS_ARM_RAGDOLL_DT_TICK="0")),
+    # The cap of the blend weight (MS_VEHICLE_STEP_FIXTURE_TEST=ablend).
+    "arm blend unset": (None, BLEND_GAME, "", BLEND_ENV),
+    "arm blend empty": (None, BLEND_GAME, "", dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="")),
+    "arm blend 40": (None, BLEND_OUT[40], BLEND_LINES[40], dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="40")),
+    "arm blend 20": (None, BLEND_OUT[20], BLEND_LINES[20], dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="20")),
+    "arm blend 90": (None, BLEND_GAME, "", dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="90")),
+    "arm blend 40 with the trace": (None, BLEND_OUT[40], BLEND_LINES[40],
+                                    dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="40", MS_ARM_TRACE="1")),
+    "arm blend with blend zero": (None, "message=MS_ARM_RAGDOLL_BLEND and MS_ARM_RAGDOLL_BLEND_ZERO "
+                                  "do not run together\n", "",
+                                  dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="40", MS_ARM_RAGDOLL_BLEND_ZERO="1")),
+    "arm blend text": (None, BLEND_REJECTED, "", dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="abc")),
+    "arm blend above 100": (None, BLEND_REJECTED, "", dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="101")),
 }
 for label, value in (("two", "2"), ("true", "true"), ("empty", "")):
     CASES[f"reject {label}"] = (value, REJECTED, "", {})
@@ -1571,6 +1759,68 @@ HOOK_MUTANTS = {
          "    context->fpr[1] = dt.ticks ? dt.seconds : context->fpr[1];\n")],
     "ragdoll dt with 0 ticks passes 0": [
         ("    dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;\n", "    dt.tickDt = dt.seconds;\n")],
+    # The controller of the feedback call and the counters of the path.
+    "ragdoll dt compares r3 with the address of the field": [
+        ("context->gpr[3] != controller", "context->gpr[3] != dt.self + characterRagdoll")],
+    "ragdoll dt accepts another controller": [
+        ("    if (!controller || context->gpr[3] != controller) {\n", "    if (!controller) {\n")],
+    "ragdoll dt counters without the end of ApplyRagdoll": [
+        ("    if (armRagdollDtTickOn()) armRagdollDtCount();\n", ""),
+        ("void armRagdollDtCount() {\n", "[[maybe_unused]] void armRagdollDtCount() {\n")],
+    "ragdoll dt counters print no line": [(
+        "    const bool first = counters.second == ~std::uint64_t(0);\n"
+        "    counters.second = second;\n"
+        "    if (first) return;\n",
+        "    counters.second = second;\n"
+        "    return;\n")],
+    "ragdoll dt counters print at the first call": [
+        ("    const bool first = counters.second == ~std::uint64_t(0);\n", ""),
+        ("    if (first) return;\n", "")],
+    "ragdoll dt counters without the pointer mismatch": [
+        ("        counters.pointerMismatch += dt.active;\n", "        counters.pointerMismatch += false;\n")],
+    "ragdoll dt counters count an inactive character": [
+        ("    counters.activeTrue += dt.active;\n", "    counters.activeTrue += 1;\n")],
+    "ragdoll dt counters keep the counts of the second": [
+        ("    counters.starts = counters.activeTrue = counters.feedbackCalls = counters.pointerMismatch = 0;\n", ""),
+        ("    counters.calledTrue = counters.endRuns = counters.linePrints = 0;\n", "")],
+    "ragdoll dt counters without the ride counts": [("    ++counters.allFeedbackCalls;\n", "")],
+    "ragdoll dt counters without the line count": [(
+        "    RagdollDtCounters& counters = ragdollDtCounters;\n"
+        "    ++counters.linePrints;\n"
+        "    ++counters.allLinePrints;\n", "")],
+    # The cap of the blend weight (MS_ARM_RAGDOLL_BLEND).
+    "blend cap without the switch": [("    if (armRagdollBlendCap() >= 0) {\n", "    if (true) {\n")],
+    "blend cap of 80 and above acts": [
+        ("        return value < 80 ? static_cast<int>(value) : -1;\n", "        return static_cast<int>(value);\n")],
+    "blend cap takes a tenth": [
+        ("    const float limit = armRagdollBlendCap() / 100.0f;\n", "    const float limit = armRagdollBlendCap() / 10.0f;\n")],
+    "blend cap keeps the game values": [
+        ("        const float held = value > limit ? limit : value;\n", "        const float held = value;\n")],
+    "blend cap keeps the target": [
+        ("    for (const std::uint32_t field : {0xB4u, 0xB8u, 0xBCu}) {\n",
+         "    for (const std::uint32_t field : {0xB4u, 0xBCu}) {\n")],
+    "blend cap keeps the step": [
+        ("    for (const std::uint32_t field : {0xB4u, 0xB8u, 0xBCu}) {\n",
+         "    for (const std::uint32_t field : {0xB4u, 0xB8u}) {\n")],
+    "blend cap on a character that is not the player": [
+        ("        if (player && self && vm_read32(self + characterVehicle) == player) armRagdollBlendStart(self);\n",
+         "        if (player && self) armRagdollBlendStart(self);\n")],
+    "blend cap runs with blend zero": [
+        ("        if (value < 80 && armBlendZero())\n"
+         "            throw std::runtime_error(\"MS_ARM_RAGDOLL_BLEND and MS_ARM_RAGDOLL_BLEND_ZERO do not run together\");\n",
+         "")],
+    "blend cap accepts a text": [
+        ("        if (*mode < '0' || *mode > '9' || end == mode || *end || value < 0 || value > 100)\n",
+         "        if (end != mode)\n")],
+    "blend line prints no line": [
+        ("    const bool first = blend.second == ~std::uint64_t(0);\n", ""),
+        ("    if (first || !blend.calls) return;\n", "    if (blend.calls) return;\n")],
+    "blend line prints at each call": [("    if (second == blend.second) return;\n", "")],
+    "blend line without the capped calls": [("    blend.capped += capped;\n", "    blend.capped += false;\n")],
+    "blend line without the lowest weight": [
+        ("    blend.lowest = blend.calls == 1 ? weight : std::min(blend.lowest, weight);\n",
+         "    blend.lowest = std::max(blend.lowest, weight);\n")],
+    "blend line without the calls of the second": [("    ++blend.calls;\n", "")],
     "ragdoll dt line without the frame dt": [
         ("    dt.frameDt = static_cast<float>(context->fpr[1]);\n"
          "    dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;\n"

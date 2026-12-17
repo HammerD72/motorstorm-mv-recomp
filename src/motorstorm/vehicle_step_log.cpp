@@ -990,8 +990,11 @@ void motorstorm_observe_apply_bike_action(ppu_context* context) {
 }
 
 // Arm trace of the rider (issue 333). Observers: they read guest memory and
-// write none, with one exception: MS_ARM_RAGDOLL_BLEND_ZERO=1 makes the
-// observer of ApplyRagdoll write the blend weight of the ragdoll. MS_ARM_TRACE=1
+// write none, with three exceptions, each behind its own switch (below):
+// MS_ARM_RAGDOLL_BLEND_ZERO=1 and MS_ARM_RAGDOLL_BLEND make the observer of
+// ApplyRagdoll write the blend weight of the ragdoll;
+// MS_ARM_RAGDOLL_POS_LIMIT and MS_ARM_RAGDOLL_ROT_LIMIT make the observer
+// of the call 0x2438EC write the blended pose. MS_ARM_TRACE=1
 // prints one [arm] line for each call of
 // Character::IKFixUp 0x236920 that runs an arm IK for the rider of the
 // vehicle of the player. An unset value or 0 prints nothing, and each
@@ -1089,6 +1092,18 @@ struct RagdollDtTrace {
     float frameDt = 0.0f, tickDt = 0.0f, error[arms]{};
 };
 thread_local RagdollDtTrace ragdollDt;
+
+// MS_ARM_RAGDOLL_DT_TICK=1: the counters of the path on this thread. A line
+// of the counters holds the counts since the previous line, then the counts
+// of the ride.
+struct RagdollDtCounters {
+    std::uint64_t second = ~std::uint64_t(0);
+    std::uint64_t starts = 0, activeTrue = 0, feedbackCalls = 0, pointerMismatch = 0, calledTrue = 0,
+                  endRuns = 0, linePrints = 0;
+    std::uint64_t allStarts = 0, allActiveTrue = 0, allFeedbackCalls = 0, allPointerMismatch = 0,
+                  allCalledTrue = 0, allEndRuns = 0, allLinePrints = 0;
+};
+thread_local RagdollDtCounters ragdollDtCounters;
 
 struct RagdollFrame {
     bool active = false;
@@ -1866,15 +1881,26 @@ namespace {
 // before the call of driveToPose at 0x243AD8. applyKeyFrame 0x9A4D3C
 // divides the errors by dt (0x9A53A8). The observer of DoRagdollFeedback
 // sets fpr[1] to the tick seconds that game_original_havok_update got in
-// this entry, for the controller of the player rider only ([self + 0x350],
-// self kept at the entry of ApplyRagdoll). A frame without a tick keeps
-// the frame time. Other characters keep the frame time. MS_ARM_RAGDOLL_
-// PER_TICK=1 does not run together with this switch: both on throw at
-// start-up. One [ardt] line prints after each [arm] line of the trace
-// whose ApplyRagdoll called the feedback: the frame, the ticks, the frame
-// dt and the tick dt in ms, and err0, err1: the distance of the end bone
-// and the mid bone of each arm in the pose after the call, in mm. An unset
-// value or 0 switches it off.
+// this entry, for the controller of the player rider only: r3 of the call
+// must be the word at self + 0x350 of the Character, which the lifted
+// ApplyRagdoll loads there (lwz r3, 0x350(r30)); self is kept at the entry
+// of ApplyRagdoll. A frame without a tick keeps the frame time. Other
+// characters keep the frame time. MS_ARM_RAGDOLL_PER_TICK=1 does not run
+// together with this switch: both on throw at start-up. One [ardt] line
+// prints after each [arm] line of the trace whose ApplyRagdoll called the
+// feedback: the frame, the ticks, the frame dt and the tick dt in ms, and
+// err0, err1: the distance of the end bone and the mid bone of each arm in
+// the pose after the call, in mm. The trace (MS_ARM_TRACE=1) prints that
+// line; the switch does not need the trace.
+// One [ardtc] line per game second holds the counters of the path since the
+// previous line, then the same counters of the ride after `total`:
+// `starts`: calls of ApplyRagdoll; `active_true`: calls of the player
+// rider; `feedback_calls`: calls of DoRagdollFeedback; `pointer_mismatch`:
+// calls of the player rider with another controller in r3; `called_true`:
+// calls that got the tick dt; `end_runs`: calls of the player rider whose
+// feedback got the tick dt; `line_prints`: [ardt] lines. The line prints at
+// the end of a call of ApplyRagdoll of the player rider in the first tick
+// of a game second. An unset value or 0 switches the switch off.
 [[maybe_unused]] bool armRagdollDtTickOn() {
     static const bool on = [] {
         const char* mode = std::getenv("MS_ARM_RAGDOLL_DT_TICK");
@@ -1901,19 +1927,35 @@ void armRagdollDtTick(float seconds) {
 // character of the switch.
 void armRagdollDtStart(ppu_context* context) {
     RagdollDtTrace& dt = ragdollDt;
+    RagdollDtCounters& counters = ragdollDtCounters;
     dt.called = false;
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
     const std::uint32_t player = playerEid(context);
     dt.active = player && self && vm_read32(self + characterVehicle) == player;
     dt.self = self;
+    ++counters.starts;
+    ++counters.allStarts;
+    counters.activeTrue += dt.active;
+    counters.allActiveTrue += dt.active;
 }
 
-// The entry of DoRagdollFeedback: r3 is the controller of the character.
+// The entry of DoRagdollFeedback: r3 is the controller of the character, the
+// word that the lifted ApplyRagdoll loads from the field of the Character.
 void armRagdollDtFeedback(ppu_context* context) {
     RagdollDtTrace& dt = ragdollDt;
+    RagdollDtCounters& counters = ragdollDtCounters;
     dt.called = false;
-    if (!dt.active || context->gpr[3] != dt.self + characterRagdoll) return;
+    ++counters.feedbackCalls;
+    ++counters.allFeedbackCalls;
+    const std::uint32_t controller = dt.active ? vm_read32(dt.self + characterRagdoll) : 0;
+    if (!controller || context->gpr[3] != controller) {
+        counters.pointerMismatch += dt.active;
+        counters.allPointerMismatch += dt.active;
+        return;
+    }
     dt.called = true;
+    ++counters.calledTrue;
+    ++counters.allCalledTrue;
     dt.frameDt = static_cast<float>(context->fpr[1]);
     dt.tickDt = dt.ticks ? dt.seconds : dt.frameDt;
     context->fpr[1] = dt.tickDt;
@@ -1944,6 +1986,9 @@ void armRagdollDtEnd(RagdollDtTrace& out) {
 // One [ardt] line after the [arm] line: f and k as there, hk the published
 // tick at the entry of IKFixUp.
 void armRagdollDtLine(const ArmFrame& frame) {
+    RagdollDtCounters& counters = ragdollDtCounters;
+    ++counters.linePrints;
+    ++counters.allLinePrints;
     const RagdollDtTrace& dt = frame.ragdoll.dt;
     std::fprintf(stderr,
                  "[ardt] f=%llu k=%llu hk=%llu ticks=%u frame_dt=%.3f tick_dt=%.3f err0=%.3f err1=%.3f\n",
@@ -1951,7 +1996,121 @@ void armRagdollDtLine(const ArmFrame& frame) {
                  static_cast<unsigned long long>(trajectoryTick),
                  static_cast<unsigned long long>(frame.publishedTick), dt.ticks,
                  static_cast<double>(dt.frameDt) * 1000.0, static_cast<double>(dt.tickDt) * 1000.0,
-                 static_cast<double>(dt.error[0]), static_cast<double>(dt.error[1]));
+                  static_cast<double>(dt.error[0]), static_cast<double>(dt.error[1]));
+}
+
+// The end of ApplyRagdoll. A call whose feedback got the tick dt counts as
+// an end. Then the [ardtc] line prints when the game second changed. The
+// first call of a ride prints nothing.
+void armRagdollDtCount() {
+    RagdollDtCounters& counters = ragdollDtCounters;
+    if (ragdollDt.called) {
+        ++counters.endRuns;
+        ++counters.allEndRuns;
+    }
+    if (!ragdollDt.active) return;
+    const std::uint64_t second = trajectoryTick / 30;
+    if (second == counters.second) return;
+    const bool first = counters.second == ~std::uint64_t(0);
+    counters.second = second;
+    if (first) return;
+    std::fprintf(stderr,
+                 "[ardtc] starts=%llu active_true=%llu feedback_calls=%llu pointer_mismatch=%llu "
+                 "called_true=%llu end_runs=%llu line_prints=%llu total starts=%llu active_true=%llu "
+                 "feedback_calls=%llu pointer_mismatch=%llu called_true=%llu end_runs=%llu "
+                 "line_prints=%llu tid=%llu\n",
+                 static_cast<unsigned long long>(counters.starts),
+                 static_cast<unsigned long long>(counters.activeTrue),
+                 static_cast<unsigned long long>(counters.feedbackCalls),
+                 static_cast<unsigned long long>(counters.pointerMismatch),
+                 static_cast<unsigned long long>(counters.calledTrue),
+                 static_cast<unsigned long long>(counters.endRuns),
+                 static_cast<unsigned long long>(counters.linePrints),
+                 static_cast<unsigned long long>(counters.allStarts),
+                 static_cast<unsigned long long>(counters.allActiveTrue),
+                 static_cast<unsigned long long>(counters.allFeedbackCalls),
+                 static_cast<unsigned long long>(counters.allPointerMismatch),
+                 static_cast<unsigned long long>(counters.allCalledTrue),
+                 static_cast<unsigned long long>(counters.allEndRuns),
+                 static_cast<unsigned long long>(counters.allLinePrints),
+                 static_cast<unsigned long long>(hostThreadId()));
+    std::fflush(stderr);
+    counters.starts = counters.activeTrue = counters.feedbackCalls = counters.pointerMismatch = 0;
+    counters.calledTrue = counters.endRuns = counters.linePrints = 0;
+}
+
+// MS_ARM_RAGDOLL_BLEND=0..79 caps the blend weight of the ragdoll feedback
+// of the player rider (candidate F of the arm read). Before the body of
+// Character::ApplyRagdoll runs, the observer holds the weight, the target
+// and the step of the feedback (+0xB4, +0xB8 and +0xBC of the RagDollController
+// at +0x350 of the Character) at value / 100. A value below the cap stays.
+// 80 to 100 and an empty value keep the game values. The cap does not run
+// together with MS_ARM_RAGDOLL_BLEND_ZERO=1: both on throw at start-up. One
+// [armblend] line per game second holds the cap, the calls of the player
+// rider in the second, the lowest and the highest weight before the cap and
+// the calls with a value above the cap.
+[[maybe_unused]] int armRagdollBlendCap() {
+    static const int value = [] {
+        const char* mode = std::getenv("MS_ARM_RAGDOLL_BLEND");
+        if (!mode || !*mode) return -1;
+        char* end = nullptr;
+        const long value = std::strtol(mode, &end, 10);
+        if (*mode < '0' || *mode > '9' || end == mode || *end || value < 0 || value > 100)
+            throw std::runtime_error("MS_ARM_RAGDOLL_BLEND must be a number from 0 to 100");
+        if (value < 80 && armBlendZero())
+            throw std::runtime_error("MS_ARM_RAGDOLL_BLEND and MS_ARM_RAGDOLL_BLEND_ZERO do not run together");
+        return value < 80 ? static_cast<int>(value) : -1;
+    }();
+    return value;
+}
+
+// The counters of the cap for one game second on this thread.
+struct RagdollBlend {
+    std::uint64_t second = ~std::uint64_t(0), calls = 0, capped = 0;
+    float lowest = 1.0f, highest = 0.0f;
+};
+thread_local RagdollBlend ragdollBlend;
+
+// The entry of ApplyRagdoll of the player rider: the cap on the three fields.
+void armRagdollBlendStart(std::uint32_t self) {
+    RagdollBlend& blend = ragdollBlend;
+    const auto controller = vm_read32(self + characterRagdoll);
+    if (!controller) return;
+    const float limit = armRagdollBlendCap() / 100.0f;
+    const float weight = guestFloat(controller + 0xB4);
+    ++blend.calls;
+    blend.lowest = blend.calls == 1 ? weight : std::min(blend.lowest, weight);
+    blend.highest = std::max(blend.highest, weight);
+    bool capped = false;
+    for (const std::uint32_t field : {0xB4u, 0xB8u, 0xBCu}) {
+        const float value = guestFloat(controller + field);
+        const float held = value > limit ? limit : value;
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &held, 4);
+        vm_write32(controller + field, bits);
+        capped = capped || value > limit;
+    }
+    blend.capped += capped;
+}
+
+// The end of ApplyRagdoll. A new game second prints the line of the second
+// before. A second without a call of the player rider prints nothing.
+void armRagdollBlendLine() {
+    RagdollBlend& blend = ragdollBlend;
+    const std::uint64_t second = trajectoryTick / 30;
+    if (second == blend.second) return;
+    const bool first = blend.second == ~std::uint64_t(0);
+    blend.second = second;
+    if (first || !blend.calls) return;
+    std::fprintf(stderr, "[armblend] cap=%d calls=%llu lowest=%.3f highest=%.3f capped=%llu tid=%llu\n",
+                 armRagdollBlendCap(), static_cast<unsigned long long>(blend.calls),
+                 static_cast<double>(blend.lowest), static_cast<double>(blend.highest),
+                 static_cast<unsigned long long>(blend.capped),
+                 static_cast<unsigned long long>(hostThreadId()));
+    std::fflush(stderr);
+    blend.calls = blend.capped = 0;
+    blend.lowest = 1.0f;
+    blend.highest = 0.0f;
 }
 
 } // namespace
@@ -1997,9 +2156,16 @@ void motorstorm_observe_apply_ragdoll(ppu_context* context) {
             sampleBodies(self, ragdollFrame, ragdollFrame.bodyBefore);
         }
     }
+    if (armRagdollBlendCap() >= 0) {
+        const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+        const std::uint32_t player = playerEid(context);
+        if (player && self && vm_read32(self + characterVehicle) == player) armRagdollBlendStart(self);
+    }
     armRagdollLimitStart(context);
     game_original_apply_ragdoll(context);
     armRagdollLimitEnd();
+    if (armRagdollBlendCap() >= 0) armRagdollBlendLine();
+    if (armRagdollDtTickOn()) armRagdollDtCount();
     if (!frame) return;
     const auto ragdoll = vm_read32(frame->self + characterRagdoll);
     frame->blendAfter = ragdoll ? guestFloat(ragdoll + 0xB4) : 0.0f;
