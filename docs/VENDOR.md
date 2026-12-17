@@ -1809,8 +1809,9 @@ the atomic queue hint and renderer owner before recording state, then evaluates
 the flush decision before initialized/draw-count fields. The overlap selector
 uses the existing immutable environment cache.
 
-The curated capacity path remains serialized by default. `RSX_DRAIN_OVERLAP=1`
-retains pre-drain retirement and permits recording into the other upload parity
+The curated capacity path overlaps by default (`RSX_DRAIN_OVERLAP=0` keeps it
+serialized; section "RSX capacity drain: overlap by default").
+`RSX_DRAIN_OVERLAP=1` retains pre-drain retirement and permits recording into the other upload parity
 while the submitted batch executes. Subsequent retirement still checks actual
 fence completion and device state. The toolkit already used overlapped capacity
 drains, so its port preserves that policy. Its snapshot-enabled transport keeps
@@ -7156,3 +7157,27 @@ Measured result: the Deck capture of build 8 (`play-20261215T151323Z`) holds
 0.52 ms per fresh frame at the two ring stores in the walker. The gain of
 this change on the Deck is an estimate, not a measurement: the Deck is
 halted.
+
+## RSX capacity drain: overlap by default
+
+Game commit on the branch. The fork keeps `RSX_DRAIN_OVERLAP` opt-in: its
+`drain_overlap` selector is on only for the value `1`. Carried into
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`.
+
+Reason: the D2 proof of 2026-12-17. One exe (`50a7bab4d012`), Deck at 800
+MHz, 40 s windows, six pairs, reference arm `RSX_DRAIN_OVERLAP=0`. With the
+overlap on the frame median is 30.91 ms against 31.84 ms (difference -0.93
+ms, paired t -3.05, on in 5 of 6 pairs) and p90 is 42.96 ms against 51.57 ms
+(difference -8.61 ms, t -11.53, 6 of 6 pairs). FPS is 32.37 against 31.40.
+The renderer, main thread and process CPU per fresh frame are higher by
+1.88, 0.85 and 5.84 ms: the renderer records while the GPU runs. The pixel
+gate passed after each pair.
+
+Change: `drain_overlap()` is on unless `RSX_DRAIN_OVERLAP` is exactly `0`.
+The value `1` stays on. The game-free fixture `scripts/fixtures/rsx_snapshot_gpu.c`
+reads the switch with the same rule. `scripts/check_rsx_snapshot_gpu.py`
+runs both values and the unset switch, and rejects a selector that ignores
+the switch.
+`scripts/check_rsx_record_retire.py` and `scripts/check_rsx_flip_pipeline.py`
+pin the two retirement sites of the capacity drain. The launcher option
+`--drain-overlap default` sends no value and follows the backend.

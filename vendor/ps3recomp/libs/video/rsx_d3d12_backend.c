@@ -10237,16 +10237,17 @@ static void record_batch_retire(void)
     }
     vc_gpu_retired();
 }
-/* RSX_DRAIN_OVERLAP=1 skips the post-drain GPU wait, so the next batch is
+/* RSX_DRAIN_OVERLAP skips the post-drain GPU wait, so the next batch is
  * recorded while this one runs -- as the batch after a present already is.
  * At most one batch stays in flight: the per-draw upload streams alternate
  * parity halves at every render_frame, and the next drain (and render_frame's
  * own leading retirement) retires this batch before the allocator, SRV windows
- * or tables are reused. Off by default: the drain stays fully serialized. */
+ * or tables are reused. On by default. RSX_DRAIN_OVERLAP=0 keeps the drain
+ * fully serialized: the selector is off only for the exact value 0. */
 static int drain_overlap(void)
 {
     const char* value = rsx_env_once("RSX_DRAIN_OVERLAP");
-    return value && value[0] == '1' && !value[1];
+    return !(value && value[0] == '0' && !value[1]);
 }
 /* RSX_SUBMIT_DRAWS=<n> (opt-in, 16..MAX_DRAWS decimal; unset = off; anything
  * else is reported once and leaves the cap off): submit

@@ -399,7 +399,8 @@ static DWORD WINAPI release_gate(void *unused) {
 }
 int main(int argc, char **argv) {
   const char *overlap = getenv("RSX_DRAIN_OVERLAP");
-  CHECK(drain_overlap() == (overlap && overlap[0] == '1' && !overlap[1]));
+  /* On by default: only the exact value 0 turns the overlap off. */
+  CHECK(drain_overlap() == !(overlap && overlap[0] == '0' && !overlap[1]));
   _set_error_mode(_OUT_TO_STDERR);
   _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
   _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);

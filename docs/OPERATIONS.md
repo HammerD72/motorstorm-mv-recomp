@@ -1900,15 +1900,17 @@ coverage: [check_rsx_submit_draws.py](../scripts/check_rsx_submit_draws.py)
 and the cap case in [check_rsx_record_retire.py](../scripts/check_rsx_record_retire.py).
 
 `--drain-overlap default|0|1` sets `RSX_DRAIN_OVERLAP` for `0` and `1`. With
-`1` the renderer records the next batch while a submitted capacity batch
-executes on the GPU. The GPU wait after the drain is skipped. At most one
-batch stays in flight. The backend default is `0`: the drain stays serialized.
-Measured result (2026-11-26), build `021a9dccf5bccc04`: three race runs with
-the switch have a median of 79.2 to 84.6 ms and p95 of 121 to 123 ms. Three
-runs without the switch have a median of 85.5 to 91.0 ms and p95 of 130 to
-142 ms. p95 improves. The median gain is within the run-to-run spread. State
-the switch with each frame-time result. See the measured result in
-[VENDOR.md](VENDOR.md), section "Early submission for pending CPU reads".
+the overlap on, the renderer records the next batch while a submitted
+capacity batch executes on the GPU. The GPU wait after the drain is skipped.
+At most one batch stays in flight. The backend default is on: `0` keeps the
+drain serialized, and `default` sends no value. Measured result (2026-12-17),
+Deck at 800 MHz, exe `50a7bab4d012`, six pairs of 40 s windows: frame median
+30.91 ms on against 31.84 ms off (difference -0.93 ms, paired t -3.05), p90
+42.96 ms against 51.57 ms (difference -8.61 ms, t -11.53, on in 6 of 6
+pairs), FPS 32.37 against 31.40. The renderer, main thread and process CPU
+per fresh frame are higher by 1.88, 0.85 and 5.84 ms. State the switch with
+each frame-time result. See the measured result in
+[VENDOR.md](VENDOR.md), section "RSX capacity drain: overlap by default".
 
 `--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
 (default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits
