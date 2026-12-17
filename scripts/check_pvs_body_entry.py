@@ -44,7 +44,6 @@ ENTRY_FUNCTION = 'motorstorm_pvs_entry_000043C0'
 SELECT = '    if args.native_pvs:\n        selected.extend((PVS_JOB, PVS_BODY))\n'
 STEP_NAME = '      - name: Native PVS kernel entry 1 (the job main)\n'
 STEP = STEP_NAME + '        run: python scripts/check_pvs_body_entry.py\n'
-PREVIOUS = '        run: python scripts/check_vehicle_step_log.py\n'
 FIELDS = ('calls kernel returns stops stop_interrupt stop_defer stop_test stop_lifted stop_state stop_leaf '
           'compared fallbacks mismatches shadow_lifted leaves follows us_return us_interrupt us_lifted '
           'us_other us_refused wall_us').split()
@@ -257,8 +256,10 @@ def audit_documents(operations, workflow):
                  'us_refused=N wall_us=N`'):
         if operations.count(line) != 1:
             failures.append(f'docs/OPERATIONS.md must hold one time: {line[:50]}')
-    if workflow.count(PREVIOUS + STEP) != 2:
-        failures.append('source-audit.yml must run check_pvs_body_entry.py after check_vehicle_step_log.py in both jobs')
+    # The step runs in both jobs. Its place is not a contract: each new check adds its step between
+    # the vehicle step check and this one. The other kernel checks count their step the same way.
+    if workflow.count(STEP) != 2:
+        failures.append('source-audit.yml must run check_pvs_body_entry.py in both jobs')
     return failures
 
 
