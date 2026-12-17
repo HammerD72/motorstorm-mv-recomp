@@ -244,9 +244,13 @@ void waitMicroseconds(std::int64_t us) {
 // GAMEFLOWMANAGER fields (onMsgUpdate 0x390BD4). State 12 stores the frame
 // counter +0x70 in +0x8C (0x391DD4). The readers 0x392EB4, 0x38FC5C and 0x38CAD0
 // compute counter - start value. The wrapper sets that difference from the
-// measured timer total, so each reader keeps its code.
+// timer total of the manager, so each reader keeps its code. The total is the
+// measured time, or the time of the plan with MS_TICK_PATTERN.
 constexpr std::uint32_t kState = 0x68u;
-constexpr std::uint32_t kTimerTotal = 0x38u; // Timer + 0x08, measured microseconds.
+constexpr std::uint32_t kTimerTotal = 0x38u; // Timer + 0x08, microseconds.
+constexpr std::uint32_t kFlowMode = 0x08u;        // TimeMode of the manager.
+constexpr std::uint32_t kFlowTimerStep = 0x40u;   // Timer + 0x10.
+constexpr std::uint32_t kFlowTimerPaused = 0x4Cu; // Timer + 0x1C.
 constexpr std::uint32_t kFrameCounter = 0x70u;
 constexpr std::uint32_t kCountdownStart = 0x8Cu;
 constexpr std::uint64_t kCountdownSecsAddress = 0x10064124u; // GameFlow_CountDown321Secs
@@ -546,6 +550,31 @@ void logDeathCam() {
     maxUs = 0;
     calls = 0;
 }
+
+// MS_TICK_PATTERN with whole-tick frames: the timer of the game flow manager
+// takes the time of the plan. Without the pattern nothing changes.
+bool patternTime() {
+    static const bool value =
+        physics_clock::wholeTickFrames() && physics_clock::tickPattern() != nullptr;
+    return value;
+}
+
+// The timer of the game flow manager (self + 0x30) after onMsgUpdate: its
+// step and its total take the step of the plan of the frame. Timer::Step
+// (0x673704) inside the call added its measured step to the total. The plan
+// step is the time of the plan with the time rate of the mode (TimeMode
+// +0x14), in the form of the step of T1. A paused timer steps 0 and takes no
+// plan time. A frame without plan time takes none: the first frame of a
+// thread, a plan without ticks, a time rate of 0.
+void planTime(std::uint32_t self) {
+    if (vm_read8(self + kFlowTimerPaused)) return;
+    const auto plan = fixedStepUs(physics_clock::clock().plan.frameUs, rateOf(self + kFlowMode));
+    if (plan <= 0) return;
+    const auto total = static_cast<std::int64_t>(vm_read64(self + kTimerTotal));
+    const auto step = static_cast<std::int64_t>(vm_read64(self + kFlowTimerStep));
+    vm_write64(self + kTimerTotal, static_cast<std::uint64_t>(total - step + plan));
+    vm_write64(self + kFlowTimerStep, static_cast<std::uint64_t>(plan));
+}
 }
 
 void motorstorm_countdown_time(ppu_context* context) {
@@ -556,12 +585,19 @@ void motorstorm_countdown_time(ppu_context* context) {
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
     const auto before = vm_read32(self + kState);
     game_original_game_flow_update(context);
+    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan
+    // of the frame: the countdown ends after a fixed number of ticks.
+    const bool pattern = patternTime();
+    if (pattern) planTime(self);
     const auto after = vm_read32(self + kState);
     if (before == kStateLoad && after == kStateCountdown) {
         countdownStartUs = static_cast<std::int64_t>(vm_read64(self + kTimerTotal));
         countdownStartHost = hostTime();
         countdownFrames = 0;
         countdownActive = true;
+        // The list of the pattern starts here: GO is a fixed number of ticks
+        // after the start for every list.
+        if (pattern) physics_clock::patternNext() = 0;
         std::fprintf(stderr, "[dt5] countdown start gfm=0x%08X ticks=%d\n", self,
                      static_cast<int>(vm_read32(kCountdownTicksAddress)));
     }
@@ -582,7 +618,8 @@ void motorstorm_countdown_time(ppu_context* context) {
     const auto secs = static_cast<std::int64_t>(static_cast<std::int32_t>(vm_read32(kCountdownSecsAddress)));
     const auto elapsed = static_cast<std::int64_t>(vm_read64(self + kTimerTotal)) - countdownStartUs;
     // The difference is 1 on the start frame, as in the guest code. It increases
-    // by one for each 1/60 s of measured time: the digit is 3, never 4.
+    // by one for each 1/60 s of the timer: measured time, or the time of the
+    // plan with MS_TICK_PATTERN. The digit is 3, never 4.
     const std::int64_t frames = 1 + elapsed * ticks / (secs * 1000000);
     vm_write32(self + kCountdownStart,
                vm_read32(self + kFrameCounter) - static_cast<std::uint32_t>(frames));
@@ -717,7 +754,9 @@ void motorstorm_frame_time(ppu_context* context) {
             // the time of the ticks too. The race countdown does not:
             // GAMEFLOWMANAGER::onMsgUpdate 0x390BD4 steps its timer at
             // 0x390D50 with its own time mode (GAMEFLOWMANAGER + 0x08, step
-            // mode measured), so it keeps the measured time.
+            // mode measured), so it keeps the measured time. With
+            // MS_TICK_PATTERN its wrapper gives that timer the time of the
+            // plan (motorstorm_countdown_time).
             forceMeasuredStep(mode);
         }
         if (log)

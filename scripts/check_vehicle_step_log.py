@@ -280,6 +280,7 @@ void motorstorm_observe_apply_ragdoll(ppu_context*);
 void motorstorm_observe_transform_local_to_world(ppu_context*);
 void motorstorm_observe_ragdoll_feedback(ppu_context*);
 void motorstorm_observe_drive_to_pose(ppu_context*);
+void riderOf(std::uint32_t self);
 
 namespace {
 // One VehicleAction. The lifted applyActionPreUpdate writes the count at +0x0C.
@@ -324,6 +325,11 @@ unsigned carried = 0;
 // stop on a read of this range.
 std::uint32_t guest[0xC000 / 4];
 bool guestMapped;
+// The characters whose IKFixUp runs inside each world step of the stand-in
+// of HavokUpdate. In the game, Character::Update 0x238814 runs inside
+// HavokUpdate on the thread of the entry, before the tick line.
+std::uint32_t stepRiders[8] = {};
+unsigned stepRiderCount = 0;
 void put(std::uint64_t address, std::uint32_t value) { guest[address / 4] = value; }
 void putFloat(std::uint64_t address, float value) {
     std::uint32_t bits;
@@ -373,6 +379,7 @@ void game_original_havok_update(ppu_context* ctx, float seconds) {
         ++ticks;
         if (guestMapped) writeChaseFields();
         motorstorm_observe_havok_system_update(ctx);
+        for (unsigned i = 0; i != stepRiderCount; ++i) riderOf(stepRiders[i]);
         ctx->gpr[3] = 0;
         return;
     }
@@ -934,19 +941,14 @@ void riderOf(std::uint32_t self) {
     motorstorm_observe_ik_fixup(&ctx);
 }
 
-// The fidelity log with riders (MS_VEHICLE_FIDELITY=2). Character +0x310
-// holds the EID of the vehicle of the rider. The driver entries of the race
-// manager give the vehicleID: driver 0 has the EID 00020005 and rides the
-// car; driver 1 has the EID 00020099 and rides the bike. The rider of the
-// car is the character 0xB000, the rider of the bike 0xA000. The character
-// 0xB800 has the EID 00020044: no driver entry has it.
-// IKFixUp runs for the three characters in the frames 1 and 2 and for the
-// third alone in frame 3. The entry of frame 2 runs the tick 7 with the
-// riders of frame 1, the entry of frame 3 runs the tick 8 with the riders of
-// frame 2 and the entry of frame 4 runs the tick 9 with the riders of frame
-// 3. Ticks 8 and 9 print no rider.
-void fidelityRiderTest() {
-    fidelityVehicles();
+// The guest memory of the rider tests: the driver entries, the characters
+// and the pose. Character +0x310 holds the EID of the vehicle of the rider.
+// The driver entries of the race manager give the vehicleID: driver 0 has
+// the EID 00020005 and rides the car; driver 1 has the EID 00020099 and
+// rides the bike. The rider of the car is the character 0xB000, the rider of
+// the bike 0xA000. The character 0xB800 has the EID 00020044: no driver
+// entry has it.
+void riderGuest() {
     put(0x4000 + 0x10 + 0x78, 0x00020005);
     put(0x4000 + 0x10 + 0x7C, 0x00F0C0FF);
     put(0x4000 + 0x10 + 0x450 + 0x78, 0x00020099);
@@ -977,6 +979,17 @@ void fidelityRiderTest() {
             putFloat(0x8600 + 48 * bikeBones[bone] + 4 * c, bikePose[bone][c]);
         }
     }
+}
+
+// The fidelity log with riders (MS_VEHICLE_FIDELITY=2).
+// IKFixUp runs for the three characters in the frames 1 and 2 and for the
+// third alone in frame 3. The entry of frame 2 runs the tick 7 with the
+// riders of frame 1, the entry of frame 3 runs the tick 8 with the riders of
+// frame 2 and the entry of frame 4 runs the tick 9 with the riders of frame
+// 3. Ticks 8 and 9 print no rider.
+void fidelityRiderTest() {
+    fidelityVehicles();
+    riderGuest();
     physics_clock::fidelityTick().store(7);
     riderOf(0xB000);
     riderOf(0xA000);
@@ -991,6 +1004,35 @@ void fidelityRiderTest() {
     advance(0);
     if (ticks != 3 || calls[1] != 3) std::abort();
     std::puts("fidelity riders ok");
+}
+
+// The fidelity log with the IK inside the world step (MS_VEHICLE_FIDELITY=3;
+// =4 with MS_ARM_TRACE=1). IKFixUp runs inside each world step, before the
+// tick line, as in the game. The third driver has the EID 00020077 and rides
+// the vehicle 00F0C200, which is not in the batch of the log: its rider
+// 0xB400 prints no line. Each of the ticks 7, 8 and 9 prints the rider of
+// the car and the rider of the bike. With the arm trace on, the observer
+// runs its arm path for the rider of the player (0xA000, the second driver)
+// and prints the same lines: no arm IK runs, so no [arm] line.
+void fidelityRiderStepTest() {
+    fidelityVehicles();
+    riderGuest();
+    put(0x4000 + 4, 3);
+    put(0x4000 + 0x10 + 2 * 0x450 + 0x78, 0x00020077);
+    put(0x4000 + 0x10 + 2 * 0x450 + 0x7C, 0x00F0C200);
+    put(0xB400 + 0x310, 0x00020077);
+    physics_clock::fidelityTick().store(7);
+    stepRiders[0] = 0xB000;
+    stepRiders[1] = 0xA000;
+    stepRiders[2] = 0xB400;
+    stepRiders[3] = 0xB800;
+    stepRiderCount = 4;
+    advance(100000);
+    advance(10000);
+    advance(23334);
+    advance(0);
+    if (ticks != 3 || calls[1] != 3) std::abort();
+    std::puts("fidelity riders in the step ok");
 }
 
 // One clock for all (MS_FRAME_TICKS=1): the hook takes the plan of the frame
@@ -1820,6 +1862,12 @@ int main() {
             fidelityRiderTest();
             return 0;
         }
+        // The fidelity log with the IK inside the world step of
+        // MS_VEHICLE_FIDELITY=3 and =4 (MS_ARM_TRACE=1).
+        if (fidelity && (!std::strcmp(fidelity, "3") || !std::strcmp(fidelity, "4"))) {
+            fidelityRiderStepTest();
+            return 0;
+        }
         const char* trajectory = std::getenv("MS_VEHICLE_TRAJECTORY");
         if (trajectory && std::strcmp(trajectory, "1") == 0) {
             trajectoryTest();
@@ -1943,6 +1991,12 @@ FIDELITY_WITH_RIDERS = ("[physics] pattern=1\n"
                         + FIDELITY_RIDERS % (7, 7)
                         + "".join(f"[fid] k={k} h={FIDELITY_HASH:016x}\n" + FIDELITY_VEHICLES % (k, k)
                                   for k in (8, 9)))
+# The fidelity log with the IK inside the world step (MS_VEHICLE_FIDELITY=3,
+# and =4 with MS_ARM_TRACE=1): each of the ticks 7, 8 and 9 holds the rider
+# of the car and the rider of the bike. The arm trace prints no [arm] line.
+FIDELITY_RIDERS_IN_STEP = ("[physics] pattern=1\n" + "".join(
+    f"[fid] k={k} h={RIDER_HASH:016x}\n" + FIDELITY_VEHICLES % (k, k) + FIDELITY_RIDERS % (k, k)
+    for k in (7, 8, 9)))
 # The arm trace of the fixture: one line for the rider of the player. Each
 # thread hash (st, nt, lt) reads as T1, T2 and so on, in order of value.
 ARM = ("[arm] f=5 k=7 hf=4 hk=7 tid=N st=T1 player=00020005 self=0000B000 h=00008800"
@@ -2294,6 +2348,15 @@ CASES = {
     "fidelity riders": (None, "fidelity riders ok\n", FIDELITY_WITH_RIDERS,
                         {"MS_VEHICLE_FIDELITY": "2", "MS_FIDELITY_LOG": "1", "MS_TICK_PATTERN": "1",
                          "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    # The IK runs inside each world step: the rider lines print in each tick,
+    # with the arm trace off and on.
+    "fidelity riders in the step": (None, "fidelity riders in the step ok\n", FIDELITY_RIDERS_IN_STEP,
+                                    {"MS_VEHICLE_FIDELITY": "3", "MS_FIDELITY_LOG": "1",
+                                     "MS_TICK_PATTERN": "1", "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1"}),
+    "fidelity riders, arm trace": (None, "fidelity riders in the step ok\n", FIDELITY_RIDERS_IN_STEP,
+                                   {"MS_VEHICLE_FIDELITY": "4", "MS_FIDELITY_LOG": "1",
+                                    "MS_TICK_PATTERN": "1", "MS_PHYSICS_HZ": "30", "MS_FRAME_TICKS": "1",
+                                    "MS_ARM_TRACE": "1"}),
     "one clock, trajectory": (None, "trajectory ok\n", ONE_CLOCK_TRAJECTORY,
                               {"MS_PHYSICS_HZ": "30", TRAJECTORY_VARIABLE: "1"}),
     "trajectory without the clock": (None, TRAJECTORY_CLOCK, "", {TRAJECTORY_VARIABLE: "1"}),
@@ -2796,6 +2859,21 @@ HOOK_MUTANTS = {
     "fidelity rider end bone is the mid bone": [
         ("            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(end), position[2 * a + 1]);\n",
          "            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(mid), position[2 * a + 1]);\n")],
+    # The collection of the riders (MS_VEHICLE_FIDELITY=3, =4 with the arm
+    # trace): it runs with the arm trace off and on, and the tick line reads
+    # the list of the same step.
+    "fidelity rider needs the arm trace off": [(
+        "    if (fidelityLogOn()) fidelityRider(context);\n    if (!armTrace()) {\n",
+        "    if (fidelityLogOn() && !armTrace()) fidelityRider(context);\n    if (!armTrace()) {\n")],
+    "fidelity rider needs the arm trace": [(
+        "    if (fidelityLogOn()) fidelityRider(context);\n    if (!armTrace()) {\n",
+        "    if (fidelityLogOn() && armTrace()) fidelityRider(context);\n    if (!armTrace()) {\n")],
+    "fidelity rider list cleared at the tick": [(
+        "    fidelity_log::Sample& s = fidelitySample;\n    s = fidelity_log::Sample{};\n",
+        "    fidelity_log::Sample& s = fidelitySample;\n    s = fidelity_log::Sample{};\n    fidelityRiderCount = 0;\n")],
+    "fidelity rider needs no vehicle of the batch": [
+        ("        if (!rides || s.riderCount == fidelity_log::maxRiders) continue;\n",
+         "        if (s.riderCount == fidelity_log::maxRiders) continue;\n")],
 }
 
 

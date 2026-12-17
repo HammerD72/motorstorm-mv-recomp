@@ -102,6 +102,16 @@ static const std::uint64_t secondWords[] = {0xE87558, 0xE8F2B8, 0xE8E314};
 static const std::uint64_t substepCapWord = 0xE915B0;
 static const std::uint32_t substepCapUncapBits = 0x7F800000u; // +inf
 
+// The TimeMode of the fake GAMEFLOWMANAGER (+0x08) and its timer as Timer::Step
+// 0x673704 leaves it: the step at Timer +0x10 and the paused byte at +0x1C.
+static const std::uint64_t flowMode = object + 0x08;
+static const std::uint64_t flowTimerStep = object + 0x40;
+static const std::uint64_t flowTimerPaused = object + 0x4C;
+// Not 0: the fake guest ends the countdown (state 14) in the call in which the
+// reader 0x392EB4 finds counter - start at this value. The game compares the
+// difference with GameFlow_CountDown321Ticks.
+static std::uint32_t endAtDifference = 0;
+
 // The eight words that the frame-time wrapper stores.
 static std::set<std::uint64_t> timeWords() {
     std::set<std::uint64_t> words(std::begin(frameWords), std::end(frameWords));
@@ -122,6 +132,11 @@ static void check(bool condition, const char *message) {
 void game_original_game_flow_update(ppu_context *) {
     ++flowCalls;
     const bool loading = load<4>(state) == 12;
+    // The reader 0x392EB4 reads the start value of the call before.
+    if (endAtDifference && !loading && load<4>(state) == 13 &&
+        static_cast<std::int32_t>(load<4>(counter) - load<4>(start)) >=
+            static_cast<std::int32_t>(endAtDifference))
+        store<4>(state, 14);
     if (loading) {
         store<4>(start, load<4>(counter)); // 0x391DD4
         store<4>(ticksWord, 3 * 60);       // 0x391E00: secs * (60 / 1)
@@ -129,8 +144,11 @@ void game_original_game_flow_update(ppu_context *) {
     }
     if (nextState)
         store<4>(state, nextState);
-    store<8>(timerTotal, load<8>(timerTotal) + frameUs); // Timer::Step
-    store<4>(counter, load<4>(counter) + 1);             // 0x390D80
+    // Timer::Step 0x673704: a paused timer steps 0.
+    const std::uint64_t step = load<1>(flowTimerPaused) ? 0 : frameUs;
+    store<8>(flowTimerStep, step);
+    store<8>(timerTotal, load<8>(timerTotal) + step);
+    store<4>(counter, load<4>(counter) + 1); // 0x390D80
     if (loading)
         guestStartUs = load<8>(timerTotal);
 }
@@ -1384,6 +1402,163 @@ static void checkDynamicFpsFixed60() {
           "dynamic-fps + MS_FIXED_STEP=1: 60 Hz grid wins (16667 us step)");
 }
 
+// The countdown and MS_TICK_PATTERN. Each frame plans the ticks of its entry
+// of the list. `wallUs` is the wall time of a frame; it is also the measured
+// step of the timer of the fake manager. The run ends in the call in which the
+// fake guest ends the countdown. `calls` counts the calls from the start call,
+// `ticks` is the number of ticks that the frames after the start call plan up
+// to that call: the ticks from the start to GO. `elapsed` is the time of the
+// timer of the manager from the start call, `step` is its last step and
+// `writes` counts the stores of the native inside the calls. `lead` frames run
+// before the start call. `paused` calls after the tenth hold the timer of the
+// manager. `rateBits` is the float time rate of its mode.
+struct CountdownEnd {
+    unsigned calls, ticks, writes;
+    std::int64_t elapsed;
+    std::uint64_t step;
+};
+
+static CountdownEnd runCountdown(std::uint32_t wallUs, unsigned paused, unsigned rateBits,
+                                 unsigned lead) {
+    for (unsigned n = 0; n != lead; ++n) {
+        fakeTime += std::chrono::microseconds(wallUs);
+        callApplication();
+        callFlow();
+    }
+    resetCountdown(wallUs);
+    store<4>(flowMode + 0x14, rateBits);
+    store<1>(flowTimerPaused, 0);
+    endAtDifference = 180;
+    const std::size_t base = planTicks.size();
+    CountdownEnd end{0, 0, 0, 0, 0};
+    std::uint64_t startTotal = 0; // Timer total after the start call.
+    for (;;) {
+        // The first call is the start call: the paused calls are the 11th to
+        // the (10 + paused)th.
+        store<1>(flowTimerPaused, end.calls >= 10 && end.calls < 10 + paused ? 1 : 0);
+        fakeTime += std::chrono::microseconds(wallUs);
+        callApplication();
+        const unsigned before = writes;
+        callFlow();
+        end.writes += writes - before;
+        ++end.calls;
+        if (end.calls == 1)
+            startTotal = load<8>(timerTotal);
+        if (load<4>(state) != 13)
+            break;
+    }
+    endAtDifference = 0;
+    // The plan of the start call was made before the start.
+    for (std::size_t i = base + 1; i != planTicks.size(); ++i)
+        end.ticks += planTicks[i];
+    end.elapsed = static_cast<std::int64_t>(load<8>(timerTotal)) -
+                  static_cast<std::int64_t>(startTotal);
+    end.step = load<8>(flowTimerStep);
+    return end;
+}
+
+// The clock of the frame function for the countdown runs: whole ticks, the
+// vectors hold the plan of each frame. The first call plans nothing.
+static void resetPatternClock() {
+    resetFrame(33333);
+    physics_clock::resetFrame();
+    stepMainTimer = true;
+    takePlanInCall = true;
+    planTicks.clear();
+    callApplication();
+}
+
+// MS_TICK_PATTERN=1: every frame plans one tick of 33333 us. The timer of the
+// manager takes the time of the plan, so the countdown ends after the same
+// number of calls and of ticks for each wall time of a frame. 180 counts of
+// 1/60 s end in the 92nd call: the reader of the call sees the difference of
+// the call before. A pause of the timer holds the countdown. Half the time
+// rate needs twice the calls.
+static void checkCountdownPattern() {
+    resetPatternClock();
+    const std::uint32_t walls[] = {12000, 40000, 90000};
+    CountdownEnd ends[3];
+    for (unsigned w = 0; w != 3; ++w) {
+        ends[w] = runCountdown(walls[w], 0, 0x3F800000, 0);
+        std::printf("countdown pattern 1: wall %u us: %u calls, %u ticks, timer %lld us, "
+                    "step %llu us\n", walls[w], ends[w].calls, ends[w].ticks,
+                    static_cast<long long>(ends[w].elapsed),
+                    static_cast<unsigned long long>(ends[w].step));
+    }
+    check(ends[0].calls == ends[1].calls && ends[1].calls == ends[2].calls,
+          "pattern 1: the countdown ends after the same number of calls for each wall time");
+    check(ends[0].ticks == ends[1].ticks && ends[1].ticks == ends[2].ticks,
+          "pattern 1: the countdown ends after the same number of ticks for each wall time");
+    check(ends[1].calls == 92 && ends[1].ticks == 91,
+          "pattern 1: the countdown ends after 92 calls of one tick");
+    check(ends[1].elapsed == 91 * 33333 && ends[1].step == 33333,
+          "pattern 1: the timer of the manager holds the time of the plan");
+    const CountdownEnd paused = runCountdown(40000, 5, 0x3F800000, 0);
+    std::printf("countdown pattern 1: five paused calls: %u calls, %u ticks, timer %lld us\n",
+                paused.calls, paused.ticks, static_cast<long long>(paused.elapsed));
+    check(paused.calls == ends[1].calls + 5 && paused.ticks == ends[1].ticks + 5,
+          "pattern 1: five paused calls move the end by five calls");
+    const CountdownEnd half = runCountdown(90000, 0, 0x3F000000, 0);
+    std::printf("countdown pattern 1: half the rate: %u calls, timer %lld us, step %llu us\n",
+                half.calls, static_cast<long long>(half.elapsed),
+                static_cast<unsigned long long>(half.step));
+    check(half.calls == 2 * (ends[1].calls - 1) && half.step == 16666,
+          "pattern 1: half the time rate needs twice the calls");
+    // A call before the first plan of the thread keeps the measured step.
+    resetCountdown(40000);
+    store<4>(flowMode + 0x14, 0x3F800000);
+    store<1>(flowTimerPaused, 0);
+    physics_clock::resetFrame();
+    callFlow();
+    check(load<8>(flowTimerStep) == 40000 && load<8>(timerTotal) == 40000,
+          "pattern 1: a call before the first plan keeps the measured step");
+}
+
+// MS_TICK_PATTERN=1,2: the frames plan one tick, then two. The list starts
+// again at the start call, so the number of calls and of ticks from the start
+// is the same for each number of frames before the start and for each wall
+// time.
+static void checkCountdownPatternList() {
+    resetPatternClock();
+    const CountdownEnd plain = runCountdown(40000, 0, 0x3F800000, 0);
+    std::printf("countdown pattern 1,2: %u calls, %u ticks\n", plain.calls, plain.ticks);
+    check(plain.ticks > plain.calls, "pattern 1,2: the frames plan one or two ticks");
+    for (const unsigned lead : {1u, 2u, 3u}) {
+        const CountdownEnd other = runCountdown(40000, 0, 0x3F800000, lead);
+        check(other.calls == plain.calls && other.ticks == plain.ticks,
+              "pattern 1,2: the list starts again at the start call");
+    }
+    const CountdownEnd slow = runCountdown(90000, 0, 0x3F800000, 0);
+    check(slow.calls == plain.calls && slow.ticks == plain.ticks,
+          "pattern 1,2: the wall time of a frame changes nothing");
+}
+
+// Without MS_TICK_PATTERN the countdown keeps the measured time: the wall
+// time of a frame sets the number of calls, the step of the timer of the
+// manager is that wall time, and each call before the end writes the start
+// value only.
+static void checkCountdownMeasured() {
+    resetPatternClock();
+    const std::uint32_t walls[] = {12000, 40000, 90000};
+    CountdownEnd ends[3];
+    for (unsigned w = 0; w != 3; ++w) {
+        ends[w] = runCountdown(walls[w], 0, 0x3F800000, 0);
+        std::printf("countdown measured: wall %u us: %u calls\n", walls[w], ends[w].calls);
+    }
+    check(ends[0].calls > ends[1].calls && ends[1].calls > ends[2].calls,
+          "measured: a longer frame ends the countdown after fewer calls");
+    for (unsigned w = 0; w != 3; ++w) {
+        check(ends[w].elapsed == static_cast<std::int64_t>(walls[w]) * (ends[w].calls - 1) &&
+                  ends[w].step == walls[w],
+              "measured: the timer of the manager keeps the measured step");
+        check(ends[w].writes == ends[w].calls - 1,
+              "measured: each call before the end writes the start value only");
+    }
+    const CountdownEnd paused = runCountdown(40000, 5, 0x3F800000, 0);
+    check(paused.calls == ends[1].calls + 5 && paused.step == 40000,
+          "measured: five paused calls move the end by five calls");
+}
+
 static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
@@ -1449,6 +1624,12 @@ static int runFixture(int argc, char **argv) {
         checkDynamicFps(argv[2]);
     else if (!std::strcmp(argv[1], "dynamic-fps-fixed-60"))
         checkDynamicFpsFixed60();
+    else if (!std::strcmp(argv[1], "countdown-pattern"))
+        checkCountdownPattern();
+    else if (!std::strcmp(argv[1], "countdown-pattern-list"))
+        checkCountdownPatternList();
+    else if (!std::strcmp(argv[1], "countdown-measured"))
+        checkCountdownMeasured();
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");

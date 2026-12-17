@@ -1757,11 +1757,21 @@ divisor comes from dt. Stores of dt into memory (16) and indirect calls with dt
 Deck menu path passes every screen gate, and the ride has no NaN and no
 teleport in the vehicle step log.
 
-Countdown. The race countdown keeps the measured time on each path.
-`GAMEFLOWMANAGER::onMsgUpdate` (0x390BD4) steps its own timer
-(GAMEFLOWMANAGER + 0x30) with its own time mode (GAMEFLOWMANAGER + 0x08). The
-step mode of that mode is measured. The countdown does not read the time mode
-of T1. Its target stays 3.00 s at each frame rate.
+Countdown. The race countdown keeps the measured time on each path without
+`MS_TICK_PATTERN`. `GAMEFLOWMANAGER::onMsgUpdate` (0x390BD4) steps its own
+timer (GAMEFLOWMANAGER + 0x30) with its own time mode (GAMEFLOWMANAGER
++ 0x08). The step mode of that mode is measured. The countdown does not read
+the time mode of T1. Its target stays 3.00 s at each frame rate.
+With `MS_TICK_PATTERN` the wrapper of that function
+(`motorstorm_countdown_time`) gives the timer the time of the plan after each
+call: the step and the total of the timer take the plan time of the frame
+with the time rate of the mode of the manager. A paused timer and a frame
+without plan time take none. [INFERENCE] The wrapper runs on the thread of
+the plan (`MotorStorm::Update`), so the list of the pattern starts again at
+the first frame of the countdown. The countdown then ends after a fixed
+number of ticks after `[dt5] countdown start`, for each list and each frame
+time. Without the pattern the measured path is unchanged: the wrapper writes
+the start value only.
 
 Hash rule. The build binds the two natives only when three hashes match: the
 production ELF SHA-256, the body SHA-256 of `func_00390BD4`
@@ -1776,7 +1786,13 @@ Check: `python scripts/check_frame_time.py` builds the fixture of
 `scripts/fixtures/frame_time_fixture.cpp` with the native and with a fake
 clock. It checks the ticker words, the three 1/30 s words, the grids, and the
 whole ticks of T1 with one clock for all: 30, 60 and 20 presents per second,
-a 500 ms frame at the cap, a pause, slow motion and the switch 0.
+a 500 ms frame at the cap, a pause, slow motion and the switch 0. The
+countdown cases with the fake clock: with `MS_TICK_PATTERN=1` the countdown
+ends in the same call for three wall times of a frame, a pause of the timer
+holds it, half the time rate needs twice the calls, and a call before the
+first plan keeps the measured step; the list `1,2` gives the same end for
+each number of frames before the start; without the pattern the countdown
+keeps the measured time and writes the start value only.
 `python scripts/check_vehicle_step_log.py` checks that the Havok wrapper runs
 the count of the plan on each path. Mutants of each rule must fail: a T1 time
 that is not a multiple of ticks, a Havok count that differs from the frame
@@ -1824,14 +1840,20 @@ that the compare is exact:
 - `[fidb] k= id= ch= b0 b1 b2 b3`: one line for each rider, a Character on a
   vehicle of the batch. `b0` and `b1` are the mid bone and the end bone of
   the first arm, `b2` and `b3` those of the second arm, in the pose, in m.
+  The Havok wrapper collects the riders when `Character::IKFixUp` (0x236920)
+  runs inside the world step. The word +0x310 of the Character is the EID of
+  its vehicle: the driver entry with that EID (`+0x78`) names the vehicle
+  (`+0x7C`). The lines are the same with `MS_ARM_TRACE` off and on.
 - `[fidc] k= px py pz dx dy dz`: the chase camera after its last update.
   [INFERENCE] `px py pz` is the second spring of the camera (`+0x3D0`) and
   `dx dy dz` goes from there to the look target (`+0x3C0`).
 
 `k` is 0 at the first tick after the `[dt5] countdown end` line: the frame
 wrapper (`src/motorstorm/frame_time.cpp`) sets the tick counter to 0 there
-and the Havok wrapper takes one count for each tick. The lines come from one
-thread-local buffer: there is no heap allocation per tick. Source:
+and the Havok wrapper takes one count for each tick. With the pattern the
+countdown takes the time of the plan (section Frame time with whole ticks,
+Countdown), so [INFERENCE] GO has the same `k` in each ride. The lines come
+from one thread-local buffer: there is no heap allocation per tick. Source:
 `src/motorstorm/fidelity_log.h`. The launcher sets the switch with
 `--fidelity-log 1`.
 
@@ -1873,4 +1895,8 @@ value above 8, the switch without the clock, and the one pattern line.
 `python scripts/check_vehicle_step_log.py` runs the Havok wrapper with the
 pattern `1` and the fidelity log (case `fidelity log`): the frames 2, 3 and
 4 run one tick each, with the tick numbers 7, 8 and 9, and the lines hold
-the two vehicles with a body.
+the two vehicles with a body. The cases `fidelity riders in the step` and
+`fidelity riders, arm trace` run `IKFixUp` inside each world step, with
+`MS_ARM_TRACE` off and on: each tick prints the rider of the car and the
+rider of the bike, and a rider whose vehicle is not in the batch prints no
+line.

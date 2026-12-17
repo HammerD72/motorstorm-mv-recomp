@@ -3262,6 +3262,7 @@ def main():
     on.pop("MS_VEHICLE_SUBSTEPS", None)
     on.pop("MS_DYNAMIC_FPS", None)
     on.pop("MS_VEHICLE_SUBSTEP_UNCAP", None)
+    on.pop("MS_TICK_PATTERN", None)
     # The death cam switch and log of frame_time.cpp have their own check.
     for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
         on.pop(name, None)
@@ -3322,6 +3323,16 @@ def main():
                  dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_DEATH_CAM_SLOWMO="1")),
                 ("whole-ticks-slowmo-off",
                  dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_DEATH_CAM_SLOWMO="0")),
+                # The countdown with MS_TICK_PATTERN: the timer of the game flow
+                # manager takes the time of the plan, so the countdown ends
+                # after a fixed number of calls and ticks for each wall time of
+                # a frame. Without the pattern the countdown keeps the measured
+                # time and the same stores.
+                ("countdown-pattern",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_TICK_PATTERN="1")),
+                ("countdown-pattern-list",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_TICK_PATTERN="1,2")),
+                ("countdown-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")),
             ),
         ),
     }
@@ -3921,9 +3932,59 @@ def main():
         ),
         "whole-ticks-step-mode-stays-fixed": (
             "fake-clock",
-            "            // mode measured), so it keeps the measured time.\n"
+            "            // plan (motorstorm_countdown_time).\n"
             "            forceMeasuredStep(mode);\n",
-            "            // mode measured), so it keeps the measured time.\n",
+            "            // plan (motorstorm_countdown_time).\n",
+        ),
+        # The countdown with MS_TICK_PATTERN: the timer of the game flow
+        # manager takes the time of the plan, only with the pattern, after
+        # the call, not while the timer is paused, not before the first plan
+        # of the thread, with the time rate of the mode, and the list of the
+        # pattern starts again at the start of the countdown.
+        "countdown-plan-time-removed": (
+            "fake-clock",
+            "    vm_write64(self + kTimerTotal, static_cast<std::uint64_t>(total - step + plan));\n"
+            "    vm_write64(self + kFlowTimerStep, static_cast<std::uint64_t>(plan));\n",
+            "    vm_write64(self + kTimerTotal, static_cast<std::uint64_t>(total));\n"
+            "    vm_write64(self + kFlowTimerStep, static_cast<std::uint64_t>(step));\n",
+        ),
+        "countdown-plan-time-without-pattern": (
+            "fake-clock",
+            "physics_clock::wholeTickFrames() && physics_clock::tickPattern() != nullptr",
+            "true",
+        ),
+        "countdown-plan-time-before-call": (
+            "fake-clock",
+            "    game_original_game_flow_update(context);\n"
+            "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
+            "    // of the frame: the countdown ends after a fixed number of ticks.\n"
+            "    const bool pattern = patternTime();\n"
+            "    if (pattern) planTime(self);\n",
+            "    if (patternTime()) planTime(self);\n"
+            "    game_original_game_flow_update(context);\n"
+            "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
+            "    // of the frame: the countdown ends after a fixed number of ticks.\n"
+            "    const bool pattern = patternTime();\n",
+        ),
+        "countdown-plan-time-paused": (
+            "fake-clock",
+            "    if (vm_read8(self + kFlowTimerPaused)) return;\n",
+            "    if (vm_read8(self + kFlowTimerPaused) == 0xFF) return;\n",
+        ),
+        "countdown-plan-time-first-plan": (
+            "fake-clock",
+            "    if (plan <= 0) return;\n",
+            "",
+        ),
+        "countdown-plan-time-ignores-rate": (
+            "fake-clock",
+            "rateOf(self + kFlowMode)",
+            "rateOf(self + kFlowMode) * 0.5f + 0.5f",
+        ),
+        "countdown-pattern-list-not-reset": (
+            "fake-clock",
+            "        if (pattern) physics_clock::patternNext() = 0;\n",
+            "",
         ),
     }
     rejected = []
@@ -3990,7 +4051,8 @@ def main():
         if line.startswith("grid 240: "):
             print(line)
     print(
-        "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
+        "PASS native frame time: step mode of T1, countdown, countdown by the plan of "
+        "MS_TICK_PATTERN, ticker words by the mode "
         f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
         "the grids of 60 Hz and 240 Hz with the time rate, whole ticks of T1 with "
         f"one clock for all, the fidelity fixtures of the tick pattern and the fidelity log, "
