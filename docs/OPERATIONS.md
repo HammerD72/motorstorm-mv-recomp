@@ -1140,6 +1140,20 @@ own width; that rule has no hardware cross-check yet. Game-free coverage:
 [check_rsx_texture_mips.py](../scripts/check_rsx_texture_mips.py); D3D12
 readback and per-level sampling: `check_rsx_texture_gpu.py` phase `mips-only`.
 
+`--rsx-switch RSX_TEX3D_BC=1` samples block-compressed (DXT1/23/45) 3D
+textures as volumes. With power-of-two width and height the RSX stores such a
+volume in NVIDIA's VTC layout (`NV_texture_compression_vtc`): slices in
+groups of four, the group's blocks at one position next to each other, the
+`depth % 4` remainder a narrower last group; any other size is slice after
+slice. `rsx_texture_decode_volume` writes it out slice by slice and the unit
+becomes a `Texture3D`. Unset or `0`, these units keep the 2D path, which reads
+the first slice's worth of bytes (in VTC order, a mix of four slices). The
+race needs it for the boost fire trail: `ParticleFire_PS` samples a 128x64 DXT1
+volume (`particleDiffuseMap3D`) whose first slices are black, so without it no
+flames show under and behind the vehicle at high boost, and the exhaust flame
+keeps its cold colour. On the race base with its 60 fps limit it measured +0.09 fps (4 v 4 races, p=0.23), uncapped +3.98 fps (8 v 8, p=0.12, run-to-run spread about 5 fps): no cost measured. Those races hold the handbrake, so only the other vehicles' boost effects are drawn. Game-free coverage: the DXT cases of
+[check_rsx_texture_volume.py](../scripts/check_rsx_texture_volume.py).
+
 `--texture-watch 0|1|verify` (default `0`, needs `--texture-retention 1`)
 sets `PS3RECOMP_VM_WRITE_WATCH=1` and `RSX_TEX_WATCH=1`: a held texture whose
 guest pages have not been written since its last hash or upload is reused
