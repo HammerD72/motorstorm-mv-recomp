@@ -8,6 +8,12 @@
 // FAIL line per problem, and PASS or FAIL. The setup puts the game in the
 // race; the cases load and fallline set the state Load, and window sets each
 // state of the game flow in turn.
+//
+// Each game frame enters the wrapper as ConstructManager::Update 0x004E78F0
+// does: with the construct in r3. The stand-in of the lifted update behaves
+// like the lifted body at its return: it leaves the r3 of its last call, the
+// Timer of the game flow manager. The cases two and argument need each pass
+// to enter the lifted update with the construct.
 
 #include "ppu_recomp.h"  // the stand-in
 #include "update_per_tick.h"
@@ -33,8 +39,11 @@ constexpr std::uint32_t globals_cell = 0x900u;  // the word of g_pGlobalVars: *(
 constexpr std::uint32_t t1_step = globals + 0x60u, mode_cell = globals + 0x68u, pause = globals + 0x6Cu;
 constexpr std::uint32_t words[] = {0xE87558u, 0xE8F2B8u, 0xE8E314u};
 // The window of the race. The MotorStorm construct (gpr[3]) holds the game
-// flow manager at +0x48; the state of the game flow is at manager + 0x68.
+// flow manager at +0x48; the state of the game flow is at manager + 0x68. The
+// construct holds its vtable pointer at +0 (0x10065F40, the vtable of
+// MotorStorm). The Timer of the game flow manager is at manager + 0x30.
 constexpr std::uint32_t construct = 0x4000u, flow = 0x3000u, flow_state = flow + 0x68u;
+constexpr std::uint32_t motorstorm_vtable = 0x10065F40u, flow_timer = flow + 0x30u;
 constexpr std::uint64_t race = 14, countdown = 13, load = 12, after_race = 15;
 // The words of a frame of two ticks: the step and 2 / 30 s.
 constexpr std::uint64_t frame_step = 66667u;
@@ -42,6 +51,7 @@ constexpr std::uint32_t frame_word = 0x3D088889u;
 constexpr float first = 0.031f, tick = 1.0f / 30.0f;
 
 struct Call {
+    std::uint32_t construct;  // r3 at the entry of the lifted update
     float dt;
     bool pass_active, later_pass;
     unsigned entry_ticks;
@@ -84,6 +94,7 @@ void setup() {
     memory[mode + 0x14u] = 0x3F800000u;  // time rate 1.0
     memory[t1_step] = frame_step;
     for (const auto word : words) memory[word] = frame_word;
+    memory[construct] = motorstorm_vtable;
     memory[construct + 0x48u] = flow;
     memory[flow_state] = race;  // in the race unless the case sets another state
 }
@@ -98,12 +109,15 @@ void plan(unsigned ticks) {
     physics_clock::give_back(item);
 }
 
-ppu_context context(float dt) {
-    ppu_context ctx{};
+ppu_context context() { return ppu_context{}; }
+
+// One game frame. ConstructManager::Update 0x004E78F0 enters the lifted update
+// with the construct in r3 at each frame.
+void frame(ppu_context& ctx, float dt) {
     ctx.gpr[2] = toc;
-    ctx.gpr[3] = 0x4000;
+    ctx.gpr[3] = construct;
     ctx.fpr[1] = dt;
-    return ctx;
+    update_per_tick::run(&ctx, dt);
 }
 
 void words_of_the_frame(const char* what) {
@@ -118,8 +132,8 @@ bool same_order(std::vector<std::string> expected) { return order == expected; }
 void case_off() {
     setup();
     plan(2);
-    auto ctx = context(0.0667f);
-    update_per_tick::run(&ctx, 0.0667f);
+    auto ctx = context();
+    frame(ctx, 0.0667f);
     CHECK(calls.size() == 1);
     if (calls.size() == 1) {
         CHECK(calls[0].dt == 0.0667f);
@@ -133,7 +147,7 @@ void case_off() {
     CHECK(!update_per_tick::pass_active());
     // In the race too: with the switch off the lifted update runs once per frame.
     plan(2);
-    update_per_tick::run(&ctx, 0.0667f);
+    frame(ctx, 0.0667f);
     CHECK(calls.size() == 2);
     if (calls.size() == 2) CHECK(!calls[1].pass_active && calls[1].entry_ticks == 2);
     CHECK(opens == 0 && publishes == 0);
@@ -149,8 +163,8 @@ void case_load() {
     setup();
     memory[flow_state] = load;
     plan(2);
-    auto ctx = context(0.0667f);
-    update_per_tick::run(&ctx, 0.0667f);
+    auto ctx = context();
+    frame(ctx, 0.0667f);
     CHECK(calls.size() == 1);
     if (calls.size() == 1) {
         CHECK(calls[0].dt == 0.0667f);
@@ -169,7 +183,7 @@ void case_load() {
 // only. Load, the state after the race and a construct without a flow
 // manager keep the plain body.
 void case_window() {
-    auto ctx = context(0.0333f);
+    auto ctx = context();
     const std::uint64_t states[] = {load, countdown, race, after_race};
     const bool expected[] = {false, true, true, false};
     for (unsigned i = 0; i < 4; ++i) {
@@ -177,7 +191,7 @@ void case_window() {
         memory[flow_state] = states[i];
         hooks = true;
         plan(1);
-        update_per_tick::run(&ctx, 0.0333f);
+        frame(ctx, 0.0333f);
         CHECK(calls.size() == 1);
         if (calls.size() == 1) {
             CHECK(calls[0].pass_active == expected[i]);
@@ -197,7 +211,7 @@ void case_window() {
     memory[construct + 0x48u] = 0;
     memory[0x68u] = race;
     plan(1);
-    update_per_tick::run(&ctx, 0.0333f);
+    frame(ctx, 0.0333f);
     CHECK(calls.size() == 1);
     if (calls.size() == 1) CHECK(!calls[0].pass_active);
     CHECK(opens == 0 && publishes == 0);
@@ -209,8 +223,8 @@ void case_window() {
 void case_two() {
     setup();
     plan(2);
-    auto ctx = context(0.0667f);
-    update_per_tick::run(&ctx, 0.0667f);
+    auto ctx = context();
+    frame(ctx, 0.0667f);
     CHECK(calls.size() == 2);
     if (calls.size() == 2) {
         // The first pass gets firstSeconds.
@@ -225,6 +239,10 @@ void case_two() {
         CHECK(calls[1].entry_ticks == 1 && calls[1].entry_seconds == tick);
         CHECK(calls[1].t1_step == 33333u);
         CHECK(calls[1].word == bits(static_cast<float>(33333.0 * 1e-6)));
+        // The second pass enters the lifted update with the construct, not
+        // with the r3 that the first pass left.
+        CHECK(calls[0].construct == construct);
+        CHECK(calls[1].construct == construct);
     }
     CHECK(opens == 1);
     CHECK(publishes == 1 && published_ticks == 2);  // publication once, with the ticks of the frame
@@ -235,13 +253,37 @@ void case_two() {
     CHECK(physics_clock::clock().previous.ticks == 0);
 }
 
+// The construct of each pass (builds cand30 and cand32, issue 333). The
+// lifted update returns void and leaves the r3 of its last call. The second
+// pass of the first frame of two ticks entered the lifted update with that
+// r3, the Timer of the game flow manager, and the lifted HavokUpdate called
+// NULL at lr 0x004F0CD4. Each pass enters with the construct, and the line
+// counts the passes whose r3 was not the construct.
+void case_argument() {
+    setup();
+    hooks = true;
+    auto ctx = context();
+    plan(3);
+    frame(ctx, 0.1f);  // starts the second
+    CHECK(calls.size() == 3);
+    for (const auto& call : calls) CHECK(call.construct == construct);
+    CHECK(opens == 1 && publishes == 1 && published_ticks == 3);
+    now_us = 1000001;
+    plan(2);
+    frame(ctx, 0.0667f);  // one second passed: the line of the second
+    CHECK(calls.size() == 5);
+    for (unsigned i = 3; i < calls.size(); ++i) CHECK(calls[i].construct == construct);
+    // The line of the second holds the passes of both frames and the argfix
+    // of the passes after the first: 2 of the first frame and 1 of the second.
+}
+
 // A plan without a tick: no body call of the loop. The update of the game
 // runs as before the switch.
 void case_zero() {
     setup();
     plan(0);
-    auto ctx = context(0.0f);
-    update_per_tick::run(&ctx, 0.0f);
+    auto ctx = context();
+    frame(ctx, 0.0f);
     CHECK(calls.size() == 1);
     if (calls.size() == 1) {
         CHECK(calls[0].dt == 0.0f);
@@ -258,8 +300,8 @@ void case_paused() {
     setup();
     plan(2);
     memory[pause] = 1;
-    auto ctx = context(0.0667f);
-    update_per_tick::run(&ctx, 0.0667f);
+    auto ctx = context();
+    frame(ctx, 0.0667f);
     CHECK(calls.size() == 1);
     if (calls.size() == 1) {
         CHECK(calls[0].dt == 0.0667f);
@@ -275,8 +317,8 @@ void case_rate0() {
     setup();
     plan(2);
     memory[mode + 0x14u] = 0;
-    auto ctx = context(0.0667f);
-    update_per_tick::run(&ctx, 0.0667f);
+    auto ctx = context();
+    frame(ctx, 0.0667f);
     CHECK(calls.size() == 1);
     if (calls.size() == 1) {
         CHECK(calls[0].dt == 0.0667f);
@@ -291,8 +333,8 @@ void case_noglobals() {
     setup();
     memory[globals_cell] = 0;  // g_pGlobalVars is null
     plan(2);
-    auto ctx = context(0.0667f);
-    update_per_tick::run(&ctx, 0.0667f);
+    auto ctx = context();
+    frame(ctx, 0.0667f);
     CHECK(calls.size() == 1);
     CHECK(opens == 0 && publishes == 0);
 }
@@ -302,17 +344,17 @@ void case_line() {
     setup();
     plan(2);
     hooks = true;
-    auto ctx = context(0.0667f);
-    update_per_tick::run(&ctx, 0.0667f);  // starts the second
+    auto ctx = context();
+    frame(ctx, 0.0667f);  // starts the second
     now_us = 500000;
     plan(1);
-    update_per_tick::run(&ctx, 0.0667f);  // in the same second: no line
+    frame(ctx, 0.0667f);  // in the same second: no line
     now_us = 1000001;
     plan(1);
-    update_per_tick::run(&ctx, 0.0667f);  // one second passed: the line of the second
+    frame(ctx, 0.0667f);  // one second passed: the line of the second
     now_us = 2000001;
     plan(2);
-    update_per_tick::run(&ctx, 0.0667f);  // the counters started again
+    frame(ctx, 0.0667f);  // the counters started again
 }
 
 // The line of the plain body: one per second of host time, from the fallback
@@ -321,19 +363,19 @@ void case_fallline() {
     setup();
     memory[flow_state] = load;
     hooks = true;
-    auto ctx = context(0.0667f);
+    auto ctx = context();
     plan(2);
-    update_per_tick::run(&ctx, 0.0667f);  // starts the second
+    frame(ctx, 0.0667f);  // starts the second
     now_us = 500000;
     plan(2);
-    update_per_tick::run(&ctx, 0.0667f);  // in the same second: no line
+    frame(ctx, 0.0667f);  // in the same second: no line
     now_us = 1000001;
     plan(2);
-    update_per_tick::run(&ctx, 0.0667f);  // one second passed: the line of the second
+    frame(ctx, 0.0667f);  // one second passed: the line of the second
     now_us = 2000001;
     memory[pause] = 1;
     plan(3);
-    update_per_tick::run(&ctx, 0.0667f);  // a paused game: the line holds the pause byte
+    frame(ctx, 0.0667f);  // a paused game: the line holds the pause byte
     memory[pause] = 0;
 }
 
@@ -372,10 +414,14 @@ std::FILE* fixture_out() { return stdout; }
 
 } // namespace update_per_tick
 
-// The lifted MotorStorm::Update: it reads dt in f1 and its Havok entry takes
-// the plan of the pass.
+// The lifted MotorStorm::Update 0x004EBD10: it reads the construct in r3 and
+// dt in f1, and its Havok entry takes the plan of the pass. The body returns
+// void and leaves the r3 of its last call: row 23 calls
+// GAMEFLOWMANAGER::onMsgUpdate with the game flow manager, which returns with
+// its Timer (manager + 0x30) in r3.
 void game_original_motorstorm_update(ppu_context* ctx) {
     Call call{};
+    call.construct = static_cast<std::uint32_t>(ctx->gpr[3]);
     call.dt = static_cast<float>(ctx->fpr[1]);
     call.pass_active = update_per_tick::pass_active();
     call.later_pass = update_per_tick::later_pass();
@@ -394,6 +440,10 @@ void game_original_motorstorm_update(ppu_context* ctx) {
         update_per_tick::count(update_per_tick::camera);
         update_per_tick::count(update_per_tick::flow);
     }
+    // The body reads its construct: its Havok entry reads the vtable word at
+    // the tail of HavokUpdate 0x004F0BF0 (lr 0x004F0CD4). The Timer holds 0.
+    CHECK(vm_read32(call.construct) == motorstorm_vtable);
+    ctx->gpr[3] = flow_timer;
 }
 
 int main() {
@@ -402,6 +452,7 @@ int main() {
         const std::string selected = name ? name : "";
         if (selected == "off") case_off();
         else if (selected == "two") case_two();
+        else if (selected == "argument") case_argument();
         else if (selected == "zero") case_zero();
         else if (selected == "paused") case_paused();
         else if (selected == "rate0") case_rate0();

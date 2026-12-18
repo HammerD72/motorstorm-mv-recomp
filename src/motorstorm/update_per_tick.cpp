@@ -157,9 +157,9 @@ namespace {
 // vehicles on the grid and T1 unpaused. onMsgUpdate writes 13 (Countdown) at
 // 0x00391E08, 14 (Race) at 0x00391FB8 and 15 at 0x0039232C (the end of the
 // race). frame_time.cpp reads the same word: kState and kStateCountdown.
-// The loop of the wrapper ran in state 12 with build cand30: five ticks after
-// the placement the lifted HavokUpdate called the vtable word +0x14 of a
-// construct whose vtable was 0, and the ride stalled at the briefing.
+// The loop of the wrapper ran in state 12 with build cand30 and in the states
+// 13 and 14 with build cand32: both builds stalled at the first pass after the
+// first of a frame (the note at the loop of run()).
 constexpr std::uint32_t kConstructFlow = 0x48u;
 constexpr std::uint32_t kFlowState = 0x68u;
 constexpr std::uint32_t kStateCountdown = 13u;
@@ -223,7 +223,7 @@ void line() {
     std::fprintf(UPDATE_PER_TICK_OUT(),
                  "[update] passes=%llu ticks=%llu havok=%llu sync=%llu char=%llu cam=%llu flow=%llu "
                  "publish=%llu tid=%llu loops=%llu fallback=%llu paused=%u rate=%lld prev_ticks=%u "
-                 "pass=%lld flow_state=%lld\n",
+                 "pass=%lld flow_state=%lld argfix=%llu\n",
                  static_cast<unsigned long long>(detail::counts[passes].load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(detail::counts[ticks].load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(detail::counts[havok].load(std::memory_order_relaxed)),
@@ -239,7 +239,8 @@ void line() {
                  static_cast<long long>(static_cast<double>(rate) * 1000.0),
                  static_cast<unsigned>(callState.prevTicks),
                  static_cast<long long>(detail::pass),
-                 static_cast<long long>(flowState));
+                 static_cast<long long>(flowState),
+                 static_cast<unsigned long long>(detail::counts[argfix].load(std::memory_order_relaxed)));
     for (auto& value : detail::counts) value.store(0, std::memory_order_relaxed);
     lineState.startUs = now;
 }
@@ -279,6 +280,18 @@ void run(ppu_context* context, float dt) {
         physics_clock::set_pass_tick(seconds);
         frame_time_update_words(globals, seconds);
         context->fpr[1] = seconds;
+        // The lifted update returns void and leaves the r3 of its last call in
+        // the context: its last row calls GAMEFLOWMANAGER::onMsgUpdate
+        // 0x00390BD4, which returns with the Timer of the game flow manager in
+        // r3 (manager + 0x30: r25 at loc_00390CFC, Timer::Step 0x00673704 with
+        // it at lr 0x00390D54, the return at loc_00390E58). The game passes the
+        // construct in r3 at each frame (ConstructManager::Update 0x004E78F0),
+        // so each pass does the same. Without it, the second pass of a frame
+        // ran the body on the Timer: the tail of HavokUpdate read its vtable
+        // word (0) and called NULL (lr 0x004F0CD4). Builds cand30 and cand32
+        // stalled there, at the first frame of two ticks of the loop.
+        if (static_cast<std::uint32_t>(context->gpr[3]) != construct) count(argfix);
+        context->gpr[3] = construct;
         set_pass(tick);
         count(passes);
         count(ticks);

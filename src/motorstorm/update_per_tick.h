@@ -11,6 +11,13 @@
 // word of T1 and the 1/30 s words. The Havok entry of a pass runs one tick
 // (updatePass in vehicle_step_log.cpp).
 //
+// Each pass enters the lifted update with the construct in r3. The lifted
+// update returns void and leaves the r3 of its last call in the context:
+// GAMEFLOWMANAGER::onMsgUpdate returns with the Timer of the game flow
+// manager, which is not a construct. The game passes the construct in r3 at
+// each frame (ConstructManager::Update 0x004E78F0). The wrapper does the same
+// before each pass.
+//
 // The loop runs in the window of the race only: the countdown and the race of
 // the game flow. The menus, the load of a level and the placement of the
 // vehicles keep the update once per frame. The window and the pause and rate
@@ -30,8 +37,9 @@
 // loop and from the plain body. The fields passes, ticks, havok, sync, char,
 // cam, flow and publish count the calls of a system in the second; loop and
 // fallback count the frames of the loop and the frames with the plain body.
-// The contract "once per tick" holds for a system when its field equals
-// `ticks` in each line of the race.
+// argfix counts the passes whose r3 was not the construct before the wrapper
+// set it. The contract "once per tick" holds for a system when its field
+// equals `ticks` in each line of the race.
 
 #pragma once
 #include <atomic>
@@ -53,8 +61,9 @@ enum Field : unsigned {
     camera,     // calls of the lifted CameraSystem::Update 0x00217168
     flow,       // calls of GAMEFLOWMANAGER::onMsgUpdate 0x00390BD4
     publish,    // publications of the present plan
-    loop,       // frames of the loop of the wrapper
+    argfix,     // passes that did not start with the construct in r3
 
+    loop,       // frames of the loop of the wrapper
     fallback,   // frames with the plain body while the switch is on
     field_count
 };

@@ -619,7 +619,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
 | `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:143 |  | `docs/NATIVE_GAME.md` |
-| `MS_UPDATE_LOG` | env | src/motorstorm/update_per_tick.h:95 |  | `docs/NATIVE_GAME.md` |
+| `MS_UPDATE_LOG` | env | src/motorstorm/update_per_tick.h:104 |  | `docs/NATIVE_GAME.md` |
 | `MS_UPDATE_PER_TICK` | env | src/motorstorm/update_per_tick.cpp:98 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:105 |  | `docs/OPERATIONS.md` |

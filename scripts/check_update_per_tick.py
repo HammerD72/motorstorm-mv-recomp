@@ -8,10 +8,13 @@
    GlobalVars, the load of a level (the state Load of the game flow with a
    plan of two ticks: the plain body, as build cand30 needed), the race window
    (the countdown and the race loop; Load, the state after the race and a
-   construct without a flow manager do not), the [update] line of a frame of
-   two ticks, the line of the plain body with the state of the last call, the
-   line off, and the rejected values and combinations. A bad mode prints one
-   `X message=` line.
+   construct without a flow manager do not), the construct of each pass (the
+   stand-in of the lifted update leaves the r3 of its last call, as the lifted
+   body does: builds cand30 and cand32 called NULL at lr 0x004F0CD4 in the
+   second pass of a frame), the [update] line of a frame of two ticks, the
+   line of the plain body with the state of the last call, the line off, and
+   the rejected values and combinations. A bad mode prints one `X message=`
+   line.
 2. The mutants of the header and of the module: each text mutant must fail the
    audit, and the built mutant must fail a mode or fail to build. A surviving
    mutant stops the check.
@@ -70,23 +73,29 @@ CONFLICT_MESSAGE = ("MS_UPDATE_PER_TICK does not run together with MS_CHARACTER_
                     "MS_ARM_RAGDOLL_TICK_DRIVE=1 or MS_ARM_RAGDOLL_PER_TICK=1")
 # The lines of the loop: rate is in thousandths, pass is -1 after the loop, and
 # the state of the game flow is the race (14). Three frames hold four passes
-# in the first second; one frame holds two passes in the second.
+# in the first second; one frame holds two passes in the second. argfix counts
+# the passes after the first of a frame: the wrapper sets their r3.
 LINE_4 = ("[update] passes=4 ticks=4 havok=4 sync=4 char=4 cam=4 flow=4 publish=3 tid=7 "
-          "loops=3 fallback=0 paused=0 rate=1000 prev_ticks=1 pass=-1 flow_state=14\n")
+          "loops=3 fallback=0 paused=0 rate=1000 prev_ticks=1 pass=-1 flow_state=14 argfix=1\n")
 LINE_2 = ("[update] passes=2 ticks=2 havok=2 sync=2 char=2 cam=2 flow=2 publish=1 tid=7 "
-          "loops=1 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14\n")
+          "loops=1 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14 argfix=1\n")
 # The lines of the plain body in the state Load (12): three frames, then one
-# frame of a paused game.
+# frame of a paused game. The plain body runs once per frame: no argfix.
 LINE_FALLBACK = ("[update] passes=3 ticks=0 havok=3 sync=3 char=3 cam=3 flow=3 publish=0 tid=7 "
-                 "loops=0 fallback=3 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=12\n")
+                 "loops=0 fallback=3 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=12 argfix=0\n")
 LINE_FALLBACK_PAUSED = ("[update] passes=1 ticks=0 havok=1 sync=1 char=1 cam=1 flow=1 publish=0 tid=7 "
-                        "loops=0 fallback=1 paused=1 rate=1000 prev_ticks=3 pass=-1 flow_state=12\n")
+                        "loops=0 fallback=1 paused=1 rate=1000 prev_ticks=3 pass=-1 flow_state=12 argfix=0\n")
+# The line of the construct of each pass: a frame of three ticks in the first
+# second (two passes after the first), then a frame of two ticks (one).
+LINE_ARGUMENT = ("[update] passes=5 ticks=5 havok=5 sync=5 char=5 cam=5 flow=5 publish=2 tid=7 "
+                 "loops=2 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14 argfix=3\n")
 ON = {VARIABLE: "1"}
 
 MODES = {
     "off": ({CASE: "off"}, "PASS\n"),
     "off with 0": ({CASE: "off", VARIABLE: "0"}, "PASS\n"),
     "two ticks": ({CASE: "two", **ON}, "PASS\n"),
+    "construct of a pass": ({CASE: "argument", **ON, LOG_VARIABLE: "1"}, LINE_ARGUMENT + "PASS\n"),
     "zero ticks": ({CASE: "zero", **ON, LOG_VARIABLE: "1"}, "PASS\n"),
     "paused": ({CASE: "paused", **ON}, "PASS\n"),
     "rate 0": ({CASE: "rate0", **ON}, "PASS\n"),
@@ -189,6 +198,7 @@ HEADER_MUTANTS = [
                          "inline bool pass_active() { return false; }", 1)]),
     ("pass index kept", [("inline void end_pass() { detail::pass = -1; }", "inline void end_pass() {}", 1)]),
     ("entry not declared", [("void run(ppu_context* context, float dt);\n", "", 1)]),
+    ("argfix field removed", [("    argfix,     // passes that did not start with the construct in r3\n", "", 1)]),
 ]
 
 # The mutants of the module: the switch, the loop of the wrapper, the time
@@ -268,6 +278,24 @@ MODULE_MUTANTS = [
     ("flow state not read", [
         ("    const auto flowState = manager ? static_cast<std::int64_t>(vm_read32(manager + kFlowState)) : -1;\n",
          "    const auto flowState = static_cast<std::int64_t>(0);\n", 1)]),
+    # The construct of each pass (builds cand30 and cand32: the second pass of
+    # a frame entered the lifted update with the r3 of the pass before, the
+    # Timer of the game flow manager, and the lifted HavokUpdate called NULL at
+    # lr 0x004F0CD4).
+    ("construct not set for a pass", [
+        ("        if (static_cast<std::uint32_t>(context->gpr[3]) != construct) count(argfix);\n"
+         "        context->gpr[3] = construct;\n", "", 1)]),
+    ("construct set before the first pass only", [
+        ("        context->gpr[3] = construct;\n        set_pass(tick);\n", "        set_pass(tick);\n", 1),
+        ("    vehicle_step_update_open();\n    count(loop);\n",
+         "    context->gpr[3] = construct;\n    vehicle_step_update_open();\n    count(loop);\n", 1)]),
+    ("argfix not counted", [
+        ("        if (static_cast<std::uint32_t>(context->gpr[3]) != construct) count(argfix);\n", "", 1)]),
+    ("argfix counts every pass", [
+        ("        if (static_cast<std::uint32_t>(context->gpr[3]) != construct) count(argfix);\n",
+         "        count(argfix);\n", 1)]),
+    ("argfix off the line", [('"pass=%lld flow_state=%lld argfix=%llu\\n",',
+                              '"pass=%lld flow_state=%lld\\n",', 1)]),
 ]
 
 # The mutants of the call sites: (file, name, replacements).
@@ -375,6 +403,7 @@ def audit_header(text):
         '        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))\n'
         '            throw std::runtime_error("MS_UPDATE_LOG must be 0 or 1");\n',
         '        return mode && std::strcmp(mode, "0") != 0;\n',
+        "    argfix,     // passes that did not start with the construct in r3\n",
         "inline bool pass_active() { return detail::pass >= 0; }\n",
         "inline bool later_pass() { return detail::pass > 0; }\n",
         "inline void set_pass(unsigned tick) { detail::pass = static_cast<std::int64_t>(tick); }\n",
@@ -417,8 +446,7 @@ def audit_module(text):
         "    for (unsigned tick = 0; tick < plan.ticks; ++tick) {\n",
         "        const float seconds = tick ? plan.tickSeconds : plan.firstSeconds;\n",
         "        physics_clock::set_pass_tick(seconds);\n        frame_time_update_words(globals, seconds);\n"
-        "        context->fpr[1] = seconds;\n        set_pass(tick);\n        count(passes);\n        count(ticks);\n"
-        "        game_original_motorstorm_update(context);\n",
+        "        context->fpr[1] = seconds;\n",
         "    end_pass();\n    frame_time_update_words_restore(globals);\n"
         "    vehicle_step_update_publish(plan.ticks);\n    count(publish);\n    line();\n",
         "    if (!globals || plan.ticks == 0 || vm_read8(globals + 0x6Cu)) return false;\n",
@@ -444,7 +472,7 @@ def audit_module(text):
         '    std::fprintf(UPDATE_PER_TICK_OUT(),\n'
         '                 "[update] passes=%llu ticks=%llu havok=%llu sync=%llu char=%llu cam=%llu flow=%llu "\n'
         '                 "publish=%llu tid=%llu loops=%llu fallback=%llu paused=%u rate=%lld prev_ticks=%u "\n'
-        '                 "pass=%lld flow_state=%lld\\n",\n'))
+        '                 "pass=%lld flow_state=%lld argfix=%llu\\n",\n'))
     # The line reads the state of the last call: no read through a null word.
     once("update_per_tick.cpp", text, (
         "    if (callState.globals) {\n",
@@ -453,7 +481,25 @@ def audit_module(text):
         "    const auto flowState = manager ? static_cast<std::int64_t>(vm_read32(manager + kFlowState)) : -1;\n",
         "                static_cast<long long>(static_cast<double>(rate) * 1000.0),\n",
         "                static_cast<unsigned>(callState.prevTicks),\n"))
-    for field in ("passes", "ticks", "havok", "sync", "character", "camera", "flow", "publish", "loop", "fallback"):
+    # The construct of each pass. The lifted update returns void and leaves
+    # the r3 of its last call in the context: GAMEFLOWMANAGER::onMsgUpdate
+    # returns the Timer of the game flow manager. The wrapper sets the
+    # construct before each pass, as ConstructManager::Update does at each
+    # frame. Builds cand30 and cand32 ran the body of a later pass on the
+    # Timer and called NULL at lr 0x004F0CD4.
+    once("update_per_tick.cpp", text, (
+        "        if (static_cast<std::uint32_t>(context->gpr[3]) != construct) count(argfix);\n"
+        "        context->gpr[3] = construct;\n        set_pass(tick);\n        count(passes);\n        count(ticks);\n"
+        "        game_original_motorstorm_update(context);\n",
+    ))
+    construct_line = "        context->gpr[3] = construct;\n"
+    assert text.count(construct_line) == 1, \
+        f"update_per_tick.cpp: the construct is set {text.count(construct_line)} times, 1 expected"
+    loop = text.index("    for (unsigned tick = 0; tick < plan.ticks; ++tick) {\n")
+    assert loop < text.index(construct_line) < text.index("    end_pass();\n"), \
+        "update_per_tick.cpp: the construct is not set inside the loop of the passes"
+    for field in ("passes", "ticks", "havok", "sync", "character", "camera", "flow", "publish", "loop", "fallback",
+                  "argfix"):
         assert f"counts[{field}].load(std::memory_order_relaxed))" in text, f"update_per_tick.cpp: the line has no {field}"
     # The plain body and the loop each end with the line.
     assert text.count("        line();\n        return;\n    }\n") == 1, "update_per_tick.cpp: the plain body prints no line"

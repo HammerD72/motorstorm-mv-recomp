@@ -2164,8 +2164,9 @@ passes. Each pass sets the time words of T1 to one tick (the step word at
 `GlobalVars + 0x60` and the three 1/30 s words 0xE87558, 0xE8F2B8 and
 0xE8E314), sets f1 to `firstSeconds` in the first pass or `tickSeconds` in a
 later pass, and calls the lifted body once on the entry context of the thread.
-One pass runs the order of a console frame: damage flush, the Havok entry with
-one world step, damage, the start of the AI thread,
+The wrapper puts the construct in r3 before each pass (the cause paragraph of
+the window below). One pass runs the order of a console frame: damage flush,
+the Havok entry with one world step, damage, the start of the AI thread,
 `Vehicle::ProcessConstraints`, debris, level objects, the wait for the AI
 thread, `AIRACEMANAGER::Update`, `ModuleManager::SyncWorldTransforms`,
 `CharacterSystem::Update`, `GameManager::Update`, `GameManager::ApplyInputs`,
@@ -2183,18 +2184,32 @@ the race only. The `MotorStorm` construct holds `GAMEFLOWMANAGER` at `+0x48`
 on the grid and T1 unpaused; `onMsgUpdate` writes 13 (Countdown) at 0x00391E08
 and 14 (Race) at 0x00391FB8. The wrapper loops when the state is 13 or 14.
 The menus, the preview of the vehicle, the load of the level and the placement
-of the vehicles keep the update once per frame. Limit of build cand30
-(7d036588): its loop had no window, so it started at the first planned frame
-after the load, in the state Load. Five ticks after the placement (ride
-`play-20261218T124246Z`, ticks `k=202` to `k=206`) the lifted
-`HavokUpdate(Construct*)` 0x004F0BF0 dispatched the vtable word `+0x14` of the
-construct 0x538BBAA0 (return address 0x004F0CD4); the vtable pointer was 0.
-The body then ran on a torn-down level, and no frame ran again. The 4 rides
-with the switch on stopped at the briefing (`null-call=5 null-read=16`); the
-rides with the switch off pass on the same exe. [inference] The system of the
-per-tick body that tears the level down in the state Load is not known. The
-window removes the loop from that state; a ride has to show `[dt5] countdown
-start` and the `[update]` lines of the race.
+of the vehicles keep the update once per frame.
+Cause of the null call of builds cand30 (7d036588) and cand32 (71d736f2): the
+loop did not put the construct in r3 before a pass. The lifted body returns
+void and leaves the r3 of its last call in the context. The last call is
+`GAMEFLOWMANAGER::onMsgUpdate` 0x00390BD4 (return address 0x004EBFA0). Its
+last call is `Timer::Step` 0x00673704 with the Timer of the manager
+(`manager + 0x30`, return address 0x00390D54), and the epilogue
+`loc_00390E58` restores no r3. So the body of a pass returns with
+`manager + 0x30` in r3. Without the fix, the body of the second pass of a
+frame took that word as `this`. In the rides of cand32
+(`play-20261218T185705Z`, `play-20261218T190000Z`) the manager is 0x538BBA70:
+0x538BBAA0 is its Timer, not a construct. The tail of
+`HavokUpdate(Construct*)` 0x004F0BF0 read the vtable word of the Timer (0),
+then `+0x14` of address 0, and called NULL (return address 0x004F0CD4).
+Build cand30 stopped at its first frame of two ticks (ride
+`play-20261218T124246Z`, the fifth tick of the loop, in the state Load) and
+cand32 at the first frame of two ticks after the countdown start (frame 327,
+pass 1). The window did not remove the cause. With the switch off the body
+runs once per frame: `ConstructManager::Update` 0x004E78F0 loads the
+construct (`*(this + 4)`, unit 002 lines 213570 to 213578) and passes it in r3
+at each frame. The game never calls the update twice in a frame. The wrapper
+now sets r3 to the construct before each pass, and `argfix` in the `[update]`
+line counts the passes whose r3 was not the construct. [inference] The null
+reads of the rows after the crash (`DebrisSystem::Evolve` 0x00292584,
+`GameObjectManager::UpdateLevel` 0x00107E80) are the members of `MotorStorm`
+read from the Timer. No ride has run with the fix.
 
 Outside the window, a paused game, a time rate that is not positive, a plan
 without a tick, or a session without the plan (`MS_FRAME_TICKS=0`) passes the
@@ -2215,7 +2230,7 @@ the game, and `character_tick::tick` does not run. The countdown timer of
 
 `MS_UPDATE_LOG=1` (environment only) prints one line per second of host time,
 after the loop and after the plain body:
-`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid= loops= fallback= paused= rate= prev_ticks= pass= flow_state=`.
+`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid= loops= fallback= paused= rate= prev_ticks= pass= flow_state= argfix=`.
 `passes` counts the calls of the lifted body through the wrapper, `ticks` the
 ticks of the plans that the Havok entries ran, `havok` the calls of
 `HavokSystem::Update` 0x004F05D0, `sync` the calls of
@@ -2229,7 +2244,9 @@ state of the last call of the wrapper: `paused` is the pause byte at
 `GlobalVars + 0x6C`, `rate` is the time rate of T1 in thousandths,
 `prev_ticks` is the ticks of the plan that the call took, `pass` is -1 outside
 the loop, and `flow_state` is the state of `GAMEFLOWMANAGER` (12 Load, 13
-Countdown, 14 Race; -1 without a flow manager). The line does not print in the
+Countdown, 14 Race; -1 without a flow manager). `argfix` counts the passes that
+did not start with the construct in r3: each pass after the first of a frame,
+because the lifted body leaves the r3 of its last call. The line does not print in the
 menus and in the preview: the construct there is not `MotorStorm`. The
 contract "once per tick" reads from this line: with the
 switch on, `passes`, `ticks`, `havok`, `sync`, `char`, `cam` and `flow` are
@@ -2256,9 +2273,11 @@ one tick in each pass; the first pass gets `firstSeconds`; a plan without a
 tick makes no body call; a paused game and a time rate of 0 pass the body
 once; the publication comes once after the last pass; the state Load with a
 plan of two ticks passes the body once; the loop runs in the states Countdown
-and Race only, not without a flow manager; the `[update]` line
-counts a frame of two ticks, and the line of the plain body holds the state
-of the last call; bad values and bad combinations throw. Mutants
+and Race only, not without a flow manager; each pass of a frame of three
+ticks starts with the construct in r3 although the stand-in of the body
+leaves a foreign r3; the `[update]` line counts a frame of two ticks, and the
+line of the plain body holds the state of the last call; bad values and bad
+combinations throw. Mutants
 of the header, the module, the call sites, the binding row, the cmake source
 list, the launcher and the workflow step must fail. With `--generated DIR` the
 check compiles the header and the module with the lifted `ppu_recomp.h` and
