@@ -5643,7 +5643,10 @@ static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
     /* Surface clip dims when sane; else the window size. Any size works --
      * passes draw normalized full-surface quads -- this only picks resolution. */
     u32 w = st->surface_clip_w, h = st->surface_clip_h;
-    /* A deformation target of the CPU buffer keeps its clip size (4096 x 4096). */
+    /* A deformation target of the CPU buffer keeps its clip size (4096 x 4096).
+     * RSX_DEFORM_TARGETS=auto lists it here, at its first set-up. */
+    rsx_deform_note_target(raw, st->surface_format, st->surface_color_pitch[sel],
+                           st->surface_clip_w, st->surface_clip_h);
     if (!rsx_deform_true_size(raw) && (!w || w > 2048 || !h || h > 2048)) { w = 0; h = 0; }
     if (w && h && !rsx_surface_sample_extent(st->surface_format,w,h,&w,&h)) {
         fprintf(stderr,"[RSXAA] Unsupported surface layout 0x%X\n",st->surface_format);
