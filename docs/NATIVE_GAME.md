@@ -2723,7 +2723,7 @@ the log, without the wrappers and with `MS_FRAME_TICKS=0`: the clock is on
 from the first planned frame in the first two arms and is off in the other
 three.
 
-### Load hold of the intro (MS_LOAD_HOLD_TICKS)
+### Load hold of the intro (MS_LOAD_HOLD_TICKS, MS_LOAD_HOLD_UNTIL)
 
 The wait between the grid placement and the countdown is `GAME_MODE_INTRO`,
 state 9 of `GAMEFLOWMANAGER`. It is not `INIT_COUNTDOWN` (state 12).
@@ -2743,55 +2743,77 @@ two calls before the countdown.
 `MS_LOAD_HOLD_TICKS=<n>` (default off) holds the end of INTRO in the host.
 The wrapper of `onMsgUpdate` (`motorstorm_countdown_time` in
 `src/motorstorm/frame_time.cpp`) reads the four values before each call. A
-call that leaves INTRO puts them back when fewer than `n` plan ticks passed
-since the entry into INTRO. base is the plan tick of the call that enters
-INTRO (the store of 9 at 0x391704). The plan tick is the counter of the
-`[fid]` lines (`MS_FIDELITY_LOG=1`), so the hold needs that log. The guest
-writes the four values again at its next call, so the hold loses no write:
-the exit that stays is an exit of the guest. When the guest leaves INTRO at
-base + n or later, nothing is delayed. An unset switch and 0 are off: the
-wrapper does not read. `src/motorstorm/load_hold.h` holds the rule. Each end
+call that leaves INTRO puts them back when the plan tick is before the
+release tick. base is the plan tick of the call that enters INTRO (the
+store of 9 at 0x391704). The plan tick is the counter of the `[fid]` lines
+(`MS_FIDELITY_LOG=1`), so the hold needs that log. The guest writes the four
+values again at its next call, so the hold loses no write: the exit that
+stays is an exit of the guest. `src/motorstorm/load_hold.h` holds the rule.
+The release tick has two forms:
+
+- `MS_LOAD_HOLD_TICKS=<n>`: base + n. The form makes the length of INTRO
+  equal in two rides.
+- `MS_LOAD_HOLD_UNTIL=<tick>` (default off): the plan tick `<tick>`. The form
+  does not depend on the entry into INTRO.
+- With both switches: the larger of base + n and `<tick>`.
+
+When the guest leaves INTRO at the release tick or later, nothing is
+delayed. An unset switch and 0 are off: the wrapper does not read. Each end
 of INTRO prints one line to stderr:
 
 ```
-[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10
+[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10 until=0 entry_tick=10
 ```
 
 `signal_tick` is the plan tick of the first exit of the guest.
 `release_tick` is the tick of the exit that stays. `held_ticks` is their
-difference. `state` is the state after that call. `POST_INTRO`,
+difference. `state` is the state after that call. `until` is the value of
+`MS_LOAD_HOLD_UNTIL`. `entry_tick` is the base. `POST_INTRO`,
 `INIT_COUNTDOWN` and `COUNTDOWN_321` follow in the next three calls.
 
 A restart of the race goes from `PRE_INTRO` to `POST_INTRO` without INTRO
 (the mode lines of `native.log` after `GAME_MODE_PRE_RESTART_RACE`), so the
-switch does nothing there. The restart places the vehicles two ticks before
+switches do nothing there. The restart places the vehicles two ticks before
 the countdown start.
 
-The hold runs with and without `MS_FRAME_TIME`. The launcher sets the switch
-with `--load-hold-ticks <n>`. The value must be 0 or more. A value of 1 or
-more requires `--fidelity-log 1` and a matching `--frame-time` build, as for
-`--rng-pin-at-countdown 1`. The launcher records the switch in the
-environment of the run.
+The hold runs with and without `MS_FRAME_TIME`. The launcher sets the
+switches with `--load-hold-ticks <n>` and `--load-hold-until <tick>`. Each
+value must be 0 or more. A value of 1 or more requires `--fidelity-log 1`
+and a matching `--frame-time` build, as for `--rng-pin-at-countdown 1`. The
+launcher records each switch in the environment of the run.
 
-Limits. The hold sets the tick of the countdown start in relation to the
-entry into INTRO. [INFERENCE] The audio of the load end, the camera cut and
-the placement in relation to the entry can still differ between two rides.
-No ride with the switch ran at the time of this section.
+Equal rides. Plan ticks run during INTRO (cand32 ride: `ticks=90` at the
+countdown start; the two rides above: 563 and 814), so the vehicles settle
+for a number of ticks that differs between two rides. `base + n` keeps the
+length of INTRO equal. It does not keep the number of ticks since the
+spawn of the vehicles equal, when the entry into INTRO is at a different
+plan tick in the two rides. The absolute form makes two rides equal when the
+spawn of the vehicles is at a fixed plan tick. [INFERENCE] A pad script on
+the plan clock (`PAD_SCRIPT_CLOCK=plan`) puts the input that starts the race
+at a fixed tick of the plan. So use the absolute form for two rides with a
+plan-timed pad script. Take `<tick>` above the largest `signal_tick` of the
+rides, so that each ride is held.
+
+Limits. [INFERENCE] The audio of the load end and the camera cut follow the
+time of the host. They can still differ between two rides. No ride with a
+switch ran at the time of this section.
 
 Check: `python scripts/check_load_hold.py` builds
 `scripts/fixtures/load_hold_harness.cpp` with `src/motorstorm/load_hold.h`
-on a fake guest memory. The eleven modes cover the switch off, the value 0,
-an exit before base + n, an exit at base + n, an exit after base + n, a
-second race with INTRO and a plan tick that starts again, a restart without
-INTRO, the skip byte, an entry that the wrapper did not see, an exit outside
-the wrapper, and the text of the switch. A bad value of the switch stops the
-harness with its message. Each mutant of the header must fail a mode or the
-build. The text audits cover the wiring in `src/motorstorm/frame_time.cpp`,
+on a fake guest memory. The sixteen modes cover both switches off, the value
+0 of each switch, an exit before base + n, an exit at base + n, an exit after
+base + n, a second race with INTRO and a plan tick that starts again, a
+restart without INTRO, the skip byte, an entry that the wrapper did not see,
+an exit outside the wrapper, the absolute form alone, the absolute form with
+a later exit of the guest, both switches with the later form, and the text of
+the switches. A bad value of a switch stops the harness with its message.
+Each mutant of the header must fail a mode or the build. The text audits
+cover the wiring in `src/motorstorm/frame_time.cpp`,
 the launcher, the step `Load hold ticks (MS_LOAD_HOLD_TICKS)` of the two jobs
 of `source-audit.yml` after `Input by the plan clock (PAD_SCRIPT_CLOCK)`,
 the adjacency in `scripts/check_update_per_tick.py`, this section and the
 switch page. `--generated DIR` also compares the lifted code of the exit of
 INTRO, of the entry into INTRO, of `INIT_COUNTDOWN` and of the writers of
 the byte at GlobalVars + 0x209. `--old-tree DIR` runs the text audits on the
-files of another tree. The text of `71d736f2` has no switch, so that run
-exits with 1.
+files of another tree. The text of `959a6363` has no `MS_LOAD_HOLD_UNTIL`
+and the text of `71d736f2` has no switch, so those runs exit with 1.

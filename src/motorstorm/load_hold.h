@@ -1,5 +1,5 @@
-// MS_LOAD_HOLD_TICKS (issue 333, harness round 6): the end of
-// GAME_MODE_INTRO waits for the plan tick.
+// MS_LOAD_HOLD_TICKS and MS_LOAD_HOLD_UNTIL (issue 333, harness round 6):
+// the end of GAME_MODE_INTRO waits for the plan tick.
 //
 // GAMEFLOWMANAGER::onMsgUpdate (0x00390BD4) runs one step of the game flow
 // per call. The state is the word at GAMEFLOWMANAGER + 0x68. A race goes
@@ -14,27 +14,37 @@
 //
 // Two rides end INTRO at ticks that differ (152 and 401 ticks after the
 // placement on the grid, Deck, 2026-12-17). [INFERENCE] The path of the intro
-// camera takes the time of the host. With the switch on, the wrapper of
+// camera takes the time of the host. With a switch on, the wrapper of
 // onMsgUpdate (motorstorm_countdown_time in src/motorstorm/frame_time.cpp)
-// puts the four values back after each call that leaves INTRO, until n plan
-// ticks passed since the entry into INTRO. base is the plan tick at the entry
-// into INTRO. The plan tick is the counter of the [fid] lines
-// (MS_FIDELITY_LOG=1). When the guest leaves INTRO at tick base + n or later,
-// nothing is delayed. The guest writes the four values again at each later
-// call, so the held write is not lost.
+// puts the four values back after each call that leaves INTRO, until the
+// release tick. The plan tick is the counter of the [fid] lines
+// (MS_FIDELITY_LOG=1). The guest writes the four values again at each later
+// call, so the held write is not lost. Two forms give the release tick:
+//
+// - MS_LOAD_HOLD_TICKS=<n>: the first call where the plan tick is at least
+//   base + n. base is the plan tick at the entry into INTRO. The form makes
+//   the length of INTRO equal in two rides.
+// - MS_LOAD_HOLD_UNTIL=<tick>: the first call where the plan tick is at least
+//   <tick>. The form does not depend on the entry into INTRO. It makes two
+//   rides equal when the spawn of the vehicles is at a fixed plan tick.
+// - With both switches: the larger of the two ticks.
+//
+// When the guest leaves INTRO after the release tick, nothing is delayed. An
+// unset switch and 0 are off.
 //
 // A restart of the race goes from PRE_INTRO to POST_INTRO without INTRO, so
-// the switch does nothing there.
+// the switches do nothing there.
 //
 // The header holds the rule. It reads and writes the guest memory through a
 // class with read8, read32, write8 and write32, so scripts/check_load_hold.py
-// runs it on a fake memory. The wrapper, the guard of the switch and the
+// runs it on a fake memory. The wrapper, the guard of the switches and the
 // [loadhold] line are in src/motorstorm/frame_time.cpp.
 #pragma once
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
 namespace load_hold {
 
@@ -48,24 +58,33 @@ constexpr std::uint32_t kStateIntro = 9u;    // GAME_MODE_INTRO
 
 // One line for each end of INTRO. signal_tick is the plan tick of the first
 // exit of the guest, release_tick the tick of the exit that stays, held_ticks
-// their difference, state the state after that call.
+// their difference, state the state after that call, until the value of
+// MS_LOAD_HOLD_UNTIL, entry_tick the base (the plan tick at the entry).
 constexpr char kLineFormat[] =
-    "[loadhold] signal_tick=%lld release_tick=%lld held_ticks=%lld state=%u\n";
+    "[loadhold] signal_tick=%lld release_tick=%lld held_ticks=%lld state=%u until=%lld entry_tick=%lld\n";
 
-// The value of MS_LOAD_HOLD_TICKS from its text. An unset value and 0 are
-// off. Any other value is a positive integer.
-inline long parse(const char* text) {
+// The value of one switch from its text. An unset value and 0 are off. Any
+// other value is a positive integer.
+inline long parse(const char* text, const char* name) {
     if (!text || !std::strcmp(text, "0")) return 0;
     char* end = nullptr;
     const long value = std::strtol(text, &end, 10);
     if (value <= 0 || !end || *end)
-        throw std::runtime_error("MS_LOAD_HOLD_TICKS must be an integer of 0 or more");
+        throw std::runtime_error(std::string(name) + " must be an integer of 0 or more");
     return value;
 }
 
-// MS_LOAD_HOLD_TICKS=<n>: the number of plan ticks of the hold. Default off.
+// MS_LOAD_HOLD_TICKS=<n>: the number of plan ticks of the hold after the
+// entry into INTRO. Default off.
 inline long ticks() {
-    static const long value = parse(std::getenv("MS_LOAD_HOLD_TICKS"));
+    static const long value = parse(std::getenv("MS_LOAD_HOLD_TICKS"), "MS_LOAD_HOLD_TICKS");
+    return value;
+}
+
+// MS_LOAD_HOLD_UNTIL=<tick>: the plan tick from which the exit passes. Default
+// off.
+inline long until() {
+    static const long value = parse(std::getenv("MS_LOAD_HOLD_UNTIL"), "MS_LOAD_HOLD_UNTIL");
     return value;
 }
 
@@ -84,13 +103,15 @@ struct Result {
     std::int64_t releaseTick = 0;
     std::int64_t heldTicks = 0;
     std::uint32_t state = 0;
+    std::int64_t until = 0;    // The value of MS_LOAD_HOLD_UNTIL.
+    std::int64_t entryTick = 0; // The base.
 };
 
 // The rule of one GAMEFLOWMANAGER. The wrapper calls save before the original
 // call of onMsgUpdate and after after it, on the thread of the main timer.
 class Hold {
   public:
-    explicit Hold(long ticks) : ticks_(ticks) {}
+    Hold(long ticks, long until) : ticks_(ticks), until_(until) {}
 
     template <class Memory>
     Saved save(const Memory& memory, std::uint32_t self) const {
@@ -103,7 +124,7 @@ class Hold {
     template <class Memory>
     Result after(const Memory& memory, std::uint32_t self, const Saved& saved, std::int64_t tick) {
         Result result;
-        if (ticks_ <= 0) return result;
+        if (ticks_ <= 0 && until_ <= 0) return result;
         const auto now = memory.read32(self + kFlowState);
         if (saved.state != kStateIntro) {
             // Outside INTRO there is no base. The entry into INTRO sets it.
@@ -119,7 +140,10 @@ class Hold {
         result.signalTick = signal_;
         result.releaseTick = tick;
         result.state = now;
-        if (tick - base_ < ticks_) {
+        // The release tick: the larger of the two forms. A form that is off
+        // gives base + 0 or 0.
+        const std::int64_t limit = base_ + ticks_ > until_ ? base_ + ticks_ : until_;
+        if (tick < limit) {
             // The hold: the four writes of the exit go back to their values of
             // before the call. The guest writes them again at the next call.
             memory.write32(self + kFlowState, saved.state);
@@ -131,6 +155,8 @@ class Hold {
         }
         result.ended = true;
         result.heldTicks = tick - signal_;
+        result.until = until_;
+        result.entryTick = base_;
         base_ = -1;
         signal_ = -1;
         return result;
@@ -144,6 +170,7 @@ class Hold {
     }
 
     const long ticks_;
+    const long until_;
     std::int64_t base_ = -1;   // The plan tick at the entry into INTRO, -1 outside INTRO.
     std::int64_t signal_ = -1; // The plan tick of the first exit of the guest, -1 without one.
 };

@@ -15,12 +15,14 @@
  * The wrapper here has the order of motorstorm_countdown_time in
  * src/motorstorm/frame_time.cpp: save, the original call, after. The stores
  * of the fake guest code go directly into the memory. The reads and writes of
- * the hold are counted. The hold reads its switch from MS_LOAD_HOLD_TICKS.
+ * the hold are counted. The hold reads its switches from MS_LOAD_HOLD_TICKS
+ * and MS_LOAD_HOLD_UNTIL.
  *
  * A mode prints the [loadhold] lines, then one line
- * `switch=<n> writes=<n> state=<n> intro=<n> skip=<n> camera=<n>`, then
- * `MODE <mode> ok`. A failed check prints `FAIL <mode>: <check>` and exits
- * with 1. A bad value of the switch prints `ERROR <message>` and exits with 1.
+ * `switch=<n> until=<n> writes=<n> state=<n> intro=<n> skip=<n> camera=<n>`,
+ * then `MODE <mode> ok`. A failed check prints `FAIL <mode>: <check>` and
+ * exits with 1. A bad value of a switch prints `ERROR <message>` and exits
+ * with 1.
  *
  *   off       The switch is unset: the wrapper does not read or write.
  *   zero      0: the wrapper saves and checks each call. The hold is off.
@@ -34,7 +36,15 @@
  *   outside   A state change outside the wrapper ends INTRO. The second
  *             INTRO starts outside the wrapper too: the first call inside
  *             INTRO is its base.
- *   value     The text of the switch.
+ *   until     MS_LOAD_HOLD_UNTIL=45 alone: the exit passes at tick 45.
+ *   until_late  MS_LOAD_HOLD_UNTIL=40 and the exit of the guest at tick 60:
+ *             nothing is delayed.
+ *   both      MS_LOAD_HOLD_TICKS=30 and MS_LOAD_HOLD_UNTIL=50: the exit
+ *             passes at the later tick, 50.
+ *   both_ticks  MS_LOAD_HOLD_TICKS=60 and MS_LOAD_HOLD_UNTIL=50: the exit
+ *             passes at tick 70.
+ *   zero_until  MS_LOAD_HOLD_UNTIL=0: off.
+ *   value     The text of the two switches.
  */
 #include "load_hold.h"
 
@@ -129,7 +139,7 @@ struct Flow {
 
 // The order of motorstorm_countdown_time for the hold.
 struct Wrapper {
-    load_hold::Hold hold{load_hold::ticks()};
+    load_hold::Hold hold{load_hold::ticks(), load_hold::until()};
     void call(const Flow& flow, std::int64_t tick) {
         const Memory access;
         const auto saved = hold.save(access, self);
@@ -138,7 +148,8 @@ struct Wrapper {
         if (result.ended)
             std::printf(load_hold::kLineFormat, static_cast<long long>(result.signalTick),
                         static_cast<long long>(result.releaseTick),
-                        static_cast<long long>(result.heldTicks), result.state);
+                        static_cast<long long>(result.heldTicks), result.state,
+                        static_cast<long long>(result.until), static_cast<long long>(result.entryTick));
     }
 };
 
@@ -162,8 +173,8 @@ void initial(std::uint32_t state) {
 }
 
 void receipt() {
-    std::printf("switch=%ld writes=%u state=%u intro=%u skip=%u camera=%u\n",
-                load_hold::ticks(), writes, flowState(), intro(), skip(), camera());
+    std::printf("switch=%ld until=%ld writes=%u state=%u intro=%u skip=%u camera=%u\n",
+                load_hold::ticks(), load_hold::until(), writes, flowState(), intro(), skip(), camera());
     std::printf("MODE %s ok\n", mode);
 }
 
@@ -347,13 +358,86 @@ void run() {
                                        "outside: the second exit is undone");
         }
         releasedCall(100);
+    } else if (!std::strcmp(mode, "until")) {
+        // MS_LOAD_HOLD_UNTIL=45 alone. The entry into INTRO at tick 10, the
+        // end of the path at tick 20. The exit passes at tick 45.
+        initial(7);
+        Flow intro; intro.endOfPath = 20;
+        for (std::int64_t tick = 0; tick <= 70; ++tick) {
+            enterPreIntro(tick, 10);
+            wrapper.call(intro, tick);
+            if (tick < 10) check(flowState() == 7, "until: the state before PRE_INTRO");
+            else if (tick < 20) check(flowState() == 9 && writes == 0, "until: INTRO before the exit");
+            else if (tick < 45) {
+                heldCall(1, 0, 1);
+                check(writes == static_cast<unsigned>(4 * (tick - 19)), "until: four writes per held call");
+            }
+        }
+        releasedCall(100);
+    } else if (!std::strcmp(mode, "until_late")) {
+        // MS_LOAD_HOLD_UNTIL=40. INTRO starts before the first call of the
+        // wrapper, at tick 50. The end of the path at tick 60: the exit
+        // passes at once. Nothing is delayed.
+        initial(9);
+        Flow intro; intro.endOfPath = 60;
+        for (std::int64_t tick = 50; tick <= 90; ++tick) {
+            wrapper.call(intro, tick);
+            check(flowState() == (tick < 60 ? 9u : 10u), "until_late: the exit after the tick of the switch");
+        }
+        check(writes == 0, "until_late: no write");
+        releasedCall(0);
+    } else if (!std::strcmp(mode, "both")) {
+        // MS_LOAD_HOLD_TICKS=30 and MS_LOAD_HOLD_UNTIL=50. The entry at tick
+        // 10, the end of the path at tick 20. base + n is 40, until is 50:
+        // the exit passes at tick 50.
+        initial(7);
+        Flow intro; intro.endOfPath = 20;
+        for (std::int64_t tick = 0; tick <= 70; ++tick) {
+            enterPreIntro(tick, 10);
+            wrapper.call(intro, tick);
+            if (tick < 10) check(flowState() == 7, "both: the state before PRE_INTRO");
+            else if (tick < 20) check(flowState() == 9 && writes == 0, "both: INTRO before the exit");
+            else if (tick < 50) {
+                heldCall(1, 0, 1);
+                check(writes == static_cast<unsigned>(4 * (tick - 19)), "both: four writes per held call");
+            }
+        }
+        releasedCall(120);
+    } else if (!std::strcmp(mode, "both_ticks")) {
+        // MS_LOAD_HOLD_TICKS=60 and MS_LOAD_HOLD_UNTIL=50. The entry at tick
+        // 10, the end of the path at tick 20. base + n is 70, until is 50:
+        // the exit passes at tick 70.
+        initial(7);
+        Flow intro; intro.endOfPath = 20;
+        for (std::int64_t tick = 0; tick <= 90; ++tick) {
+            enterPreIntro(tick, 10);
+            wrapper.call(intro, tick);
+            if (tick < 10) check(flowState() == 7, "both_ticks: the state before PRE_INTRO");
+            else if (tick < 20) check(flowState() == 9 && writes == 0, "both_ticks: INTRO before the exit");
+            else if (tick < 70) {
+                heldCall(1, 0, 1);
+                check(writes == static_cast<unsigned>(4 * (tick - 19)), "both_ticks: four writes per held call");
+            }
+        }
+        releasedCall(200);
+    } else if (!std::strcmp(mode, "zero_until")) {
+        initial(8);
+        check(load_hold::until() == 0, "zero_until: the switch is off");
+        for (std::int64_t tick = 0; tick <= 60; ++tick) {
+            wrapper.call(flow, tick);
+            check(flowState() == (tick < 60 ? 9u : 10u), "zero_until: the exit at the end of the path");
+        }
+        check(writes == 0, "zero_until: the hold does not write");
     } else if (!std::strcmp(mode, "value")) {
         const char* texts[] = {nullptr, "0", "7", "30", " 5", "", "abc", "-3", "1x", "5 "};
-        for (const char* text : texts) {
-            try {
-                std::printf("[%s] %ld\n", text ? text : "<unset>", load_hold::parse(text));
-            } catch (const std::exception& error) {
-                std::printf("[%s] %s\n", text ? text : "<unset>", error.what());
+        const char* names[] = {"MS_LOAD_HOLD_TICKS", "MS_LOAD_HOLD_UNTIL"};
+        for (const char* name : names) {
+            for (const char* text : texts) {
+                try {
+                    std::printf("[%s %s] %ld\n", name, text ? text : "<unset>", load_hold::parse(text, name));
+                } catch (const std::exception& error) {
+                    std::printf("[%s %s] %s\n", name, text ? text : "<unset>", error.what());
+                }
             }
         }
     } else {

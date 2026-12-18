@@ -1,25 +1,30 @@
-"""Check the hold of the end of GAME_MODE_INTRO (MS_LOAD_HOLD_TICKS, issue 333).
+"""Check the hold of the end of GAME_MODE_INTRO (MS_LOAD_HOLD_TICKS and
+MS_LOAD_HOLD_UNTIL, issue 333).
 
 The wrapper of GAMEFLOWMANAGER::onMsgUpdate puts the four writes of the exit
 of GAME_MODE_INTRO (state 9) back after each call that leaves the state before
-base + n plan ticks. base is the plan tick at the entry into INTRO.
-src/motorstorm/load_hold.h holds the rule. The script builds
-scripts/fixtures/load_hold_harness.cpp with that header on a fake guest
-memory. The eleven modes cover the switch off, the value 0, an exit before
-base + n, an exit at base + n, an exit after base + n, a second race with
-INTRO, a restart without INTRO, the skip byte, a late base, an exit outside
-the wrapper and the text of the switch. A bad value of the switch stops the
-harness with its message. Each mutant of the header must fail a mode or the
-build. The text audits cover the wiring in src/motorstorm/frame_time.cpp, the
-launcher, the step of the workflow in the two jobs after the plan input step,
-the adjacency in scripts/check_update_per_tick.py, the docs and the switch
-page. Each mutant of an audit must fail it.
+the release tick. With MS_LOAD_HOLD_TICKS=<n> the release tick is base + n
+plan ticks, where base is the plan tick at the entry into INTRO. With
+MS_LOAD_HOLD_UNTIL=<tick> the release tick is that plan tick. With both
+switches it is the larger of the two. src/motorstorm/load_hold.h holds the
+rule. The script builds scripts/fixtures/load_hold_harness.cpp with that
+header on a fake guest memory. The sixteen modes cover both switches off, the
+value 0 of each switch, an exit before base + n, an exit at base + n, an exit
+after base + n, a second race with INTRO, a restart without INTRO, the skip
+byte, a late base, an exit outside the wrapper, the absolute form alone, the
+absolute form with a later exit of the guest, both switches with each form
+the later one, and the text of the switches. A bad value of a switch stops
+the harness with its message. Each mutant of the header must fail a mode or
+the build. The text audits cover the wiring in src/motorstorm/frame_time.cpp,
+the launcher, the step of the workflow in the two jobs after the plan input
+step, the adjacency in scripts/check_update_per_tick.py, the docs and the
+switch page. Each mutant of an audit must fail it.
 With --generated DIR the script also compares the lifted code: the exit of
 INTRO, the entry into INTRO, the exit of INIT_COUNTDOWN and the writers of
 the byte at GlobalVars + 0x209.
 With --old-tree DIR the script runs only the text audits on the files under
-DIR. The text of 71d736f2 has no switch, so that run exits with 1 and names
-the lines. That is the negative control of the audits.
+DIR. The text of 959a6363 has no MS_LOAD_HOLD_UNTIL, so that run exits with 1
+and names the lines. That is the negative control of the audits.
 """
 import argparse
 import os
@@ -34,49 +39,91 @@ HARNESS = ROOT / "scripts/fixtures/load_hold_harness.cpp"
 OUT = ROOT / "build/self-tests/load-hold"
 
 SWITCH = "MS_LOAD_HOLD_TICKS"
-LINE = "[loadhold] signal_tick={} release_tick={} held_ticks={} state=10\n"
-FINAL = "switch=30 writes={writes} state={state} intro={intro} skip={skip} camera={camera}\n"
-OFF = "switch=0 writes=0 state=10 intro=1 skip=0 camera=1\n"
-RACE = FINAL.format(writes=0, state=10, intro=1, skip=0, camera=1)
-MESSAGE = f"ERROR {SWITCH} must be an integer of 0 or more\n"
+UNTIL = "MS_LOAD_HOLD_UNTIL"
 
-# mode: the value of the switch (None: unset), the lines before "MODE <mode> ok".
-#   off       The switch is unset. The wrapper does not read or write.
-#   zero      0: the wrapper saves and checks each call.
-#   early     The entry at tick 10, the exit at tick 20, the release at tick 40.
-#   edge      The exit at tick 40: base + n.
-#   late      The exit at tick 55.
-#   second    The first race: the entry at 10, the release at 40. The second
-#             race: the plan tick starts again, the entry at 7, the exit at 12,
-#             the release at 37.
-#   restart   PRE_INTRO goes to POST_INTRO.
-#   skip      The skip byte at tick 15, the release at tick 40.
-#   latebase  The first call in INTRO at tick 50, the exit at 60.
-#   outside   The first INTRO ends at tick 25 outside the wrapper. The second
-#             INTRO starts at tick 100 outside the wrapper: its exit is at 110.
-#   value     The text of the switch.
+
+def line(signal, release, held, until, entry):
+    """The [loadhold] line of a release."""
+    return (f"[loadhold] signal_tick={signal} release_tick={release} held_ticks={held} state=10 "
+            f"until={until} entry_tick={entry}\n")
+
+
+FINAL = "switch={ticks} until={until} writes={writes} state={state} intro={intro} skip={skip} camera={camera}\n"
+OFF = "switch=0 until=0 writes=0 state=10 intro=1 skip=0 camera=1\n"
+RACE = FINAL.format(ticks=30, until=0, writes=0, state=10, intro=1, skip=0, camera=1)
+
+
+def value_lines():
+    """The lines of the mode value: the text of each switch."""
+    lines = []
+    for name in (SWITCH, UNTIL):
+        for text, value in (("<unset>", "0"), ("0", "0"), ("7", "7"), ("30", "30"), (" 5", "5")):
+            lines.append(f"[{name} {text}] {value}\n")
+        for text in ("", "abc", "-3", "1x", "5 "):
+            lines.append(f"[{name} {text}] {name} must be an integer of 0 or more\n")
+    return tuple(lines)
+
+
+# mode: MS_LOAD_HOLD_TICKS, MS_LOAD_HOLD_UNTIL (None: unset), the lines before "MODE <mode> ok".
+#   off         Both switches are unset. The wrapper does not read or write.
+#   zero        MS_LOAD_HOLD_TICKS=0: the wrapper saves and checks each call.
+#   zero_until  MS_LOAD_HOLD_UNTIL=0.
+#   early       The entry at tick 10, the exit at tick 20, the release at tick 40.
+#   edge        The exit at tick 40: base + n.
+#   late        The exit at tick 55.
+#   second      The first race: the entry at 10, the release at 40. The second
+#               race: the plan tick starts again, the entry at 7, the exit at
+#               12, the release at 37.
+#   restart     PRE_INTRO goes to POST_INTRO.
+#   skip        The skip byte at tick 15, the release at tick 40.
+#   latebase    The first call in INTRO at tick 50, the exit at 60.
+#   outside     The first INTRO ends at tick 25 outside the wrapper. The second
+#               INTRO starts at tick 100 outside the wrapper: its exit is at 110.
+#   until       MS_LOAD_HOLD_UNTIL=45 alone: the entry at 10, the exit at 20,
+#               the release at 45.
+#   until_late  MS_LOAD_HOLD_UNTIL=40: the entry at 50, the exit at 60. Nothing
+#               is delayed.
+#   both        MS_LOAD_HOLD_TICKS=30 and MS_LOAD_HOLD_UNTIL=50: the release
+#               at 50.
+#   both_ticks  MS_LOAD_HOLD_TICKS=60 and MS_LOAD_HOLD_UNTIL=50: the release
+#               at 70.
+#   value       The text of the switches.
 MODES = {
-    "off": (None, (OFF,)),
-    "zero": ("0", (OFF,)),
-    "early": ("30", (LINE.format(20, 40, 20), FINAL.format(writes=80, state=10, intro=1, skip=0, camera=1))),
-    "edge": ("30", (LINE.format(40, 40, 0), RACE)),
-    "late": ("30", (LINE.format(55, 55, 0), RACE)),
-    "second": ("30", (LINE.format(20, 40, 20), LINE.format(12, 37, 25),
-                        FINAL.format(writes=180, state=10, intro=1, skip=0, camera=1))),
-    "restart": ("30", (FINAL.format(writes=0, state=13, intro=1, skip=0, camera=1),)),
-    "skip": ("30", (LINE.format(15, 40, 25), FINAL.format(writes=100, state=10, intro=1, skip=0, camera=1))),
-    "latebase": ("30", (LINE.format(60, 80, 20), FINAL.format(writes=80, state=10, intro=1, skip=0, camera=1))),
-    "outside": ("30", (LINE.format(110, 130, 20), FINAL.format(writes=100, state=10, intro=1, skip=0, camera=1))),
-    "value": (None, ("[<unset>] 0\n", "[0] 0\n", "[7] 7\n", "[30] 30\n", "[ 5] 5\n",
-                     *[f"[{text}] {SWITCH} must be an integer of 0 or more\n" for text in ("", "abc", "-3", "1x", "5 ")],
-                     "switch=0 writes=0 state=0 intro=0 skip=0 camera=0\n")),
+    "off": (None, None, (OFF,)),
+    "zero": ("0", None, (OFF,)),
+    "zero_until": (None, "0", (OFF,)),
+    "early": ("30", None, (line(20, 40, 20, 0, 10), FINAL.format(ticks=30, until=0, writes=80, state=10, intro=1, skip=0, camera=1))),
+    "edge": ("30", None, (line(40, 40, 0, 0, 10), RACE)),
+    "late": ("30", None, (line(55, 55, 0, 0, 10), RACE)),
+    "second": ("30", None, (line(20, 40, 20, 0, 10), line(12, 37, 25, 0, 7),
+                            FINAL.format(ticks=30, until=0, writes=180, state=10, intro=1, skip=0, camera=1))),
+    "restart": ("30", None, (FINAL.format(ticks=30, until=0, writes=0, state=13, intro=1, skip=0, camera=1),)),
+    "skip": ("30", None, (line(15, 40, 25, 0, 10), FINAL.format(ticks=30, until=0, writes=100, state=10, intro=1, skip=0, camera=1))),
+    "latebase": ("30", None, (line(60, 80, 20, 0, 50), FINAL.format(ticks=30, until=0, writes=80, state=10, intro=1, skip=0, camera=1))),
+    "outside": ("30", None, (line(110, 130, 20, 0, 100), FINAL.format(ticks=30, until=0, writes=100, state=10, intro=1, skip=0, camera=1))),
+    "until": (None, "45", (line(20, 45, 25, 45, 10), FINAL.format(ticks=0, until=45, writes=100, state=10, intro=1, skip=0, camera=1))),
+    "until_late": (None, "40", (line(60, 60, 0, 40, 50), FINAL.format(ticks=0, until=40, writes=0, state=10, intro=1, skip=0, camera=1))),
+    "both": ("30", "50", (line(20, 50, 30, 50, 10), FINAL.format(ticks=30, until=50, writes=120, state=10, intro=1, skip=0, camera=1))),
+    "both_ticks": ("60", "50", (line(20, 70, 50, 50, 10), FINAL.format(ticks=60, until=50, writes=200, state=10, intro=1, skip=0, camera=1))),
+    "value": (None, None, (*value_lines(), "switch=0 until=0 writes=0 state=0 intro=0 skip=0 camera=0\n")),
 }
+
+LIMIT = "        const std::int64_t limit = base_ + ticks_ > until_ ? base_ + ticks_ : until_;\n"
+ON = "        if (ticks_ <= 0 && until_ <= 0) return result;\n"
 
 # The mutants of the header: name: (before, after). Each must fail a mode or
 # the build. The anchors are unique in the header.
 HEADER_MUTANTS = {
-    "no hold": ("        if (tick - base_ < ticks_) {\n", "            if (false) {\n"),
-    "off by one": ("        if (tick - base_ < ticks_) {\n", "            if (tick - base_ <= ticks_) {\n"),
+    "no hold": ("        if (tick < limit) {\n", "        if (false) {\n"),
+    "off by one": ("        if (tick < limit) {\n", "        if (tick <= limit) {\n"),
+    "until ignored": (LIMIT, "        const std::int64_t limit = base_ + ticks_;\n"),
+    "ticks ignored": (LIMIT, "        const std::int64_t limit = until_;\n"),
+    "smaller form": (LIMIT, "        const std::int64_t limit = base_ + ticks_ < until_ ? base_ + ticks_ : until_;\n"),
+    "until is relative": (LIMIT,
+                          "        const std::int64_t limit = base_ + ticks_ > base_ + until_ ? base_ + ticks_ : base_ + until_;\n"),
+    "until only is off": (ON, "        if (ticks_ <= 0) return result;\n"),
+    "ticks only is off": (ON, "        if (until_ <= 0) return result;\n"),
+    "zero holds": (ON, ""),
     "base not the entry": ("            base_ = now == kStateIntro ? tick : -1;\n", "            base_ = now == kStateIntro ? 0 : -1;\n"),
     "base kept outside intro": ("            base_ = now == kStateIntro ? tick : -1;\n",
                                 "            if (now == kStateIntro) base_ = tick;\n"),
@@ -89,9 +136,11 @@ HEADER_MUTANTS = {
     "line on each held call": ("            result.held = true;\n            return result;\n",
                                "            result.held = true;\n            result.ended = true;\n            return result;\n"),
     "held ticks from the base": ("        result.heldTicks = tick - signal_;\n", "        result.heldTicks = tick - base_;\n"),
-    "zero holds": ("        if (ticks_ <= 0) return result;\n", ""),
+    "until is the limit": ("        result.until = until_;\n", "        result.until = limit;\n"),
+    "entry is the signal": ("        result.entryTick = base_;\n", "        result.entryTick = signal_;\n"),
     "zero is on": ("    if (!text || !std::strcmp(text, \"0\")) return 0;\n", "    if (!text) return 0;\n"),
     "other switch": ('std::getenv("MS_LOAD_HOLD_TICKS")', 'std::getenv("MS_LOAD_HOLD")'),
+    "other until switch": (f'std::getenv("{UNTIL}")', 'std::getenv("MS_LOAD_HOLD_UNTIL_TICK")'),
     "other exit": ("        if (now == kStateIntro) return result;\n", "        return result;\n"),
 }
 
@@ -108,19 +157,23 @@ RULES = {
             "constexpr std::uint32_t kSkipIntro = 0xAEu;",
             "constexpr std::uint32_t kCameraCut = 0x900u;",
             "constexpr std::uint32_t kStateIntro = 9u;",
-            '"[loadhold] signal_tick=%lld release_tick=%lld held_ticks=%lld state=%u\\n";',
-            'static const long value = parse(std::getenv("MS_LOAD_HOLD_TICKS"));',
-            f'throw std::runtime_error("{SWITCH} must be an integer of 0 or more");',
-            "        if (ticks_ <= 0) return result;",
+            '"[loadhold] signal_tick=%lld release_tick=%lld held_ticks=%lld state=%u until=%lld entry_tick=%lld\\n";',
+            f'static const long value = parse(std::getenv("{SWITCH}"), "{SWITCH}");',
+            f'static const long value = parse(std::getenv("{UNTIL}"), "{UNTIL}");',
+            '" must be an integer of 0 or more");',
+            ON,
             "            base_ = now == kStateIntro ? tick : -1;",
             "        if (base_ < 0) base_ = tick;",
             "        if (signal_ < 0) signal_ = tick;",
-            "        if (tick - base_ < ticks_) {",
+            LIMIT,
+            "        if (tick < limit) {",
             "            memory.write32(self + kFlowState, saved.state);",
             "            memory.write8(self + kIntroDone, saved.introDone);",
             "            memory.write8(self + kSkipIntro, saved.skipIntro);",
             "            memory.write8(cameraOf(memory) + kCameraCut, saved.cameraCut);",
             "        result.heldTicks = tick - signal_;",
+            "        result.until = until_;",
+            "        result.entryTick = base_;",
         ),
         {
             "state word": ("constexpr std::uint32_t kFlowState = 0x68u;", "constexpr std::uint32_t kFlowState = 0x6Cu;"),
@@ -129,9 +182,13 @@ RULES = {
             "camera byte": ("constexpr std::uint32_t kCameraCut = 0x900u;", "constexpr std::uint32_t kCameraCut = 0x904u;"),
             "camera slot": ("constexpr std::uint32_t kCameraSystemPointerSlot = 0xE8965Cu;", "constexpr std::uint32_t kCameraSystemPointerSlot = 0xE8965Cu + 4;"),
             "state 12": ("constexpr std::uint32_t kStateIntro = 9u;", "constexpr std::uint32_t kStateIntro = 12u;"),
-            "line": ('"[loadhold] signal_tick=%lld release_tick=%lld held_ticks=%lld state=%u\\n";',
+            "line": ('"[loadhold] signal_tick=%lld release_tick=%lld held_ticks=%lld state=%u until=%lld entry_tick=%lld\\n";',
                      '"[loadhold] signal=%lld\\n";'),
-            "no limit": (f'throw std::runtime_error("{SWITCH} must be an integer of 0 or more");', "        return 1;"),
+            "line without the forms": ("until=%lld entry_tick=%lld\\n\";", "\\n\";"),
+            "no limit": ('" must be an integer of 0 or more");', "        return 1;"),
+            "hold only with ticks": (ON, "        if (ticks_ <= 0) return result;\n"),
+            "no until switch": (f'static const long value = parse(std::getenv("{UNTIL}"), "{UNTIL}");\n', ""),
+            "no entry in the line": ("        result.entryTick = base_;\n", "        result.entryTick = 0;\n"),
         },
     ),
     "src/motorstorm/frame_time.cpp": (
@@ -144,10 +201,10 @@ RULES = {
             "    void write32(std::uint64_t address, std::uint32_t value) const { vm_write32(address, value); }\n"
             "};",
             "constexpr GuestMemory kGuestMemory;",
-            "    static load_hold::Hold hold{load_hold::ticks()};",
+            "    static load_hold::Hold hold{load_hold::ticks(), load_hold::until()};\n",
             "bool loadHoldOn() {\n"
             "    static const bool value = [] {\n"
-            "        if (!load_hold::ticks()) return false;\n"
+            "        if (!load_hold::ticks() && !load_hold::until()) return false;\n"
             "        if (physics_clock::fidelityLogOn()) return true;\n",
             "    const bool hold = loadHoldOn();\n",
             "    const auto saved = hold ? loadHold().save(kGuestMemory, self) : load_hold::Saved{};\n",
@@ -156,14 +213,21 @@ RULES = {
             "        const auto tick = static_cast<std::int64_t>(physics_clock::fidelityTick().load(relaxed));\n"
             "        const auto result = loadHold().after(kGuestMemory, self, saved, tick);\n"
             "        if (result.ended)\n",
-            "            std::fprintf(stderr, load_hold::kLineFormat, static_cast<long long>(result.signalTick),\n",
+            "            std::fprintf(stderr, load_hold::kLineFormat, static_cast<long long>(result.signalTick),\n"
+            "                         static_cast<long long>(result.releaseTick),\n"
+            "                         static_cast<long long>(result.heldTicks), result.state,\n"
+            "                         static_cast<long long>(result.until), static_cast<long long>(result.entryTick));\n",
         ),
         {
             "no include": ('#include "update_per_tick.h"\n#include "load_hold.h"\n', '#include "update_per_tick.h"\n'),
             "always on": ("    const bool hold = loadHoldOn();\n", "    const bool hold = true;\n"),
             "never on": ("    const bool hold = loadHoldOn();\n", "    const bool hold = false;\n"),
             "no log guard": ("        if (physics_clock::fidelityLogOn()) return true;\n", "        return true;\n"),
-            "zero on": ("        if (!load_hold::ticks()) return false;\n", ""),
+            "zero on": ("        if (!load_hold::ticks() && !load_hold::until()) return false;\n", ""),
+            "until off": ("        if (!load_hold::ticks() && !load_hold::until()) return false;\n",
+                         "        if (!load_hold::ticks()) return false;\n"),
+            "no hold until": ("    static load_hold::Hold hold{load_hold::ticks(), load_hold::until()};\n",
+                             "    static load_hold::Hold hold{load_hold::ticks(), 0};\n"),
             "no save": ("    const auto saved = hold ? loadHold().save(kGuestMemory, self) : load_hold::Saved{};\n",
                         "    const auto saved = load_hold::Saved{};\n"),
             "no after": ("        const auto result = loadHold().after(kGuestMemory, self, saved, tick);\n",
@@ -173,36 +237,51 @@ RULES = {
             "no line": ("        if (result.ended)\n", "        if (false && result.ended)\n"),
             "other line": ("std::fprintf(stderr, load_hold::kLineFormat,",
                           'std::fprintf(stderr, "[loadhold]\\n",'),
+            "line without the forms": ("                         static_cast<long long>(result.until), "
+                                       "static_cast<long long>(result.entryTick));\n", "                         0LL);\n"),
         },
     ),
     "scripts/run.py": (
         (
-            f"    ap.add_argument('--load-hold-ticks',default='0',help=",
+            "    ap.add_argument('--load-hold-ticks',default='0',help=",
+            "    ap.add_argument('--load-hold-until',default='0',help=",
             "    load_hold_ticks=args.load_hold_ticks.strip()\n"
             "    if not (load_hold_ticks.isdigit() and int(load_hold_ticks)<2**31):\n"
             "        raise SystemExit('Load hold ticks must be an integer of 0 or more; no process launched')\n",
-            "    if load_hold_ticks!='0':\n"
+            "    load_hold_until=args.load_hold_until.strip()\n"
+            "    if not (load_hold_until.isdigit() and int(load_hold_until)<2**31):\n"
+            "        raise SystemExit('Load hold until must be an integer of 0 or more; no process launched')\n",
+            "    if load_hold_ticks!='0' or load_hold_until!='0':\n"
             "        identity=admitted['build_identity']\n"
             "        if (identity.get('frame_time') is not True or identity.get('sha256') != admitted['exe_sha256']\n"
             "                or args.fidelity_log!='1'):\n"
-            "            raise SystemExit('Load hold ticks requires a matching --frame-time build and --fidelity-log 1; no process launched')\n",
-            f"    env['{SWITCH}']=str(int(load_hold_ticks))\n",
-            f"    record['environment']['{SWITCH}'] = env['{SWITCH}']\n",
+            "            raise SystemExit('Load hold requires a matching --frame-time build and --fidelity-log 1; no process launched')\n",
+            f"    env['{SWITCH}']=str(int(load_hold_ticks))\n"
+            f"    env['{UNTIL}']=str(int(load_hold_until))\n",
+            f"    record['environment']['{SWITCH}'] = env['{SWITCH}']\n"
+            f"    record['environment']['{UNTIL}'] = env['{UNTIL}']\n",
         ),
         {
             "default on": ("    ap.add_argument('--load-hold-ticks',default='0',", "    ap.add_argument('--load-hold-ticks',default='1',"),
+            "default until on": ("    ap.add_argument('--load-hold-until',default='0',", "    ap.add_argument('--load-hold-until',default='1',"),
             "no value check": ("    if not (load_hold_ticks.isdigit() and int(load_hold_ticks)<2**31):\n"
                                "        raise SystemExit('Load hold ticks must be an integer of 0 or more; no process launched')\n", ""),
-            "no build check": ("    if load_hold_ticks!='0':\n"
+            "no until check": ("    if not (load_hold_until.isdigit() and int(load_hold_until)<2**31):\n"
+                               "        raise SystemExit('Load hold until must be an integer of 0 or more; no process launched')\n", ""),
+            "no build check": ("    if load_hold_ticks!='0' or load_hold_until!='0':\n"
                               "        identity=admitted['build_identity']\n"
                               "        if (identity.get('frame_time') is not True or identity.get('sha256') != admitted['exe_sha256']\n"
                               "                or args.fidelity_log!='1'):\n"
-                              "            raise SystemExit('Load hold ticks requires a matching --frame-time build and --fidelity-log 1; no process launched')\n",
+                              "            raise SystemExit('Load hold requires a matching --frame-time build and --fidelity-log 1; no process launched')\n",
                               ""),
-            "no log check": ("                or args.fidelity_log!='1'):\n            raise SystemExit('Load hold ticks requires",
-                             "                ):\n            raise SystemExit('Load hold ticks requires"),
+            "ticks only in the build check": ("    if load_hold_ticks!='0' or load_hold_until!='0':\n",
+                                              "    if load_hold_ticks!='0':\n"),
+            "no log check": ("                or args.fidelity_log!='1'):\n            raise SystemExit('Load hold requires",
+                             "                ):\n            raise SystemExit('Load hold requires"),
             "no environment": (f"    env['{SWITCH}']=str(int(load_hold_ticks))\n", ""),
+            "no until environment": (f"    env['{UNTIL}']=str(int(load_hold_until))\n", ""),
             "no record": (f"    record['environment']['{SWITCH}'] = env['{SWITCH}']\n", ""),
+            "no until record": (f"    record['environment']['{UNTIL}'] = env['{UNTIL}']\n", ""),
         },
     ),
     ".github/workflows/source-audit.yml": (
@@ -229,30 +308,40 @@ RULES = {
     ),
     "docs/NATIVE_GAME.md": (
         (
-            "### Load hold of the intro (MS_LOAD_HOLD_TICKS)",
+            "### Load hold of the intro (MS_LOAD_HOLD_TICKS, MS_LOAD_HOLD_UNTIL)",
             "`MS_LOAD_HOLD_TICKS=<n>` (default off) holds the end of INTRO in the host.",
+            f"`{UNTIL}=<tick>` (default off): the plan tick `<tick>`.",
             "base is the plan tick of the call that enters",
-            "`--load-hold-ticks <n>`",
-            "[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10",
+            "`--load-hold-ticks <n>` and `--load-hold-until <tick>`",
+            "[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10 until=0 entry_tick=10",
             "A restart of the race goes from `PRE_INTRO` to `POST_INTRO` without INTRO",
+            "The absolute form makes two rides equal when the",
+            "spawn of the vehicles is at a fixed plan tick",
             "`python scripts/check_load_hold.py`",
         ),
         {
-            "no section": ("### Load hold of the intro (MS_LOAD_HOLD_TICKS)", "### Load hold"),
+            "no section": ("### Load hold of the intro (MS_LOAD_HOLD_TICKS, MS_LOAD_HOLD_UNTIL)", "### Load hold"),
             "switch": ("`MS_LOAD_HOLD_TICKS=<n>` (default off) holds the end of INTRO in the host.",
                        "`MS_LOAD_HOLD_TICKS=<n>` is a switch."),
+            "no until": (f"`{UNTIL}=<tick>` (default off): the plan tick `<tick>`.",
+                         f"`{UNTIL}=<tick>` is a switch."),
             "base": ("base is the plan tick of the call that enters", "base is the plan tick of the placement"),
-            "launcher": ("`--load-hold-ticks <n>`", "`--load-hold <n>`"),
-            "line": ("[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10",
-                     "[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=12"),
+            "launcher": ("`--load-hold-ticks <n>` and `--load-hold-until <tick>`", "`--load-hold <n>`"),
+            "line": ("[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10 until=0 entry_tick=10",
+                     "[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10 until=0 entry_tick=12"),
             "restart": ("A restart of the race goes from `PRE_INTRO` to `POST_INTRO` without INTRO",
                         "A restart of the race goes through INTRO"),
+            "spawn": ("spawn of the vehicles is at a fixed plan tick", "spawn of the vehicles is at a plan tick"),
+            "no equal rides": ("The absolute form makes two rides equal when the", "The absolute form holds INTRO"),
             "check": ("`python scripts/check_load_hold.py`", "`python scripts/check_hold.py`"),
         },
     ),
+    # The rows of the page: a cell with the name alone, so that a longer name
+    # does not pass the audit.
     "docs/reference/SWITCHES.md": (
-        ("--load-hold-ticks",),
-        {"no row": ("--load-hold-ticks", "--load-hold")},
+        ("| `--load-hold-ticks` |", "| `--load-hold-until` |"),
+        {"no row": ("| `--load-hold-ticks` |", "| `--load-hold` |"),
+         "no until row": ("| `--load-hold-until` |", "| `--load-hold-until-tick` |")},
     ),
 }
 
@@ -323,29 +412,34 @@ def build(work, environment, compiler, msvc, header_dir):
 
 
 def run(exe, mode, environment):
-    """The process of one mode. The environment of the process holds only the value of the mode."""
+    """The process of one mode. The environment of the process holds only the values of the mode."""
     env = dict(environment)
-    env.pop(SWITCH, None)
-    value = MODES[mode][0]
-    if value is not None:
-        env[SWITCH] = value
+    for name in (SWITCH, UNTIL):
+        env.pop(name, None)
+    ticks, until, _ = MODES[mode]
+    if ticks is not None:
+        env[SWITCH] = ticks
+    if until is not None:
+        env[UNTIL] = until
     return subprocess.run([str(exe), mode], capture_output=True, text=True, env=env, timeout=120)
 
 
 def check_harness(exe, environment):
-    """The modes that fail, and a bad value of the switch that the harness accepts."""
+    """The modes that fail, and a bad value of a switch that the harness accepts."""
     problems = []
-    for mode, (_, lines) in MODES.items():
+    for mode, (_, _, lines) in MODES.items():
         started = run(exe, mode, environment)
         expected = "".join([*lines, f"MODE {mode} ok\n"])
         if started.returncode != 0 or started.stdout != expected or started.stderr:
             problems.append(f"{mode}: exit {started.returncode}, expected {expected!r}, "
                             f"stdout {started.stdout!r}, stderr {started.stderr!r}")
-    bad = dict(environment)
-    bad[SWITCH] = "abc"
-    started = subprocess.run([str(exe), "value"], capture_output=True, text=True, env=bad, timeout=120)
-    if started.returncode != 1 or started.stdout != MESSAGE:
-        problems.append(f"a bad value of {SWITCH}: exit {started.returncode}, stdout {started.stdout!r}")
+    for name in (SWITCH, UNTIL):
+        bad = dict(environment)
+        bad[SWITCH] = bad[UNTIL] = "0"
+        bad[name] = "abc"
+        started = subprocess.run([str(exe), "value"], capture_output=True, text=True, env=bad, timeout=120)
+        if started.returncode != 1 or started.stdout != f"ERROR {name} must be an integer of 0 or more\n":
+            problems.append(f"a bad value of {name}: exit {started.returncode}, stdout {started.stdout!r}")
     return problems
 
 
@@ -449,7 +543,7 @@ def main():
         print(f"FAIL: {problem}")
     modes = len(MODES)
     mutants = len(HEADER_MUTANTS) + sum(len(rule[1]) for rule in RULES.values())
-    print(f"{'FAIL' if problems else 'PASS'}: load hold ({SWITCH}): {modes} modes, {mutants} mutants, "
+    print(f"{'FAIL' if problems else 'PASS'}: load hold ({SWITCH}, {UNTIL}): {modes} modes, {mutants} mutants, "
           f"{len(RULES)} text audits{', the lifted tree' if args.generated is not None else ''}")
     return 1 if problems else 0
 

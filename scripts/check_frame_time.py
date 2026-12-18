@@ -3562,7 +3562,8 @@ def main():
         "        if (result.ended)\n"
         "            std::fprintf(stderr, load_hold::kLineFormat, static_cast<long long>(result.signalTick),\n"
         "                         static_cast<long long>(result.releaseTick),\n"
-        "                         static_cast<long long>(result.heldTicks), result.state);\n"
+        "                         static_cast<long long>(result.heldTicks), result.state,\n"
+        "                         static_cast<long long>(result.until), static_cast<long long>(result.entryTick));\n"
         "    }\n"
         "    if (!timed) return;\n"
     )

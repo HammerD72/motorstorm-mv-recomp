@@ -10,7 +10,8 @@
 // MS_RNG_PIN_AT_COUNTDOWN=1 seeds the random generator of the game at each
 // countdown start with a constant seed.
 // MS_LOAD_HOLD_TICKS=<n> holds the end of GAME_MODE_INTRO until n plan ticks
-// passed since its start (load_hold.h).
+// passed since its start. MS_LOAD_HOLD_UNTIL=<tick> holds it until that plan
+// tick (load_hold.h).
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "main_split.h"
@@ -320,19 +321,21 @@ struct GuestMemory {
 constexpr GuestMemory kGuestMemory;
 
 load_hold::Hold& loadHold() {
-    static load_hold::Hold hold{load_hold::ticks()};
+    static load_hold::Hold hold{load_hold::ticks(), load_hold::until()};
     return hold;
 }
 
-// MS_LOAD_HOLD_TICKS is on when its value is 1 or more. The plan tick is the
-// counter of the [fid] lines, so the hold needs MS_FIDELITY_LOG=1. Without
-// that log the hold is off, with one line.
+// The hold is on when MS_LOAD_HOLD_TICKS or MS_LOAD_HOLD_UNTIL is 1 or more.
+// The plan tick is the counter of the [fid] lines, so the hold needs
+// MS_FIDELITY_LOG=1. Without that log the hold is off, with one line.
 bool loadHoldOn() {
     static const bool value = [] {
-        if (!load_hold::ticks()) return false;
+        if (!load_hold::ticks() && !load_hold::until()) return false;
         if (physics_clock::fidelityLogOn()) return true;
-        std::fprintf(stderr, "[loadhold] MS_LOAD_HOLD_TICKS=%ld needs MS_FIDELITY_LOG=1: the hold is off\n",
-                     load_hold::ticks());
+        std::fprintf(stderr,
+                     "[loadhold] MS_LOAD_HOLD_TICKS=%ld MS_LOAD_HOLD_UNTIL=%ld needs MS_FIDELITY_LOG=1: "
+                     "the hold is off\n",
+                     load_hold::ticks(), load_hold::until());
         return false;
     }();
     return value;
@@ -708,9 +711,10 @@ int motorstorm_plan_clock(plan_clock* out) {
 
 void motorstorm_countdown_time(ppu_context* context) {
     update_per_tick::count(update_per_tick::flow);
-    // MS_LOAD_HOLD_TICKS (load_hold.h): the exit of GAME_MODE_INTRO waits for
-    // the plan tick. The four writes of the exit go back after each call that
-    // leaves INTRO before base + n. The hold runs with and without MS_FRAME_TIME.
+    // MS_LOAD_HOLD_TICKS and MS_LOAD_HOLD_UNTIL (load_hold.h): the exit of
+    // GAME_MODE_INTRO waits for the plan tick. The four writes of the exit go
+    // back after each call that leaves INTRO before the release tick. The hold
+    // runs with and without MS_FRAME_TIME.
     const bool hold = loadHoldOn();
     const bool timed = enabled();
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
@@ -723,7 +727,8 @@ void motorstorm_countdown_time(ppu_context* context) {
         if (result.ended)
             std::fprintf(stderr, load_hold::kLineFormat, static_cast<long long>(result.signalTick),
                          static_cast<long long>(result.releaseTick),
-                         static_cast<long long>(result.heldTicks), result.state);
+                         static_cast<long long>(result.heldTicks), result.state,
+                         static_cast<long long>(result.until), static_cast<long long>(result.entryTick));
     }
     if (!timed) return;
     // With MS_TICK_PATTERN the timer of the manager takes the time of the plan

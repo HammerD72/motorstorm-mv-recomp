@@ -177,6 +177,7 @@ def main():
     ap.add_argument('--pad-script-clock',choices=('wall','plan'),default='wall',help='wall (default): PAD_SCRIPT fires at seconds of the host clock; plan: PAD_SCRIPT fires on the counters of the physics plan; with --tick-pattern two rides get an input at the same tick, without it the counters follow the frame pacing of the host; requires --pad-script, --physics-hz 30 with --frame-ticks 1 and --fidelity-log 1 (PAD_SCRIPT_CLOCK)')
     ap.add_argument('--rng-pin-at-countdown',choices=('0','1'),default='0',help='Physics fidelity test: 1 seeds the Evolution random generator at each countdown start with the constant seed of PS3_TIMEBASE_PIN=1 (evo::math::SeedRandomNumberGenerator 0x0067A8BC), so a restart starts from the seed of the first race; one [dt5] rng pin line per countdown start; requires a matching --frame-time build with MS_FRAME_TIME 1 (MS_RNG_PIN_AT_COUNTDOWN)')
     ap.add_argument('--load-hold-ticks',default='0',help='Physics fidelity test: 1 or more holds the end of GAME_MODE_INTRO (game flow state 9) until this many plan ticks passed since the start of the intro, so two rides start the countdown at the same tick after the entry into the intro; one [loadhold] line per end of the intro; requires --fidelity-log 1 and a matching --frame-time build; a restart of the race has no intro, so nothing is held there (MS_LOAD_HOLD_TICKS)')
+    ap.add_argument('--load-hold-until',default='0',help='Physics fidelity test: 1 or more holds the end of GAME_MODE_INTRO (game flow state 9) until the plan tick of the [fid] lines reaches this value, whatever the tick of the entry into the intro; use it when the spawn of the vehicles is at a fixed plan tick (a pad script on the plan clock), so two rides have the same number of ticks from the spawn to the countdown; with --load-hold-ticks the later of the two ticks passes; one [loadhold] line per end of the intro; requires --fidelity-log 1 and a matching --frame-time build; a restart of the race has no intro, so nothing is held there (MS_LOAD_HOLD_UNTIL)')
     ap.add_argument('--character-per-tick',choices=('0','1'),default='0',help='Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 with --frame-ticks 1; does not run together with --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1')
     ap.add_argument('--character-sync-per-tick',choices=('0','1'),default='0',help='Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs= and sync_stale= in the [chartick] line (MS_CHARACTER_SYNC_PER_TICK)')
     ap.add_argument('--update-per-tick',choices=('0','1'),default='0',help='Update per tick of issue 333: 1 runs MotorStorm::Update 0x004EBD10 once per Havok tick of the plan of the frame, and each pass gets the time of that tick (the console ran one tick per game frame); requires --physics-hz 30 with --frame-ticks 1; does not run together with --character-per-tick 1, --character-sync-per-tick 1, --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1; one [update] line per second with MS_UPDATE_LOG=1 (MS_UPDATE_PER_TICK)');ap.add_argument('--job-wait-spin-us',type=int,choices=range(0,60001),metavar='0..60000',default=0,help='Spin on the CPU for this many microseconds at the start of each marker wait of the game, before its first blocking step; 0 keeps the timer step (default 0)');ap.add_argument('--spu-task-fingerprint-memo',choices=('0','1'),default='0',help='1: SPU_TASK_FINGERPRINT_MEMO=1 reuses the hash of an unchanged SPU task image after an exact byte comparison on the cellSpursCreateTask path only; the other callers of the fingerprint keep the full hash; one [task-fp-memo] line per second and calling thread')
@@ -354,11 +355,14 @@ def main():
     load_hold_ticks=args.load_hold_ticks.strip()
     if not (load_hold_ticks.isdigit() and int(load_hold_ticks)<2**31):
         raise SystemExit('Load hold ticks must be an integer of 0 or more; no process launched')
-    if load_hold_ticks!='0':
+    load_hold_until=args.load_hold_until.strip()
+    if not (load_hold_until.isdigit() and int(load_hold_until)<2**31):
+        raise SystemExit('Load hold until must be an integer of 0 or more; no process launched')
+    if load_hold_ticks!='0' or load_hold_until!='0':
         identity=admitted['build_identity']
         if (identity.get('frame_time') is not True or identity.get('sha256') != admitted['exe_sha256']
                 or args.fidelity_log!='1'):
-            raise SystemExit('Load hold ticks requires a matching --frame-time build and --fidelity-log 1; no process launched')
+            raise SystemExit('Load hold requires a matching --frame-time build and --fidelity-log 1; no process launched')
     if args.character_per_tick != '0' and (args.physics_hz != '30' or args.frame_ticks != '1'):
         raise SystemExit('Character update per tick requires --physics-hz 30 with --frame-ticks 1; no process launched')
     if args.character_per_tick != '0' and (args.arm_ragdoll_dt_tick != '0' or args.arm_ragdoll_dt_plan != '0'
@@ -416,6 +420,7 @@ def main():
         env.pop('MS_TICK_PATTERN', None)
     env['MS_RNG_PIN_AT_COUNTDOWN']=args.rng_pin_at_countdown
     env['MS_LOAD_HOLD_TICKS']=str(int(load_hold_ticks))
+    env['MS_LOAD_HOLD_UNTIL']=str(int(load_hold_until))
     if args.pad_script:
         env['PAD_SCRIPT']=args.pad_script
         if args.pad_script_clock != 'wall':
@@ -651,6 +656,7 @@ def main():
         record['environment']['MS_TICK_PATTERN'] = env['MS_TICK_PATTERN']
     record['environment']['MS_RNG_PIN_AT_COUNTDOWN'] = env['MS_RNG_PIN_AT_COUNTDOWN']
     record['environment']['MS_LOAD_HOLD_TICKS'] = env['MS_LOAD_HOLD_TICKS']
+    record['environment']['MS_LOAD_HOLD_UNTIL'] = env['MS_LOAD_HOLD_UNTIL']
     for key in ('PAD_SCRIPT', 'PAD_SCRIPT_CLOCK'):
         if key in env:
             record['environment'][key] = env[key]
