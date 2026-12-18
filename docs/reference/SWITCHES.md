@@ -574,7 +574,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
-| `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:220 |  | `docs/NATIVE_GAME.md` |
+| `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:265 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |

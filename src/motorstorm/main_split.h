@@ -73,6 +73,10 @@ void main_split_emit(const char* line);
 #define MS_SPLIT_THREAD() main_split_fixture_thread()
 #define MS_SPLIT_EMIT(line) main_split_emit(line)
 #else
+#if defined(_WIN32) || defined(__APPLE__)
+/* Windows reads its clock through windows.h. Darwin reads it through the shim
+ * of the vendor tree (runtime/platform/win32_compat.h, a unit of the runtime
+ * library): the same calls, the same code. */
 #ifdef _WIN32
 /* NOMINMAX as the files that include windows.h for their own use: no min and
  * max macros. WIN32_LEAN_AND_MEAN stays to the file: it changes the headers
@@ -102,9 +106,50 @@ static inline uint64_t main_split_cpu_us(void) {
     return (k + u) / 10;  /* FILETIME holds 100 ns */
 }
 
+#define MS_SPLIT_THREAD() GetCurrentThreadId()
+#else
+/* Other hosts read the clocks of POSIX, as the shim of the vendor tree does
+ * (ps3__mono_ns; win32_compat.c for the CPU time of the thread). The shim is
+ * not included here: a check that compiles a file of src/motorstorm has no
+ * path to it, and its GetThreadTimes is a function of a C file that such a
+ * check does not link. */
+#include <pthread.h>
+#include <time.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+static inline uint64_t main_split_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
+static inline uint64_t main_split_cpu_us(void) {
+#ifdef __linux__
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+#else
+    return 0;  /* the host has no CPU clock per thread: the line shows 0 */
+#endif
+}
+
+static inline unsigned long main_split_thread(void) {
+#ifdef __linux__
+    return (unsigned long)syscall(SYS_gettid);  /* the kernel tid of the other logs */
+#else
+    /* Compared and printed only: any value that is unique per thread holds. */
+    return (unsigned long)(uintptr_t)pthread_self();
+#endif
+}
+
+#define MS_SPLIT_THREAD() main_split_thread()
+#endif
+
 #define MS_SPLIT_NOW_US() main_split_now_us()
 #define MS_SPLIT_CPU_US() main_split_cpu_us()
-#define MS_SPLIT_THREAD() GetCurrentThreadId()
 #define MS_SPLIT_EMIT(line) fprintf(stderr, "%s\n", line)
 #endif
 

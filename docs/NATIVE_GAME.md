@@ -2098,9 +2098,13 @@ The line above is an example of the format, not a measurement. `frames`,
 `steps` divided by `havok` is the number of world steps per Havok entry of the
 frame. `wall_us` is the length of the second. `tid` is the owner thread.
 
-Cost. About 9 clock readings per frame at 1.25 ticks per frame: one
-`QueryPerformanceCounter` and one `GetThreadTimes` at each enter and each
-leave. The CPU time has the resolution of the host. Risk. The flip mark is in
+Cost. About 9 clock readings per frame at 1.25 ticks per frame: one reading
+of the monotonic clock and one of the CPU clock of the thread at each enter
+and each leave. Windows reads `QueryPerformanceCounter` and `GetThreadTimes`.
+Linux reads `clock_gettime` with `CLOCK_MONOTONIC` and
+`CLOCK_THREAD_CPUTIME_ID`, the calls of the vendor tree, and prints the kernel
+tid of the thread. The CPU time has the resolution of the host. Risk. The flip
+mark is in
 a unit of `vendor/ps3recomp`. `src/motorstorm/native_world.cmake` gives that
 unit the compile definition `MOTORSTORM_MAIN_SPLIT=1` and the include path of
 `src`. A build of the runtime without this project compiles the unit without
