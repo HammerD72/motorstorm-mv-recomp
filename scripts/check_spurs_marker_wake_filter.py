@@ -46,7 +46,8 @@ LAUNCHER_WIRING = [
 ]
 LAUNCHER_MUTANTS = [
     # name, text in scripts/run.py, replacement; the audit must reject each one
-    ('launcher-rejects-2', "choices=('0','1','2'),default='0',", "choices=('0','1'),default='0',"),
+    # The anchor holds the option name: --pose-interp uses the same choices text.
+    ('launcher-rejects-2', base.ARGUMENT + "choices=('0','1','2'),default='0',", base.ARGUMENT + "choices=('0','1'),default='0',"),
     ('launcher-sets-only-1', base.SET, "if args.spurs_marker_wake=='1':env['SPURS_MARKER_WAKE']='1'"),
 ]
 PUBLISH = '        marker_wake_marker.store(marker, std::memory_order_relaxed);\n'
