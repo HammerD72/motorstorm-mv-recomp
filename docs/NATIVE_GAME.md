@@ -2208,7 +2208,7 @@ Matrix of the runs on the Deck:
 
 | run | switches | result read |
 |---|---|---|
-| T0 determinism | `MS_TICK_PATTERN=1`, two rides, same exe | the two logs are equal tick by tick |
+| T0 determinism | `MS_TICK_PATTERN=1`, `PAD_SCRIPT_CLOCK=plan`, `MS_RNG_PIN_AT_COUNTDOWN=1`, two rides, same exe and the same pad script | the two logs are equal tick by tick (section Input clock by the plan) |
 | T1 cadence | `MS_TICK_PATTERN=1` against `1,1,1,2`, and against the measured plan (switch off) | the deviation per tick and the jitter tables |
 | T2 native replacements | `MS_TICK_PATTERN=1`, each switch on against off: `MS_NATIVE_VEHICLE_UPDATE`, `MS_NATIVE_VISIBILITY_BATCH`, `MS_NATIVE_PARTICLE_KERNEL`, `MS_ARM_RAGDOLL_DT_PLAN` | bit-identical for a module that must not change physics |
 
@@ -2226,3 +2226,123 @@ the two vehicles with a body. The cases `fidelity riders in the step` and
 `MS_ARM_TRACE` off and on: each tick prints the rider of the car and the
 rider of the bike, and a rider whose vehicle is not in the batch prints no
 line.
+
+### Input clock by the plan and seed pin at the countdown start
+
+Two rides with one profile do not give equal logs for three reasons. The
+menu driver sends its presses at wall-clock times (`scripts/menu_replay.py`
+and `scripts/race_restart.py` use `time.monotonic()`), so the race starts at
+a different tick of each ride. `PAD_SCRIPT` fires its events at wall-clock
+seconds from the first pad poll (`GetTickCount64()` in
+`vendor/ps3recomp/libs/input/cellPad.c`). And `main` seeds the random
+generator of Evolution once (`ppu_recomp.cpp_000.cpp` lines 3895 to 3900:
+`GetHiResTime_Ticks` 0x0067319C, then `evo::math::SeedRandomNumberGenerator`
+0x0067A8BC), so the generator starts a race with the state after the draws
+of the menu and of the races before.
+
+`PAD_SCRIPT_CLOCK=plan` (default `wall`) puts `PAD_SCRIPT` on the clock of
+the plan. With `wall` the script is unchanged: `<sec>:<mask>,...` at
+wall-clock seconds from the first poll. With `plan` each event is
+`@<field>=<n>[,r=<race>]:<mask>[:<hold>]` and fires on the first pad poll at
+or after the tick `n` of its field:
+
+- `k=<n>`: tick `n` of the race block, the `k` of the `[fid]` line. The
+  clock reads `k` after the tick with that number ran. `k=0` fires in the
+  frame of GO, also before the first tick of the race.
+- `c=<n>`: tick `n` of the countdown. The clock reads 1 after the first tick
+  of the countdown ran.
+- `f=<n>`: frame `n` of the plan, counted from the first frame that the
+  frame wrapper plans. Use it in the menu. The receipt of `PAD_FILE` prints
+  the frame of its poll.
+- `r=<race>`: only in race `<race>`. The count starts at 1 with the first
+  countdown of the process. An event without `r` fires in each race.
+- `<hold>`: the number of ticks of the same field that the button stays
+  pressed. The default is 1. The hold ends when the field has no value: at
+  the countdown end for `c`, at the countdown start for `k`.
+
+The clock is on only with `MS_FRAME_TIME=1`, a `MS_TICK_PATTERN` with
+`MS_FRAME_TICKS=1`, and `MS_FIDELITY_LOG=1`, because `k` is the counter of
+the `[fid]` lines. Without them the pad prints one line
+`[cellPad] PAD_SCRIPT plan: the plan clock is off; no event fires` and
+`PAD_FILE` stays available. The pad reads the clock through one hook,
+`motorstorm_plan_clock()` in
+`vendor/ps3recomp/include/ps3emu/plan_clock.h`. `src/motorstorm/frame_time.cpp`
+provides the hook. The default of the runtime
+(`vendor/ps3recomp/libs/input/plan_clock_weak.c`) returns -1. The lines of
+the pad are `[cellPad] PAD_SCRIPT plan: <n> event(s)` and
+`[cellPad] PAD_SCRIPT plan k=30 race=1 press 0x0200`. A malformed event
+prints `[cellPad] PAD_SCRIPT plan: event <n> is malformed; PAD_SCRIPT is
+off`. These events are malformed: a field that is not `k`, `c`, `f` or `r`,
+two time fields, a value below 0 for `k` or below 1 for `c`, `f` and `r`, a
+mask of 0, a hold below 1, and a character after an event. The launcher
+sets the three switches with `--pad-script "<events>"`,
+`--pad-script-clock plan` and `--rng-pin-at-countdown 1`, and records them.
+
+`MS_RNG_PIN_AT_COUNTDOWN=1` (default 0). At each countdown start (the state
+of `GAMEFLOWMANAGER` goes from Load to Countdown, section Frame time with
+whole ticks, Countdown) the frame wrapper calls the lifted
+`evo::math::SeedRandomNumberGenerator` (0x0067A8BC,
+`ppu_recomp.cpp_003.cpp` line 77010) with the seed of `PS3_TIMEBASE_PIN=1`.
+The time base pin holds the time at 79800000 ticks (`LV2_TIMEBASE_PIN_BASE`
+in `vendor/ps3recomp/runtime/syscalls/sys_timer.c`) until the first guest
+frame, so `main` passes the low word 79800000 and the high word 0. The
+wrapper passes the words in r3 and r4 with the TOC of the game in r2, and
+puts r2, r3, r4 and r9 back after the call. The line
+`[dt5] rng pin race=<n> seed=0000000004C1A6C0` shows each call.
+
+State that a race takes from the wall time and from the race before. The
+generator is one part. The compare of two rides with one profile
+(`PS3_TIMEBASE_PIN=1`, `MS_TICK_PATTERN=1`, Deck, 2026-12-17 19:25 and 19:27
+UTC) shows these other parts:
+
+- The 15 vehicles are bit-identical at the placement on the grid and for the
+  first 150 ticks after it.
+- The countdown starts 152 ticks after the placement in one ride and 401
+  ticks after it in the other, because the load takes the wall time. At the
+  first tick of the countdown the vehicles differ: position up to 6.1e-5 m,
+  quaternion up to 1.0e-2 (AI vehicles 00F0C101 and 00F0C105), speed up to
+  2.1e-3 m/s. The differences at GO are the same.
+- The arm bones of some AI riders differ from the third tick after the
+  placement (0.02 m to 0.03 m, 0.1 m after 150 ticks). The camera line
+  differs at each tick. [INFERENCE] An animation and the camera run on the
+  wall time or on the frame count.
+- The restart places the vehicles two ticks before the countdown start. The
+  pin is after the placement.
+
+So the pin gives the same draws to each race. [INFERENCE] Equal `[fid]` lines
+for 600 ticks need also a countdown start at the same tick after the
+placement. The gate of two rides is
+`python scripts/fid_compare.py RUN_A RUN_B --align block`.
+
+The pause menu stops the plan: the main timer is paused and the fields `f`
+and `k` stop there. So no event of the plan can time Continue and Restart
+after a pause. The driver keeps these two presses behind their screens. Set
+`race_restart.pause_by_script` to `true` in the profile when the pad script
+presses START (`@k=<n>:0x0008`). Then `scripts/race_restart.py` does not
+press START. It waits for the Continue screen, then sends Continue and
+Restart through `PAD_FILE`.
+
+Limits. The section above shows that two rides do not give equal `[fid]`
+lines with these two switches alone. The load between the grid placement and
+the countdown start takes the wall time, so the countdown starts 152 ticks
+after the placement in one ride and 401 ticks after it in the other. [INFERENCE]
+The vehicles settle on the grid during that phase, so the lean at the first
+countdown tick differs (quaternion up to 1.0e-2). The arm bones of some AI
+riders and the camera differ from the third tick after the placement and
+carry the difference through the countdown. The `f` values of the menu
+presses differ from ride to ride until a calibration ride prints them: the
+frames of the menu are wall-clock frames. So the first ride with plan-timed
+input is a calibration ride ([OPERATIONS.md](OPERATIONS.md), section Race
+input on the clock of the plan).
+
+Check: `python scripts/check_plan_input.py` builds the real `cellPad.c` with
+`scripts/fixtures/plan_pad_harness.c` and a fake plan clock. The ten modes
+cover the script text, the fire tick, the race filter, the end of a hold,
+the clock that is off and the clock that comes late, the receipt of
+`PAD_FILE` with the clock, a wrong value of the switch, and the wall clock
+with and without `PAD_SCRIPT_CLOCK`. Fifteen malformed scripts must print
+the malformed line. The text audits cover the header and the default of the
+hook, the hook and the seed pin in `src/motorstorm/frame_time.cpp`, the
+launcher, the receipts of `scripts/native_pad.py`, and the seed against
+`sys_timer.c`. With `--generated DIR` the script also compares the lifted
+body of the seeder and the call in `main`.

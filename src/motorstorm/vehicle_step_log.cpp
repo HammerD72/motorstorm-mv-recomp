@@ -321,7 +321,6 @@ thread_local ChaseSample lastChase;
 std::atomic<std::uint64_t> publishedFrame{0}, publishedTick{0};
 bool armTrace();
 // The fidelity log (MS_FIDELITY_LOG): the lines of one tick of the world step.
-bool fidelityLogOn();
 void fidelityTickLine(ppu_context* context);
 void fidelityRider(ppu_context* context);
 void fidelityCameraSample(std::uint32_t camera);
@@ -461,7 +460,7 @@ void advanceWorld(ppu_context* context, bool trace) {
         character_tick::tick(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
-        if (fidelityLogOn()) fidelityTickLine(context);
+        if (physics_clock::fidelityLogOn()) fidelityTickLine(context);
         if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
         if (armRagdollTickDriveOn())
             armRagdollTickDriveTick(context, seconds, remaining + physics_clock::hz < tick);
@@ -508,7 +507,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         character_tick::tick(context, seconds);
         ++trajectoryTick;
         if (armTrace()) publishTick();
-        if (fidelityLogOn()) fidelityTickLine(context);
+        if (physics_clock::fidelityLogOn()) fidelityTickLine(context);
         if (armRagdollDtTickOn()) armRagdollDtTick(seconds);
         if (armRagdollTickDriveOn()) armRagdollTickDriveTick(context, seconds, tick + 1 == plan.ticks);
         if (armRagdollPerTickOn()) armRagdollPerTickTick(context, seconds, tick + 1 == plan.ticks);
@@ -829,7 +828,7 @@ void motorstorm_observe_chase_update(ppu_context* context) {
         liveTicks = 1;
     }
     game_original_chase_update(context, liveTicks, nullptr);
-    if (fidelityLogOn()) fidelityCameraSample(camera);
+    if (physics_clock::fidelityLogOn()) fidelityCameraSample(camera);
     if (!trace) return;
     // The frame line of the previous frame, before this frame changes the camera.
     if (finalCamera.calls && finalCamera.frame != trajectoryFrame) {
@@ -1255,20 +1254,10 @@ void readMidBones(std::uint32_t self, float (*position)[3]) {
 }
 
 // MS_FIDELITY_LOG=1 prints the state of each tick of the world step: the
-// physics fidelity test (docs/NATIVE_GAME.md). The lines come from
-// fidelity_log.h: the tick line, one line per vehicle, per rider and the
-// camera line. The state lives in thread-local storage: no allocation per
-// tick.
-bool fidelityLogOn() {
-    static const bool value = [] {
-        const char* mode = std::getenv("MS_FIDELITY_LOG");
-        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
-            throw std::runtime_error("MS_FIDELITY_LOG must be 0 or 1");
-        return mode && std::strcmp(mode, "0") != 0;
-    }();
-    return value;
-}
-
+// physics fidelity test (docs/NATIVE_GAME.md). The switch is
+// physics_clock::fidelityLogOn. The lines come from fidelity_log.h: the tick
+// line, one line per vehicle, per rider and the camera line. The state lives
+// in thread-local storage: no allocation per tick.
 // The characters that IKFixUp saw in the last Havok frame and that can be
 // riders, and the camera after its last update. `eid` is the EID of the
 // vehicle of the character (its word +0x310).
@@ -2713,7 +2702,7 @@ void motorstorm_observe_transform_local_to_world(ppu_context* context) {
 // Character::IKFixUp 0x236920. The line prints for the rider of the vehicle
 // of the player when a call of DoArmIK ran.
 void motorstorm_observe_ik_fixup(ppu_context* context) {
-    if (fidelityLogOn()) fidelityRider(context);
+    if (physics_clock::fidelityLogOn()) fidelityRider(context);
     if (!armTrace()) {
         game_original_ik_fixup(context);
         return;

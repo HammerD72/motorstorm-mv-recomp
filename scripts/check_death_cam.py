@@ -113,6 +113,8 @@ def main():
     msvc = Path(compiler).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
     native = ROOT / "src/motorstorm/frame_time.cpp"
     fixture = ROOT / "scripts/fixtures/death_cam_fixture.cpp"
+    # The plan clock hook of the pad (ps3emu/plan_clock.h).
+    vendor = ROOT / "vendor/ps3recomp/include"
 
     def command(source, exe):
         if msvc:
@@ -125,6 +127,7 @@ def main():
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
                 f"/I{native.parent}",
+                f"/I{vendor}",
                 "/DMOTORSTORM_FRAME_TIME_FIXTURE",
                 str(source),
                 str(fixture),
@@ -141,6 +144,8 @@ def main():
                 str(out),
                 "-I",
                 str(native.parent),
+                "-I",
+                str(vendor),
                 "-DMOTORSTORM_FRAME_TIME_FIXTURE",
                 str(source),
                 str(fixture),

@@ -15,6 +15,7 @@ void motorstorm_frame_time(ppu_context *);
 
 // The plan of the frame for the whole-tick mode (MS_FRAME_TICKS=1).
 #include "physics_clock.h"
+#include "ps3emu/plan_clock.h"   // the clock of PAD_SCRIPT_CLOCK=plan
 #include <vector>
 
 // Sparse guest memory: one byte per address. A byte that was never written is 0.
@@ -1559,6 +1560,182 @@ static void checkCountdownMeasured() {
           "measured: five paused calls move the end by five calls");
 }
 
+// ---------------------------------------------------------------- plan clock
+
+// The lifted evo::math::SeedRandomNumberGenerator 0x0067A8BC (unit 003): the
+// pointer of the generator from TOC + 0x4344, the high word r4 at +4, then
+// the low word r3 at +0. The counters hold the calls of the run.
+static unsigned seedCalls = 0;
+static std::uint64_t seedR2 = 0, seedR3 = 0, seedR4 = 0;
+void func_0067A8BC(ppu_context* ctx) {
+    ++seedCalls;
+    seedR2 = ctx->gpr[2];
+    seedR3 = ctx->gpr[3];
+    seedR4 = ctx->gpr[4];
+    ctx->gpr[9] = vm_read32(ctx->gpr[2] + 0x4344);
+    vm_write32(ctx->gpr[9] + 0x4, static_cast<std::uint32_t>(ctx->gpr[4]));
+    vm_write32(ctx->gpr[9] + 0x0, static_cast<std::uint32_t>(ctx->gpr[3]));
+}
+
+// MS_RNG_PIN_AT_COUNTDOWN: the start call of a countdown seeds the generator
+// with the constant of the time base pin, 79800000 (r3) and 0 (r4), through
+// the lifted function with the TOC of the game. The TOC of the caller stays.
+// The calls inside the countdown and at its end do not seed. The start of the
+// next countdown seeds again. Without the switch the generator keeps its
+// words.
+static void checkRngPin(bool on) {
+    constexpr std::uint64_t toc = 0xE8A6C0;
+    constexpr std::uint64_t generator = 0x20007000; // the pointer in TOC + 0x4344
+    constexpr std::uint64_t foreignToc = 0x30000000;
+    store<4>(toc + 0x4344, static_cast<std::uint32_t>(generator));
+    store<4>(generator, 0x11);
+    store<4>(generator + 4, 0x22);
+    resetCountdown(40000);
+    store<1>(flowTimerPaused, 0);
+    endAtDifference = 0;
+    ppu_context context{};
+    context.gpr[2] = foreignToc;
+    context.gpr[3] = object;
+    context.gpr[9] = 0x55;
+    motorstorm_countdown_time(&context); // the start call
+    check(load<4>(state) == 13, "rng pin: the first call is the start call");
+    check(seedCalls == (on ? 1u : 0u), "rng pin: one call at the start call with the switch, none without");
+    check(context.gpr[2] == foreignToc, "rng pin: the TOC of the caller stays");
+    check(load<4>(generator) == (on ? 79800000u : 0x11u) &&
+              load<4>(generator + 4) == (on ? 0u : 0x22u),
+          "rng pin: the generator holds the seed of the pin with the switch, its words without");
+    check(context.gpr[3] == object && context.gpr[4] == 0 && context.gpr[9] == 0x55,
+          "rng pin: r3, r4 and r9 of the caller stay after the call");
+    if (on)
+        check(seedR2 == toc && seedR3 == 79800000 && seedR4 == 0,
+              "rng pin: the lifted function gets the TOC of the game, the low word in r3 and 0 in r4");
+    motorstorm_countdown_time(&context); // inside the countdown
+    nextState = 14;
+    motorstorm_countdown_time(&context); // the end
+    nextState = 0;
+    check(load<4>(state) == 14, "rng pin: the third call ends the countdown");
+    check(seedCalls == (on ? 1u : 0u), "rng pin: the calls inside the countdown and at its end do not seed");
+    resetCountdown(40000);
+    motorstorm_countdown_time(&context); // the start call of the next race
+    check(seedCalls == (on ? 2u : 0u), "rng pin: the start of the next countdown seeds again");
+    std::printf("rng pin %s: %u call(s), generator %08X %08X, toc %016llX\n", on ? "on" : "off",
+                seedCalls, static_cast<unsigned>(load<4>(generator + 4)),
+                static_cast<unsigned>(load<4>(generator)),
+                static_cast<unsigned long long>(context.gpr[2]));
+}
+
+// The clock of PAD_SCRIPT_CLOCK=plan (motorstorm_plan_clock). A frame runs
+// in the order of the game: the frame wrapper plans, the game flow update
+// runs, then the Havok entry runs the plan of the frame before and counts
+// the fidelity ticks (the fidelity log of vehicle_step_log.cpp). The clock
+// is read at two poll points of each frame: before the plan (a) and after
+// the Havok entry (b). The run: three menu frames, a countdown of six
+// ticks, two race frames, then a restart with its countdown.
+struct PlanReading {
+    bool off;
+    long long f, r, k, c;
+};
+static std::vector<PlanReading> readings;
+
+static void planClockRead() {
+    plan_clock state{};
+    if (motorstorm_plan_clock(&state) != 0) {
+        readings.push_back(PlanReading{true, 0, 0, 0, 0});
+        return;
+    }
+    readings.push_back(PlanReading{false, state.frame, state.race, state.race_tick,
+                                   state.countdown_tick});
+}
+
+static void printPlanReading(unsigned frame, const char *point, const PlanReading &reading) {
+    if (reading.off)
+        std::printf("plan frame %u %s: off\n", frame, point);
+    else
+        std::printf("plan frame %u %s: f=%lld r=%lld k=%lld c=%lld\n", frame, point, reading.f,
+                    reading.r, reading.k, reading.c);
+}
+
+static bool sameReading(const PlanReading &reading, long long f, long long r, long long k,
+                        long long c) {
+    return !reading.off && reading.f == f && reading.r == r && reading.k == k && reading.c == c;
+}
+
+// variant 0: the pattern of the list and the fidelity log. 1: no fidelity
+// log. 2: no pattern (the plan of the wall time). 3: MS_FRAME_TIME=0.
+static void checkPlanClock(unsigned variant) {
+    resetPatternClock();
+    takePlanInCall = false; // the Havok entry runs after the game flow update
+    endAtDifference = 0;
+    store<4>(state, 14); // a menu: no countdown
+    store<1>(flowTimerPaused, 0);
+    readings.clear();
+    unsigned frame = 0;
+    const auto runFrame = [&] {
+        ++frame;
+        fakeTime += std::chrono::microseconds(33333);
+        planClockRead();
+        callApplication();
+        callFlow();
+        const auto plan = physics_clock::takePrevious();
+        planTicks.push_back(plan.ticks);
+        if (variant == 0)
+            for (unsigned n = 0; n != plan.ticks; ++n)
+                physics_clock::fidelityTick().fetch_add(1);
+        planClockRead();
+    };
+    for (unsigned n = 0; n != 3; ++n)
+        runFrame();
+    for (unsigned countdown = 0; countdown != 2; ++countdown) {
+        resetCountdown(33333);
+        store<1>(flowTimerPaused, 0);
+        store<4>(state, 12);
+        // Six frames in state 13. The reader 0x392EB4 sees the difference of
+        // the call before; the step of the timer is one tick of 33333 us with
+        // 180 counts in 3 s, so the difference grows by two per call. The
+        // seventh frame sees eleven. Without the wrappers (MS_FRAME_TIME=0)
+        // the start value stays the counter: the difference grows by one.
+        endAtDifference = variant == 3 ? 6 : 10;
+        for (unsigned n = 0; n != (countdown == 0 ? 9u : 7u); ++n)
+            runFrame(); // the countdown, then two race frames
+        check(load<4>(state) == 14, "plan clock: the seventh frame ends the countdown");
+    }
+    endAtDifference = 0;
+    takePlanInCall = true;
+    for (unsigned n = 0; n != readings.size(); ++n)
+        printPlanReading(n / 2 + 1, n % 2 ? "b" : "a", readings[n]);
+    // The readings after the Havok entry of the frames: the frame of the
+    // plan, the race, the tick of the race and the tick of the countdown.
+    // Frames 1 to 3 are the menu. The first countdown starts in frame 4 and
+    // ends in frame 10, so GO is tick 1 of race 1. The second countdown
+    // starts in frame 13: its race is 2.
+    const long long expected[19][4] = {
+        {1, 0, -1, -1}, {2, 0, -1, -1}, {3, 0, -1, -1},
+        {4, 1, -1, 1}, {5, 1, -1, 2}, {6, 1, -1, 3}, {7, 1, -1, 4}, {8, 1, -1, 5}, {9, 1, -1, 6},
+        {10, 1, 1, -1}, {11, 1, 2, -1}, {12, 1, 3, -1},
+        {13, 2, -1, 1}, {14, 2, -1, 2}, {15, 2, -1, 3}, {16, 2, -1, 4}, {17, 2, -1, 5},
+        {18, 2, -1, 6}, {19, 2, 1, -1}};
+    std::printf("plan clock variant %u: %u frames, %zu readings\n", variant, frame,
+                readings.size());
+    check(readings.size() == 38, "plan clock: two readings for each of the 19 frames");
+    if (readings.size() != 38)
+        return;
+    if (variant != 0) {
+        for (unsigned n = 0; n != 38; ++n)
+            check(readings[n].off, "plan clock: the clock is off without the pattern, the log or the wrappers");
+        return;
+    }
+    check(readings[0].off, "plan clock: the clock is off before the first plan of the list");
+    for (unsigned n = 1; n != 19; ++n) {
+        const PlanReading &b = readings[2 * n + 1];
+        const PlanReading &a = readings[2 * n];
+        check(sameReading(b, expected[n][0], expected[n][1], expected[n][2], expected[n][3]),
+              "plan clock: the reading after the Havok entry of the frame");
+        check(sameReading(a, expected[n - 1][0], expected[n - 1][1], expected[n - 1][2],
+                          expected[n - 1][3]),
+              "plan clock: the reading before the plan equals the reading after the frame before");
+    }
+}
+
 static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
@@ -1630,6 +1807,18 @@ static int runFixture(int argc, char **argv) {
         checkCountdownPatternList();
     else if (!std::strcmp(argv[1], "countdown-measured"))
         checkCountdownMeasured();
+    else if (!std::strcmp(argv[1], "plan-clock"))
+        checkPlanClock(0);
+    else if (!std::strcmp(argv[1], "plan-clock-log-off"))
+        checkPlanClock(1);
+    else if (!std::strcmp(argv[1], "plan-clock-measured"))
+        checkPlanClock(2);
+    else if (!std::strcmp(argv[1], "plan-clock-base"))
+        checkPlanClock(3);
+    else if (!std::strcmp(argv[1], "rng-pin"))
+        checkRngPin(true);
+    else if (!std::strcmp(argv[1], "rng-pin-off"))
+        checkRngPin(false);
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");

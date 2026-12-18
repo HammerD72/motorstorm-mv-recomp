@@ -111,6 +111,8 @@ def load_profile(path):
         plan = p['race_restart']
         if not isinstance(plan, dict) or type(plan.get('count')) is not int or plan['count'] not in (1, 2):
             raise ValueError('race_restart requires one or two cycles')
+        if plan.get('pause_by_script', False) not in (False, True):
+            raise ValueError('race_restart pause_by_script must be true or false')
         if 'gameplay_hold' in p:
             raise ValueError('A long gameplay_hold blocks the pause button')
         for key in ('continue', 'restart'):
@@ -204,7 +206,8 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
                             from race_restart import repeat
                             plan = profile['race_restart']
                             repeat(run, profile['target'], plan, plan['count'], deadline,
-                                   observe=plan.get('observe', 5))
+                                   observe=plan.get('observe', 5),
+                                   pause_press=not plan.get('pause_by_script', False))
                             result['restarts'] = plan['count']
                         return result
                     handled = False

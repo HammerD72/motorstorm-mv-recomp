@@ -5,10 +5,16 @@
 // mode and keeps the measured time.
 // DT6 scales the UI step by the fixed step of the time mode of the main timer.
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
+// The pad input can run on the clock of the plan (PAD_SCRIPT_CLOCK=plan):
+// motorstorm_plan_clock gives the counters of the race and of the countdown.
+// MS_RNG_PIN_AT_COUNTDOWN=1 seeds the random generator of the game at each
+// countdown start with a constant seed.
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "main_split.h"
+#include "ps3emu/plan_clock.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +34,8 @@
 
 void game_original_game_flow_update(ppu_context*);
 void game_original_application_processing(ppu_context*);
+// evo::math::SeedRandomNumberGenerator(unsigned, unsigned), unit 003.
+void func_0067A8BC(ppu_context* ctx);
 
 #ifdef MOTORSTORM_FRAME_TIME_FIXTURE
 // scripts/check_frame_time.py compiles this file with the clock of its fixture.
@@ -263,6 +271,68 @@ std::int64_t countdownStartUs = 0;
 std::int64_t countdownFrames = 0;
 std::chrono::steady_clock::time_point countdownStartHost{};
 bool countdownActive = false;
+
+// The clock of PAD_SCRIPT_CLOCK=plan for the pad code
+// (vendor/ps3recomp/include/ps3emu/plan_clock.h). The pad code reads the
+// words from its thread, so they are atomics. The wrappers write them on the
+// thread of the game. planRace counts the countdown starts: a countdown
+// belongs to the race it leads to, so it is 1 in the first countdown and in
+// the first race. countdownStartTick is the fidelity tick at the countdown
+// start, or -1 outside a countdown: the first tick of a countdown is one
+// count above it. planFrames counts the frames with a plan of the frame
+// wrapper. planClockReady is set with the first plan of the list
+// (MS_TICK_PATTERN).
+std::atomic<std::uint32_t> planRace{0};
+std::atomic<std::int64_t> countdownStartTick{-1};
+std::atomic<std::uint64_t> planFrames{0};
+std::atomic<bool> planClockReady{false};
+constexpr auto relaxed = std::memory_order_relaxed;
+
+// MS_RNG_PIN_AT_COUNTDOWN=1: the countdown start seeds the random generator
+// of Evolution with the constant seed of PS3_TIMEBASE_PIN=1. main seeds it
+// once with the time base (0x00130C4). Without the pin the generator at a
+// restart holds the state after the menu and the race before, which spent
+// an unknown number of draws. With the pin each race starts from the seed
+// of the first race of a ride with the time base pin.
+bool rngPinAtCountdown() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_RNG_PIN_AT_COUNTDOWN");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_RNG_PIN_AT_COUNTDOWN must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+// The seed of the time base pin. sys_timer.c holds the time base at
+// LV2_TIMEBASE_PIN_BASE, one second of the PS3 time base (PS3_TIMEBASE_FREQ,
+// 79800000), until the first guest frame. GetHiResTime_Ticks 0x0067319C
+// reads it in main. scripts/check_plan_input.py holds this value to the two
+// texts.
+constexpr std::uint64_t kSeedPinBase = 79800000ull;
+
+// The lifted evo::math::SeedRandomNumberGenerator 0x0067A8BC (unit 003):
+// r9 = vm_read32(r2 + 0x4344); vm_write32(r9 + 4, r4); vm_write32(r9, r3).
+// r3 is the low word of the seed and r4 its high word: main 0x00130C4 passes
+// the ticks of GetHiResTime_Ticks through rldicl 32,32 (r4) and rldicl 0,32
+// (r3). The generator is the two words at 0xE8AA04. The call changes r9, and
+// the wrapper passes the TOC of the game, the low word and the high word in
+// r2, r3 and r4. The wrapper stores the four words of the context and puts
+// them back after the call: the lifted caller of this wrapper sees the
+// context that the original update left.
+void seedRandomGenerator(ppu_context* context) {
+    const std::uint64_t saved[4] = {context->gpr[2], context->gpr[3], context->gpr[4], context->gpr[9]};
+    context->gpr[2] = 0xE8A6C0ull;
+    context->gpr[3] = kSeedPinBase & 0xFFFFFFFFull;
+    context->gpr[4] = kSeedPinBase >> 32;
+    func_0067A8BC(context);
+    context->gpr[2] = saved[0];
+    context->gpr[3] = saved[1];
+    context->gpr[4] = saved[2];
+    context->gpr[9] = saved[3];
+    std::fprintf(stderr, "[dt5] rng pin race=%u seed=%016llX\n",
+                 planRace.load(relaxed), static_cast<unsigned long long>(kSeedPinBase));
+}
 
 // The main game timer T1. ApplicationProcessing 0x11238 reads g_pGlobalVars
 // through its TOC slot (0x11274) and steps GlobalVars + 0x50 (0x112D4).
@@ -578,6 +648,26 @@ void planTime(std::uint32_t self) {
 }
 }
 
+// The clock of PAD_SCRIPT_CLOCK=plan for the pad code. cellPad.c declares it
+// through vendor/ps3recomp/include/ps3emu/plan_clock.h, and plan_clock_weak.c
+// of the runtime gives the default: -1. Here the clock is on with the plan of
+// the list and the fidelity log: the tick of a race is the counter of the
+// [fid] lines, which the Havok wrapper of vehicle_step_log.cpp counts, 0 at
+// the countdown end. race_tick is -1 before the first countdown and inside a
+// countdown. countdown_tick is -1 outside a countdown and 1 on the first tick
+// of a countdown.
+int motorstorm_plan_clock(plan_clock* out) {
+    if (!planClockReady.load(relaxed) || !physics_clock::fidelityLogOn()) return -1;
+    const auto start = countdownStartTick.load(relaxed);
+    const auto tick = static_cast<std::int64_t>(physics_clock::fidelityTick().load(relaxed));
+    const auto race = static_cast<long long>(planRace.load(relaxed));
+    out->race = race;
+    out->race_tick = start < 0 && race > 0 ? tick : -1;
+    out->countdown_tick = start < 0 ? -1 : tick - start;
+    out->frame = static_cast<long long>(planFrames.load(relaxed));
+    return 0;
+}
+
 void motorstorm_countdown_time(ppu_context* context) {
     if (!enabled()) {
         game_original_game_flow_update(context);
@@ -596,6 +686,13 @@ void motorstorm_countdown_time(ppu_context* context) {
         countdownStartHost = hostTime();
         countdownFrames = 0;
         countdownActive = true;
+        // The plan clock of the pad: the countdown belongs to the race it
+        // leads to. The Havok entry of this frame counts the first tick of
+        // the countdown.
+        countdownStartTick.store(
+            static_cast<std::int64_t>(physics_clock::fidelityTick().load(relaxed)));
+        planRace.fetch_add(1, relaxed);
+        if (rngPinAtCountdown()) seedRandomGenerator(context);
         // The list of the pattern starts here: GO is a fixed number of ticks
         // after the start for every list.
         if (pattern) physics_clock::patternNext() = 0;
@@ -605,7 +702,9 @@ void motorstorm_countdown_time(ppu_context* context) {
     if (!countdownActive) return;
     if (after != kStateCountdown) {
         countdownActive = false;
-        // The fidelity log counts its ticks from here.
+        countdownStartTick.store(-1);
+        // The fidelity log counts its ticks from here. The plan clock of the
+        // pad counts the ticks of the race from here.
         physics_clock::fidelityTick().store(0);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             hostTime() - countdownStartHost).count();
@@ -735,6 +834,10 @@ void motorstorm_frame_time(ppu_context* context) {
         const auto savedModeStep = vm_read64(mode + kTimeModeStep);
         if (timed) {
             plan = physics_clock::planFrame(frameUs, stepRate);
+            // The frame counter of the plan clock of the pad. The clock is on
+            // from the first plan of the list.
+            planFrames.fetch_add(1, relaxed);
+            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);
             // The ticker words take the measured step: the UI keeps its speed
             // above 30 presents per second. Only the words of T1 take the
             // time of the ticks, with the time rate of the step of T1.

@@ -3068,11 +3068,67 @@ PATTERN_HEADER_MUTANTS = (
      "    static const Pattern off = [] {\n        Pattern p;\n        p.count = 1;\n        p.ticks[0] = 1;\n"
      '        std::strcpy(p.text, "1");\n        return p;\n    }();\n'
      "    if (const Pattern* pattern = tickPattern() ? tickPattern() : &off) {\n"),
+    # The switch of the fidelity log is ignored, or the log is always off.
+    ("log-switch-ignored",
+     '        const char* mode = std::getenv("MS_FIDELITY_LOG");\n'
+     '        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))\n'
+     '            throw std::runtime_error("MS_FIDELITY_LOG must be 0 or 1");\n',
+     '        const char* mode = "1";\n'),
+    ("log-switch-off",
+     '        return mode && std::strcmp(mode, "0") != 0;\n',
+     "        return false;\n"),
     # Every plan prints the pattern line.
     ("pattern-line-every-plan",
      '    if (const Pattern* pattern = tickPattern()) {\n        if (planCount() == 1)\n',
      '    if (const Pattern* pattern = tickPattern()) {\n        if (planCount())\n'),
 )
+PLAN_CLOCK_LINES = [
+    # The first read comes before the first plan of the list: no clock yet.
+    "plan frame 1 a: off",
+    # Three menu frames: the plan counts its frames, no race.
+    "plan frame 1 b: f=1 r=0 k=-1 c=-1",
+    "plan frame 2 a: f=1 r=0 k=-1 c=-1",
+    "plan frame 2 b: f=2 r=0 k=-1 c=-1",
+    "plan frame 3 a: f=2 r=0 k=-1 c=-1",
+    "plan frame 3 b: f=3 r=0 k=-1 c=-1",
+    "plan frame 4 a: f=3 r=0 k=-1 c=-1",
+    # The start frame: the Havok entry counts the first tick of the countdown.
+    "plan frame 4 b: f=4 r=1 k=-1 c=1",
+    "plan frame 5 a: f=4 r=1 k=-1 c=1",
+    "plan frame 5 b: f=5 r=1 k=-1 c=2",
+    "plan frame 6 a: f=5 r=1 k=-1 c=2",
+    "plan frame 6 b: f=6 r=1 k=-1 c=3",
+    "plan frame 7 a: f=6 r=1 k=-1 c=3",
+    "plan frame 7 b: f=7 r=1 k=-1 c=4",
+    "plan frame 8 a: f=7 r=1 k=-1 c=4",
+    "plan frame 8 b: f=8 r=1 k=-1 c=5",
+    "plan frame 9 a: f=8 r=1 k=-1 c=5",
+    "plan frame 9 b: f=9 r=1 k=-1 c=6",
+    # The end frame: the counter of the race starts at 0, the entry counts one.
+    "plan frame 10 a: f=9 r=1 k=-1 c=6",
+    "plan frame 10 b: f=10 r=1 k=1 c=-1",
+    "plan frame 11 a: f=10 r=1 k=1 c=-1",
+    "plan frame 11 b: f=11 r=1 k=2 c=-1",
+    "plan frame 12 a: f=11 r=1 k=2 c=-1",
+    "plan frame 12 b: f=12 r=1 k=3 c=-1",
+    # The restart: the second countdown belongs to race 2.
+    "plan frame 13 a: f=12 r=1 k=3 c=-1",
+    "plan frame 13 b: f=13 r=2 k=-1 c=1",
+    "plan frame 14 a: f=13 r=2 k=-1 c=1",
+    "plan frame 14 b: f=14 r=2 k=-1 c=2",
+    "plan frame 15 a: f=14 r=2 k=-1 c=2",
+    "plan frame 15 b: f=15 r=2 k=-1 c=3",
+    "plan frame 16 a: f=15 r=2 k=-1 c=3",
+    "plan frame 16 b: f=16 r=2 k=-1 c=4",
+    "plan frame 17 a: f=16 r=2 k=-1 c=4",
+    "plan frame 17 b: f=17 r=2 k=-1 c=5",
+    "plan frame 18 a: f=17 r=2 k=-1 c=5",
+    "plan frame 18 b: f=18 r=2 k=-1 c=6",
+    "plan frame 19 a: f=18 r=2 k=-1 c=6",
+    "plan frame 19 b: f=19 r=2 k=1 c=-1",
+    "plan clock variant 0: 19 frames, 38 readings",
+]
+PLAN_CLOCK_OFF_LINES = [f"plan frame {frame} {point}: off" for frame in range(1, 20) for point in "ab"]
 FIDELITY_HEADER_MUTANTS = (
     # The id of a vehicle is not in the hash.
     ("fidelity-hash-skips-vehicle-id", "        fnv(h, &s.vehicles[i].id, sizeof s.vehicles[i].id);\n", ""),
@@ -3165,7 +3221,8 @@ def fidelity_fixtures(out, env, compiler, msvc, include):
           for name in ("fields", "hash", "count", "quaternion", "buffer")]),
         ("physics_pattern.cpp", "physics_clock.h", PATTERN_HEADER_MUTANTS,
          [(name, [], one_line if name == "line" else ok)
-          for name in ("one", "cycle", "switch-off", "zero", "nine", "needs-clock", "line")]),
+          for name in ("one", "cycle", "switch-off", "zero", "nine", "needs-clock", "line",
+                       "log-on", "log-off")]),
     ):
         text = (include / Path(header).name).read_text(encoding="utf-8")
         for name, before, after in [(None, None, None), *mutants]:
@@ -3232,6 +3289,7 @@ def main():
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
                 f"/I{native.parent}",
+                f"/I{ROOT / 'vendor/ps3recomp/include'}",
                 *(f"/D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3251,6 +3309,8 @@ def main():
                 *(f"-D{name}" for name in define),
                 str(source),
                 str(fixture),
+                "-I",
+                str(ROOT / "vendor/ps3recomp/include"),
                 "-o",
                 str(exe),
             ]
@@ -3276,6 +3336,9 @@ def main():
             [],
             (
                 ("countdown", on),
+                # MS_RNG_PIN_AT_COUNTDOWN: the seed at the countdown start.
+                ("rng-pin", dict(on, MS_RNG_PIN_AT_COUNTDOWN="1")),
+                ("rng-pin-off", on),
                 ("transitions", on),
                 ("frame-time", on),
                 ("step", on),
@@ -3333,6 +3396,19 @@ def main():
                 ("countdown-pattern-list",
                  dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_TICK_PATTERN="1,2")),
                 ("countdown-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")),
+                # The plan clock of the pad (PAD_SCRIPT_CLOCK=plan): on with
+                # the pattern of the list and the fidelity log, off without
+                # the log, without the pattern and without the wrappers.
+                ("plan-clock", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                   MS_TICK_PATTERN="1", MS_FIDELITY_LOG="1")),
+                ("plan-clock-log-off", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                           MS_TICK_PATTERN="1")),
+                ("plan-clock-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                            MS_FIDELITY_LOG="1")),
+                # MS_FRAME_TIME=0 cannot run with MS_PHYSICS_HZ=30 (the guard of the
+                # wrapper), so the base arm keeps the clock of the measured time.
+                ("plan-clock-base", dict(base, MS_FRAME_TICKS="1",
+                                       MS_TICK_PATTERN="1", MS_FIDELITY_LOG="1")),
             ),
         ),
     }
@@ -3392,6 +3468,7 @@ def main():
     clock = [str(executable("native", "clock")), "countdown"]
     invalid_env = dict(on)
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
+    rng = [str(executable("native", "clock")), "rng-pin"]
     whole = [str(executable("native", "fake-clock")), "whole-ticks"]
     # MS_VEHICLE_SUBSTEPS throws on a value that is not 0 or 8: the run stops
     # with the name of the switch.
@@ -3404,6 +3481,7 @@ def main():
         ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
         ("MS_DYNAMIC_FPS", "2", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEP_UNCAP", "2", fake, "must be 0 or 1"),
+        ("MS_RNG_PIN_AT_COUNTDOWN", "2", rng, "must be 0 or 1"),
     ):
         invalid = subprocess.run(
             arguments, env=dict(invalid_env, **{name: value}), capture_output=True
@@ -3416,6 +3494,20 @@ def main():
             env=dict(on, MS_PHYSICS_HZ="30", **{name: value}), capture_output=True)
         assert conflict.returncode != 0 and b"MS_PHYSICS_HZ requires" in conflict.stdout, name
     original = native.read_text(encoding="utf-8")
+    # The plan clock of the pad: the lines of the frames of the fixture.
+    plan = next(case for case in results if case["mode"] == "plan-clock")
+    assert plan["stdout"].split("PASS native frame time")[0].splitlines() == PLAN_CLOCK_LINES, plan["stdout"]
+    assert "[dt5] rng pin" not in plan["stderr"], plan["stderr"]
+    for mode in ("plan-clock-log-off", "plan-clock-measured", "plan-clock-base"):
+        off = next(case for case in results if case["mode"] == mode)["stdout"]
+        lines = off.split("PASS native frame time")[0].splitlines()
+        assert lines[:-1] == PLAN_CLOCK_OFF_LINES and lines[-1].startswith("plan clock variant"), (
+            mode, off)
+    pin = next(case for case in results if case["mode"] == "rng-pin")["stderr"]
+    seed = f"{79800000:016X}"
+    assert pin.count(f"[dt5] rng pin race=1 seed={seed}") == 1, pin
+    assert pin.count(f"[dt5] rng pin race=2 seed={seed}") == 1, pin
+    assert "[dt5] rng pin" not in next(case for case in results if case["mode"] == "rng-pin-off")["stderr"]
     # Each mutant must fail one case of its build.
     mutations = {
         "no-start-frame": (
@@ -3986,6 +4078,100 @@ def main():
             "        if (pattern) physics_clock::patternNext() = 0;\n",
             "",
         ),
+        # The plan clock of the pad and the seed pin at the countdown start.
+        "plan-clock-race-not-counted": (
+            "fake-clock",
+            "        planRace.fetch_add(1, relaxed);\n",
+            "",
+        ),
+        "plan-clock-countdown-start-not-stored": (
+            "fake-clock",
+            "        countdownStartTick.store(\n"
+            "            static_cast<std::int64_t>(physics_clock::fidelityTick().load(relaxed)));\n",
+            "",
+        ),
+        "plan-clock-countdown-end-not-cleared": (
+            "fake-clock",
+            "        countdownStartTick.store(-1);\n",
+            "",
+        ),
+        "plan-clock-frame-count-double": (
+            "fake-clock",
+            "            planFrames.fetch_add(1, relaxed);\n",
+            "            planFrames.fetch_add(2, relaxed);\n",
+        ),
+        # The clock is on before the first plan of the list.
+        "plan-clock-ready-before-plan": (
+            "fake-clock",
+            "        const bool timed = lastValid;\n",
+            "        const bool timed = lastValid;\n"
+            "        if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+        ),
+        "plan-clock-needs-no-pattern": (
+            "fake-clock",
+            "            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+            "            planClockReady.store(true, relaxed);\n",
+        ),
+        "plan-clock-needs-no-log": (
+            "fake-clock",
+            "    if (!planClockReady.load(relaxed) || !physics_clock::fidelityLogOn()) return -1;\n",
+            "    if (!planClockReady.load(relaxed)) return -1;\n",
+        ),
+        "plan-clock-tick-before-first-race": (
+            "fake-clock",
+            "    out->race_tick = start < 0 && race > 0 ? tick : -1;\n",
+            "    out->race_tick = start < 0 ? tick : -1;\n",
+        ),
+        "plan-clock-countdown-tick-off-by-one": (
+            "fake-clock",
+            "    out->countdown_tick = start < 0 ? -1 : tick - start;\n",
+            "    out->countdown_tick = start < 0 ? -1 : tick - start + 1;\n",
+        ),
+        "plan-clock-frame-of-nothing": (
+            "fake-clock",
+            "    out->frame = static_cast<long long>(planFrames.load(relaxed));\n",
+            "    out->frame = static_cast<long long>(planFrames.load(relaxed)) + planRace.load(relaxed);\n",
+        ),
+        # The seed pin at the countdown start.
+        "rng-pin-words-swapped": (
+            "clock",
+            "    context->gpr[3] = kSeedPinBase & 0xFFFFFFFFull;\n"
+            "    context->gpr[4] = kSeedPinBase >> 32;\n",
+            "    context->gpr[3] = kSeedPinBase >> 32;\n"
+            "    context->gpr[4] = kSeedPinBase & 0xFFFFFFFFull;\n",
+        ),
+        "rng-pin-other-seed": (
+            "clock",
+            "constexpr std::uint64_t kSeedPinBase = 79800000ull;\n",
+            "constexpr std::uint64_t kSeedPinBase = 79800001ull;\n",
+        ),
+        # The TOC of the caller is not that of the game.
+        "rng-pin-toc-of-caller": (
+            "clock",
+            "    context->gpr[2] = 0xE8A6C0ull;\n",
+            "",
+        ),
+        "rng-pin-toc-not-restored": (
+            "clock",
+            "    context->gpr[2] = saved[0];\n",
+            "",
+        ),
+        # The lifted caller reads its object through r3 after the call.
+        "rng-pin-args-not-restored": (
+            "clock",
+            "    context->gpr[3] = saved[1];\n"
+            "    context->gpr[4] = saved[2];\n"
+            "    context->gpr[9] = saved[3];\n",
+            "",
+        ),
+        "rng-pin-switch-ignored": (
+            "clock",
+            "            throw std::runtime_error(\"MS_RNG_PIN_AT_COUNTDOWN must be 0 or 1\");\n"
+            "        return mode && std::strcmp(mode, \"0\") != 0;\n",
+            "            throw std::runtime_error(\"MS_RNG_PIN_AT_COUNTDOWN must be 0 or 1\");\n"
+            "        (void)mode;\n"
+            "        return true;\n",
+        ),
     }
     rejected = []
     for name, (variant, before, after) in mutations.items():
@@ -4056,6 +4242,7 @@ def main():
         f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
         "the grids of 60 Hz and 240 Hz with the time rate, whole ticks of T1 with "
         f"one clock for all, the fidelity fixtures of the tick pattern and the fidelity log, "
+        "the plan clock of the pad and the seed pin at the countdown start, "
         f"and {len(rejected)} mutants"
     )
 

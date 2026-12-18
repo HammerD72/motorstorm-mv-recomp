@@ -49,18 +49,24 @@ def _tail(path, offset):
         return stream.read()
 
 
-def repeat(run, hud, pause, count, deadline, observe=5):
+def repeat(run, hud, pause, count, deadline, observe=5, pause_press=True):
     """Start at an observed race HUD. Record each restart and a short drive.
 
     observe is the number of seconds of race kept between the throttle receipt
-    and the HUD gate that closes the cycle (default 5)."""
+    and the HUD gate that closes the cycle (default 5). With pause_press false
+    the pad script has pressed START on the clock of the plan (PAD_SCRIPT_CLOCK
+    =plan, an event @k=<n>:0x0008); the pause menu stops that clock, so the
+    driver waits for the Continue screen and sends the rest through PAD_FILE."""
     log, err = run / 'native.log', run / 'native.err'
     if b'GAME_MODE_RACING' not in log.read_bytes() or not COUNTDOWN.search(err.read_bytes()):
         raise RuntimeError('No initial race countdown and racing mode')
     for number in range(1, count + 1):
         start = time.monotonic()
         limit = min(start + 24, deadline)
-        _gate(run, dict(hud, label='Pause race'), limit, 0x0008)
+        if pause_press:
+            _gate(run, dict(hud, label='Pause race'), limit, 0x0008)
+        else:
+            _gate(run, pause['continue'], limit)
         _gate(run, pause['continue'], limit, 0x0040, pause['restart'])
         log_pos, err_pos = log.stat().st_size, err.stat().st_size
         _gate(run, pause['restart'], limit, 0x4000, pause['continue'])

@@ -445,7 +445,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     environment, compiler, kind = toolchain()
     # The C file needs the compatibility layer of the runtime outside Windows.
-    include_extra = [] if os.name == "nt" else [ROOT / "vendor/ps3recomp/runtime/platform"]
+    # frame_time.cpp includes the plan clock hook of the pad.
+    include_extra = [ROOT / "vendor/ps3recomp/include"] if os.name == "nt" else [
+        ROOT / "vendor/ps3recomp/runtime/platform", ROOT / "vendor/ps3recomp/include"]
     fixture = Fixture(OUT, environment, kind, compiler, include_extra)
 
     # 1. The header and the modes.

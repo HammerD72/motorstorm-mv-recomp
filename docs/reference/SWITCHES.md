@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1182 switch names in 4 tables.
-478 rows have a complete mention. 704 rows have none.
+Scan result: 1187 switch names in 4 tables.
+484 rows have a complete mention. 703 rows have none.
 
 Exclusions of the scan:
 
@@ -88,8 +88,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--capture-textures` | flag | scripts/run.py:63 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--case-index` | flag | scripts/check_native_world_properties.py:43 | `explore just one case (0..511); mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--cc` | flag | scripts/check_native_shadow_pass.py:627 |  | `docs/BUILDING.md` |
-| `--character-per-tick` | flag | scripts/run.py:176 | `Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 w...` | `docs/NATIVE_GAME.md` |
-| `--character-sync-per-tick` | flag | scripts/run.py:177 | `Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs=...` | `docs/NATIVE_GAME.md` |
+| `--character-per-tick` | flag | scripts/run.py:179 | `Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 w...` | `docs/NATIVE_GAME.md` |
+| `--character-sync-per-tick` | flag | scripts/run.py:180 | `Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs=...` | `docs/NATIVE_GAME.md` |
 | `--check` | flag | scripts/list_switches.py:900 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
 | `--chunk` | flag | scripts/check_pvs_kernel.py:39 | `jobs per engine process` |  |
 | `--cnk` | flag | scripts/analysis/audit_ms1_asset_names.py:19 |  | `docs/BUILDING.md` |
@@ -250,6 +250,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--out-dir` | flag | scripts/analysis/audit_ms1_asset_names.py:21 |  | `docs/BUILDING.md` |
 | `--output` | flag | scripts/analyze_native_stacks.py:38 |  | `docs/WORKTREES.md` |
 | `--packet` | flag | scripts/analyze_native_stacks.py:34 |  |  |
+| `--pad-script` | flag | scripts/run.py:176 | `Pad presses for the native pad poll (PAD_SCRIPT): with --pad-script-clock wall, <seconds>:<mask>,... from the first poll; with plan, @k=<race tick>:<mask>[:<hold in ticks>], @c=<countdown tick>:<mask>[:<hold>] or @f=<plan frame>:<mask>[:...` | `docs/NATIVE_GAME.md` |
+| `--pad-script-clock` | flag | scripts/run.py:177 | `wall (default): PAD_SCRIPT fires at seconds of the host clock; plan: PAD_SCRIPT fires on the ticks of the tick pattern, so two rides get an input at the same tick; requires --pad-script, --physics-hz 30 with --frame-ticks 1, --tick-patte...` | `docs/NATIVE_GAME.md` |
 | `--pads` | flag | scripts/bench_spu_call_path.py:304 | `comma-separated pad sizes in bytes before spu_drain_call; the two builds are measured at each pad` |  |
 | `--parallel` | flag | scripts/check_pvs_kernel.py:40 |  |  |
 | `--particle-collisions` | flag | scripts/native_game_binding.py:777 | `Bind the verified particle-box collision loop of SPU image 213` |  |
@@ -297,6 +299,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--reps` | flag | scripts/bench_rsx_decode.py:139 | `runs of each build and case (default 3)` | `docs/VENDOR.md` |
 | `--require-lift-manifest` | flag | scripts/project.py:123 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py:19 | `Require an SSSE3 host and actual pshufb emission` |  |
+| `--rng-pin-at-countdown` | flag | scripts/run.py:178 | `Physics fidelity test: 1 seeds the Evolution random generator at each countdown start with the constant seed of PS3_TIMEBASE_PIN=1 (evo::math::SeedRandomNumberGenerator 0x0067A8BC), so a restart starts from the seed of the first race; on...` | `docs/NATIVE_GAME.md` |
 | `--roi` | flag | scripts/native_pad.py:265 | `x,y,width,height of observed text` |  |
 | `--rounds` | flag | scripts/check_ppu_vmx_float.py:190 |  |  |
 | `--rsx-switch` | flag | scripts/run.py:117 | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
@@ -550,27 +553,27 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_ANSWER` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:218 |  |  |
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:73 |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:171 |  |  |
-| `MS_ARM_RAGDOLL_BLEND` | env | src/motorstorm/vehicle_step_log.cpp:2325 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_BLEND_ZERO` | env | src/motorstorm/vehicle_step_log.cpp:1098 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_DT_PLAN` | env | src/motorstorm/vehicle_step_log.cpp:2130 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_DT_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2095 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_PER_TICK` | env | src/motorstorm/vehicle_step_log.cpp:1858 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_POS_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1680 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_ROT_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1681 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_RAGDOLL_TICK_DRIVE` | env | src/motorstorm/vehicle_step_log.cpp:2430 |  | `docs/NATIVE_GAME.md` |
-| `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1083 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_BLEND` | env | src/motorstorm/vehicle_step_log.cpp:2314 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_BLEND_ZERO` | env | src/motorstorm/vehicle_step_log.cpp:1097 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_DT_PLAN` | env | src/motorstorm/vehicle_step_log.cpp:2119 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_DT_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2084 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_PER_TICK` | env | src/motorstorm/vehicle_step_log.cpp:1847 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_POS_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1669 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_ROT_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1670 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_TICK_DRIVE` | env | src/motorstorm/vehicle_step_log.cpp:2419 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1082 |  | `docs/NATIVE_GAME.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
 | `MS_CHARACTER_PER_TICK` | env | src/motorstorm/character_tick.h:115 |  | `docs/NATIVE_GAME.md` |
 | `MS_CHARACTER_SYNC_PER_TICK` | env | src/motorstorm/character_tick.h:130 |  | `docs/NATIVE_GAME.md` |
-| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:168 |  | `docs/OPERATIONS.md` |
-| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:181 |  | `docs/OPERATIONS.md` |
+| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:176 |  | `docs/OPERATIONS.md` |
+| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:189 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
-| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:72 |  | `docs/OPERATIONS.md` |
-| `MS_FIDELITY_LOG` | env | src/motorstorm/vehicle_step_log.cpp:1264 |  | `docs/NATIVE_GAME.md` |
-| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:86 |  | `docs/NATIVE_GAME.md` |
+| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:80 |  | `docs/OPERATIONS.md` |
+| `MS_FIDELITY_LOG` | env | src/motorstorm/physics_clock.h:118 |  | `docs/NATIVE_GAME.md` |
+| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:94 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TICKS` | env | src/motorstorm/physics_clock.h:45 |  | `docs/NATIVE_GAME.md` |
-| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:44 |  | `docs/BUILDING.md` |
-| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:155 |  | `docs/OPERATIONS.md` |
+| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:52 |  | `docs/BUILDING.md` |
+| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:163 |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
@@ -601,13 +604,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:192 |  | `docs/NATIVE_GAME.md` |
 | `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:209 |  | `docs/NATIVE_GAME.md` |
 | `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:204 |  | `docs/OPERATIONS.md` |
+| `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:299 |  | `docs/NATIVE_GAME.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
-| `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:130 |  | `docs/NATIVE_GAME.md` |
+| `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:143 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:100 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:108 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:121 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:116 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:129 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:115 |  | `docs/OPERATIONS.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:717 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11278 |  |  |
@@ -615,13 +619,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1497 |  |  |
 | `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1417 |  |  |
 | `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1474 |  |  |
-| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:900 |  |  |
-| `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:654 |  |  |
-| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:726 |  | `docs/NATIVE_GAME.md` |
-| `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c:153 |  |  |
-| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:676 |  |  |
-| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:785 |  |  |
-| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:800 |  |  |
+| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:1062 |  |  |
+| `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:730 |  |  |
+| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:882 |  | `docs/NATIVE_GAME.md` |
+| `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c:154 |  |  |
+| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:753 |  | `docs/NATIVE_GAME.md` |
+| `PAD_SCRIPT_CLOCK` | env | vendor/ps3recomp/libs/input/cellPad.c:565 |  | `docs/NATIVE_GAME.md` |
+| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:947 |  |  |
+| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:962 |  |  |
 | `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:755 |  | `docs/OPERATIONS.md` |
 | `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3061 |  |  |
 | `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:132 |  |  |
@@ -772,7 +777,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_SPU_PCWATCH` | env | vendor/ps3recomp/runtime/spu/spu_dispatch_mt.c:34 |  |  |
 | `PS3_SYNCLOG` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:140 |  |  |
 | `PS3_THRLOG` | env | vendor/ps3recomp/runtime/platform/thread_name.c:27 |  |  |
-| `PS3_TIMEBASE_PIN` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:210 |  | `docs/VENDOR.md` |
+| `PS3_TIMEBASE_PIN` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:210 |  | `docs/NATIVE_GAME.md` |
 | `PS3_TITLE` | env | src/main.cpp:405 |  | `docs/OPERATIONS.md` |
 | `PS3_USRDIR_BASE` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:241 |  |  |
 | `PS3_VERBOSE` | env | vendor/ps3recomp/runtime/ps3_log.h:41 |  |  |
@@ -1207,7 +1212,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:380 |  |  |
 | `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:468 |  |  |
 | `YDKJ_HLE_DRAW` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:455 |  |  |
-| `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:584 |  |  |
+| `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:660 |  |  |
 | `YDKJ_INSTDUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:928 |  |  |
 | `YDKJ_KEEPGROUP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1275 |  |  |
 | `YDKJ_MEMFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2933 |  |  |
@@ -1219,8 +1224,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_NO_CRI_R4` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4143 |  |  |
 | `YDKJ_NO_PORTROUTE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:43 |  | `docs/VENDOR.md` |
 | `YDKJ_NO_REENTRY_ISO` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:499 |  |  |
-| `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:585 |  |  |
-| `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:586 |  |  |
+| `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:661 |  |  |
+| `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:662 |  |  |
 | `YDKJ_POLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4188 |  |  |
 | `YDKJ_Q23STACK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:41 |  | `docs/VENDOR.md` |
 | `YDKJ_RDY_D2` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:49 |  | `docs/VENDOR.md` |
@@ -1261,8 +1266,8 @@ switches of the game.
 | `CXX` | env host | scripts/check_deformation_depth.py:64 |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
 | `LIB` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
-| `MS_FIXED_STEP` | env host | scripts/run.py:301 |  | `docs/NATIVE_GAME.md` |
-| `MS_FRAME_TIME` | env host | scripts/run.py:301 |  | `docs/BUILDING.md` |
+| `MS_FIXED_STEP` | env host | scripts/run.py:304 |  | `docs/NATIVE_GAME.md` |
+| `MS_FRAME_TIME` | env host | scripts/run.py:304 |  | `docs/BUILDING.md` |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
 | `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |

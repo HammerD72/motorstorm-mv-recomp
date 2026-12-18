@@ -1234,6 +1234,53 @@ the interpreter. `python scripts/check_gpu_clock.py` proves each path
 with a fake `steamosctl`. Its mutants remove one restore path at a
 time.
 
+### Race input on the clock of the plan (issue 333)
+
+The physics fidelity test needs the same pad event at the same tick in two
+rides. The menu driver and the wall-clock `PAD_SCRIPT` do not give that.
+`docs/NATIVE_GAME.md` (section Input clock by the plan and seed pin at the
+countdown start) describes `PAD_SCRIPT_CLOCK=plan` and
+`MS_RNG_PIN_AT_COUNTDOWN=1`. Both are off by default.
+
+Use them on a Deck in this order.
+
+1. Calibration ride (one ride). Start the candidate with the options of the
+   fidelity pair and the plan clock on. The clock is on only with
+   `--physics-hz 30 --frame-ticks 1 --tick-pattern 1 --fidelity-log 1`.
+   Leave `--pad-script` empty. Keep the screen-gated `--menu-replay` profile
+   of the ride. Each `[cellPad] PAD_FILE press` receipt in `native.log` then
+   ends with `plan f=<frame> r=<race> k=<tick> c=<countdown tick>`. The menu
+   presses read `r=0 k=-1 c=-1`. Copy the `f` value of each menu press.
+   The menu frames follow the wall time, so these values are a start point,
+   not a constant. Compare them with a second calibration ride before you
+   use them.
+2. Proof pair (two rides, one candidate). Add the options
+   `--pad-script "@f=<n>:0x4000,@f=<n>:0x4000"` with the `f` values of the
+   calibration ride, `--pad-script-clock plan` and
+   `--rng-pin-at-countdown 1`. Keep the profile. The steps of the profile
+   still send their presses through `PAD_FILE`; the two inputs are OR'ed in
+   the pad. For a restart, press START from the script
+   (`@k=<n>:0x0008,r=1`) and set `race_restart.pause_by_script` to `true`
+   in the profile. The driver then waits for the Continue screen and sends
+   Continue and Restart through `PAD_FILE`, because the pause menu stops
+   the plan clock.
+3. Gates of the pair. Each ride: `[TIMEBASE_PIN] PS3_TIMEBASE_PIN=1` line,
+   one `[cellPad] PAD_SCRIPT plan: <n> event(s)` line, no
+   `PAD_SCRIPT plan: event <n> is malformed` line, no `the plan clock is off`
+   line, and one `[dt5] rng pin race=<n> seed=0000000004C1A6C0` line per
+   race. Pair: `python scripts/fid_compare.py RUN_A RUN_B --align block`
+   must report equal `[fid]` hashes for the first 600 ticks of each race
+   block.
+
+State of 2026-12-17: the pair is not expected to pass the gate of 600
+ticks. The countdown start comes 152 ticks after the grid placement in one
+ride and 401 ticks after it in the other, because the load takes the wall
+time. The lean at the first countdown tick differs (quaternion up to 1.0e-2)
+and the arm bones of some AI riders and the camera differ from the third
+tick after the placement. The two switches remove the pad clock and the
+random draws. The load length, the rider bones and the camera are open
+items.
+
 ## Capture discipline
 
 The Havok observer check allows 120 seconds for its compiler/linker and 15

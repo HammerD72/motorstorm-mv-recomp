@@ -110,6 +110,19 @@ inline std::atomic<std::uint64_t>& fidelityTick() {
     return value;
 }
 
+// MS_FIDELITY_LOG=1: the lines of the fidelity log of each tick of the world
+// step (fidelity_log.h). The plan clock of the pad (frame_time.cpp) is on
+// only with the log: the tick of a race is the counter of the [fid] lines.
+inline bool fidelityLogOn() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_FIDELITY_LOG");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_FIDELITY_LOG must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
 // MS_TICK_PATTERN=<list>: the physics fidelity test (docs/NATIVE_GAME.md).
 // The ticks of a frame come from the list, cycling: 1,1,1,2 gives one tick in
 // three frames and two in the fourth. The plan does not read the wall time,

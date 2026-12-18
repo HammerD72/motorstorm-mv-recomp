@@ -8,6 +8,8 @@
 //   nine         a value above 8 is refused
 //   needs-clock  the pattern needs MS_FRAME_TICKS=1 and MS_PHYSICS_HZ=30
 //   line         the first plan prints one [physics] pattern line (stderr)
+//   log-on       MS_FIDELITY_LOG=1: the fidelity log is on
+//   log-off      MS_FIDELITY_LOG=0: the fidelity log is off
 #include "physics_clock.h"
 
 #include <cstdio>
@@ -176,6 +178,12 @@ int main(int argc, char** argv) {
             thrown = std::strstr(e.what(), "MS_TICK_PATTERN") != nullptr;
         }
         expect(thrown, "MS_FRAME_TICKS=0 is refused");
+    } else if (!std::strcmp(name, "log-on") || !std::strcmp(name, "log-off")) {
+        // The switch of the fidelity log (physics_clock::fidelityLogOn).
+        const bool on = !std::strcmp(name, "log-on");
+        switches("1", "1", "30");
+        put("MS_FIDELITY_LOG", on ? "1" : "0");
+        expect(physics_clock::fidelityLogOn() == on, "the switch of the fidelity log");
     } else if (!std::strcmp(name, "line")) {
         switches("1,1,1,2", "1", "30");
         for (unsigned i = 0; i < 5; ++i) physics_clock::planFrame(33333, 1.0);

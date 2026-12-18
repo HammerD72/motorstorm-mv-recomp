@@ -2821,7 +2821,7 @@ HOOK_MUTANTS = {
     # The fidelity log (MS_VEHICLE_FIDELITY=1): the planned loop prints no tick.
     "fidelity prints no tick": [(
         "        if (armTrace()) publishTick();\n"
-        "        if (fidelityLogOn()) fidelityTickLine(context);\n"
+        "        if (physics_clock::fidelityLogOn()) fidelityTickLine(context);\n"
         "        if (armRagdollDtTickOn()) armRagdollDtTick(seconds);\n"
         "        if (armRagdollTickDriveOn()) armRagdollTickDriveTick(context, seconds, tick + 1 == plan.ticks);\n",
         "        if (armTrace()) publishTick();\n"
@@ -2837,11 +2837,6 @@ HOOK_MUTANTS = {
          "        readPosition(static_cast<std::uint32_t>(body + bodyPosition), v.linear);\n")],
     "fidelity rotation is not read": [
         ("        fidelity_log::orientation(rotation, v.orientation);\n", "        (void)rotation;\n")],
-    "fidelity switch ignored": [
-        ('bool fidelityLogOn() {\n    static const bool value = [] {\n'
-         '        const char* mode = std::getenv("MS_FIDELITY_LOG");\n',
-         'bool fidelityLogOn() {\n    static const bool value = [] {\n'
-         '        const char* mode = "1";\n')],
     # The rider lines (MS_VEHICLE_FIDELITY=2): the word of the Character is an
     # EID; the driver entry with that EID gives the vehicleID.
     "fidelity rider compares the eid": [
@@ -2863,11 +2858,11 @@ HOOK_MUTANTS = {
     # trace): it runs with the arm trace off and on, and the tick line reads
     # the list of the same step.
     "fidelity rider needs the arm trace off": [(
-        "    if (fidelityLogOn()) fidelityRider(context);\n    if (!armTrace()) {\n",
-        "    if (fidelityLogOn() && !armTrace()) fidelityRider(context);\n    if (!armTrace()) {\n")],
+        "    if (physics_clock::fidelityLogOn()) fidelityRider(context);\n    if (!armTrace()) {\n",
+        "    if (physics_clock::fidelityLogOn() && !armTrace()) fidelityRider(context);\n    if (!armTrace()) {\n")],
     "fidelity rider needs the arm trace": [(
-        "    if (fidelityLogOn()) fidelityRider(context);\n    if (!armTrace()) {\n",
-        "    if (fidelityLogOn() && armTrace()) fidelityRider(context);\n    if (!armTrace()) {\n")],
+        "    if (physics_clock::fidelityLogOn()) fidelityRider(context);\n    if (!armTrace()) {\n",
+        "    if (physics_clock::fidelityLogOn() && armTrace()) fidelityRider(context);\n    if (!armTrace()) {\n")],
     "fidelity rider list cleared at the tick": [(
         "    fidelity_log::Sample& s = fidelitySample;\n    s = fidelity_log::Sample{};\n",
         "    fidelity_log::Sample& s = fidelitySample;\n    s = fidelity_log::Sample{};\n    fidelityRiderCount = 0;\n")],
