@@ -12028,6 +12028,59 @@ static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
     *loc = s_vca[arena & 1].gpu;
     *size = s_vca_bytes;
 }
+/* RSX_VC_CACHE_GPU_UPLOAD=1: the two RSX_VC_CACHE arenas live in the GPU
+ * upload heap (Resizable BAR). They stay CPU-written and persistently mapped,
+ * but sit in video memory, so the static meshes the cache holds are no longer
+ * read across PCIe by every draw of every frame. An entry is written once, so
+ * the extra cost of CPU writes to video memory is paid on a miss only. The
+ * per-frame vertex ring stays in the upload heap: it is rewritten every frame
+ * and measured slower in video memory. Without device support (no Resizable
+ * BAR, older runtime) or when the allocation fails, the upload heap stays,
+ * with a note. RSX_VC_CACHE_VERIFY reads the arenas back; from video memory
+ * that read is slow. The two constants and the OPTIONS16 layout are those of
+ * d3d12.h (Windows SDK 10.0.26100), restated so older headers build. */
+typedef struct { BOOL DynamicDepthBiasSupported; BOOL GPUUploadHeapSupported; } vc_options16;
+enum { VC_FEATURE_OPTIONS16 = 45, VC_HEAP_TYPE_GPU_UPLOAD = 5 };
+static int vc_gpu_upload_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RSX_VC_CACHE_GPU_UPLOAD");
+        on = e && e[0] == '1' && !e[1];
+    }
+    return on;
+}
+/* 2: GPU upload heap, 1: upload heap, 0: allocation failed. */
+static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b)
+{
+    if (vc_gpu_upload_on()) {
+        vc_options16 o = {0};
+        if (SUCCEEDED(s_d3d.device->lpVtbl->CheckFeatureSupport(s_d3d.device,
+                (D3D12_FEATURE)VC_FEATURE_OPTIONS16, &o, sizeof o)) && o.GPUUploadHeapSupported) {
+            D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = (D3D12_HEAP_TYPE)VC_HEAP_TYPE_GPU_UPLOAD;
+            D3D12_RESOURCE_DESC bd = {0};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes;
+            bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ID3D12Resource* resource = NULL;
+            void* mapped = NULL;
+            D3D12_RANGE nr = {0, 0};
+            if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
+                    D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, NULL,
+                    &IID_ID3D12Resource, (void**)&resource))) {
+                if (SUCCEEDED(resource->lpVtbl->Map(resource, 0, &nr, &mapped)) && mapped) {
+                    b->resource = resource; b->memory = mapped;
+                    return 2;
+                }
+                resource->lpVtbl->Release(resource);
+            }
+            fprintf(stderr, "[VCACHE] RSX_VC_CACHE_GPU_UPLOAD=1: GPU upload heap allocation failed; upload heap kept\n");
+        } else {
+            fprintf(stderr, "[VCACHE] RSX_VC_CACHE_GPU_UPLOAD=1: GPU upload heaps unsupported (Resizable BAR off?); upload heap kept\n");
+        }
+    }
+    return vp_upload_allocate(NULL, bytes, b);
+}
 static int vc_enabled(void)
 {
     if (s_vc_on >= 0) return s_vc_on;
@@ -12042,9 +12095,12 @@ static int vc_enabled(void)
     s_vca_bytes = mb << 20;
     s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
     if (!s_vc) return 0;
+    int heap = 1;
     for (int i = 0; i < 2; i++) {
         rsx_upload_buffer b = {0};
-        if (!vp_upload_allocate(NULL, s_vca_bytes, &b)) { fprintf(stderr, "[VCACHE] off: arena allocation failed\n"); return 0; }
+        const int got = vc_arena_allocate(s_vca_bytes, &b);
+        if (!got) { fprintf(stderr, "[VCACHE] off: arena allocation failed\n"); return 0; }
+        if (got < heap || i == 0) heap = got;
         s_vca[i].res = (ID3D12Resource*)b.resource;
         s_vca[i].mem = (u8*)b.memory;
         s_vca[i].gpu = s_vca[i].res->lpVtbl->GetGPUVirtualAddress(s_vca[i].res);
@@ -12052,7 +12108,8 @@ static int vc_enabled(void)
     }
     e = getenv("RSX_VC_CACHE_VERIFY"); s_vc_verify = e && e[0] == '1';
     e = getenv("RSX_VC_CACHE_STATS"); s_vc_stats = e && e[0] == '1';
-    fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas, %u entries%s\n", mb, (unsigned)VC_N, s_vc_verify ? ", verify" : "");
+    fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas%s, %u entries%s\n", mb,
+            heap == 2 ? " in video memory" : "", (unsigned)VC_N, s_vc_verify ? ", verify" : "");
     s_vc_on = 1;
     return 1;
 }

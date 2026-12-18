@@ -1179,6 +1179,27 @@ launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
 
+`RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
+in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
+CPU-written and persistently mapped, but sit in video memory, so the GPU no
+longer reads the cached static meshes across PCIe on every draw; entries are
+written once, so the dearer CPU writes are paid on a miss only. The
+`[VCACHE] on` line then says `in video memory`, and each arena takes
+`RSX_VC_CACHE_MB` MiB of video memory. Without device support (no Resizable
+BAR, older runtime) or when the allocation fails, the upload heap stays, with
+a note. `RSX_VC_CACHE_VERIFY` reads the arenas back, which is slow from video
+memory. The per-frame vertex ring stays in the upload heap: with it, the VP
+constant banks and the arenas all in the GPU upload heap a race measured
+7.2 fps slower (p=0.03). Measured result (2026-12-16, i7-12700K + RTX 4070
+SUPER, Resizable BAR on, 8 v 8 race A/B with `RSX_DEPTH_READ_KEEP=1`, mean fps
+over the 90 s after the race HUD): +1.17 fps (p=0.0015); the first 30 s, with
+the pack in view, +3.28 fps (p=0.0001); the last 60 s sit at the 60 Hz cap.
+An earlier 4 v 4 build of the same placement measured +1.53 and +3.69.
+Uncapped (`GCM_FLIP_MIN_INTERVAL_US=0`, `MS_DYNAMIC_FPS=1`, 4 v 4): +15.87 fps
+(69.90 to 85.77, p=0.030), +14.0 to +17.9 in each 30 s slice.
+Game-free coverage:
+[check_rsx_vc_cache_gpu_upload.py](../scripts/check_rsx_vc_cache_gpu_upload.py).
+
 `--surface-prefetch 0|1` (default `0`) sets `RSX_CPU_SURFACE_PREFETCH` to
 MotorStorm's three race feedback surfaces: the 2048x2048 deformation surface
 (`01A80500`), a 1280x720 surface the game probes at varying points
