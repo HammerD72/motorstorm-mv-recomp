@@ -261,6 +261,11 @@ function(motorstorm_configure_world_transforms target)
         PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src")
     set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c" TARGET_DIRECTORY ps3recomp_runtime
         APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_MAIN_SPLIT=1")
+    # MS_RENDER_SPLIT: the HLE call mark of ppu_hle.cpp includes the same header.
+    set_source_files_properties("${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp" TARGET_DIRECTORY ps3recomp_runtime
+        PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src")
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp" TARGET_DIRECTORY ps3recomp_runtime
+        APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_MAIN_SPLIT=1")
     if(PORT_NATIVE_WORLD_TRANSFORMS)
         list(APPEND baseline_sources "${adapter}" "${cpu}")
         list(APPEND math_sources "${core}")

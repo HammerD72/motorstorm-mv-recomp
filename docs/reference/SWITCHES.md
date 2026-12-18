@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1193 switch names in 4 tables.
-490 rows have a complete mention. 703 rows have none.
+Scan result: 1194 switch names in 4 tables.
+492 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -87,7 +87,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--capture-on-pad` | flag | scripts/run.py:75 | `Arm capture burst in native code when PAD_FILE consumes a matching button mask` | `docs/OPERATIONS.md` |
 | `--capture-textures` | flag | scripts/run.py:63 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--case-index` | flag | scripts/check_native_world_properties.py:43 | `explore just one case (0..511); mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
-| `--cc` | flag | scripts/check_native_shadow_pass.py:627 |  | `docs/BUILDING.md` |
+| `--cc` | flag | scripts/check_native_shadow_pass.py:629 |  | `docs/BUILDING.md` |
 | `--character-per-tick` | flag | scripts/run.py:179 | `Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 w...` | `docs/NATIVE_GAME.md` |
 | `--character-sync-per-tick` | flag | scripts/run.py:180 | `Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs=...` | `docs/NATIVE_GAME.md` |
 | `--check` | flag | scripts/list_switches.py:900 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
@@ -201,7 +201,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-bind-auto` | flag | scripts/native_game_binding.py:774 | `Bind the native renderer::Technique::BindAutoParams` | `docs/NATIVE_GAME.md` |
 | `--native-compressor-block` | flag | scripts/project.py:106 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` | `docs/NATIVE_GAME.md` |
 | `--native-depth` | flag | scripts/run.py:92 | `Experimental native depth query; requires --depth-observer and a matching native-query build` | `docs/NATIVE_GAME.md` |
-| `--native-job-wait` | flag | scripts/project.py:88 | `Bind verified native cooperative dependency waits (default on)` |  |
+| `--native-job-wait` | flag | scripts/project.py:88 | `Bind verified native cooperative dependency waits (default on)` | `docs/NATIVE_GAME.md` |
 | `--native-memory-copy` | flag | scripts/native_game_binding.py:773 |  | `docs/BUILDING.md` |
 | `--native-memory-copy-profile` | flag | scripts/run.py:159 | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
 | `--native-owned-image` | flag | scripts/run.py:147 | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
@@ -314,7 +314,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py:115 | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py:220 | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
-| `--skip-mutants` | flag | scripts/check_native_shadow_pass.py:628 |  |  |
+| `--skip-mutants` | flag | scripts/check_native_shadow_pass.py:630 |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py:663 | `read each production file below this directory when it exists there` |  |
 | `--speed-m` | flag | scripts/fid_compare.py:498 | `limit of a speed difference in m/s` | `docs/NATIVE_GAME.md` |
@@ -393,8 +393,8 @@ read consumes. A row gives the earliest read of the name in its file.
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3070 |  |  |
-| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3167 |  |  |
+| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3082 |  |  |
+| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3179 |  |  |
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c:204 |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3064 |  |  |
 | `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:317 |  |  |
@@ -406,7 +406,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `CAP_BIKE_ARM_FILE` | env | src/diagnostics/bike_capture.h:77 |  | `docs/OPERATIONS.md` |
 | `CAP_BIKE_DIR` | env | src/diagnostics/bike_capture.h:73 |  |  |
 | `CAP_HAVOK_DIR` | env | src/diagnostics/havok_capture.h:43 |  |  |
-| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2689 |  |  |
+| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2701 |  |  |
 | `CELLMARK_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12711 |  |  |
 | `CELLMARK_DUMP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2943 |  |  |
 | `CELLMARK_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9790 |  |  |
@@ -441,7 +441,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FLOW_FSDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:571 |  | `docs/OPERATIONS.md` |
 | `FLOW_LOCKOK` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:547 |  |  |
 | `FLOW_PSSGTRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4091 |  |  |
-| `FLOW_SPURSKERNEL` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:544 |  |  |
+| `FLOW_SPURSKERNEL` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:547 |  |  |
 | `FLOW_TITLEFIX` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:353 |  |  |
 | `FLOW_TITLEOPEN` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:339 |  |  |
 | `FPK_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5893 |  |  |
@@ -463,38 +463,38 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FS_READ_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:536 |  |  |
 | `FS_STACK` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:308 |  |  |
 | `FS_ZERO_FILE` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:210 |  |  |
-| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1689 |  |  |
-| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1582 |  |  |
+| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1695 |  |  |
+| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1588 |  |  |
 | `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7696 |  |  |
-| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2327 |  |  |
-| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2149 |  |  |
-| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3834 |  |  |
-| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2165 |  |  |
-| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1886 |  |  |
-| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2200 |  |  |
+| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2339 |  |  |
+| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2161 |  |  |
+| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3846 |  |  |
+| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2177 |  |  |
+| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1892 |  |  |
+| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2212 |  |  |
 | `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:452 |  |  |
-| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2296 |  |  |
-| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2819 |  |  |
+| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2308 |  |  |
+| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2831 |  |  |
 | `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:223 |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:995 |  |  |
-| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2653 |  |  |
+| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2665 |  |  |
 | `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7847 |  |  |
-| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2225 |  |  |
-| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1019 |  |  |
-| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2101 |  |  |
-| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1784 |  | `docs/VENDOR.md` |
-| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1804 |  |  |
+| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2237 |  |  |
+| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1022 |  |  |
+| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2113 |  |  |
+| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1790 |  | `docs/VENDOR.md` |
+| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1810 |  |  |
 | `GCM_REFPOLL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2263 |  |  |
-| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1840 |  |  |
-| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2178 |  |  |
-| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2430 |  |  |
-| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2226 |  |  |
-| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2224 |  |  |
-| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2227 |  |  |
+| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1846 |  |  |
+| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2190 |  |  |
+| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2442 |  |  |
+| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2238 |  |  |
+| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2236 |  |  |
+| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2239 |  |  |
 | `GCM_SYNC_WAIT` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:350 |  | `docs/NATIVE_GAME.md` |
-| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2228 |  |  |
+| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2240 |  |  |
 | `GUEST_THROTTLE_US` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3982 |  |  |
-| `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:629 |  | `docs/VENDOR.md` |
+| `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:635 |  | `docs/VENDOR.md` |
 | `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10981 |  |  |
 | `IDX_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
 | `LBP_HLE_JOBDONE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4720 |  |  |
@@ -578,13 +578,13 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
-| `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:265 |  | `docs/NATIVE_GAME.md` |
-| `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
+| `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:378 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1437 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |
 | `MS_NATIVE_HIERARCHY` | env | src/motorstorm/scene_hierarchy.cpp:43 |  | `docs/NATIVE_GAME.md` |
-| `MS_NATIVE_JOB_WAIT` | env | src/motorstorm/job_wait_adapter.cpp:36 |  | `docs/NATIVE_GAME.md` |
-| `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp:40 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_JOB_WAIT` | env | src/motorstorm/job_wait_adapter.cpp:37 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp:41 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp:24 |  | `docs/BUILDING.md` |
 | `MS_NATIVE_MEMORY_COPY_PROFILE` | env | src/motorstorm/memory_copy.cpp:28 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_PARTICLE_COLLISIONS` | env | src/motorstorm/particle_box_collision_adapter.cpp:23 |  | `docs/OPERATIONS.md` |
@@ -595,7 +595,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_PCM_CUBIC` | env | src/motorstorm/pcm_cubic_adapter.cpp:40 |  |  |
 | `MS_NATIVE_PVS` | env | src/motorstorm/pvs_kernel_adapter.cpp:116 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PVS_STOP_LOG` | env | src/motorstorm/pvs_kernel_adapter.cpp:146 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_SHADOW_PASS` | env | src/motorstorm/shadow_pass.cpp:597 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_SHADOW_PASS` | env | src/motorstorm/shadow_pass.cpp:598 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_VEHICLE_UPDATE` | env | src/motorstorm/vehicle_update_adapter.cpp:89 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_VISIBILITY` | env | src/motorstorm/visibility_adapter.cpp:51 |  | `docs/BUILDING.md` |
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp:34 |  | `docs/NATIVE_GAME.md` |
@@ -608,6 +608,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RAG_ANIM_HOLD` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_BASE_FIRST_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_NEXT_NOW` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
+| `MS_RENDER_SPLIT` | env | src/motorstorm/main_split.h:289 |  | `docs/NATIVE_GAME.md` |
 | `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:301 |  | `docs/NATIVE_GAME.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
@@ -622,9 +623,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:717 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11278 |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3927 |  | `docs/VENDOR.md` |
-| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1497 |  |  |
-| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1417 |  |  |
-| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1474 |  |  |
+| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1503 |  |  |
+| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1423 |  |  |
+| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1480 |  |  |
 | `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:1067 |  |  |
 | `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:730 |  |  |
 | `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:887 |  | `docs/NATIVE_GAME.md` |
@@ -731,7 +732,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_EVT_RECV` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:627 |  |  |
 | `PS3_EVT_RECV_TRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:42 |  | `docs/VENDOR.md` |
 | `PS3_EVT_SEND_STACK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:995 |  |  |
-| `PS3_EXIT_CHAIN` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:699 |  |  |
+| `PS3_EXIT_CHAIN` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:705 |  |  |
 | `PS3_FRONTIER_RING` | env | vendor/ps3recomp/runtime/diag/yz_frontier_trace.c:189 |  |  |
 | `PS3_FRONTIER_RING_COMPACT` | env | vendor/ps3recomp/runtime/diag/yz_frontier_trace.c:191 |  |  |
 | `PS3_FRONTIER_RING_PARITY` | env | vendor/ps3recomp/runtime/diag/yz_frontier_trace.c:192 |  |  |
@@ -745,10 +746,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_FSTRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:556 |  |  |
 | `PS3_FS_BLOCK_SIZE` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:607 |  |  |
 | `PS3_HDD0_ROOT` | env | vendor/ps3recomp/libs/system/cellGame.c:72 |  |  |
-| `PS3_HLE_ARGS` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:682 |  |  |
-| `PS3_HLE_PTRCHECK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:748 |  |  |
-| `PS3_HLE_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:669 |  |  |
-| `PS3_HLE_UNRESOLVED` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:184 |  |  |
+| `PS3_HLE_ARGS` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:688 |  |  |
+| `PS3_HLE_PTRCHECK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:754 |  |  |
+| `PS3_HLE_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:675 |  |  |
+| `PS3_HLE_UNRESOLVED` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:187 |  |  |
 | `PS3_ICALL_GATE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3183 |  |  |
 | `PS3_ICALL_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3239 |  |  |
 | `PS3_LWMUTEX_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:168 |  | `docs/VENDOR.md` |
@@ -824,7 +825,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_CPU_SURFACE_LOG` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:896 |  |  |
 | `RSX_CPU_SURFACE_PREFETCH` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:786 |  | `docs/OPERATIONS.md` |
 | `RSX_CPU_SURFACE_PREFETCH_LOG` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:789 |  | `docs/OPERATIONS.md` |
-| `RSX_CPU_SURFACE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1425 |  | `docs/OPERATIONS.md` |
+| `RSX_CPU_SURFACE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1425 |  | `docs/NATIVE_GAME.md` |
 | `RSX_CPU_SURFACE_PROMPT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1427 |  |  |
 | `RSX_CPU_SURFACE_SNAPSHOT_FAST` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1432 |  | `docs/VENDOR.md` |
 | `RSX_CPU_SURFACE_STALE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:787 |  | `docs/OPERATIONS.md` |
@@ -863,7 +864,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9610 |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9609 |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1438 |  | `docs/VENDOR.md` |
-| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2234 |  | `docs/OPERATIONS.md` |
+| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2246 |  | `docs/OPERATIONS.md` |
 | `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5818 |  |  |
 | `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5819 |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7682 |  |  |
@@ -873,7 +874,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1608 |  | `docs/VENDOR.md` |
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1434 |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:1246 |  |  |
-| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2231 |  |  |
+| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2243 |  |  |
 | `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c:367 |  |  |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9087 |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9067 |  |  |
@@ -943,7 +944,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12533 |  |  |
 | `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1561 |  |  |
 | `RSX_WIN_Y` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1562 |  |  |
-| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2618 |  |  |
+| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2630 |  |  |
 | `RTT_PASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8267 |  |  |
 | `RTT_SAVEA` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9929 |  |  |
 | `RTT_SAVERT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9690 |  |  |
@@ -978,7 +979,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPURS_JOB_MBOX` | env | vendor/ps3recomp/runtime/spu/spurs_job.c:383 |  |  |
 | `SPURS_KERNEL_NOTIFY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:653 |  | `docs/OPERATIONS.md` |
 | `SPURS_LANES` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:736 |  | `docs/OPERATIONS.md` |
-| `SPURS_MARKER_WAKE` | env | src/motorstorm/job_wait_adapter.cpp:44 |  | `docs/OPERATIONS.md` |
+| `SPURS_MARKER_WAKE` | env | src/motorstorm/job_wait_adapter.cpp:45 |  | `docs/OPERATIONS.md` |
 | `SPURS_PM_CLAIMLOG` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:505 |  | `docs/VENDOR.md` |
 | `SPURS_PM_DIAG` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:528 |  | `docs/VENDOR.md` |
 | `SPURS_PM_DUMP` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1734 |  |  |
@@ -992,7 +993,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPURS_TASKATTR_DESC` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1450 |  |  |
 | `SPURS_TASKATTR_LEGACY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1423 |  |  |
 | `SPURS_TASKSET_TRACE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:52 |  | `docs/VENDOR.md` |
-| `SPURS_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:288 |  |  |
+| `SPURS_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:291 |  |  |
 | `SPURS_WAIT_PRIORITY` | env | vendor/ps3recomp/libs/spurs/spurs_wait_priority.h:51 |  | `docs/OPERATIONS.md` |
 | `SPU_ARGS_DUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:798 |  |  |
 | `SPU_ARGWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:805 |  | `docs/VENDOR.md` |
@@ -1149,7 +1150,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SYS_RSX_DMACTL_OFF` | env | vendor/ps3recomp/libs/video/sys_rsx.c:294 |  |  |
 | `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:588 |  |  |
 | `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:469 |  |  |
-| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2222 |  |  |
+| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2234 |  |  |
 | `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:586 |  |  |
 | `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12500 |  |  |
 | `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3089 |  |  |
@@ -1197,25 +1198,25 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_ASSERTBT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:135 |  |  |
 | `YDKJ_CRIBT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:112 |  |  |
 | `YDKJ_CRI_CHAIN` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1050 |  |  |
-| `YDKJ_CRI_CREATE_OK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:521 |  |  |
-| `YDKJ_CRI_EVFLAG` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:286 |  |  |
+| `YDKJ_CRI_CREATE_OK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:524 |  |  |
+| `YDKJ_CRI_EVFLAG` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:289 |  |  |
 | `YDKJ_CRI_GATE1TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `YDKJ_CRI_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1302 |  |  |
 | `YDKJ_CRI_TASKSET` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1028 |  |  |
 | `YDKJ_CRI_WAKE` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1329 |  |  |
 | `YDKJ_DMA_IMG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:590 |  |  |
 | `YDKJ_E60` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:500 |  |  |
-| `YDKJ_EVFLAG_DIR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:426 |  |  |
-| `YDKJ_EVFLAG_INIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:454 |  |  |
+| `YDKJ_EVFLAG_DIR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:429 |  |  |
+| `YDKJ_EVFLAG_INIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:457 |  |  |
 | `YDKJ_EVT_LENIENT` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:40 |  | `docs/VENDOR.md` |
 | `YDKJ_FAKECOMPLETE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:445 |  |  |
-| `YDKJ_FORCEATTR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:363 |  |  |
-| `YDKJ_FORCE_HLE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:265 |  |  |
+| `YDKJ_FORCEATTR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:366 |  |  |
+| `YDKJ_FORCE_HLE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:268 |  |  |
 | `YDKJ_G1_CTX` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1112 |  |  |
 | `YDKJ_G1_LSPAT` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1110 |  |  |
 | `YDKJ_GUARD_INST` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:952 |  |  |
-| `YDKJ_GUESTINIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:374 |  |  |
-| `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:380 |  |  |
+| `YDKJ_GUESTINIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:377 |  |  |
+| `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:383 |  |  |
 | `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:468 |  |  |
 | `YDKJ_HLE_DRAW` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:455 |  |  |
 | `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:660 |  |  |
@@ -1223,20 +1224,20 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_KEEPGROUP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1275 |  |  |
 | `YDKJ_MEMFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2933 |  |  |
 | `YDKJ_MINIMAL_CTX` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1075 |  |  |
-| `YDKJ_NETOFFLINE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:609 |  |  |
+| `YDKJ_NETOFFLINE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:612 |  |  |
 | `YDKJ_NOEXIT` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:187 |  |  |
 | `YDKJ_NOHDLR` | env | vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c:641 |  |  |
 | `YDKJ_NO_CRI_CTX` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1072 |  |  |
 | `YDKJ_NO_CRI_R4` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4143 |  |  |
 | `YDKJ_NO_PORTROUTE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:43 |  | `docs/VENDOR.md` |
-| `YDKJ_NO_REENTRY_ISO` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:499 |  |  |
+| `YDKJ_NO_REENTRY_ISO` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:502 |  |  |
 | `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:661 |  |  |
 | `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:662 |  |  |
 | `YDKJ_POLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4188 |  |  |
 | `YDKJ_Q23STACK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:41 |  | `docs/VENDOR.md` |
 | `YDKJ_RDY_D2` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:49 |  | `docs/VENDOR.md` |
 | `YDKJ_RWATCH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2181 |  |  |
-| `YDKJ_SAVEDATA` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:578 |  |  |
+| `YDKJ_SAVEDATA` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:581 |  |  |
 | `YDKJ_SPUREADY` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:626 |  |  |
 | `YDKJ_SPURSKERNEL` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:595 |  |  |
 | `YDKJ_SPURS_READY` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:420 |  |  |
@@ -1246,7 +1247,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_STOP_HALT` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:530 |  |  |
 | `YDKJ_SYNCLOG` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:140 |  |  |
 | `YDKJ_SYSCALL_ARG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3232 |  |  |
-| `YDKJ_TUNERFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:562 |  |  |
+| `YDKJ_TUNERFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:565 |  |  |
 
 ## Vendor tool environment switches
 

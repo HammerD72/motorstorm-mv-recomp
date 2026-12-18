@@ -25,6 +25,7 @@ extern "C" void spurs_wait_priority_set(std::uint64_t (*job_list)(void*), void* 
 #ifndef MOTORSTORM_JOB_WAIT_FIXTURE
 #include "ps3emu/spu_host_line_commit.h"   // SPURS_MARKER_WAKE=1: each commit of a guest line
 #endif
+#include "main_split.h"          /* MS_RENDER_SPLIT: the parts of the render section */
 
 void game_original_job_marker_wait(ppu_context*);
 namespace {
@@ -282,6 +283,7 @@ void cooperate(void*) {
 }
 
 void motorstorm_job_marker_wait(ppu_context* ctx) {
+    const MainSplitPart main_split_part(MS_PART_WAIT);   /* MS_RENDER_SPLIT */
     State* runtime = nullptr;
     try {
         runtime = &state();

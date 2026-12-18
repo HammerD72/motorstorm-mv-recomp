@@ -2327,6 +2327,90 @@ The mutants of the call sites must fail the audit.
 
 Measured result: no ride has the line on this commit.
 
+### Parts of the render record (MS_RENDER_SPLIT)
+
+Problem (issue 333). The `render` section is the largest CPU part of the race
+frame on the Deck: 6.3 ms of the 17 ms of the main thread in ride 997, 8.1 ms
+in ride 40. The `[mainsplit]` line does not say how much of it is lifted guest
+code and how much is host code or a wait.
+
+Change. `MS_RENDER_SPLIT=1` prints one `[rendersplit]` line after each
+`[mainsplit]` line. The parts need `MS_MAIN_SPLIT=1`. Without it a hook of a
+part costs one load and one branch. An unset value or 0 switches the parts
+off. A value other than 0 or 1 prints
+`[rendersplit] MS_RENDER_SPLIT must be 0 or 1, got '<value>'; the parts are off`
+and switches them off. The launcher has no option: set the environment
+variable.
+
+Parts. A part is host code that runs inside the `render` section of the owner
+thread. The parts do not overlap: the time of a part inside another part
+belongs to the inner part. `guest` is the `render` section minus the five
+parts: lifted guest code and the PPU runtime.
+
+| Part | Guest code of the part | Hook of the host code |
+|---|---|---|
+| `shadow` | `ShadowMapModule::GenShadowMap` 0x00259880 and `RenderList::Render` 0x00778E08 through the bindings of the native shadow pass producer | `native_shadow_pass_scope` and `native_shadow_pass_list` in `src/motorstorm/shadow_pass.cpp` |
+| `bindauto` | `Technique::BindAutoParams` 0x007BC040 through its binding, in each mode of the module | `native_bind_auto` in `src/motorstorm/bind_auto.cpp` |
+| `wait` | the wait for a job marker, with its poll loop and its `cooperate` | `motorstorm_job_marker_wait` in `src/motorstorm/job_wait_adapter.cpp` |
+| `hle` | the HLE calls of the guest | `ps3_hle_call` in `vendor/ps3recomp/runtime/ppu/ppu_hle.cpp` |
+| `host` | the FIFO walker on the calling thread and the guest handlers that the pump delivers | `ppu_gcm_pump` and `cellGcm_with_fifo_boundary` in `vendor/ps3recomp/libs/video/cellGcmSys.c` |
+
+The hooks of `shadow` and `bindauto` exist only in a build with the options of
+`scripts/project.py build`: `--native-shadow-pass 1` and `--native-bind-auto`.
+The hook of `wait` is in a default build (`--native-job-wait`). A binding that
+is not in the build gives its part 0: that time stays in `guest`. The mode `off`
+of the two modules still passes through the hook, so a ride with the modes `off`
+measures the lifted code of the parts. A wait with no part stays in `guest`: the
+read of a CPU surface (`cpu_surface_request` in
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc`). `RSX_CPU_SURFACE_PROFILE=1`
+prints one line per request of that read.
+
+Rule of the parts. A hook starts a part only when the main split is on, the
+`render` section is open, the thread is the owner and fewer than
+`MS_PART_DEPTH_MAX` (8) parts are open. Otherwise the token is 0 and the hook
+does nothing. A part that is still open ends with its `render` section. The
+C++ scope (`MainSplitPart`) ends on each return path. A unit of C uses the
+token: `main_split_part_enter` gives it and `main_split_part_leave` takes it.
+
+Lines. One line prints after each `[mainsplit]` line. `frames` is the closes
+of the `frame` section in the second. `render` is the `render` section of that
+second. The values are the sums of the second.
+
+```
+[mainsplit] frames=4 havok=0 steps=0 flips=0 wall_us=1097900 frame=2750/2270 logic=0/0 havok=0/0 step=0/0 render=2600/2200 flip=0/0 tid=1
+[rendersplit] frames=4 render=2600/2200 shadow=270/210,4 bindauto=120/100,3 wait=520/410,4 hle=150/145,5 host=70/65,2 guest=1470/1270 tid=1
+```
+
+The lines above are the output of the fixture, not a measurement. Each pair
+`wall_us/cpu_us` of a part is followed by the number of the closes of the part
+in the second. The microseconds of a field divided by `frames` give the time of
+a frame. Wall minus CPU of a part is the time of the main thread off the CPU in
+that part.
+
+Cost. Two clock readings per hook that starts a part and two per close, and
+one thread check per hook that does not start a part. The hook of `bindauto`
+runs once per call of `Technique::BindAutoParams` (one per draw in the modes
+`off` and `shadow`) and the hook of `hle` runs once per HLE call. The cost per
+frame grows with the draws of the frame.
+
+Risk. The marks of `hle` and `host` are in units of `vendor/ps3recomp`.
+`src/motorstorm/native_world.cmake` gives `cellGcmSys.c` and `ppu_hle.cpp` the
+compile definition `MOTORSTORM_MAIN_SPLIT=1` and the include path of `src`. A
+build of the runtime without this project compiles the units without the marks.
+
+Check: `python scripts/check_render_split.py`. The fixtures
+`scripts/fixtures/render_split_fixture.cpp` (C++17) and
+`scripts/fixtures/render_split_fixture_c.c` (C11) ride the frames of the
+fixture of the main split with a fake clock and share one state object. The
+modes `off`, `off with 0` and `on` pass. `reject value 2` and `reject empty
+value` print the message. `main split off` prints no line. The 20 mutants of
+the header (the switch, the enter rules, the exclusive time, the close at the
+end of the render section, the line, the state per translation unit) must fail
+a mode or the link. The 26 mutants of the call sites in the six files and the 3
+mutants of the workflow step must fail the audit.
+
+Measured result: no ride has the line on this commit.
+
 ## Physics fidelity test
 
 The reference. There is no PlayStation 3. The reference is the lifted game

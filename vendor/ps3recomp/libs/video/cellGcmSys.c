@@ -1012,6 +1012,9 @@ void ppu_gcm_pump(void)
 {
     if (!GCM_PENDING_PEEK() && !GCM_USER_PENDING_PEEK()) return;
     if (!GCM_PUMP_TRY_ENTER()) return;
+#ifdef MOTORSTORM_MAIN_SPLIT
+    const int split_part = main_split_part_enter(MS_PART_HOST);   /* MS_RENDER_SPLIT: the handlers the pump delivers */
+#endif
     long p = (long)GCM_PENDING_TAKE();
     u64 user = GCM_USER_PENDING_TAKE();
     /* GCM_PUMP_DBG=1: how often each guest handler is actually delivered. */
@@ -1041,6 +1044,9 @@ void ppu_gcm_pump(void)
         if (s_user_handler_opd && g_ps3_guest_caller)
             g_ps3_guest_caller(s_user_handler_opd, (uint64_t)cmd, 0, 0, 0, 0, 0, 0, 0);
     }
+#ifdef MOTORSTORM_MAIN_SPLIT
+    main_split_part_leave(split_part);
+#endif
     GCM_PUMP_LEAVE();
 }
 
@@ -1930,6 +1936,9 @@ void cellGcm_rsx_process_fifo(void)
 int cellGcm_with_fifo_boundary(CellGcmFifoBoundaryHandler handler, void *opaque)
 {
     if (!handler) return 0;
+#ifdef MOTORSTORM_MAIN_SPLIT
+    const int split_part = main_split_part_enter(MS_PART_HOST);   /* MS_RENDER_SPLIT: the walker on the calling thread */
+#endif
     int result = 0;
     AcquireSRWLockExclusive(&s_gcm_fifo_lock);
     if (s_gcm_context_ea || s_gcm_syscall_mode) {
@@ -1939,6 +1948,9 @@ int cellGcm_with_fifo_boundary(CellGcmFifoBoundaryHandler handler, void *opaque)
         u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
         if (get == put) result = handler(opaque);
     }
+#ifdef MOTORSTORM_MAIN_SPLIT
+    main_split_part_leave(split_part);
+#endif
     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
     return result;
 }

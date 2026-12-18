@@ -1146,7 +1146,8 @@ def main():
     # Part 2: authored fixture builds (default PPU_FM4=1 and legacy PPU_FM4=0) + adapter mutants.
     environment, compiler, msvc = toolchain()
     hook = texts["hook"]
-    include = [FIXTURES, VENDOR]
+    # src/motorstorm: the hook includes main_split.h (the MS_RENDER_SPLIT part).
+    include = [FIXTURES, VENDOR, ROOT / "src/motorstorm"]
     ext = ".obj" if msvc else ".o"
     authored_nat = None
     for label, defines in (() if options.lifted_only else BUILDS):

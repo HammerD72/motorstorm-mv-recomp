@@ -12,6 +12,7 @@
  *     semantics, and communicates with frame_clock via the sideband FIFO marker
  *     (native mode) or SPSC compare queue (compare mode).
  */
+#include "main_split.h"          /* MS_RENDER_SPLIT: the parts of the render section */
 #include "native_draw_list.h"
 #ifndef MOTORSTORM_SHADOW_PASS_FIXTURE
 #include "ppu_recomp.h"
@@ -1526,6 +1527,7 @@ void replay_end_writes(const MsNativeDrawPass* pass,
  * -------------------------------------------------------------------------*/
 
 void native_shadow_pass_scope(ppu_context* ctx) {
+    const MainSplitPart main_split_part(MS_PART_SHADOW);   /* MS_RENDER_SPLIT */
     Runtime& rt = runtime();
     if (rt.mode == MS_NDL_MODE_OFF) {
         rt.record_fallback(MS_NDL_FB_MODE_OFF, 0u);
@@ -1537,6 +1539,7 @@ void native_shadow_pass_scope(ppu_context* ctx) {
 }
 
 void native_shadow_pass_list(ppu_context* ctx) {
+    const MainSplitPart main_split_part(MS_PART_SHADOW);   /* MS_RENDER_SPLIT */
     Runtime& rt = runtime();
     if (tl_shadow_scope_depth <= 0) {
         rt.out_of_scope_calls.fetch_add(1, std::memory_order_relaxed);

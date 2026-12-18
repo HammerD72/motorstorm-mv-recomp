@@ -77,6 +77,10 @@ FLIP_ANCHOR = "void cellGcmSetWaitFlip(void)\n{\n"
 FLIP_ANCHOR_END = ("    if (s_flip_wait_gen == generation) s_flip_status = CELL_GCM_FLIP_STATUS_DONE;\n"
                    "    ReleaseSRWLockExclusive(&s_flip_lock);\n")
 FLIP_LEAVE = "#ifdef " + MACRO + "\n    main_split_leave();\n#endif\n"
+# The guard line of the marks is also the guard of the four marks of
+# MS_RENDER_SPLIT in the vendor unit. check_render_split.py audits those.
+GUARD = "#ifdef " + MACRO + "\n"
+RENDER_SPLIT_GUARDS = 4
 
 # After the block of PORT_NATIVE_SHADOW_PASS (the function returned early
 # before it when no native option is on).
@@ -88,6 +92,9 @@ CMAKE_PATH = ('    set_source_files_properties("${PS3RECOMP_DIR}/libs/video/cell
 CMAKE_MACRO = ('    set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c"'
                " TARGET_DIRECTORY ps3recomp_runtime\n"
                '        APPEND PROPERTY COMPILE_DEFINITIONS "' + MACRO + '=1")\n')
+# The two property lines of the CMake mark are also in the mark of
+# MS_RENDER_SPLIT (ppu_hle.cpp gets the include path and the macro too).
+CMAKE_PROPERTY_LINES = (CMAKE_PATH.splitlines(True)[1], CMAKE_MACRO.splitlines(True)[1])
 CMAKE_MARK = ("    # MS_MAIN_SPLIT: the flip wait mark of cellGcmSys.c includes the header of\n"
               "    # src/motorstorm. The macro and the include path go to that unit only, so\n"
               "    # the other units of the library keep their compile command. A build of\n"
@@ -151,6 +158,10 @@ def audit(text, path):
         assert text.count(anchor + lines) == 1, f"{path}: the mark of {name} is not at its anchor"
     # A copy of a mark line elsewhere in the file is a second section.
     for line, expected in code_lines.items():
+        if line == GUARD and path == GCM:
+            expected += RENDER_SPLIT_GUARDS
+        if path == CMAKE and line in CMAKE_PROPERTY_LINES:
+            expected += 1
         assert text.count(line) == expected, f"{path}: a mark line is not there {expected} times: {line.strip()[:60]!r}"
     return "applied"
 

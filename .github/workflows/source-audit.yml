@@ -36,6 +36,8 @@ jobs:
         run: python scripts/check_character_tick.py
       - name: Main thread split (MS_MAIN_SPLIT)
         run: python scripts/check_main_split.py
+      - name: Render split timers (MS_RENDER_SPLIT)
+        run: python scripts/check_render_split.py
       - name: Input by the plan clock (PAD_SCRIPT_CLOCK)
         run: python scripts/check_plan_input.py
       - name: Update per tick (MS_UPDATE_PER_TICK)
@@ -542,6 +544,8 @@ jobs:
         run: python scripts/check_character_tick.py
       - name: Main thread split (MS_MAIN_SPLIT)
         run: python scripts/check_main_split.py
+      - name: Render split timers (MS_RENDER_SPLIT)
+        run: python scripts/check_render_split.py
       - name: Input by the plan clock (PAD_SCRIPT_CLOCK)
         run: python scripts/check_plan_input.py
       - name: Update per tick (MS_UPDATE_PER_TICK)

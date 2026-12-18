@@ -346,9 +346,11 @@ def audit(producer, header, decoder_header, gcm, backend):
     once(producer, 'new (std::nothrow) MsNativeDrawPass[MS_NDL_RING_SLOTS]', 'ring allocation')
     assert producer.count('getenv("MS_NATIVE_SHADOW_PASS")') == 1, 'mode environment name'
     # The producer is a guest-side file: it reads guest memory and compiles
-    # words. It must not include a decoder or backend header.
+    # words. It must not include a decoder or backend header. main_split.h is
+    # the timer of the MS_RENDER_SPLIT part of the host code (no decoder).
     includes = re.findall(r'^#include "([^"]+)"', producer, re.M)
-    assert includes == ['native_draw_list.h', 'ppu_recomp.h'], 'quoted includes of the producer: %r' % includes
+    assert includes == ['main_split.h', 'native_draw_list.h', 'ppu_recomp.h'], \
+        'quoted includes of the producer: %r' % includes
     # Method addresses against the decoder header.
     constants = dict(re.findall(r'constexpr uint32_t (kM_\w+)\s*=\s*(0x[0-9A-Fa-f]+)u;', producer))
     registers = dict(re.findall(r'#define (NV4097_\w+)\s+(0x[0-9A-Fa-f]+)', decoder_header))
