@@ -1,5 +1,5 @@
-#ifdef MOTORSTORM_BIND_AUTO_FIXTURE
 #include "main_split.h"          /* MS_RENDER_SPLIT: the parts of the render section */
+#ifdef MOTORSTORM_BIND_AUTO_FIXTURE
 #include "native_bind_auto_api.h"
 #else
 #include "ppu_recomp.h"

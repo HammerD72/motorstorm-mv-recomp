@@ -1202,6 +1202,19 @@ def main():
         assert not survivors, f"{label}: mutants survived: {survivors}"
         print(f"PASS {label} modes=13 mutants={len(mutants)}", flush=True)
 
+    # The production branch of the adapter: ppu_recomp.h, no fixture define.
+    # That header exists only in a lifted tree, so the fixture builds above
+    # never compile this branch. With a tree on this machine the branch is
+    # compiled here (syntax only), and a local run finds a break of it in
+    # seconds. CI has no tree: there the build is the first compile.
+    if options.lifted is None:
+        local_tree = default_lifted_dir()
+        if local_tree is not None and Path(local_tree).is_dir():
+            for _, defines in BUILDS:
+                compile_obj(compiler, msvc, environment, None, [local_tree, VENDOR], HOOK, defines,
+                            warnings=True, syntax_only=True)
+            print("PASS production adapter: syntax of both builds with the local lifted tree", flush=True)
+
     # Part 3 & 4: lifted differential compare, shadow and optional timing.
     if options.lifted is not None:
         tree = default_lifted_dir() if options.lifted == "AUTO" else Path(options.lifted).resolve()
