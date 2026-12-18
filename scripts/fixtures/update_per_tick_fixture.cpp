@@ -5,7 +5,9 @@
 // The script selects the mode with the environment: UPT_CASE,
 // MS_UPDATE_PER_TICK, MS_UPDATE_LOG, MS_FRAME_TICKS and MS_PHYSICS_HZ. A bad
 // mode prints one `X message=` line. stdout holds the [update] lines, one
-// FAIL line per problem, and PASS or FAIL.
+// FAIL line per problem, and PASS or FAIL. The setup puts the game in the
+// race; the cases load and fallline set the state Load, and window sets each
+// state of the game flow in turn.
 
 #include "ppu_recomp.h"  // the stand-in
 #include "update_per_tick.h"
@@ -30,6 +32,10 @@ constexpr std::uint32_t toc = 0xE8A6C0u, globals = 0x1000u, mode = 0x2000u;
 constexpr std::uint32_t globals_cell = 0x900u;  // the word of g_pGlobalVars: *(TOC + 0x19C8)
 constexpr std::uint32_t t1_step = globals + 0x60u, mode_cell = globals + 0x68u, pause = globals + 0x6Cu;
 constexpr std::uint32_t words[] = {0xE87558u, 0xE8F2B8u, 0xE8E314u};
+// The window of the race. The MotorStorm construct (gpr[3]) holds the game
+// flow manager at +0x48; the state of the game flow is at manager + 0x68.
+constexpr std::uint32_t construct = 0x4000u, flow = 0x3000u, flow_state = flow + 0x68u;
+constexpr std::uint64_t race = 14, countdown = 13, load = 12, after_race = 15;
 // The words of a frame of two ticks: the step and 2 / 30 s.
 constexpr std::uint64_t frame_step = 66667u;
 constexpr std::uint32_t frame_word = 0x3D088889u;
@@ -78,6 +84,8 @@ void setup() {
     memory[mode + 0x14u] = 0x3F800000u;  // time rate 1.0
     memory[t1_step] = frame_step;
     for (const auto word : words) memory[word] = frame_word;
+    memory[construct + 0x48u] = flow;
+    memory[flow_state] = race;  // in the race unless the case sets another state
 }
 
 // The plan of the frame before, as keepPlan leaves it.
@@ -122,6 +130,78 @@ void case_off() {
     CHECK(opens == 0 && publishes == 0);
     CHECK(same_order({"body"}));
     words_of_the_frame("off");
+    CHECK(!update_per_tick::pass_active());
+    // In the race too: with the switch off the lifted update runs once per frame.
+    plan(2);
+    update_per_tick::run(&ctx, 0.0667f);
+    CHECK(calls.size() == 2);
+    if (calls.size() == 2) CHECK(!calls[1].pass_active && calls[1].entry_ticks == 2);
+    CHECK(opens == 0 && publishes == 0);
+    CHECK(same_order({"body", "body"}));
+}
+
+// The load of a level (the briefing stall of build cand30, issue 333): the
+// state of the game flow is Load, T1 is not paused and the plan holds ticks.
+// The vehicles stand on the grid. The loop must not run there: the lifted
+// update runs once with the time of the frame, and its Havok entry takes the
+// plan.
+void case_load() {
+    setup();
+    memory[flow_state] = load;
+    plan(2);
+    auto ctx = context(0.0667f);
+    update_per_tick::run(&ctx, 0.0667f);
+    CHECK(calls.size() == 1);
+    if (calls.size() == 1) {
+        CHECK(calls[0].dt == 0.0667f);
+        CHECK(!calls[0].pass_active && !calls[0].later_pass);
+        CHECK(calls[0].entry_ticks == 2);
+        CHECK(calls[0].t1_step == frame_step);
+        CHECK(calls[0].word == frame_word);
+    }
+    CHECK(opens == 0 && publishes == 0);
+    CHECK(same_order({"body"}));
+    words_of_the_frame("load");
+    CHECK(!update_per_tick::pass_active());
+}
+
+// The window of the race: the loop runs in the countdown and in the race
+// only. Load, the state after the race and a construct without a flow
+// manager keep the plain body.
+void case_window() {
+    auto ctx = context(0.0333f);
+    const std::uint64_t states[] = {load, countdown, race, after_race};
+    const bool expected[] = {false, true, true, false};
+    for (unsigned i = 0; i < 4; ++i) {
+        setup();
+        memory[flow_state] = states[i];
+        hooks = true;
+        plan(1);
+        update_per_tick::run(&ctx, 0.0333f);
+        CHECK(calls.size() == 1);
+        if (calls.size() == 1) {
+            CHECK(calls[0].pass_active == expected[i]);
+            CHECK(!calls[0].later_pass);
+            CHECK(calls[0].entry_ticks == 1);
+        }
+        const bool looped = expected[i];
+        CHECK(opens == (looped ? 1u : 0u));
+        CHECK(publishes == (looped ? 1u : 0u));
+        CHECK(same_order(looped ? std::vector<std::string>{"open", "body", "publish"}
+                                : std::vector<std::string>{"body"}));
+        CHECK(!update_per_tick::pass_active());
+    }
+    // A construct without a flow manager: the plain body, whatever stands at
+    // the address that a null manager would read.
+    setup();
+    memory[construct + 0x48u] = 0;
+    memory[0x68u] = race;
+    plan(1);
+    update_per_tick::run(&ctx, 0.0333f);
+    CHECK(calls.size() == 1);
+    if (calls.size() == 1) CHECK(!calls[0].pass_active);
+    CHECK(opens == 0 && publishes == 0);
+    CHECK(same_order({"body"}));
     CHECK(!update_per_tick::pass_active());
 }
 
@@ -235,6 +315,28 @@ void case_line() {
     update_per_tick::run(&ctx, 0.0667f);  // the counters started again
 }
 
+// The line of the plain body: one per second of host time, from the fallback
+// path too, with the state of the last call.
+void case_fallline() {
+    setup();
+    memory[flow_state] = load;
+    hooks = true;
+    auto ctx = context(0.0667f);
+    plan(2);
+    update_per_tick::run(&ctx, 0.0667f);  // starts the second
+    now_us = 500000;
+    plan(2);
+    update_per_tick::run(&ctx, 0.0667f);  // in the same second: no line
+    now_us = 1000001;
+    plan(2);
+    update_per_tick::run(&ctx, 0.0667f);  // one second passed: the line of the second
+    now_us = 2000001;
+    memory[pause] = 1;
+    plan(3);
+    update_per_tick::run(&ctx, 0.0667f);  // a paused game: the line holds the pause byte
+    memory[pause] = 0;
+}
+
 // The reader of the switch throws for a bad mode.
 void case_on() { (void)update_per_tick::on(); }
 
@@ -305,6 +407,9 @@ int main() {
         else if (selected == "rate0") case_rate0();
         else if (selected == "noglobals") case_noglobals();
         else if (selected == "line") case_line();
+        else if (selected == "load") case_load();
+        else if (selected == "window") case_window();
+        else if (selected == "fallline") case_fallline();
         else if (selected == "on") case_on();
         else if (selected == "log") case_log();
         else std::printf("FAIL unknown case %s\n", selected.c_str());

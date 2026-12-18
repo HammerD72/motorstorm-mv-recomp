@@ -116,31 +116,6 @@ bool on() {
     return value;
 }
 
-void line() {
-    if (!logging()) return;
-    const auto now = UPDATE_PER_TICK_NOW_US();
-    if (!lineState.started) {
-        lineState.started = true;
-        lineState.startUs = now;
-        return;
-    }
-    if (now - lineState.startUs < 1000000ULL) return;
-    std::fprintf(UPDATE_PER_TICK_OUT(),
-                 "[update] passes=%llu ticks=%llu havok=%llu sync=%llu char=%llu cam=%llu flow=%llu "
-                 "publish=%llu tid=%llu\n",
-                 static_cast<unsigned long long>(detail::counts[passes].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(detail::counts[ticks].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(detail::counts[havok].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(detail::counts[sync].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(detail::counts[character].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(detail::counts[camera].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(detail::counts[flow].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(detail::counts[publish].load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(UPDATE_PER_TICK_THREAD()));
-    for (auto& value : detail::counts) value.store(0, std::memory_order_relaxed);
-    lineState.startUs = now;
-}
-
 // The microseconds of one tick, as Timer::Step holds them for a frame of one
 // tick: the seconds of the tick in whole microseconds, rounded (0.031f is
 // 30999.998 us).
@@ -175,6 +150,31 @@ void frame_time_update_words_restore(std::uint32_t globals) {
 
 namespace {
 
+// The window of the race. MotorStorm construct + 0x48 holds the game flow
+// manager: row 23 of the lifted update calls GAMEFLOWMANAGER::onMsgUpdate
+// 0x00390BD4 with it (unit 002). The state word of the manager (+0x68) is 12
+// (Load) from the start of the load to the end of its streams, with the
+// vehicles on the grid and T1 unpaused. onMsgUpdate writes 13 (Countdown) at
+// 0x00391E08, 14 (Race) at 0x00391FB8 and 15 at 0x0039232C (the end of the
+// race). frame_time.cpp reads the same word: kState and kStateCountdown.
+// The loop of the wrapper ran in state 12 with build cand30: five ticks after
+// the placement the lifted HavokUpdate called the vtable word +0x14 of a
+// construct whose vtable was 0, and the ride stalled at the briefing.
+constexpr std::uint32_t kConstructFlow = 0x48u;
+constexpr std::uint32_t kFlowState = 0x68u;
+constexpr std::uint32_t kStateCountdown = 13u;
+constexpr std::uint32_t kStateRace = 14u;
+
+// True in the window of the race: the countdown or the race. Outside it (the
+// menus, the load of the level, the placement of the vehicles) the update of
+// the game runs as without the switch.
+bool in_race(std::uint32_t construct) {
+    const auto manager = vm_read32(construct + kConstructFlow);
+    if (!manager) return false;
+    const auto state = vm_read32(manager + kFlowState);
+    return state == kStateCountdown || state == kStateRace;
+}
+
 // The game pauses at GlobalVars + 0x6C and reads the time rate of its time
 // mode at GlobalVars + 0x68 (TimeMode + 0x14), as advancePlannedWorld does.
 bool loops(std::uint32_t globals, const physics_clock::FramePlan& plan) {
@@ -186,7 +186,63 @@ bool loops(std::uint32_t globals, const physics_clock::FramePlan& plan) {
     return rate > 0.0f;
 }
 
+// The guest words of the last call of the wrapper on this thread, for the
+// state fields of the [update] line.
+struct CallState {
+    std::uint32_t construct = 0;
+    std::uint32_t globals = 0;
+    unsigned prevTicks = 0;
+};
+thread_local CallState callState;
+
 } // namespace
+
+void line() {
+    if (!logging()) return;
+    const auto now = UPDATE_PER_TICK_NOW_US();
+    if (!lineState.started) {
+        lineState.started = true;
+        lineState.startUs = now;
+        return;
+    }
+    if (now - lineState.startUs < 1000000ULL) return;
+    // The state of the last call of the wrapper: the pause byte and the time
+    // rate of T1, the ticks of the plan that it took, its pass, and the state
+    // of the game flow. A read of a null word is not made: the runtime logs
+    // a null read as a guest fault.
+    std::uint32_t paused = 1, rateBits = 0;
+    if (callState.globals) {
+        paused = vm_read8(callState.globals + 0x6Cu);
+        const auto mode = vm_read32(callState.globals + 0x68u);
+        rateBits = mode ? vm_read32(mode + 0x14u) : 0x3F800000u;
+    }
+    float rate = 0.0f;
+    std::memcpy(&rate, &rateBits, sizeof(rate));
+    const auto manager = callState.construct ? vm_read32(callState.construct + kConstructFlow) : 0u;
+    const auto flowState = manager ? static_cast<std::int64_t>(vm_read32(manager + kFlowState)) : -1;
+    std::fprintf(UPDATE_PER_TICK_OUT(),
+                 "[update] passes=%llu ticks=%llu havok=%llu sync=%llu char=%llu cam=%llu flow=%llu "
+                 "publish=%llu tid=%llu loops=%llu fallback=%llu paused=%u rate=%lld prev_ticks=%u "
+                 "pass=%lld flow_state=%lld\n",
+                 static_cast<unsigned long long>(detail::counts[passes].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[ticks].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[havok].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[sync].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[character].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[camera].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[flow].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[publish].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(UPDATE_PER_TICK_THREAD()),
+                 static_cast<unsigned long long>(detail::counts[loop].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[fallback].load(std::memory_order_relaxed)),
+                 static_cast<unsigned>(paused),
+                 static_cast<long long>(static_cast<double>(rate) * 1000.0),
+                 static_cast<unsigned>(callState.prevTicks),
+                 static_cast<long long>(detail::pass),
+                 static_cast<long long>(flowState));
+    for (auto& value : detail::counts) value.store(0, std::memory_order_relaxed);
+    lineState.startUs = now;
+}
 
 void run(ppu_context* context, float dt) {
     (void)dt;
@@ -194,19 +250,28 @@ void run(ppu_context* context, float dt) {
         game_original_motorstorm_update(context);
         return;
     }
-    // HavokUpdate reads g_pGlobalVars at TOC + 0x19C8.
+    // HavokUpdate reads g_pGlobalVars at TOC + 0x19C8. gpr[3] is the
+    // MotorStorm construct: the this of the lifted update.
     const auto toc = static_cast<std::uint32_t>(context->gpr[2]);
+    const auto construct = static_cast<std::uint32_t>(context->gpr[3]);
     const auto globals = vm_read32(vm_read32(toc + 0x19C8u));
     const auto plan = physics_clock::takePrevious();
-    // A paused game, a time rate of 0 or a plan without a tick: the update of
-    // the game runs as without the switch, and its Havok entry takes the plan.
-    if (!loops(globals, plan)) {
+    callState.construct = construct;
+    callState.globals = globals;
+    callState.prevTicks = plan.ticks;
+    // Outside the window of the race, a paused game, a time rate of 0 or a
+    // plan without a tick: the update of the game runs as without the switch,
+    // and its Havok entry takes the plan.
+    if (!in_race(construct) || !loops(globals, plan)) {
         physics_clock::give_back(plan);
         count(passes);
+        count(fallback);
         game_original_motorstorm_update(context);
+        line();
         return;
     }
     vehicle_step_update_open();
+    count(loop);
     for (unsigned tick = 0; tick < plan.ticks; ++tick) {
         // One tick is rate / hz seconds. The first tick holds the carry of
         // the microsecond (firstSeconds).

@@ -5,8 +5,13 @@
    0, two ticks (two passes with the time of one tick each, the first pass
    with firstSeconds, the one-tick plan for the Havok entry, publication
    once), a plan without a tick, a paused game, a time rate of 0, no
-   GlobalVars, the [update] line of a frame of two ticks, the line off, and the
-   rejected values and combinations. A bad mode prints one `X message=` line.
+   GlobalVars, the load of a level (the state Load of the game flow with a
+   plan of two ticks: the plain body, as build cand30 needed), the race window
+   (the countdown and the race loop; Load, the state after the race and a
+   construct without a flow manager do not), the [update] line of a frame of
+   two ticks, the line of the plain body with the state of the last call, the
+   line off, and the rejected values and combinations. A bad mode prints one
+   `X message=` line.
 2. The mutants of the header and of the module: each text mutant must fail the
    audit, and the built mutant must fail a mode or fail to build. A surviving
    mutant stops the check.
@@ -17,8 +22,8 @@
    (the row of 0x004EBD10 and its wrapper), scripts/run.py (the launcher) and
    .github/workflows/source-audit.yml (the step in both jobs). The mutants of
    the call sites must fail the audit.
-4. The words of the time of T1 of the module equal the words of
-   frame_time.cpp.
+4. The words of the time of T1 and the state word of the game flow of the
+   module equal the words of frame_time.cpp.
 5. With --generated: the header and the module compile with the real
    ppu_recomp.h, the three host files pass the syntax check, and the sha256 of
    the lifted body func_004EBD10 equals the sha256 of the binding row.
@@ -63,8 +68,19 @@ LOG_MESSAGE = "MS_UPDATE_LOG must be 0 or 1"
 CONFLICT_MESSAGE = ("MS_UPDATE_PER_TICK does not run together with MS_CHARACTER_PER_TICK=1, "
                     "MS_CHARACTER_SYNC_PER_TICK=1, MS_ARM_RAGDOLL_DT_TICK=1, MS_ARM_RAGDOLL_DT_PLAN=1, "
                     "MS_ARM_RAGDOLL_TICK_DRIVE=1 or MS_ARM_RAGDOLL_PER_TICK=1")
-LINE_4 = "[update] passes=4 ticks=4 havok=4 sync=4 char=4 cam=4 flow=4 publish=3 tid=7\n"
-LINE_2 = "[update] passes=2 ticks=2 havok=2 sync=2 char=2 cam=2 flow=2 publish=1 tid=7\n"
+# The lines of the loop: rate is in thousandths, pass is -1 after the loop, and
+# the state of the game flow is the race (14). Three frames hold four passes
+# in the first second; one frame holds two passes in the second.
+LINE_4 = ("[update] passes=4 ticks=4 havok=4 sync=4 char=4 cam=4 flow=4 publish=3 tid=7 "
+          "loops=3 fallback=0 paused=0 rate=1000 prev_ticks=1 pass=-1 flow_state=14\n")
+LINE_2 = ("[update] passes=2 ticks=2 havok=2 sync=2 char=2 cam=2 flow=2 publish=1 tid=7 "
+          "loops=1 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14\n")
+# The lines of the plain body in the state Load (12): three frames, then one
+# frame of a paused game.
+LINE_FALLBACK = ("[update] passes=3 ticks=0 havok=3 sync=3 char=3 cam=3 flow=3 publish=0 tid=7 "
+                 "loops=0 fallback=3 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=12\n")
+LINE_FALLBACK_PAUSED = ("[update] passes=1 ticks=0 havok=1 sync=1 char=1 cam=1 flow=1 publish=0 tid=7 "
+                        "loops=0 fallback=1 paused=1 rate=1000 prev_ticks=3 pass=-1 flow_state=12\n")
 ON = {VARIABLE: "1"}
 
 MODES = {
@@ -75,7 +91,11 @@ MODES = {
     "paused": ({CASE: "paused", **ON}, "PASS\n"),
     "rate 0": ({CASE: "rate0", **ON}, "PASS\n"),
     "no globals": ({CASE: "noglobals", **ON}, "PASS\n"),
+    "load": ({CASE: "load", **ON}, "PASS\n"),
+    "race window": ({CASE: "window", **ON}, "PASS\n"),
     "line": ({CASE: "line", **ON, LOG_VARIABLE: "1"}, LINE_4 + LINE_2 + "PASS\n"),
+    "fallback line": ({CASE: "fallline", **ON, LOG_VARIABLE: "1"},
+                      LINE_FALLBACK + LINE_FALLBACK_PAUSED + "PASS\n"),
     "line off": ({CASE: "line", **ON}, "PASS\n"),
     "bad value": ({CASE: "on", VARIABLE: "2"}, f"X message={VALUE_MESSAGE}\n"),
     "bad log value": ({CASE: "log", **ON, LOG_VARIABLE: "2"}, f"X message={LOG_MESSAGE}\n"),
@@ -220,8 +240,34 @@ MODULE_MUTANTS = [
     ("words not restored", [
         ("    vm_write64(globals + kMainTimer + kTimerStep, updateWords.step);\n", "", 1),
         ("    for (std::size_t i = 0; i < word_count(); ++i) vm_write32(kFrameSecondWords[i], updateWords.bits[i]);\n", "", 1)]),
-    ("line without the thread", [('                 "publish=%llu tid=%llu\\n",\n',
-                                  '                 "publish=%llu\\n",\n', 1)]),
+    ("line without the thread", [('"publish=%llu tid=%llu loops=%llu', '"publish=%llu loops=%llu', 1),
+                                 ("                 static_cast<unsigned long long>(UPDATE_PER_TICK_THREAD()),\n",
+                                  "                 0,\n", 1)]),
+    # The race window (build cand30 stalled at the briefing: the loop ran in
+    # the state Load).
+    ("race window ignored", [("    if (!in_race(construct) || !loops(globals, plan)) {",
+                              "    if (!loops(globals, plan)) {", 1)]),
+    ("every state in the race window", [("    return state == kStateCountdown || state == kStateRace;\n",
+                                         "    return true;\n", 1)]),
+    ("race outside the window", [("    return state == kStateCountdown || state == kStateRace;\n",
+                                  "    return state == kStateCountdown;\n", 1)]),
+    ("no flow manager in the window", [("    if (!manager) return false;\n", "", 1)]),
+    ("loops not counted", [("    vehicle_step_update_open();\n    count(loop);\n",
+                            "    vehicle_step_update_open();\n", 1)]),
+    ("fallback not counted", [("        count(fallback);\n", "", 1)]),
+    ("fallback line not printed", [
+        ("        game_original_motorstorm_update(context);\n        line();\n        return;\n",
+         "        game_original_motorstorm_update(context);\n        return;\n", 1)]),
+    ("state of the call not kept", [
+        ("    callState.construct = construct;\n    callState.globals = globals;\n"
+         "    callState.prevTicks = plan.ticks;\n", "", 1)]),
+    ("pause byte not read", [("        paused = vm_read8(callState.globals + 0x6Cu);\n",
+                              "        paused = 0;\n", 1)]),
+    ("rate in units", [("                static_cast<long long>(static_cast<double>(rate) * 1000.0),\n",
+                       "                static_cast<long long>(rate),\n", 1)]),
+    ("flow state not read", [
+        ("    const auto flowState = manager ? static_cast<std::int64_t>(vm_read32(manager + kFlowState)) : -1;\n",
+         "    const auto flowState = static_cast<std::int64_t>(0);\n", 1)]),
 ]
 
 # The mutants of the call sites: (file, name, replacements).
@@ -354,9 +400,20 @@ def audit_module(text):
         "    if (!on() || !physics_clock::wholeTickFrames()) {\n        game_original_motorstorm_update(context);\n"
         "        return;\n    }\n",
         "    const auto plan = physics_clock::takePrevious();\n",
-        "        physics_clock::give_back(plan);\n        count(passes);\n"
-        "        game_original_motorstorm_update(context);\n        return;\n",
-        "    vehicle_step_update_open();\n",
+        # The race window: the loop runs in the countdown and in the race only.
+        "constexpr std::uint32_t kConstructFlow = 0x48u;\n",
+        "constexpr std::uint32_t kFlowState = 0x68u;\n",
+        "bool in_race(std::uint32_t construct) {\n"
+        "    const auto manager = vm_read32(construct + kConstructFlow);\n"
+        "    if (!manager) return false;\n"
+        "    const auto state = vm_read32(manager + kFlowState);\n"
+        "    return state == kStateCountdown || state == kStateRace;\n",
+        "    callState.construct = construct;\n    callState.globals = globals;\n"
+        "    callState.prevTicks = plan.ticks;\n",
+        "    if (!in_race(construct) || !loops(globals, plan)) {\n"
+        "        physics_clock::give_back(plan);\n        count(passes);\n        count(fallback);\n"
+        "        game_original_motorstorm_update(context);\n        line();\n        return;\n",
+        "    vehicle_step_update_open();\n    count(loop);\n",
         "    for (unsigned tick = 0; tick < plan.ticks; ++tick) {\n",
         "        const float seconds = tick ? plan.tickSeconds : plan.firstSeconds;\n",
         "        physics_clock::set_pass_tick(seconds);\n        frame_time_update_words(globals, seconds);\n"
@@ -386,9 +443,21 @@ def audit_module(text):
         "    for (std::size_t i = 0; i < word_count(); ++i) vm_write32(kFrameSecondWords[i], updateWords.bits[i]);\n",
         '    std::fprintf(UPDATE_PER_TICK_OUT(),\n'
         '                 "[update] passes=%llu ticks=%llu havok=%llu sync=%llu char=%llu cam=%llu flow=%llu "\n'
-        '                 "publish=%llu tid=%llu\\n",\n'))
-    for field in ("passes", "ticks", "havok", "sync", "character", "camera", "flow", "publish"):
+        '                 "publish=%llu tid=%llu loops=%llu fallback=%llu paused=%u rate=%lld prev_ticks=%u "\n'
+        '                 "pass=%lld flow_state=%lld\\n",\n'))
+    # The line reads the state of the last call: no read through a null word.
+    once("update_per_tick.cpp", text, (
+        "    if (callState.globals) {\n",
+        "        paused = vm_read8(callState.globals + 0x6Cu);\n",
+        "    const auto manager = callState.construct ? vm_read32(callState.construct + kConstructFlow) : 0u;\n",
+        "    const auto flowState = manager ? static_cast<std::int64_t>(vm_read32(manager + kFlowState)) : -1;\n",
+        "                static_cast<long long>(static_cast<double>(rate) * 1000.0),\n",
+        "                static_cast<unsigned>(callState.prevTicks),\n"))
+    for field in ("passes", "ticks", "havok", "sync", "character", "camera", "flow", "publish", "loop", "fallback"):
         assert f"counts[{field}].load(std::memory_order_relaxed))" in text, f"update_per_tick.cpp: the line has no {field}"
+    # The plain body and the loop each end with the line.
+    assert text.count("        line();\n        return;\n    }\n") == 1, "update_per_tick.cpp: the plain body prints no line"
+    assert text.count("    count(publish);\n    line();\n") == 1, "update_per_tick.cpp: the loop prints no line"
 
 
 def audit_sites(texts):
@@ -443,6 +512,13 @@ def words(text):
     match = re.search(r"kFrameSecondWords\[\] = \{([^}]*)\};", text)
     assert match, "kFrameSecondWords is not there"
     found["words"] = [int(value.strip().rstrip("u"), 16) for value in match.group(1).split(",")]
+    # The state word of the game flow: kState in frame_time.cpp, kFlowState in
+    # the module, and the state Countdown in both.
+    for key, names in (("state word", ("kFlowState", "kState")), ("countdown", ("kStateCountdown",))):
+        matches = [match for name in names
+                   for match in [re.search(rf"{name} = (0x[0-9A-Fa-f]+|\d+)u;", text)] if match]
+        assert matches, f"{names} are not there"
+        found[key] = int(matches[0].group(1), 0)
     return found
 
 

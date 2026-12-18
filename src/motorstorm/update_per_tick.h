@@ -11,6 +11,11 @@
 // word of T1 and the 1/30 s words. The Havok entry of a pass runs one tick
 // (updatePass in vehicle_step_log.cpp).
 //
+// The loop runs in the window of the race only: the countdown and the race of
+// the game flow. The menus, the load of a level and the placement of the
+// vehicles keep the update once per frame. The window and the pause and rate
+// tests are in src/motorstorm/update_per_tick.cpp.
+//
 // What stays per frame: the frame words, the pad, the render record, the
 // present and the audio.
 //
@@ -21,10 +26,12 @@
 // needs the name of the guest context type only: the lifted ppu_recomp.h and
 // the stand-ins of the host checks define a struct ppu_context.
 //
-// MS_UPDATE_LOG=1 prints one [update] line per second of host time. Each
-// field counts the calls of a system in the second: passes, ticks, havok,
-// sync, char, cam, flow and publish. The contract "once per tick" holds for
-// a system when its field equals `ticks` in each line of the race.
+// MS_UPDATE_LOG=1 prints one [update] line per second of host time, from the
+// loop and from the plain body. The fields passes, ticks, havok, sync, char,
+// cam, flow and publish count the calls of a system in the second; loop and
+// fallback count the frames of the loop and the frames with the plain body.
+// The contract "once per tick" holds for a system when its field equals
+// `ticks` in each line of the race.
 
 #pragma once
 #include <atomic>
@@ -46,6 +53,9 @@ enum Field : unsigned {
     camera,     // calls of the lifted CameraSystem::Update 0x00217168
     flow,       // calls of GAMEFLOWMANAGER::onMsgUpdate 0x00390BD4
     publish,    // publications of the present plan
+    loop,       // frames of the loop of the wrapper
+
+    fallback,   // frames with the plain body while the switch is on
     field_count
 };
 
@@ -66,11 +76,12 @@ inline thread_local std::int64_t pass = -1;
 // The entry of the wrapper of the lifted update. dt is f1 of the call: the
 // time of all the ticks of the frame. Off, the module calls the lifted update
 // once with dt. On, the module takes the plan of the frame before the Havok
-// entry does and calls the lifted update once per tick with the time of one
-// tick.
+// entry does and, in the window of the race, calls the lifted update once per
+// tick with the time of one tick. Outside the window it calls the lifted
+// update once with dt.
 void run(ppu_context* context, float dt);
 // The [update] line, when one second of host time passed. The frame thread
-// calls it after the loop of passes.
+// calls it after the loop of passes and after the plain body.
 void line();
 // The frame bookkeeping of vehicle_step_log.cpp: the Havok frame opens before
 // the first pass, and the present plan is published after the last pass.
