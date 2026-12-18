@@ -64,6 +64,10 @@ void game_original_evaluate_hierarchy(ppu_context*);
 void game_original_apply_ragdoll(ppu_context*);
 void game_original_transform_local_to_world(ppu_context*);
 
+void game_original_pose_model_space(ppu_context*);
+void game_original_ragdoll_pose_model_space(ppu_context*);
+void game_original_animated_update(ppu_context*);
+
 #ifdef MOTORSTORM_VEHICLE_STEP_FIXTURE
 // scripts/check_vehicle_step_log.py compiles this file with the clock of its
 // fixture. The fixture advances its clock by each frame.
@@ -1077,12 +1081,23 @@ constexpr std::uint32_t characterWorld = 0x10, characterPose = 0x5C, characterCo
 constexpr std::uint32_t controllerStates = 0xF0, boneRotation = 0x10;
 constexpr unsigned stateSteps = 64, ragdollBodyLimit = 64;
 
-bool armTrace() {
-    static const bool on = [] {
+// MS_ARM_TRACE: an unset value, an empty value or 0 is off, 1 prints the
+// [arm] line, 2 prints it with the rg record of the ragdoll base (the
+// diagnostic switches of the rider of the player, below). Another value
+// throws at the first read.
+unsigned armTraceLevel() {
+    static const unsigned level = [] {
         const char* mode = std::getenv("MS_ARM_TRACE");
-        return mode && *mode && std::strcmp(mode, "0") != 0;
+        if (!mode || !*mode || std::strcmp(mode, "0") == 0) return 0u;
+        if (std::strcmp(mode, "1") == 0) return 1u;
+        if (std::strcmp(mode, "2") == 0) return 2u;
+        throw std::runtime_error("MS_ARM_TRACE must be 0, 1 or 2");
     }();
-    return on;
+    return level;
+}
+
+bool armTrace() {
+    return armTraceLevel() != 0;
 }
 
 // MS_ARM_RAGDOLL_BLEND_ZERO=1 holds the blend weight of the ragdoll feedback
@@ -1173,6 +1188,14 @@ struct RagdollFrame {
     float before[arms][3]{}, after[arms][3]{};
     BodySample bodyBefore[arms], bodyAfter[arms];
     RagdollDtTrace dt;
+    // MS_ARM_TRACE=2: the ragdoll base of the call of DoRagdollFeedback of
+    // the player rider. animation and ragdollPose: the mid bone of each arm
+    // after hkPose::getPoseModelSpace and in the output of
+    // hkRagdollInstance::getPoseModelSpace. now and next: the translation
+    // rows of the two base matrices r6 and r7; velocity: (next - now) / dt.
+    // `base`: the call ran. `inside`: the call runs.
+    bool base = false, inside = false;
+    float animation[arms][3]{}, ragdollPose[arms][3]{}, now[3]{}, next[3]{}, velocity[3]{};
 };
 
 struct ArmFrame {
@@ -1250,6 +1273,18 @@ void readMidBones(std::uint32_t self, float (*position)[3]) {
         const int mid = controller ? guestInt(controller + 8 + 4 * a) : -1;
         if (transforms && mid >= 0 && static_cast<std::uint32_t>(mid) < boneLimit)
             readPosition(transforms + boneBytes * static_cast<std::uint32_t>(mid), position[a]);
+    }
+}
+
+// The position of the mid bone of each arm in an array of 48 bytes per bone
+// of the rider of the player (MS_ARM_TRACE=2). `offset` is the translation
+// in a bone.
+void readArmBones(std::uint32_t transforms, std::uint32_t offset, float (*position)[3]) {
+    const auto controller = vm_read32(ragdollFrame.self + characterController);
+    for (unsigned a = 0; a < arms; ++a) {
+        const int mid = controller ? guestInt(controller + 8 + 4 * a) : -1;
+        if (transforms && mid >= 0 && static_cast<std::uint32_t>(mid) < boneLimit)
+            readPosition(transforms + boneBytes * static_cast<std::uint32_t>(mid) + offset, position[a]);
     }
 }
 
@@ -1567,6 +1602,31 @@ void armTraceLine(const ArmFrame& frame) {
         appendPosition(line, used, ragdoll.bodyAfter[a].position);
         appendText(line, used, armLineBytes, " av=");
         appendPosition(line, used, ragdoll.bodyAfter[a].velocity);
+    }
+    // MS_ARM_TRACE=2: the rg record of the ragdoll base of the call of
+    // DoRagdollFeedback that ran for this line.
+    if (armTraceLevel() == 2) {
+        if (!ragdoll.active || !ragdoll.base) {
+            appendText(line, used, armLineBytes, " | rg -");
+        } else {
+            appendText(line, used, armLineBytes, " | rg A=");
+            appendPosition(line, used, ragdoll.animation[0]);
+            appendText(line, used, armLineBytes, " Rm=");
+            appendPosition(line, used, ragdoll.ragdollPose[0]);
+            appendText(line, used, armLineBytes, " Tn=%.4f,%.4f,%.4f Tx=%.4f,%.4f,%.4f",
+                       static_cast<double>(ragdoll.now[0]), static_cast<double>(ragdoll.now[1]),
+                       static_cast<double>(ragdoll.now[2]), static_cast<double>(ragdoll.next[0]),
+                       static_cast<double>(ragdoll.next[1]), static_cast<double>(ragdoll.next[2]));
+            if (std::isfinite(ragdoll.velocity[0]))
+                appendText(line, used, armLineBytes, " X=%.4f,%.4f,%.4f", static_cast<double>(ragdoll.velocity[0]),
+                           static_cast<double>(ragdoll.velocity[1]), static_cast<double>(ragdoll.velocity[2]));
+            else
+                appendText(line, used, armLineBytes, " X=-");
+            appendText(line, used, armLineBytes, " A1=");
+            appendPosition(line, used, ragdoll.animation[1]);
+            appendText(line, used, armLineBytes, " Rm1=");
+            appendPosition(line, used, ragdoll.ragdollPose[1]);
+        }
     }
     std::fprintf(stderr, "%s\n", line);
     std::fflush(stderr);
@@ -2615,15 +2675,234 @@ void armRagdollTickDriveSave(ppu_context* context) {
 
 } // namespace
 
+namespace {
+
+// The diagnostic switches of the ragdoll base of the player rider (chain L
+// of issue 333). An unset value or 0 is off, 1 is on, another value throws at
+// the first read. Each switch acts at tick 1 and more of a frame, for the
+// rider of the player only, and needs MS_CHARACTER_PER_TICK=1.
+// MS_RAG_BASE_FIRST_TICK: DoRagdollFeedback gets the two base matrices (r6
+// and r7) of the first tick of the frame, from a scratch frame on the guest
+// stack. MS_RAG_NEXT_NOW: r7 keeps the matrix of the tick with the
+// translation row of r6: the prediction X * dt is off. With both on
+// MS_RAG_NEXT_NOW runs last. MS_RAG_ANIM_HOLD: AnimatedObject::Update runs
+// with dt 0. Each prints one [ragdiag] line per session when it first acts.
+constexpr unsigned ragdollBaseFirstTick = 0, ragdollNextNow = 1, ragdollAnimHold = 2, ragdollDiagnosticCount = 3;
+const char* const ragdollDiagnosticNames[] = {"MS_RAG_BASE_FIRST_TICK", "MS_RAG_NEXT_NOW", "MS_RAG_ANIM_HOLD"};
+static_assert(sizeof(ragdollDiagnosticNames) / sizeof(ragdollDiagnosticNames[0]) == ragdollDiagnosticCount,
+              "one name per ragdoll diagnostic");
+const char* const ragdollDiagnosticRejected[] = {
+    "MS_RAG_BASE_FIRST_TICK must be 0 or 1", "MS_RAG_NEXT_NOW must be 0 or 1", "MS_RAG_ANIM_HOLD must be 0 or 1"};
+
+struct RagdollSwitches {
+    bool on[ragdollDiagnosticCount] = {};
+    bool any = false;
+};
+
+RagdollSwitches& ragdollSwitches() {
+    static thread_local RagdollSwitches value = [] {
+        RagdollSwitches parsed;
+        for (unsigned d = 0; d != ragdollDiagnosticCount; ++d) {
+            const char* mode = std::getenv(ragdollDiagnosticNames[d]);
+            if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+                throw std::runtime_error(ragdollDiagnosticRejected[d]);
+            parsed.on[d] = mode && std::strcmp(mode, "0") != 0;
+            parsed.any = parsed.any || parsed.on[d];
+        }
+        if (parsed.any && !character_tick::on())
+            throw std::runtime_error(
+                "MS_RAG_BASE_FIRST_TICK, MS_RAG_NEXT_NOW and MS_RAG_ANIM_HOLD need MS_CHARACTER_PER_TICK=1");
+        return parsed;
+    }();
+    return value;
+}
+
+// One line per session for the diagnostic that acts.
+void ragdollAnnounce(unsigned diagnostic) {
+    static std::atomic<bool> announced[ragdollDiagnosticCount] = {};
+    if (announced[diagnostic].exchange(true, std::memory_order_relaxed)) return;
+    std::fprintf(stderr, "[ragdiag] %s=1\n", ragdollDiagnosticNames[diagnostic]);
+    std::fflush(stderr);
+}
+
+// The registers that a diagnostic call of DoRagdollFeedback changes: the
+// caller restores them after the body.
+struct RagdollSaved {
+    std::uint64_t r1 = 0, r6 = 0, r7 = 0;
+    bool redirected = false;
+};
+
+// The scratch frame of a diagnostic call on the guest stack, below r1 of the
+// call: the back chain at +0x00, the linkage area of the callee free below
+// +0x60, the two base matrices at +0x60 and +0xA0.
+constexpr std::uint64_t ragdollScratchBytes = 0xE0, ragdollScratchNow = 0x60, ragdollScratchNext = 0xA0;
+constexpr unsigned matrixWords = matrixBytes / 4, matrixRowWord = matrixRow / 4;
+// hkPose::getPoseModelSpace 0x9BF690 returns an array of hkTransform: the
+// translation is at +0x10 of the 48 bytes of a bone. The call of
+// DoRagdollFeedback returns to 0x002434E0.
+// hkRagdollInstance::getPoseModelSpace 0x9A1F40 fills an array of
+// hkQsTransform: the translation is at +0x00. The call returns to 0x00243778
+// with the hkRagdollInstance of the rider in r3. The call of
+// AnimatedObject::Update in Character::Update returns to 0x00238978.
+constexpr std::uint32_t modelTranslation = 0x10, feedbackPoseReturn = 0x002434E0,
+                     feedbackRagdollPoseReturn = 0x00243778, characterUpdateReturn = 0x00238978;
+
+// MS_RAG_BASE_FIRST_TICK: the two base matrices of the first tick.
+struct RagdollBase {
+    std::uint32_t now[matrixWords] = {}, next[matrixWords] = {};
+    bool saved = false;
+};
+thread_local RagdollBase ragdollBase;
+
+void readMatrix(std::uint64_t address, std::uint32_t* words) {
+    for (unsigned w = 0; w != matrixWords; ++w) words[w] = vm_read32(address + 4 * w);
+}
+
+void writeMatrix(std::uint64_t address, const std::uint32_t* words) {
+    for (unsigned w = 0; w != matrixWords; ++w) vm_write32(address + 4 * w, words[w]);
+}
+
+// The Character of r3 is the rider of the vehicle of the player.
+bool playerRider(ppu_context* context) {
+    const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    const std::uint32_t player = playerEid(context);
+    return player && self && vm_read32(self + characterVehicle) == player;
+}
+
+// The entry of DoRagdollFeedback for the rider of the player. Trace level 2
+// keeps the ragdoll base of the call for the rg record: the translation rows
+// of the two base matrices r6 (the world matrix of the Character) and r7
+// (the same with Tn + X * dt, built by Character::ApplyRagdoll at 0x238248)
+// and X = (Tx - Tn) / dt. The two base switches replace r6 and r7 at tick 1
+// and more. Returns true when the caller runs ragdollFeedbackExit.
+bool ragdollFeedbackEntry(ppu_context* context, RagdollSaved& saved, float dt) {
+    RagdollFrame& frame = ragdollFrame;
+    const auto controller = static_cast<std::uint32_t>(context->gpr[3]);
+    if (!frame.active || controller != vm_read32(frame.self + characterRagdoll)) return false;
+    const unsigned level = armTraceLevel();
+    const RagdollSwitches& switches = ragdollSwitches();
+    if (level != 2 && !switches.on[ragdollBaseFirstTick] && !switches.on[ragdollNextNow]) return false;
+    // r1, r6 and r7 of the entry come back after the body.
+    saved.r1 = context->gpr[1];
+    saved.r6 = context->gpr[6];
+    saved.r7 = context->gpr[7];
+    const unsigned index = character_tick::index();
+    if (level == 2) {
+        readPosition(static_cast<std::uint32_t>(context->gpr[6]) + matrixRow, frame.now);
+        readPosition(static_cast<std::uint32_t>(context->gpr[7]) + matrixRow, frame.next);
+        for (unsigned c = 0; c < 3; ++c)
+            frame.velocity[c] = dt > 0.0f ? (frame.next[c] - frame.now[c]) / dt : std::nanf("");
+        frame.base = true;
+    }
+    frame.inside = true;
+    std::uint32_t now[matrixWords] = {}, next[matrixWords] = {};
+    bool scratch = false;
+    if (switches.on[ragdollBaseFirstTick]) {
+        ragdollAnnounce(ragdollBaseFirstTick);
+        if (index) {
+            if (ragdollBase.saved) {
+                std::memcpy(now, ragdollBase.now, sizeof(now));
+                std::memcpy(next, ragdollBase.next, sizeof(next));
+                scratch = true;
+            }
+        } else {
+            readMatrix(context->gpr[6], ragdollBase.now);
+            readMatrix(context->gpr[7], ragdollBase.next);
+            ragdollBase.saved = true;
+        }
+    }
+    if (switches.on[ragdollNextNow]) {
+        ragdollAnnounce(ragdollNextNow);
+        if (index) {
+            readMatrix(context->gpr[6], now);
+            readMatrix(context->gpr[7], next);
+            for (unsigned w = 0; w != 4; ++w) next[matrixRowWord + w] = now[matrixRowWord + w];
+            scratch = true;
+        }
+    }
+    if (scratch) {
+        // r1 of the call is 16 byte aligned: the frame and its matrices are too.
+        saved.redirected = true;
+        const std::uint64_t address = saved.r1 - ragdollScratchBytes;
+        vm_write64(address, saved.r1);
+        writeMatrix(address + ragdollScratchNow, now);
+        writeMatrix(address + ragdollScratchNext, next);
+        context->gpr[1] = address;
+        context->gpr[6] = address + ragdollScratchNow;
+        context->gpr[7] = address + ragdollScratchNext;
+    }
+    return true;
+}
+
+// The exit of the call of DoRagdollFeedback: r1, r6 and r7 are those of the
+// entry.
+void ragdollFeedbackExit(ppu_context* context, const RagdollSaved& saved) {
+    ragdollFrame.inside = false;
+    context->gpr[6] = saved.r6;
+    context->gpr[7] = saved.r7;
+    if (saved.redirected) context->gpr[1] = saved.r1;
+}
+
+} // namespace
+
 // RagDollController::DoRagdollFeedback 0x2432B0.
 // MS_ARM_RAGDOLL_DT_TICK=1 sets dt to one tick for the player rider.
 // MS_ARM_RAGDOLL_DT_PLAN=1 sets dt to the time of the ticks of the plan of
-// the frame. The two switches do not run together.
+// the frame. The two switches do not run together. MS_ARM_TRACE=2 keeps the
+// ragdoll base of the call of the player rider; MS_RAG_BASE_FIRST_TICK and
+// MS_RAG_NEXT_NOW change the base matrices of the call at tick 1 and more.
 void motorstorm_observe_ragdoll_feedback(ppu_context* context) {
+    // The dt of the call built r7 in ApplyRagdoll: read it before the three
+    // switches below change it.
+    const float dt = static_cast<float>(context->fpr[1]);
     if (armRagdollDtPlanOn()) armRagdollDtPlanFeedback(context);
     if (armRagdollDtTickOn()) armRagdollDtFeedback(context);
     if (armRagdollTickDriveOn()) armRagdollTickDriveFeedback(context);
+    RagdollSaved saved;
+    const bool rider = ragdollFeedbackEntry(context, saved, dt);
     game_original_ragdoll_feedback(context);
+    if (rider) ragdollFeedbackExit(context, saved);
+}
+
+// hkPose::getPoseModelSpace 0x9BF690. MS_ARM_TRACE=2: the call of
+// DoRagdollFeedback of the player rider (lr 0x002434E0, r3 the pose of the
+// rider) keeps the animation side A of the rg record after the body: the
+// mid bone of each arm in the model-space array of the pose (+0x10).
+void motorstorm_observe_pose_model_space(ppu_context* context) {
+    const auto pose = static_cast<std::uint32_t>(context->gpr[3]);
+    const bool capture = context->lr == feedbackPoseReturn && armTraceLevel() == 2 && ragdollFrame.inside &&
+                         pose == vm_read32(ragdollFrame.self + characterPose);
+    game_original_pose_model_space(context);
+    if (capture) readArmBones(vm_read32(pose + 0x10), modelTranslation, ragdollFrame.animation);
+}
+
+// hkRagdollInstance::getPoseModelSpace 0x9A1F40. MS_ARM_TRACE=2: the call
+// of DoRagdollFeedback of the player rider (lr 0x00243778, r3 the instance
+// of the rider) keeps the ragdoll side Rm of the rg record after the body:
+// the mid bone of each arm in the output array r4.
+void motorstorm_observe_ragdoll_pose_model_space(ppu_context* context) {
+    const auto instance = static_cast<std::uint32_t>(context->gpr[3]);
+    const auto output = static_cast<std::uint32_t>(context->gpr[4]);
+    const bool capture = context->lr == feedbackRagdollPoseReturn && armTraceLevel() == 2 && ragdollFrame.inside &&
+                         instance && instance == ragdollInstance(ragdollFrame.self);
+    game_original_ragdoll_pose_model_space(context);
+    if (capture) readArmBones(output, 0, ragdollFrame.ragdollPose);
+}
+
+// AnimatedObject::Update 0x5A6890. MS_RAG_ANIM_HOLD=1: the call of
+// Character::Update 0x238814 (lr 0x00238978) of the player rider runs with
+// dt 0 at tick 1 and more of a frame. f1 comes back after the body.
+void motorstorm_observe_animated_update(ppu_context* context) {
+    const RagdollSwitches& switches = ragdollSwitches();
+    bool hold = false;
+    if (switches.on[ragdollAnimHold] && context->lr == characterUpdateReturn && playerRider(context)) {
+        ragdollAnnounce(ragdollAnimHold);
+        hold = character_tick::index() >= 1;
+    }
+    const double dt = context->fpr[1];
+    if (hold) context->fpr[1] = 0.0;
+    game_original_animated_update(context);
+    if (hold) context->fpr[1] = dt;
 }
 
 // hkRagdollRigidBodyController::driveToPose 0x9A02E4.
@@ -2639,7 +2918,7 @@ void motorstorm_observe_apply_ragdoll(ppu_context* context) {
     if (armRagdollTickDriveOn()) armRagdollTickDriveStart(context);
     if (armRagdollPerTickOn() && !armRagdollPerTickNatural(context)) return;
     RagdollFrame* frame = nullptr;
-    if (armTrace()) {
+    if (armTrace() || ragdollSwitches().any) {
         const auto self = static_cast<std::uint32_t>(context->gpr[3]);
         const std::uint32_t player = playerEid(context);
         if (player && self && vm_read32(self + characterVehicle) == player) {

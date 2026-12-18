@@ -82,9 +82,20 @@ FUNCTIONS = (
      "7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807"),
     ("func_009A02E4", "game_original_drive_to_pose", "motorstorm_observe_drive_to_pose",
      "38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f4"),
+    # The ragdoll base of the player rider (issue 333, chain L): see the
+    # contracts RAGDOLL_POSE_MODEL_SPACE, RAGDOLL_INSTANCE_POSE_MODEL_SPACE
+    # and ANIMATED_UPDATE.
+    ("func_009BF690", "game_original_pose_model_space", "motorstorm_observe_pose_model_space",
+     "dc1af5cf35d8922b6ae5fae5d3c32f0552ca456c8f9e7688325fa3d6e0320c6a"),
+    ("func_009A1F40", "game_original_ragdoll_pose_model_space", "motorstorm_observe_ragdoll_pose_model_space",
+     "fdfd86d07125d62929470718d9df6235962f86f5b82ea6f07fa57a760e73692d"),
+    ("func_005A6890", "game_original_animated_update", "motorstorm_observe_animated_update",
+     "083271465a8daf13722311594da3623bec05436b12ee23ff65af51d45b35d86f"),
 )
-# The ragdoll drive with the tick as dt (candidate E of issue 333): the entry before the last.
-DT_FUNCTION = FUNCTIONS[-2]
+# The ragdoll drive with the tick as dt (candidate E of issue 333).
+DT_FUNCTION = next(entry for entry in FUNCTIONS if entry[1] == "game_original_ragdoll_feedback")
+# The ragdoll drive refreshed at each further tick (candidate D form 1).
+DRIVE_FUNCTION = next(entry for entry in FUNCTIONS if entry[1] == "game_original_drive_to_pose")
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
 TRAJECTORY_VARIABLE = "MS_VEHICLE_TRAJECTORY"
@@ -147,8 +158,8 @@ REGISTRATION_MUTANTS = (
     ("tick drive contract with another body sha", "script",
      ("    '38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f4',\n    'func_009A02E4',",
       "    '38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f5',\n    'func_009A02E4',")),
-    ("tick drive hook without original", "hook", (f"void {FUNCTIONS[-1][1]}(ppu_context*);", "")),
-    ("tick drive hook with another entry", "hook", (f"void {FUNCTIONS[-1][2]}(ppu_context* context) {{",
+    ("tick drive hook without original", "hook", (f"void {DRIVE_FUNCTION[1]}(ppu_context*);", "")),
+    ("tick drive hook with another entry", "hook", (f"void {DRIVE_FUNCTION[2]}(ppu_context* context) {{",
                                               "void motorstorm_count_drive_to_pose(ppu_context* context) {")),
     # The ragdoll drive with the tick as dt (candidate E of issue 333).
     ("ragdoll dt contract missing", "script", (DT_CONTRACT, "")),
@@ -202,7 +213,7 @@ def audit_registration(cmake, build, script, hook):
     # The contract of the drive refreshed at each further tick stands once,
     # with its body sha, before the program entry.
     assert script.count(DRIVE_CONTRACT) == 1, f"tick drive contract occurs {script.count(DRIVE_CONTRACT)} times"
-    _symbol, original, native, sha = FUNCTIONS[-1]
+    _symbol, original, native, sha = DRIVE_FUNCTION
     body = f"    '{sha}',\n    'func_009A02E4', '{original}', '{native}')"
     assert script.count(body) == 1, "Reference body identity changed: tick drive contract"
     assert script.find(DRIVE_CONTRACT) < script.find("if __name__ == '__main__':"), \
@@ -254,6 +265,7 @@ HEADER = ("#pragma once\n#include <cstdint>\n"
           "void vm_write64(std::uint64_t address, std::uint64_t value);\n")
 FIXTURE = r'''#include "ppu_recomp.h"
 #include "physics_clock.h"
+#include "character_tick.h"
 #include "transform_jobs.h"
 #include <chrono>
 #include <cstdint>
@@ -280,6 +292,9 @@ void motorstorm_observe_apply_ragdoll(ppu_context*);
 void motorstorm_observe_transform_local_to_world(ppu_context*);
 void motorstorm_observe_ragdoll_feedback(ppu_context*);
 void motorstorm_observe_drive_to_pose(ppu_context*);
+void motorstorm_observe_pose_model_space(ppu_context*);
+void motorstorm_observe_ragdoll_pose_model_space(ppu_context*);
+void motorstorm_observe_animated_update(ppu_context*);
 void riderOf(std::uint32_t self);
 
 namespace {
@@ -325,6 +340,12 @@ unsigned carried = 0;
 // stop on a read of this range.
 std::uint32_t guest[0xC000 / 4];
 bool guestMapped;
+// The ragdoll base of the player rider (MS_VEHICLE_STEP_FIXTURE_TEST=ragdiag
+// and =ragdiagarms). ragdiagOn: the test runs. ragdiagRound counts the
+// ApplyRagdoll calls of the rider; each round writes its two base matrices.
+// ragdiagForeign is 10 while a stand-in answers a call that is not one of the
+// two calls of DoRagdollFeedback: its bones differ.
+int ragdiagOn = 0, ragdiagRound = 0, ragdiagForeign = 0;
 // The characters whose IKFixUp runs inside each world step of the stand-in
 // of HavokUpdate. In the game, Character::Update 0x238814 runs inside
 // HavokUpdate on the thread of the entry, before the tick line.
@@ -586,6 +607,10 @@ std::uint64_t vm_read64(std::uint64_t address) {
     if (address == 0x1050) return sample;
     // The fixed step of the time mode, in microseconds.
     if (address == 0x1000) return 33333;
+    // The back chain of the scratch frame of a ragdoll diagnostic.
+    if (ragdiagOn && guestMapped && address >= 0x3000u && address < 0xC000u)
+        return static_cast<std::uint64_t>(guest[address / 4]) |
+               static_cast<std::uint64_t>(guest[address / 4 + 1]) << 32;
     if (address != 0x1060) std::abort();
     return delta;
 }
@@ -1147,6 +1172,23 @@ float guestFloatAt(std::uint32_t address) {
     return value;
 }
 extern int dtRound, dtWrongController, dtRoundNumber;
+// The two base matrices of the round of the ragdoll base test: r6 at 0x8000
+// and r7 at 0x8040, 16 words each; word w is 0xA0000000 + 0x100 * m + w. The
+// translation row of r6 is Tn = (10 + round, 20, 30); that of r7 is
+// Tn + X * dt with X = (3, -1.5, 0). The last word of each row is 1.
+void ragdiagMatrices(float dt) {
+    const float now[3] = {10.0f + static_cast<float>(ragdiagRound), 20.0f, 30.0f}, x[3] = {3.0f, -1.5f, 0.0f};
+    for (int w = 0; w != 16; ++w) {
+        put(0x8000 + 4 * w, 0xA0000000u + static_cast<std::uint32_t>(w));
+        put(0x8040 + 4 * w, 0xA0000100u + static_cast<std::uint32_t>(w));
+    }
+    for (int c = 0; c != 3; ++c) {
+        putFloat(0x8030 + 4 * c, now[c]);
+        putFloat(0x8070 + 4 * c, now[c] + x[c] * dt);
+    }
+    putFloat(0x803C, 1.0f);
+    putFloat(0x807C, 1.0f);
+}
 void game_original_apply_ragdoll(ppu_context* ctx) {
     for (int b = 3; b != 10; ++b) putFloat(0x8600 + 48 * b, static_cast<float>(b) + 0.75f);
     putFloat(0x8F20, 11.0f);
@@ -1162,6 +1204,41 @@ void game_original_apply_ragdoll(ppu_context* ctx) {
         motorstorm_observe_ragdoll_feedback(&feedback);
         std::printf("[fa] self=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]),
                     static_cast<double>(static_cast<float>(ctx->fpr[1])));
+    }
+    if (ragdiagOn) {
+        // Character::Update 0x238814 calls AnimatedObject::Update 0x5A6890
+        // with the Character in r3 and the dt in f1.
+        ppu_context anim{};
+        anim.gpr[2] = ctx->gpr[2];
+        anim.gpr[3] = ctx->gpr[3];
+        anim.fpr[1] = ctx->fpr[1];
+        anim.lr = 0x00238978;
+        motorstorm_observe_animated_update(&anim);
+        // ApplyRagdoll 0x237FC4 calls DoRagdollFeedback at 0x2382BC: r3 the
+        // controller ([self + 0x350]), r4 the pose ([self + 0x5C]), f1 the
+        // dt, r6 the world matrix at self + 0x10, r7 the copy at sp + 0x120,
+        // r1 the stack of ApplyRagdoll.
+        const bool rider = static_cast<std::uint32_t>(ctx->gpr[3]) == 0xB000;
+        if (rider) {
+            ++ragdiagRound;
+            ragdiagMatrices(static_cast<float>(ctx->fpr[1]));
+        }
+        // Round 4 of the rider: ApplyRagdoll takes its init branch and does
+        // not call DoRagdollFeedback.
+        if (!rider || ragdiagRound != 4) {
+            ppu_context feedback{};
+            feedback.gpr[2] = ctx->gpr[2];
+            feedback.gpr[3] = vm_read32(static_cast<std::uint32_t>(ctx->gpr[3]) + 0x350);
+            feedback.gpr[4] = vm_read32(static_cast<std::uint32_t>(ctx->gpr[3]) + 0x5C);
+            feedback.gpr[1] = 0xBF00;
+            feedback.gpr[6] = 0x8000;
+            feedback.gpr[7] = 0x8040;
+            feedback.fpr[1] = ctx->fpr[1];
+            motorstorm_observe_ragdoll_feedback(&feedback);
+            // After the call r1, r6 and r7 are those of the entry.
+            std::printf("[rgx] r1=%llX r6=%X r7=%X\n", static_cast<unsigned long long>(feedback.gpr[1]),
+                        static_cast<unsigned>(feedback.gpr[6]), static_cast<unsigned>(feedback.gpr[7]));
+        }
     }
     if (!perTickRound) return;
     std::printf("[fb] self=%X toc=%X b=%d dt=%.4f pose=%.1f tick=%d\n",
@@ -1198,6 +1275,60 @@ const std::uint32_t driveWorld = 0x9400;
 void game_original_ragdoll_feedback(ppu_context* ctx) {
     const float dt = static_cast<float>(ctx->fpr[1]);
     std::printf("[fe] ctl=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]), static_cast<double>(dt));
+    if (ragdiagOn) {
+        // The lifted callee builds its frame below r1 and stores its register
+        // arguments in the linkage area of its caller (r1 + 0x08 to r1 + 0x28).
+        const auto r1 = ctx->gpr[1];
+        vm_write64(r1 - 0x250, r1);
+        vm_write64(r1 + 0x08, 0x1111111111111111ull);
+        vm_write64(r1 + 0x10, 0x2222222222222222ull);
+        vm_write64(r1 + 0x18, ctx->gpr[3]);
+        vm_write64(r1 + 0x20, ctx->gpr[4]);
+        vm_write64(r1 + 0x28, ctx->gpr[2]);
+        const auto r6 = static_cast<std::uint32_t>(ctx->gpr[6]), r7 = static_cast<std::uint32_t>(ctx->gpr[7]);
+        std::printf("[rg] ctl=%X r1=%llX back=%llX r6=%X w6=%08X r7=%X w7=%08X row6=%.4f,%.4f,%.4f"
+                    " row7=%.4f,%.4f,%.4f\n",
+                    static_cast<unsigned>(ctx->gpr[3]), static_cast<unsigned long long>(r1),
+                    static_cast<unsigned long long>(vm_read64(r1)), r6, vm_read32(r6), r7, vm_read32(r7),
+                    static_cast<double>(guestFloatAt(r6 + 0x30)), static_cast<double>(guestFloatAt(r6 + 0x34)),
+                    static_cast<double>(guestFloatAt(r6 + 0x38)), static_cast<double>(guestFloatAt(r7 + 0x30)),
+                    static_cast<double>(guestFloatAt(r7 + 0x34)), static_cast<double>(guestFloatAt(r7 + 0x38)));
+        // 0x2434DC: r3 the pose (r4 of the call). 0x243778: r3 the instance
+        // ([controller + 0x14]), r4 the output array, r5 sp + 0xC0.
+        const auto instance = vm_read32(static_cast<std::uint32_t>(ctx->gpr[3]) + 0x14);
+        const auto pose = static_cast<std::uint32_t>(ctx->gpr[4]);
+        ppu_context call{};
+        call.gpr[2] = ctx->gpr[2];
+        call.gpr[3] = pose;
+        call.lr = 0x002434E0;
+        motorstorm_observe_pose_model_space(&call);
+        call.gpr[3] = instance;
+        call.gpr[4] = 0x8250;
+        call.gpr[5] = 0xB800;
+        call.lr = 0x00243778;
+        motorstorm_observe_ragdoll_pose_model_space(&call);
+        // Four calls that are not the two of DoRagdollFeedback: another pose
+        // at the return of the pose call, the pose of the rider from another
+        // site, another instance at the return of the ragdoll pose call, and
+        // the instance of the rider from another site. Their bones differ.
+        ragdiagForeign = 10;
+        call.gpr[3] = 0x8080;
+        call.lr = 0x002434E0;
+        motorstorm_observe_pose_model_space(&call);
+        call.gpr[3] = pose;
+        call.lr = 0;
+        motorstorm_observe_pose_model_space(&call);
+        call.gpr[3] = 0x9900;
+        call.gpr[4] = 0x8250;
+        call.lr = 0x00243778;
+        motorstorm_observe_ragdoll_pose_model_space(&call);
+        // The stand-in of the call before sets r4 to 0: the output array is set again.
+        call.gpr[3] = instance;
+        call.gpr[4] = 0x8250;
+        call.lr = 0;
+        motorstorm_observe_ragdoll_pose_model_space(&call);
+        ragdiagForeign = 0;
+    }
     if (driveRound) {
         ppu_context drive{};
         drive.lr = 0x00243ADC;
@@ -1268,6 +1399,44 @@ void game_original_drive_to_pose(ppu_context* ctx) {
     // A callee changes the volatile registers.
     ctx->fpr[1] = 9.0;
     ctx->gpr[3] = ctx->gpr[6] = 0;
+}
+
+// The stand-ins of the ragdoll base test (ragdiag). hkPose::getPoseModelSpace
+// 0x9BF690: r3 the pose; the body writes the model-space array of the pose
+// (+0x10): hkTransform bones of 48 bytes with the translation at +0x10. The
+// translation of the mid bones 3 and 8 is (bone + 0.25, round + foreign,
+// -(bone + 0.25)).
+void game_original_pose_model_space(ppu_context* ctx) {
+    const auto transforms = vm_read32(static_cast<std::uint32_t>(ctx->gpr[3]) + 0x10);
+    for (const int bone : {3, 8}) {
+        putFloat(transforms + 48 * bone + 0x10, static_cast<float>(bone) + 0.25f);
+        putFloat(transforms + 48 * bone + 0x14, static_cast<float>(ragdiagRound + ragdiagForeign));
+        putFloat(transforms + 48 * bone + 0x18, -(static_cast<float>(bone) + 0.25f));
+    }
+    // A callee changes the volatile registers.
+    ctx->gpr[3] = ctx->gpr[4] = 0;
+}
+// hkRagdollInstance::getPoseModelSpace 0x9A1F40: r3 the instance, r4 the
+// output array of hkQsTransform with the translation at +0x00. The
+// translation of the mid bones 3 and 8 is (bone + 0.125, -(round + foreign),
+// 0.5).
+void game_original_ragdoll_pose_model_space(ppu_context* ctx) {
+    const auto output = static_cast<std::uint32_t>(ctx->gpr[4]);
+    for (const int bone : {3, 8}) {
+        putFloat(output + 48 * bone, static_cast<float>(bone) + 0.125f);
+        putFloat(output + 48 * bone + 4, -static_cast<float>(ragdiagRound + ragdiagForeign));
+        putFloat(output + 48 * bone + 8, 0.5f);
+    }
+    // A callee changes the volatile registers.
+    ctx->gpr[3] = ctx->gpr[4] = 0;
+}
+// AnimatedObject::Update 0x5A6890: r3 the Character, f1 the dt.
+void game_original_animated_update(ppu_context* ctx) {
+    std::printf("[au] self=%X dt=%.4f\n", static_cast<unsigned>(ctx->gpr[3]),
+                static_cast<double>(static_cast<float>(ctx->fpr[1])));
+    // A callee changes the volatile registers.
+    ctx->fpr[1] = 9.0;
+    ctx->gpr[3] = 0;
 }
 
 void game_original_do_arm_ik(ppu_context* ctx) {
@@ -1823,6 +1992,68 @@ void armBlendTest() {
     std::puts("ablend ok");
 }
 
+// The body of a tick of the ragdoll base test: CharacterSystem::Update runs
+// the animation update, ApplyRagdoll and IKFixUp of the rider, then those of
+// the other character at 0xA000.
+void ragdiagTick(ppu_context* entry) {
+    const double dt = entry->fpr[1];
+    ppu_context call{}, step{};
+    // The race manager of the fixture stands at TOC - 0x6178.
+    call.gpr[2] = 0;
+    step.gpr[2] = 0;
+    for (const std::uint32_t self : {0xB000u, 0xA000u}) {
+        call.gpr[3] = self;
+        call.fpr[1] = dt;
+        motorstorm_observe_apply_ragdoll(&call);
+        step.gpr[3] = self;
+        motorstorm_observe_ik_fixup(&step);
+    }
+}
+
+// The ragdoll base of the player rider (MS_VEHICLE_STEP_FIXTURE_TEST=ragdiag
+// and =ragdiagarms) with the character update per tick. Frame 0 has no
+// capture: the natural call of the game captures the race site and runs the
+// body at tick index 0 with dt 0. Frame 1 has two ticks: the rider runs at
+// tick index 0 and at index 1; the call of the game does nothing. Frame 2
+// has no tick: the natural call runs the body at index 0; the ApplyRagdoll
+// of the rider takes its init branch there. The CharacterSystem is 0x3B00
+// behind the cell at TOC + 0x18BC with TOC 0x2000; the game calls it at
+// 0x004EBF04. The frame of ApplyRagdoll ends at 0xBF00;
+// its back chain word holds 0xC000. With `arms` the IK plays and the [arm]
+// line prints for the rider.
+void ragdiagTest(bool arms) {
+    armDtGuest();
+    armPlaysArms = arms;
+    put(0x8090, 0x80A0); // Another pose: its model-space array.
+    put(0xA000 + 0x5C, 0x8080); // The pose of the other character is that pose.
+    put(0x9100 + 0x14, 0x9300); // The hkRagdollInstance of the rider.
+    put(0x9900 + 0x14, 0x9A00); // That of the other character.
+    put(0xBF00, 0xC000);
+    ppu_context race{};
+    race.gpr[2] = 0x2000;
+    race.gpr[3] = 0x3B00;
+    race.gpr[5] = 1;
+    race.lr = 0x004EBF04;
+    put(0x38BC, 0x3A00);
+    put(0x3A00, 0x3B00);
+    ppu_context entry = race;
+    ragdiagOn = 1;
+    character_tick::frame();
+    entry.fpr[1] = 0.0; // dt 0: no prediction; X is not finite.
+    if (character_tick::skip(&race, ragdiagTick)) std::abort();
+    ragdiagTick(&entry);
+    character_tick::frame();
+    character_tick::tick(&entry, 0.5f);
+    character_tick::tick(&entry, 0.5f);
+    // Two ticks ran: the call of the game does nothing.
+    if (!character_tick::skip(&race, ragdiagTick)) std::abort();
+    character_tick::frame();
+    entry.fpr[1] = 0.5;
+    if (character_tick::skip(&race, ragdiagTick)) std::abort();
+    ragdiagTick(&entry);
+    std::puts("ragdiag ok");
+}
+
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
     fixtureClock += std::chrono::milliseconds(400);
     return std::chrono::steady_clock::time_point(fixtureClock);
@@ -1846,6 +2077,10 @@ int main() {
                 armDriveTest();
             else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ablend") == 0)
                 armBlendTest();
+            else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ragdiag") == 0)
+                ragdiagTest(false);
+            else if (std::strcmp(std::getenv("MS_VEHICLE_STEP_FIXTURE_TEST"), "ragdiagarms") == 0)
+                ragdiagTest(true);
             else
                 armTest();
             return 0;
@@ -2325,6 +2560,165 @@ DT_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardt", "MS_ARM_TRACE": "1", "MS_FRAME
 DT_COUNT_ENV = dict(DT_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ardtcount", MS_ARM_RAGDOLL_DT_TICK="1")
 # The ragdoll drive with the time of the ticks it acts on (MS_VEHICLE_STEP_FIXTURE_TEST=ardtplan).
 PLAN_ENV = {"MS_VEHICLE_STEP_FIXTURE_TEST": "ardtplan", "MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30"}
+# The ragdoll base of the player rider (issue 333, chain L). The fixture
+# tests ragdiag (no IK) and ragdiagarms (the IK plays) with the character
+# update per tick. Four ApplyRagdoll calls of the rider: round 1 is the
+# natural call of frame 0 with dt 0; rounds 2 and 3 are tick index 0 and 1
+# of frame 1; round 4 is the natural call of frame 2 without the call of
+# DoRagdollFeedback. Each round has one call of the other character at
+# 0xA000. [au]: the dt that AnimatedObject::Update gets. [rg]: the call of
+# DoRagdollFeedback after the frame stores of its stand-in: r1, the back
+# chain at r1, r6 and r7 with their first word, and the translation rows.
+# [rgx]: r1, r6 and r7 after the call.
+RAG_ENV = {"MS_FRAME_TICKS": "1", "MS_PHYSICS_HZ": "30", "MS_CHARACTER_PER_TICK": "1"}
+# The same without the character update per tick.
+RAG_NO_TICK = {key: value for key, value in RAG_ENV.items() if key != "MS_CHARACTER_PER_TICK"}
+# Round 1 of the rider: dt 0, no prediction.
+RAG_B1 = ("[au] self=B000 dt=0.0000\n[fe] ctl=9100 dt=0.0000\n[rg] ctl=9100 r1=BF00 back=C000 r6=8000"
+          " w6=A0000000 r7=8040 w7=A0000100 row6=11.0000,20.0000,30.0000"
+          " row7=11.0000,20.0000,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 1 of the other character.
+RAG_A1 = ("[au] self=A000 dt=0.0000\n[fe] ctl=9900 dt=0.0000\n[rg] ctl=9900 r1=BF00 back=C000 r6=8000"
+          " w6=A0000000 r7=8040 w7=A0000100 row6=11.0000,20.0000,30.0000"
+          " row7=11.0000,20.0000,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 2 of the rider: tick index 0 of frame 1.
+RAG_B2 = ("[au] self=B000 dt=0.5000\n[fe] ctl=9100 dt=0.5000\n[rg] ctl=9100 r1=BF00 back=C000 r6=8000"
+          " w6=A0000000 r7=8040 w7=A0000100 row6=12.0000,20.0000,30.0000"
+          " row7=13.5000,19.2500,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 2 of the other character.
+RAG_A2 = ("[au] self=A000 dt=0.5000\n[fe] ctl=9900 dt=0.5000\n[rg] ctl=9900 r1=BF00 back=C000 r6=8000"
+          " w6=A0000000 r7=8040 w7=A0000100 row6=12.0000,20.0000,30.0000"
+          " row7=13.5000,19.2500,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 3 of the rider: tick index 1 of frame 1.
+RAG_B3 = ("[au] self=B000 dt=0.5000\n[fe] ctl=9100 dt=0.5000\n[rg] ctl=9100 r1=BF00 back=C000 r6=8000"
+          " w6=A0000000 r7=8040 w7=A0000100 row6=13.0000,20.0000,30.0000"
+          " row7=14.5000,19.2500,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 3 of the other character.
+RAG_A3 = ("[au] self=A000 dt=0.5000\n[fe] ctl=9900 dt=0.5000\n[rg] ctl=9900 r1=BF00 back=C000 r6=8000"
+          " w6=A0000000 r7=8040 w7=A0000100 row6=13.0000,20.0000,30.0000"
+          " row7=14.5000,19.2500,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 4 of the other character.
+RAG_A4 = ("[au] self=A000 dt=0.5000\n[fe] ctl=9900 dt=0.5000\n[rg] ctl=9900 r1=BF00 back=C000 r6=8000"
+          " w6=A0000000 r7=8040 w7=A0000100 row6=14.0000,20.0000,30.0000"
+          " row7=15.5000,19.2500,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 4 of the rider: ApplyRagdoll takes its init branch and does not call
+# DoRagdollFeedback.
+RAG_B4 = "[au] self=B000 dt=0.5000\n"
+# Round 3 with MS_RAG_BASE_FIRST_TICK=1: the call gets the base of round 2
+# from the scratch frame at 0xBE20 (the matrices at 0xBE80 and 0xBEC0, the
+# back chain at 0xBE20); r1, r6 and r7 come back after the call.
+RAG_B3_BASE = ("[au] self=B000 dt=0.5000\n[fe] ctl=9100 dt=0.5000\n[rg] ctl=9100 r1=BE20 back=BF00 r6=BE80"
+               " w6=A0000000 r7=BEC0 w7=A0000100 row6=12.0000,20.0000,30.0000"
+               " row7=13.5000,19.2500,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 3 with MS_RAG_NEXT_NOW=1 (also with MS_RAG_BASE_FIRST_TICK=1: that
+# switch runs last): r7 keeps the matrix of r7 with the translation row of
+# r6.
+RAG_B3_NEXT = ("[au] self=B000 dt=0.5000\n[fe] ctl=9100 dt=0.5000\n[rg] ctl=9100 r1=BE20 back=BF00 r6=BE80"
+               " w6=A0000000 r7=BEC0 w7=A0000100 row6=13.0000,20.0000,30.0000"
+               " row7=13.0000,20.0000,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 3 with MS_RAG_ANIM_HOLD=1: the animation update runs with dt 0;
+# ApplyRagdoll keeps dt 0.5.
+RAG_B3_HOLD = ("[au] self=B000 dt=0.0000\n[fe] ctl=9100 dt=0.5000\n[rg] ctl=9100 r1=BF00 back=C000 r6=8000"
+               " w6=A0000000 r7=8040 w7=A0000100 row6=13.0000,20.0000,30.0000"
+               " row7=14.5000,19.2500,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+# Round 3 with the three switches on.
+RAG_B3_ALL = ("[au] self=B000 dt=0.0000\n[fe] ctl=9100 dt=0.5000\n[rg] ctl=9100 r1=BE20 back=BF00 r6=BE80"
+              " w6=A0000000 r7=BEC0 w7=A0000100 row6=13.0000,20.0000,30.0000"
+              " row7=13.0000,20.0000,30.0000\n[rgx] r1=BF00 r6=8000 r7=8040\n")
+RAG_HEAD = RAG_B1 + RAG_A1 + RAG_B2 + RAG_A2
+RAG_TAIL = RAG_A3 + RAG_B4 + RAG_A4 + "ragdiag ok\n"
+# The [chartick] line of the first frame.
+RAG_CHARTICK = ("[chartick] mode=on frames=1 ticks=0 calls=0 skipped=0 natural=0 stale=0 zero_dt=0"
+                " syncs=0 sync_stale=0 sync_r3=00000000 sync_toc=00000000 sync_ref=00000000 self=00000000\n")
+# The line of a switch that acts, once per session; the message of a switch
+# without the character update per tick, and its [chartick] line.
+RAG_ANNOUNCE = "[ragdiag] %s=1\n"
+RAG_NEEDS_TICK = ("message=MS_RAG_BASE_FIRST_TICK, MS_RAG_NEXT_NOW and "
+                  "MS_RAG_ANIM_HOLD need MS_CHARACTER_PER_TICK=1\n")
+RAG_OFF = "[chartick] mode=off\n"
+# The four [arm] lines of the ragdiagarms test at trace level 1. At level 2
+# each line ends with its rg record (RAG_RECORDS): A and Rm are the mid bone
+# of arm 0 in the model-space array of the pose and in the output array of
+# hkRagdollInstance::getPoseModelSpace (A1 and Rm1: arm 1); Tn and Tx are
+# the translation rows of r6 and r7; X = (Tx - Tn) / dt. The q field reads
+# the same array as A: the stand-ins of the four foreign calls write
+# round + 10 into it after the two calls of DoRagdollFeedback.
+RAG_ARM = ("[arm] f=0 k=0 hf=0 hk=0 tid=N st=T1 player=00020005 self=0000B000 h=00008800"
+           " | L0=t=200.250,201.250,202.250 u=203.250,204.250,205.250 b=2,3,4,5 w=0.750 r8=1 r9=0"
+           " pre=2.500,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " post=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " bs=-1,-1,1,-1 q=3.250,11.000,-3.250,0.000 | L1=t=206.250,207.250,208.250"
+           " u=209.250,210.250,211.250 b=7,8,9,4096 w=1.000 r8=0 r9=1"
+           " pre=7.750,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " post=8.000,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " bs=-1,-1,0,-1 q=8.250,11.000,-8.250,0.000"
+           " | foot=300.500,301.500,302.500|303.500,304.500,305.500 | nodes=3@100.500,0.500,0.250"
+           " 4@101.500,1.500,0.250 5@102.500,2.500,0.250 6@0.000,0.000,0.000 hflag=1"
+           " | m110=10.500,0.250,-1.125 m150=11.500,1.250,-2.125 m1D0=12.500,2.250,-3.125"
+           " m250=13.500,3.250,-4.125 m2D0=14.500,4.250,-5.125 | jobs native=5 nt=T1 lifted=2 lt=T1 ->"
+           " native=6 nt=T1 lifted=3 lt=T1 | havok t=0 s=0 dtms=0.000 | rag a=1 fb=1 cd=3 w=0.800"
+           " target=0.800 step=0.025 after=0.800 state=2 | R0 pre=3.500,6.000,-3.000"
+           " post=3.750,6.000,-3.000 rb=1 d=0.030 bp=5.530,5.000,0.000 bv=0.250,-0.500,0.750"
+           " ap=11.000,5.000,0.000 av=0.250,-0.500,0.750 | R1 -",
+           "[arm] f=0 k=0 hf=0 hk=0 tid=N st=T1 player=00020005 self=0000B000 h=00008884"
+           " | L0=t=200.250,201.250,202.250 u=203.250,204.250,205.250 b=2,3,4,5 w=0.750 r8=1 r9=0"
+           " pre=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " post=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " bs=-1,-1,1,-1 q=3.250,12.000,-3.250,0.000 | L1=t=206.250,207.250,208.250"
+           " u=209.250,210.250,211.250 b=7,8,9,4096 w=1.000 r8=0 r9=1"
+           " pre=7.750,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " post=8.000,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " bs=-1,-1,0,-1 q=8.250,12.000,-8.250,0.000"
+           " | foot=300.500,301.500,302.500|303.500,304.500,305.500 | nodes=3@0.000,0.000,0.000"
+           " 4@0.000,0.000,0.000 5@0.000,0.000,0.000 6@0.000,0.000,0.000 hflag=0"
+           " | m110=10.500,0.250,-1.125 m150=11.500,1.250,-2.125 m1D0=12.500,2.250,-3.125"
+           " m250=13.500,3.250,-4.125 m2D0=14.500,4.250,-5.125 | jobs native=7 nt=T1 lifted=4 lt=T1 ->"
+           " native=8 nt=T1 lifted=5 lt=T1 | havok t=0 s=0 dtms=0.000 | rag a=1 fb=1 cd=3 w=0.800"
+           " target=0.800 step=0.025 after=0.800 state=2 | R0 - | R1 -",
+           "[arm] f=0 k=0 hf=0 hk=0 tid=N st=T1 player=00020005 self=0000B000 h=00008884"
+           " | L0=t=200.250,201.250,202.250 u=203.250,204.250,205.250 b=2,3,4,5 w=0.750 r8=1 r9=0"
+           " pre=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " post=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " bs=-1,-1,1,-1 q=3.250,13.000,-3.250,0.000 | L1=t=206.250,207.250,208.250"
+           " u=209.250,210.250,211.250 b=7,8,9,4096 w=1.000 r8=0 r9=1"
+           " pre=7.750,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " post=8.000,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " bs=-1,-1,0,-1 q=8.250,13.000,-8.250,0.000"
+           " | foot=300.500,301.500,302.500|303.500,304.500,305.500 | nodes=3@0.000,0.000,0.000"
+           " 4@0.000,0.000,0.000 5@0.000,0.000,0.000 6@0.000,0.000,0.000 hflag=0"
+           " | m110=10.500,0.250,-1.125 m150=11.500,1.250,-2.125 m1D0=12.500,2.250,-3.125"
+           " m250=13.500,3.250,-4.125 m2D0=14.500,4.250,-5.125 | jobs native=9 nt=T1 lifted=6 lt=T1 ->"
+           " native=10 nt=T1 lifted=7 lt=T1 | havok t=0 s=0 dtms=0.000 | rag a=1 fb=1 cd=3 w=0.800"
+           " target=0.800 step=0.025 after=0.800 state=2 | R0 - | R1 -",
+           "[arm] f=0 k=0 hf=0 hk=0 tid=N st=T1 player=00020005 self=0000B000 h=00008884"
+           " | L0=t=200.250,201.250,202.250 u=203.250,204.250,205.250 b=2,3,4,5 w=0.750 r8=1 r9=0"
+           " pre=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " post=3.000,4.000,-2.000|3.750,6.000,-3.000|4.750,8.000,-4.000|5.750,10.000,-5.000"
+           " bs=-1,-1,1,-1 q=3.250,13.000,-3.250,0.000 | L1=t=206.250,207.250,208.250"
+           " u=209.250,210.250,211.250 b=7,8,9,4096 w=1.000 r8=0 r9=1"
+           " pre=7.750,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " post=8.000,14.000,-7.000|8.750,16.000,-8.000|9.750,18.000,-9.000|0.000,0.000,0.000"
+           " bs=-1,-1,0,-1 q=8.250,13.000,-8.250,0.000"
+           " | foot=300.500,301.500,302.500|303.500,304.500,305.500 | nodes=3@0.000,0.000,0.000"
+           " 4@0.000,0.000,0.000 5@0.000,0.000,0.000 6@0.000,0.000,0.000 hflag=0"
+           " | m110=10.500,0.250,-1.125 m150=11.500,1.250,-2.125 m1D0=12.500,2.250,-3.125"
+           " m250=13.500,3.250,-4.125 m2D0=14.500,4.250,-5.125 | jobs native=11 nt=T1 lifted=8 lt=T1 ->"
+           " native=12 nt=T1 lifted=9 lt=T1 | havok t=0 s=0 dtms=0.000 | rag a=1 fb=1 cd=3 w=0.800"
+           " target=0.800 step=0.025 after=0.800 state=2 | R0 - | R1 -",
+)
+RAG_RECORDS = (" | rg A=3.250,1.000,-3.250 Rm=3.125,-1.000,0.500 Tn=11.0000,20.0000,30.0000"
+               " Tx=11.0000,20.0000,30.0000 X=- A1=8.250,1.000,-8.250 Rm1=8.125,-1.000,0.500",
+               " | rg A=3.250,2.000,-3.250 Rm=3.125,-2.000,0.500 Tn=12.0000,20.0000,30.0000"
+               " Tx=13.5000,19.2500,30.0000 X=3.0000,-1.5000,0.0000 A1=8.250,2.000,-8.250"
+               " Rm1=8.125,-2.000,0.500",
+               " | rg A=3.250,3.000,-3.250 Rm=3.125,-3.000,0.500 Tn=13.0000,20.0000,30.0000"
+               " Tx=14.5000,19.2500,30.0000 X=3.0000,-1.5000,0.0000 A1=8.250,3.000,-8.250"
+               " Rm1=8.125,-3.000,0.500",
+               " | rg -",
+)
+RAG_LEVEL1 = RAG_CHARTICK + "".join(line + "\n" for line in RAG_ARM)
+RAG_LEVEL2 = RAG_CHARTICK + "".join(line + record + "\n"
+                                    for line, record in zip(RAG_ARM, RAG_RECORDS))
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr, other environment)
     "unset": (None, CALLED, "", {}),
@@ -2446,7 +2840,45 @@ CASES = {
                                   dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="40", MS_ARM_RAGDOLL_BLEND_ZERO="1")),
     "arm blend text": (None, BLEND_REJECTED, "", dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="abc")),
     "arm blend above 100": (None, BLEND_REJECTED, "", dict(BLEND_ENV, MS_ARM_RAGDOLL_BLEND="101")),
+    # The ragdoll base of the player rider (issue 333, chain L).
+    "ragdoll trace level 2": (None, RAG_HEAD + RAG_B3 + RAG_TAIL, RAG_LEVEL2,
+                              dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiagarms", MS_ARM_TRACE="2")),
+    "ragdoll trace level 1": (None, RAG_HEAD + RAG_B3 + RAG_TAIL, RAG_LEVEL1,
+                              dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiagarms", MS_ARM_TRACE="1")),
+    "ragdoll base of the first tick": (None, RAG_HEAD + RAG_B3_BASE + RAG_TAIL,
+                                       RAG_CHARTICK + RAG_ANNOUNCE % "MS_RAG_BASE_FIRST_TICK",
+                                       dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag",
+                                            MS_RAG_BASE_FIRST_TICK="1")),
+    "ragdoll base of the tick": (None, RAG_HEAD + RAG_B3_NEXT + RAG_TAIL,
+                                 RAG_CHARTICK + RAG_ANNOUNCE % "MS_RAG_NEXT_NOW",
+                                 dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag", MS_RAG_NEXT_NOW="1")),
+    "ragdoll base of the tick after the first": (None, RAG_HEAD + RAG_B3_NEXT + RAG_TAIL,
+                                                 RAG_CHARTICK + RAG_ANNOUNCE % "MS_RAG_BASE_FIRST_TICK"
+                                                 + RAG_ANNOUNCE % "MS_RAG_NEXT_NOW",
+                                                 dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag",
+                                                      MS_RAG_BASE_FIRST_TICK="1", MS_RAG_NEXT_NOW="1")),
+    "ragdoll animation hold": (None, RAG_HEAD + RAG_B3_HOLD + RAG_TAIL,
+                               RAG_CHARTICK + RAG_ANNOUNCE % "MS_RAG_ANIM_HOLD",
+                               dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag", MS_RAG_ANIM_HOLD="1")),
+    "ragdoll switches with the trace": (
+        None, RAG_HEAD + RAG_B3_ALL + RAG_TAIL,
+        RAG_CHARTICK + "".join(RAG_ANNOUNCE % name for name in (
+            "MS_RAG_ANIM_HOLD", "MS_RAG_BASE_FIRST_TICK", "MS_RAG_NEXT_NOW")) + RAG_LEVEL2[len(RAG_CHARTICK):],
+        dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiagarms", MS_ARM_TRACE="2", MS_RAG_BASE_FIRST_TICK="1",
+             MS_RAG_NEXT_NOW="1", MS_RAG_ANIM_HOLD="1")),
+    "ragdoll base switch two": (None, "message=MS_RAG_BASE_FIRST_TICK must be 0 or 1\n", RAG_CHARTICK,
+                                dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag", MS_RAG_BASE_FIRST_TICK="2")),
+    "ragdoll next switch text": (None, "message=MS_RAG_NEXT_NOW must be 0 or 1\n", RAG_CHARTICK,
+                                 dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag", MS_RAG_NEXT_NOW="x")),
+    "ragdoll hold switch empty": (None, "message=MS_RAG_ANIM_HOLD must be 0 or 1\n", RAG_CHARTICK,
+                                  dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag", MS_RAG_ANIM_HOLD="")),
+    "ragdoll trace level three": (None, "message=MS_ARM_TRACE must be 0, 1 or 2\n", RAG_CHARTICK,
+                                  dict(RAG_ENV, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag", MS_ARM_TRACE="3")),
 }
+# A ragdoll diagnostic switch without the character update per tick.
+for _switch in ("MS_RAG_BASE_FIRST_TICK", "MS_RAG_NEXT_NOW", "MS_RAG_ANIM_HOLD"):
+    CASES[f"ragdoll switch without the tick: {_switch}"] = (
+        None, RAG_NEEDS_TICK, RAG_OFF, dict(RAG_NO_TICK, MS_VEHICLE_STEP_FIXTURE_TEST="ragdiag", **{_switch: "1"}))
 for label, value in (("two", "2"), ("true", "true"), ("empty", "")):
     CASES[f"reject {label}"] = (value, REJECTED, "", {})
     CASES[f"reject trajectory {label}"] = (None, TRAJECTORY_REJECTED, "", {TRAJECTORY_VARIABLE: value})
@@ -2686,8 +3118,8 @@ HOOK_MUTANTS = {
     'arm limit prints a line at the first frame': [('    if (!report) return;\n', '    if (!report && false) return;\n')],
     'arm limit reads the array of the world transform': [('    const auto pose = static_cast<std::uint32_t>(context->gpr[6]);\n', '    const auto pose = static_cast<std::uint32_t>(context->gpr[5]);\n')],
     "arm trace on without the switch": [
-        ("        return mode && *mode && std::strcmp(mode, \"0\") != 0;\n",
-         "        return mode != nullptr || true;\n")],
+        ("        if (!mode || !*mode || std::strcmp(mode, \"0\") == 0) return 0u;\n",
+         "        if (!mode || !*mode || std::strcmp(mode, \"0\") == 0) return 1u;\n")],
     "arm trace of another rider": [
         ("    armFrame.active = player && self && vm_read32(self + characterVehicle) == player;\n",
          "    armFrame.active = player && self + characterVehicle;\n")],
@@ -2869,6 +3301,93 @@ HOOK_MUTANTS = {
     "fidelity rider needs no vehicle of the batch": [
         ("        if (!rides || s.riderCount == fidelity_log::maxRiders) continue;\n",
          "        if (s.riderCount == fidelity_log::maxRiders) continue;\n")],
+    # The ragdoll base of the player rider (issue 333, chain L; the fixture
+    # tests ragdiag and ragdiagarms).
+    "ragdoll record prints at trace level 1": [
+        ("    if (armTraceLevel() == 2) {\n        if (!ragdoll.active || !ragdoll.base) {",
+         "    if (armTraceLevel() == 1) {\n        if (!ragdoll.active || !ragdoll.base) {")],
+    "ragdoll record prints without the call of the feedback": [
+        ("        if (!ragdoll.active || !ragdoll.base) {", "        if (!ragdoll.active) {")],
+    "ragdoll trace takes any pose": [
+        ("                         pose == vm_read32(ragdollFrame.self + characterPose);\n",
+         "                         pose != 0;\n")],
+    "ragdoll trace takes any call site of the pose": [
+        ("    const bool capture = context->lr == feedbackPoseReturn && armTraceLevel() == 2 && ragdollFrame.inside &&\n",
+         "    const bool capture = context->lr != feedbackPoseReturn + 1 && armTraceLevel() == 2 &&"
+         " ragdollFrame.inside &&\n")],
+    "ragdoll trace takes any instance": [
+        ("                         instance && instance == ragdollInstance(ragdollFrame.self);\n",
+         "                         instance != 0;\n")],
+    "ragdoll trace takes any call site of the ragdoll pose": [
+        ("    const bool capture = context->lr == feedbackRagdollPoseReturn && armTraceLevel() == 2 &&"
+         " ragdollFrame.inside &&\n",
+         "    const bool capture = context->lr != feedbackRagdollPoseReturn + 1 && armTraceLevel() == 2 &&"
+         " ragdollFrame.inside &&\n")],
+    "ragdoll trace drops the animation side": [
+        ("    if (capture) readArmBones(vm_read32(pose + 0x10), modelTranslation, ragdollFrame.animation);\n",
+         "    if (capture && pose == 0) readArmBones(vm_read32(pose + 0x10), modelTranslation, ragdollFrame.animation);\n")],
+    "ragdoll trace drops the ragdoll side": [
+        ("    if (capture) readArmBones(output, 0, ragdollFrame.ragdollPose);\n",
+         "    if (capture && output == 0) readArmBones(output, 0, ragdollFrame.ragdollPose);\n")],
+    "ragdoll trace reads the ragdoll pose at the transform offset": [
+        ("    if (capture) readArmBones(output, 0, ragdollFrame.ragdollPose);\n",
+         "    if (capture) readArmBones(output, modelTranslation, ragdollFrame.ragdollPose);\n")],
+    "ragdoll trace reads the animation pose at the qs offset": [
+        ("constexpr std::uint32_t modelTranslation = 0x10, feedbackPoseReturn = 0x002434E0,\n",
+         "constexpr std::uint32_t modelTranslation = 0x0, feedbackPoseReturn = 0x002434E0,\n")],
+    "ragdoll trace multiplies by dt": [
+        ("            frame.velocity[c] = dt > 0.0f ? (frame.next[c] - frame.now[c]) / dt : std::nanf(\"\");\n",
+         "            frame.velocity[c] = dt > 0.0f ? (frame.next[c] - frame.now[c]) * dt : std::nanf(\"\");\n")],
+    "ragdoll trace reads the next row as now": [
+        ("        readPosition(static_cast<std::uint32_t>(context->gpr[6]) + matrixRow, frame.now);\n",
+         "        readPosition(static_cast<std::uint32_t>(context->gpr[7]) + matrixRow, frame.now);\n")],
+    "ragdoll base of the first tick acts at the first tick too": [
+        ("        if (index) {\n            if (ragdollBase.saved) {",
+         "        if (true) {\n            if (ragdollBase.saved) {")],
+    "ragdoll base of the first tick keeps the matrices of the tick": [
+        ("                std::memcpy(now, ragdollBase.now, sizeof(now));\n"
+         "                std::memcpy(next, ragdollBase.next, sizeof(next));\n", "")],
+    "ragdoll base of the first tick saves no matrices": [
+        ("            readMatrix(context->gpr[6], ragdollBase.now);\n"
+         "            readMatrix(context->gpr[7], ragdollBase.next);\n", "")],
+    "ragdoll base of the first tick writes no back chain": [
+        ("        vm_write64(address, saved.r1);\n", "")],
+    "ragdoll base of the first tick holds the matrices in the linkage area": [
+        ("ragdollScratchNow = 0x60, ragdollScratchNext = 0xA0;",
+         "ragdollScratchNow = 0x08, ragdollScratchNext = 0x48;")],
+    "ragdoll diagnostic leaves r1 below its frame": [
+        ("    if (saved.redirected) context->gpr[1] = saved.r1;\n", "")],
+    "ragdoll diagnostic does not restore r6 and r7": [
+        ("    context->gpr[6] = saved.r6;\n    context->gpr[7] = saved.r7;\n", "")],
+    "ragdoll base of the tick keeps the prediction": [
+        ("            for (unsigned w = 0; w != 4; ++w) next[matrixRowWord + w] = now[matrixRowWord + w];\n",
+         "            next[matrixRowWord] = next[matrixRowWord];\n")],
+    "ragdoll base of the tick acts at the first tick too": [
+        ("        if (index) {\n            readMatrix(context->gpr[6], now);",
+         "        if (true) {\n            readMatrix(context->gpr[6], now);")],
+    "ragdoll animation hold acts at the first tick too": [
+        ("        hold = character_tick::index() >= 1;\n", "        hold = true;\n")],
+    "ragdoll animation hold acts for another character": [
+        ("    if (switches.on[ragdollAnimHold] && context->lr == characterUpdateReturn && playerRider(context)) {\n",
+         "    if (switches.on[ragdollAnimHold] && context->lr == characterUpdateReturn &&"
+         " (playerRider(context) || context->gpr[3] != 0)) {\n")],
+    "ragdoll base diagnostic acts for another character": [
+        ("    if (!frame.active || controller != vm_read32(frame.self + characterRagdoll)) return false;\n",
+         "    if (!frame.active || !controller) return false;\n")],
+    "ragdoll diagnostic needs no character update per tick": [
+        ("        if (parsed.any && !character_tick::on())\n",
+         "        if (parsed.any && !ragdollDiagnosticNames[0][0])\n")],
+    "ragdoll switch takes any value": [
+        ("            if (mode && std::strcmp(mode, \"0\") && std::strcmp(mode, \"1\"))\n",
+         "            if (mode && std::strcmp(mode, \"0\") && std::strcmp(mode, \"1\") == 2)\n")],
+    "ragdoll trace takes level three": [
+        ("        if (std::strcmp(mode, \"2\") == 0) return 2u;\n",
+         "        if (std::strcmp(mode, \"2\") == 0 || mode[0] > '2') return 2u;\n")],
+    "ragdoll diagnostic prints no line": [
+        ("    std::fprintf(stderr, \"[ragdiag] %s=1\\n\", ragdollDiagnosticNames[diagnostic]);\n", "")],
+    "ragdoll diagnostic prints a line at each evaluation": [
+        ("    if (announced[diagnostic].exchange(true, std::memory_order_relaxed)) return;\n",
+         "    (void)announced[diagnostic].exchange(true, std::memory_order_relaxed);\n")],
 }
 
 
@@ -2941,6 +3460,10 @@ def failing_cases(exe, environment):
         child.pop("MS_PHYSICS_HZ", None)
         child.pop("MS_FRAME_TICKS", None)
         child.pop("MS_ARM_TRACE", None)
+        child.pop("MS_CHARACTER_PER_TICK", None)
+        child.pop("MS_RAG_BASE_FIRST_TICK", None)
+        child.pop("MS_RAG_NEXT_NOW", None)
+        child.pop("MS_RAG_ANIM_HOLD", None)
         child.pop("MS_VEHICLE_STEP_FIXTURE_TEST", None)
         child.pop("MS_VEHICLE_FIDELITY", None)
         child.pop("MS_FIDELITY_LOG", None)

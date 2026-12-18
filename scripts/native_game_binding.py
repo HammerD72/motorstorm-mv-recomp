@@ -914,6 +914,24 @@ ARM_DRIVE_TO_POSE = Contract(PRODUCTION.elf_sha256,
     '38680b3d246cffe55b02fe93953033fceeb7d23ead5310b740fb9ec0ba32d7f4',
     'func_009A02E4', 'game_original_drive_to_pose', 'motorstorm_observe_drive_to_pose')
 VEHICLE_STEP_OBSERVERS += (ARM_DRIVE_TO_POSE,)
+# The ragdoll base of the player rider (issue 333, chain L). MS_ARM_TRACE=2
+# keeps the two poses and the two base matrices of the call of
+# DoRagdollFeedback on the [arm] line; three diagnostic switches change the
+# base at tick 1 and more of a frame. hkPose::getPoseModelSpace 0x9BF690 (the
+# call of DoRagdollFeedback returns to 0x002434E0) and
+# hkRagdollInstance::getPoseModelSpace 0x9A1F40 (that call returns to
+# 0x00243778) are in unit 004. AnimatedObject::Update 0x5A6890 (the call of
+# Character::Update returns to 0x00238978) is in unit 002.
+RAGDOLL_POSE_MODEL_SPACE = Contract(PRODUCTION.elf_sha256,
+    'dc1af5cf35d8922b6ae5fae5d3c32f0552ca456c8f9e7688325fa3d6e0320c6a',
+    'func_009BF690', 'game_original_pose_model_space', 'motorstorm_observe_pose_model_space')
+RAGDOLL_INSTANCE_POSE_MODEL_SPACE = Contract(PRODUCTION.elf_sha256,
+    'fdfd86d07125d62929470718d9df6235962f86f5b82ea6f07fa57a760e73692d',
+    'func_009A1F40', 'game_original_ragdoll_pose_model_space', 'motorstorm_observe_ragdoll_pose_model_space')
+ANIMATED_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '083271465a8daf13722311594da3623bec05436b12ee23ff65af51d45b35d86f',
+    'func_005A6890', 'game_original_animated_update', 'motorstorm_observe_animated_update')
+VEHICLE_STEP_OBSERVERS += (RAGDOLL_POSE_MODEL_SPACE, RAGDOLL_INSTANCE_POSE_MODEL_SPACE, ANIMATED_UPDATE)
 
 # The program entry stands after the last contract: the configure runs this
 # file as a program, and a contract that stands after the entry is not bound.

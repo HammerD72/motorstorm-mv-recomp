@@ -191,6 +191,13 @@ inline void frame() {
     line(false);
 }
 
+// The index of the character update that runs: 0 for the first update of the
+// frame, 1 and more for the updates of the further ticks. The value holds
+// while the lifted body runs and until the game call of the frame.
+[[nodiscard]] inline unsigned index() {
+    return state().updates;
+}
+
 // MotorStormRender::SyncWorldTransforms before the character update of a
 // tick. The call runs on the entry context: r1, r2, r3, lr and f1 of the
 // entry come back after it. The lifted body reads r2 (TOC) and r3 (this) at

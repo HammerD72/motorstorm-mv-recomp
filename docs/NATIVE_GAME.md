@@ -1579,9 +1579,14 @@ upper arm with its distance, and the position and the velocity of that body
 before and after the body. The body is the one with its center of mass
 nearest to the middle of the upper arm in the world; it keeps its index
 while the distance stays below half a metre.
-The observers read guest memory and write none, with one exception:
+`MS_ARM_TRACE=2` prints the same line with one `rg` record at its end
+(Ragdoll diagnostic switches). An empty value and 0 print nothing. Another
+value throws at start-up.
+The observers read guest memory and write none, with two exceptions:
 `MS_ARM_RAGDOLL_BLEND_ZERO=1` makes the observer of `ApplyRagdoll` write 0
-into the blend weight, target and step before the body runs. The feedback
+into the blend weight, target and step before the body runs, and
+`MS_RAG_BASE_FIRST_TICK=1` and `MS_RAG_NEXT_NOW=1` write two matrices below
+the stack pointer of the guest. The feedback
 then blends with weight 0 and the pose stays the animated pose
 (`RagDollController::DoRagdollFeedback` 0x002432B0, label 0x00243E14). An
 unset value or 0 prints nothing. Contracts `ARM_IK_FIXUP`, `ARM_DO_ARM_IK`,
@@ -1925,6 +1930,73 @@ of the game` is the first guard of the sync: it read the word after the cell
 of the `ModuleManager` and made each tick of a ride stale. The fixture
 models the three reads of the game. The `off` scenario writes stderr before
 it reads the file: Linux buffers the reopened stream.
+
+Ragdoll diagnostic switches. `MS_RAG_BASE_FIRST_TICK`, `MS_RAG_NEXT_NOW`
+and `MS_RAG_ANIM_HOLD` are environment variables of the recomp. The
+launcher has no option for them (diagnostic). An unset value or 0 is off, 1
+is on, another value throws at start-up (`<name> must be 0 or 1`). Each
+switch needs `MS_CHARACTER_PER_TICK=1`: a switch that is on without it
+throws at its first read (`MS_RAG_BASE_FIRST_TICK, MS_RAG_NEXT_NOW and
+MS_RAG_ANIM_HOLD need MS_CHARACTER_PER_TICK=1`). Each switch acts at tick
+index 1 and more of a frame (index 0 is the first character update of the
+frame) and only for the rider of the vehicle of the player. A switch that
+acts prints one `[ragdiag] <name>=1` line per session on stderr. The module
+is `src/motorstorm/vehicle_step_log.cpp`.
+
+The base of the ragdoll feedback. `Character::ApplyRagdoll` (0x00237FC4)
+gives `RagDollController::DoRagdollFeedback` (0x002432B0) two base matrices
+in r6 and r7. r6 is the world matrix of the Character (+0x10). r7 is its
+copy with the translation row `T + X * dt` (0x00238248). X is the linear
+velocity of the vehicle body.
+
+`MS_RAG_BASE_FIRST_TICK=1`. The call of tick index 1 and more gets the two
+base matrices of tick index 0 of the frame. The observer keeps a scratch
+frame of 0xE0 bytes below r1 of the call on the guest stack: the back chain
+at +0x00, the linkage area of the callee (+0x08 to +0x58) free, and the two
+copies at +0x60 and +0xA0. r1, r6 and r7 of the entry come back after the
+body.
+
+`MS_RAG_NEXT_NOW=1`. The copy of r7 keeps the translation row of r6: the
+prediction `X * dt` is off. With `MS_RAG_BASE_FIRST_TICK=1` also on, this
+switch runs last: r6 is the base of tick index 0 and r7 is the same.
+
+`MS_RAG_ANIM_HOLD=1`. The call of `Character::Update` (0x00238814, return
+address 0x00238978) from `AnimatedObject::Update` (0x005A6890) runs with
+dt 0. The animation clock stops at tick index 1 and more.
+
+`MS_ARM_TRACE=2`. The `[arm]` line of `MS_ARM_TRACE=1` gets one `rg` record
+at its end for each call of `ApplyRagdoll` of the player rider. `A=` and
+`A1=` are the position of the mid bone of arm 0 and arm 1 in the
+model-space array of the pose (`hkPose::getPoseModelSpace` 0x009BF690),
+after the body. `Rm=` and `Rm1=` are the same bone in the output array of
+`hkRagdollInstance::getPoseModelSpace` (0x009A1F40), after the body. `Tn=`
+and `Tx=` are the translation rows of r6 and r7. `X=` is `(Tx - Tn) / dt`;
+dt 0 prints `X=-`. Positions are metres with 3 decimals; rows and X have 4
+decimals. The record is `rg -` when the call does not run (`ApplyRagdoll`
+takes its init branch). The trace reads memory and writes none. Contracts
+`RAGDOLL_POSE_MODEL_SPACE`, `RAGDOLL_INSTANCE_POSE_MODEL_SPACE` and
+`ANIMATED_UPDATE` in `scripts/native_game_binding.py` hold the body hashes
+of the three bound functions (units 004, 004 and 002). The bodies of the
+ELF (0x009BF690, 0x009A1F40, 0x005A6890, 0x00237FC4, 0x002432B0,
+0x00238814) have no `lwarx`, `ldarx`, `stwcx.` or `stdcx.`: the scratch
+frame holds plain stores only. Measured rides: 0.
+
+Check: the `ragdoll` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture test `ragdiag`
+plays four calls of `ApplyRagdoll` of the rider: the natural call of frame
+0 with dt 0, tick index 0 and tick index 1 of frame 1 with dt 0.5, and the
+natural call of frame 2 without the call of `DoRagdollFeedback`. The
+stand-ins print r1, its back chain word, r6, r7 and the translation rows.
+`ragdoll trace level 1` and `ragdoll trace level 2` (the fixture test
+`ragdiagarms`) compare the `[arm]` lines with and without the record.
+`ragdoll base of the first tick`, `ragdoll base of the tick`, `ragdoll base
+of the tick after the first`, `ragdoll animation hold` and `ragdoll
+switches with the trace` pass. `ragdoll base switch two`, `ragdoll next
+switch text`, `ragdoll hold switch empty`, `ragdoll trace level three` and
+the three `ragdoll switch without the tick` cases print the messages. The
+53 `ragdoll` mutants of the hook must fail. The mutant `ragdoll diagnostic
+does not restore r6 and r7` puts back a defect of the first version of the
+hook: at trace level 2 without a switch the exit restored r6 and r7 as 0.
 
 Blend cap of the ragdoll feedback. `MS_ARM_RAGDOLL_BLEND` (launcher option
 `--arm-ragdoll-blend N`) holds the blend weight, the target and the step of
