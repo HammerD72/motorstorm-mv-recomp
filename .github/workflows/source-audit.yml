@@ -784,6 +784,10 @@ jobs:
         run: python scripts/check_spurs_marker_wake.py
       - name: SPURS marker wake filter, concurrent signaler and launcher
         run: python scripts/check_spurs_marker_wake_filter.py
+      - name: Marker wait spin part, counter line, bad value and launcher
+        run: python scripts/check_job_wait_spin.py
+      - name: Task image fingerprint memo, counter line and launcher
+        run: python scripts/check_spu_task_fingerprint_memo.py
       - name: SPURS lane count override, one-lane instances and launcher
         run: python scripts/check_spurs_lane_count.py
       - name: Guarded native leaf interpreter dispatch

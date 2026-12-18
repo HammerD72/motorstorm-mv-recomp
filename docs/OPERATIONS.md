@@ -1801,6 +1801,35 @@ commit of a job of the waited list wakes the wait. Game-free coverage:
 [check_spurs_marker_wake.py](../scripts/check_spurs_marker_wake.py) and, for
 value `2`, [check_spurs_marker_wake_filter.py](../scripts/check_spurs_marker_wake_filter.py).
 
+`--job-wait-spin-us 0..60000` (default `0`) sets `MS_JOB_WAIT_SPIN_US`.
+A marker wait of the game polls its job list 64 times, then sleeps one step
+of 100 us. On a host with a coarse timer a step takes longer than its due.
+In the Deck ride `play-20261217T151857Z` the 200 us waitable timer of the GCM
+sync wait takes 0.58 ms median and 1.05 ms p90 inside the waits of the main
+thread (Proton). With the switch on, the first microseconds of each marker
+wait spin on the CPU in steps of 100 us. After that the wait blocks as before.
+The spin part uses CPU time on each PPU thread that waits. A value of
+`MS_JOB_WAIT_SPIN_US` that is not `0` or 1 to 60000 makes the adapter fall back
+to the guest wait and print an error line. Without the option `--job-wait-spin-us`
+the launcher clears an inherited value. The launch record names the key.
+With the switch on the adapter prints one line per second of waits:
+`[job-wait-spin] spin_us= waits= steps= spin_steps= park_steps= event_ends=
+timer_ends= timer_p50_us= timer_p90_us= wake_p50_us= wake_p90_us= waits_ge_1ms=
+offcpu_p50_us= offcpu_p90_us= max_wait_us= max_wait_thread= spin_cpu_us=`.
+`waits` counts the marker waits of the second. `steps` is `spin_steps` plus
+`park_steps`. `park_steps` counts the blocking steps. `event_ends` of them end
+with the event of the marker wake and `timer_ends` with the timer.
+`timer_p50_us` and `timer_p90_us` are the lengths of the steps that the timer
+ended. `wake_p50_us` and `wake_p90_us` are the times from the commit signal of
+the waited job list to the return of the waiter. `waits_ge_1ms` counts the
+waits of 1 ms or more. `offcpu_p50_us` and `offcpu_p90_us` are the blocked
+time of a wait that had a step; they are 0 when the second had no such wait.
+`max_wait_us` is the longest wait and `max_wait_thread` the host thread id of
+that wait. `spin_cpu_us` is the time on the CPU in spin steps. A percentile
+prints the upper bound of its bin. Measured result on a game: not measured.
+Game-free coverage:
+[check_job_wait_spin.py](../scripts/check_job_wait_spin.py).
+
 `--rsx-switch KEY=VALUE` (repeatable) sets one `RSX_*` switch of the runtime
 that has no launcher option. Use it for a diagnostic arm. The key must start
 with `RSX_` and must not be a key that the launcher sets. Without the option
@@ -2076,6 +2105,27 @@ and 4 MiB per thread). See
 [VENDOR.md](VENDOR.md#exact-spu-fingerprint-cache-issue-172) for design details.
 Game-free coverage:
 [check_spu_fingerprint_cache.py](../scripts/check_spu_fingerprint_cache.py).
+
+`--spu-task-fingerprint-memo 0|1` (default `0`) sets `SPU_TASK_FINGERPRINT_MEMO=1`.
+The memo is the exact-byte cache of the fingerprint for one caller only: the
+task dispatch of `cellSpursCreateTask` (`spu_workload_fingerprint_task` in
+`vendor/ps3recomp/runtime/spu/spu_workload.c`). A hit needs the same image
+address, the same size and a `memcmp` of all bytes. The two other callers of
+the fingerprint keep the full hash, so a changing buffer of another caller
+makes no copy. `--spu-task-fingerprint-memo 0` removes an inherited
+`SPU_TASK_FINGERPRINT_MEMO` and keeps the full hash. The launch record names
+the key. The hash of the Havok task
+launch holds 0.37 ms per frame at most on the Deck
+([RIDE_FRAME_BUDGET.md](research/RIDE_FRAME_BUDGET.md)). The cache for all
+callers measured -0.30 ms there and was not outside the noise. Measured result
+of the memo: not measured. With the memo on each calling thread prints one
+line per second of its creates:
+`[task-fp-memo] thread= calls= hits= misses= bytes= hit_p50_us= hit_p90_us=
+miss_p50_us= miss_p90_us=`. `calls` are the creates of the thread in the
+second; `hits` reused the hash and `misses` hashed again. `bytes` is the sum
+of the create sizes. A time is the time of a create in its class, as the upper
+bound of its bin. Game-free coverage:
+[check_spu_task_fingerprint_memo.py](../scripts/check_spu_task_fingerprint_memo.py).
 
 `--spu-lockline-wait 0|1` (default `1`) parks a host thread that waits for the
 SPU lock-line lock or for a `cellSync` mutex ticket after its spin budget

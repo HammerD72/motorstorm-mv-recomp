@@ -178,7 +178,7 @@ def main():
     ap.add_argument('--rng-pin-at-countdown',choices=('0','1'),default='0',help='Physics fidelity test: 1 seeds the Evolution random generator at each countdown start with the constant seed of PS3_TIMEBASE_PIN=1 (evo::math::SeedRandomNumberGenerator 0x0067A8BC), so a restart starts from the seed of the first race; one [dt5] rng pin line per countdown start; requires a matching --frame-time build with MS_FRAME_TIME 1 (MS_RNG_PIN_AT_COUNTDOWN)')
     ap.add_argument('--character-per-tick',choices=('0','1'),default='0',help='Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 with --frame-ticks 1; does not run together with --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1')
     ap.add_argument('--character-sync-per-tick',choices=('0','1'),default='0',help='Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs= and sync_stale= in the [chartick] line (MS_CHARACTER_SYNC_PER_TICK)')
-    ap.add_argument('--update-per-tick',choices=('0','1'),default='0',help='Update per tick of issue 333: 1 runs MotorStorm::Update 0x004EBD10 once per Havok tick of the plan of the frame, and each pass gets the time of that tick (the console ran one tick per game frame); requires --physics-hz 30 with --frame-ticks 1; does not run together with --character-per-tick 1, --character-sync-per-tick 1, --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1; one [update] line per second with MS_UPDATE_LOG=1 (MS_UPDATE_PER_TICK)')
+    ap.add_argument('--update-per-tick',choices=('0','1'),default='0',help='Update per tick of issue 333: 1 runs MotorStorm::Update 0x004EBD10 once per Havok tick of the plan of the frame, and each pass gets the time of that tick (the console ran one tick per game frame); requires --physics-hz 30 with --frame-ticks 1; does not run together with --character-per-tick 1, --character-sync-per-tick 1, --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1; one [update] line per second with MS_UPDATE_LOG=1 (MS_UPDATE_PER_TICK)');ap.add_argument('--job-wait-spin-us',type=int,choices=range(0,60001),metavar='0..60000',default=0,help='Spin on the CPU for this many microseconds at the start of each marker wait of the game, before its first blocking step; 0 keeps the timer step (default 0)');ap.add_argument('--spu-task-fingerprint-memo',choices=('0','1'),default='0',help='1: SPU_TASK_FINGERPRINT_MEMO=1 reuses the hash of an unchanged SPU task image after an exact byte comparison on the cellSpursCreateTask path only; the other callers of the fingerprint keep the full hash; one [task-fp-memo] line per second and calling thread')
     preset_defaults={}
     if chosen() in PRESETS:preset_defaults=mark(ap,chosen())
     args=ap.parse_args()
@@ -462,6 +462,8 @@ def main():
     if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')
     env.pop('SPU_FINGERPRINT_CACHE',None)
     if args.spu_fingerprint_cache=='1':env['SPU_FINGERPRINT_CACHE']='1'
+    env.pop('SPU_TASK_FINGERPRINT_MEMO',None)
+    if args.spu_task_fingerprint_memo=='1':env['SPU_TASK_FINGERPRINT_MEMO']='1'
     env.pop('SPU_LOCKLINE_WAIT',None)
     if args.spu_lockline_wait=='0':env['SPU_LOCKLINE_WAIT']='0'
     env.pop('SPU_GETLLAR_WAIT',None)
@@ -519,6 +521,8 @@ def main():
     if args.spurs_marker_wake!='0':env['SPURS_MARKER_WAKE']=args.spurs_marker_wake
     env.pop('SPURS_LANES',None)
     if args.spurs_lanes!='0':env['SPURS_LANES']=args.spurs_lanes
+    env.pop('MS_JOB_WAIT_SPIN_US',None)
+    if args.job_wait_spin_us!=0:env['MS_JOB_WAIT_SPIN_US']=str(args.job_wait_spin_us)
     env.pop('MS_VEHICLE_SUBSTEPS',None)
     if args.vehicle_substeps is not None:env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
     env.pop('MS_VEHICLE_BATCH',None)
@@ -599,6 +603,7 @@ def main():
     if 'SPURS_WAIT_PRIORITY' in env:record['environment']['SPURS_WAIT_PRIORITY']=env['SPURS_WAIT_PRIORITY']
     if 'SPURS_MARKER_WAKE' in env:record['environment']['SPURS_MARKER_WAKE']=env['SPURS_MARKER_WAKE']
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
+    if 'MS_JOB_WAIT_SPIN_US' in env:record['environment']['MS_JOB_WAIT_SPIN_US']=env['MS_JOB_WAIT_SPIN_US']
     if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
@@ -618,6 +623,7 @@ def main():
     if 'SPU_JOB_DUMP' in env:record['environment']['SPU_JOB_DUMP']=env['SPU_JOB_DUMP']
     if 'PS3RECOMP_SPU_TASK_POOL' in env:record['environment']['PS3RECOMP_SPU_TASK_POOL']=env['PS3RECOMP_SPU_TASK_POOL']
     if 'SPU_FINGERPRINT_CACHE' in env:record['environment']['SPU_FINGERPRINT_CACHE']=env['SPU_FINGERPRINT_CACHE']
+    if 'SPU_TASK_FINGERPRINT_MEMO' in env:record['environment']['SPU_TASK_FINGERPRINT_MEMO']=env['SPU_TASK_FINGERPRINT_MEMO']
     record['environment'].update({k:env[k] for k in ('SPU_LOCKLINE_WAIT','SPU_GETLLAR_WAIT','GCM_SYNC_WAIT') if k in env})
     record['resource_limits']=resource_policy
     record['target']=budget.record if budget else None
