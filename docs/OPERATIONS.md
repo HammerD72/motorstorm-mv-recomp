@@ -1507,6 +1507,23 @@ force. Game-free coverage:
 [check_rsx_record_capacity.py](../scripts/check_rsx_record_capacity.py) and
 [check_rsx_record_sizing.py](../scripts/check_rsx_record_sizing.py).
 
+`--rsx-switch RSX_FP_DEPTH_EXPORT=1` lets a fragment program replace the
+fragment's depth. A program whose `SHADER_CONTROL` word has the depth-export
+bits (`0x0E`) writes `SV_DEPTH` from R1.z, the fp32 register, with either
+colour-export width. The race needs it for the wheel dust clouds: a
+two-instruction program copies the scene depth into the depth buffer of the
+320x180 dust pass (`TEX R1.xyw` of the depth buffer read as A8R8G8B8, `DP3
+R1.z` with 255/256, 255/65536 and 1/65536). Without the export that buffer
+keeps the copy quad's constant 0.5, every dust sprite (depth about 0.99) fails
+the `LEQUAL` test, and only the small full-resolution dirt specks remain.
+About nine large material programs of the race also set the bits. Unset or
+`0`, every program compiles byte for byte as before. On the race base with its
+60 fps limit it measured -0.03 fps (4 v 4 races, p=0.49), uncapped -0.15 fps
+(5 v 5, p=0.97; uncapped races vary by about 4.5 fps) on an i7-12700K with an
+RTX 4070 SUPER.
+Game-free coverage:
+[check_rsx_fp_depth_export.py](../scripts/check_rsx_fp_depth_export.py).
+
 `--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes
