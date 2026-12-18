@@ -319,7 +319,16 @@ FRAMES = {
     "late-deck": [58000, 57000] * 15,
     "late-even": [33333] * 8,
     "late-clamp": [33334, 10000, 33334, 33334, 33334, 33334],
+    # The hand over from the menu to the load of a race: six synced frames,
+    # six frames with Render alone, four synced frames.
+    "late-load": [58000, 57000] * 3 + [58000, 57000] * 3 + [58000, 57000] * 2,
+    # The node of the component holds the pose without a setter.
+    "late-root": [58000, 57000] * 8,
+    # MS_UPDATE_PER_TICK: the wrapper runs the plan of the frame before in passes.
+    "tick-late-deck": [58000, 57000] * 15,
+    "tick-late-burst": [16667, 16666] * 5 + [70000] + [16667, 16666] * 5,
 }
+UPDATE_PER_TICK = "MS_UPDATE_PER_TICK"
 MODE_TWO = {VARIABLE: "2", LOG_VARIABLE: "1"}
 CASES = {}
 for scenario in ("sixty", "thirty", "hitch", "mixed"):
@@ -341,6 +350,22 @@ CASES["mode 2: Deck cadence, async evaluate"] = ("late-deck", "async", MODE_TWO,
 CASES["mode 2: frames of 33333 us"] = ("late-even", "sync", MODE_TWO, "model2")
 CASES["mode 2: clamp at both ends"] = ("late-clamp", "sync", MODE_TWO, "model2")
 CASES["mode 2 without log"] = ("late-deck", "sync", {VARIABLE: "2", LOG_VARIABLE: "0"}, "model2-quiet")
+# Run 982 on the Deck: the load of a race runs Render without a sync, and the
+# memory of the vehicle of the menu holds other data. A Render without a sync
+# shows the live bytes and blends nothing.
+CASES["mode 2: Render without a sync"] = ("late-load", "sync", MODE_TWO, "model2")
+# The node of the component holds the pose in a race, and no setter writes
+# it. The arm adds it as a member.
+CASES["mode 2: node of the component"] = ("late-root", "sync", MODE_TWO, "model2")
+# Both switches on: the first pass of a frame keys the plan, and a later pass
+# keeps p0.
+CASES["mode 2 with MS_UPDATE_PER_TICK"] = ("tick-late-deck", "sync",
+                                            dict(MODE_TWO, **{UPDATE_PER_TICK: "1"}), "model2")
+CASES["mode 2 with MS_UPDATE_PER_TICK without log"] = ("tick-late-deck", "sync",
+                                                        {VARIABLE: "2", LOG_VARIABLE: "0",
+                                                         UPDATE_PER_TICK: "1"}, "model2-quiet")
+CASES["mode 1 with MS_UPDATE_PER_TICK"] = ("tick-late-burst", "sync",
+                                            {VARIABLE: "1", LOG_VARIABLE: "1", UPDATE_PER_TICK: "1"}, "model")
 # Mode 1 and the log alone in the order of the game: the rule stays off on
 # the Deck cadence, and the pose is the true pose.
 CASES["mode 1 in the order of the game"] = ("late-deck", "sync", {VARIABLE: "1", LOG_VARIABLE: "1"}, "model")
@@ -357,7 +382,7 @@ CASES["reject physics rate 0"] = ("sixty", "sync", {VARIABLE: "1", LOG_VARIABLE:
                                   ("error", NEEDS_MESSAGE))
 
 FRAME_NAMES = ("k", "t", "a", "rx", "cx", "kx", "cr", "c2", "sx", "tx", "rtx", "rpx", "ktx", "kpx",
-               "r", "e")
+               "r", "e", "w0")
 POSE_NAMES = ("f", "i", "present_us", "ticks", "span", "alpha", "active", "w", "n", "px", "py", "pz", "a")
 FACT_NAMES = ("sync", "rule", "active", "ticks", "span", "vehicles", "riders", "vehicle_dropped",
               "rider_dropped", "evaluate_calls", "restore_us_last", "restore_us_max")
@@ -384,7 +409,7 @@ def lines(pattern, names, text, hex_names=()):
 
 FRAME = re.compile(r"F k=([0-9]+) t=([0-9]+) a=([-0-9.]+) rx=([-0-9.]+) cx=([-0-9.]+) kx=([-0-9.]+) cr=([-0-9.]+)"
                    r" c2=([-0-9.]+) sx=([-0-9.]+) tx=([-0-9.]+) rtx=([-0-9.]+) rpx=([-0-9.]+) ktx=([-0-9.]+)"
-                   r" kpx=([-0-9.]+) r=([0-9]+) e=([0-9]+)")
+                   r" kpx=([-0-9.]+) r=([0-9]+) e=([0-9]+) w0=([-0-9.]+)")
 POSE = re.compile(re.escape("[pose]") + r" f=([0-9]+) i=([0-9]+) present_us=([0-9]+) ticks=([0-9]+)"
                   r" span=([0-9]+) alpha=([-0-9.]+) active=([0-9]+) w=([0-9]+) n=([0-9]+)"
                   r" px=([-0-9.]+) py=([-0-9.]+) pz=([-0-9.]+) a=([-0-9.]+)")
@@ -461,7 +486,13 @@ def alpha_weight(alpha, span):
     return min(1.0, max(0.0, (alpha + span - 1) / span))
 
 
-def model(walls, frames, interpolate, log):
+# The float that the memory of the vehicle of the menu held in the load of race
+# run 982, and the frames of "late-load" that run Render without a sync.
+REUSED = 177265920.0
+QUIET = range(6, 12)
+
+
+def model(walls, frames, interpolate, log, per_tick=False, load=False, root=False):
     """The rows that the fixture must print for one scenario.
 
     The plan of each frame (ticks and alpha) is an input: the fixture prints
@@ -482,6 +513,17 @@ def model(walls, frames, interpolate, log):
     before. The pose is the clock of that plan less one tick, tick_total - 1
     + alpha_before, held between the two tick poses p0 and p1. Every present
     with a pair blends; the rule plays no part.
+    MS_UPDATE_PER_TICK (`per_tick`): the frame holds one sync per tick of the
+    plan that the entry ran, in a pass, and one sync when that plan holds no
+    tick. The first pass keys the plan. A later pass moves no p1 to p0: p0
+    stays the pose before the first tick of the frame. The facts cover the
+    first four syncs, and char_seq counts the syncs.
+    `load`: frames 6 to 11 run Render without a sync. The x of the state
+    transform, of the position and of the two matrices of the rider hold
+    REUSED. Those frames show the live bytes and blend nothing. The module
+    keys the plan of the last synced frame at the next sync.
+    `root`: node 0 holds the pose without a setter. The arm adds it after
+    the members of the setters.
     Every window shows the same pose x. The final restore of each active
     frame runs the evaluate one time."""
     late = bool(frames) and frames[0].get("late", False)
@@ -490,65 +532,115 @@ def model(walls, frames, interpolate, log):
     p0 = p1 = 0.0
     history, intervals = [], []
     rule = False
-    previous_ticks, alpha_before = 0, 0.0
+    previous_ticks = 0
+    # The plan of the last synced frame: what the module keys after a frame
+    # without a sync.
+    latched_ticks, latched_alpha = 0, 0.0
+    latched_blend = 0.0
+    syncs, evaluates = 0, 0
+    pending_wall = 0
     expected_frames, poses, facts, vehicles, nodes = [], [], [], [], []
     for k, (wall, frame) in enumerate(zip(walls, frames)):
         ticks, alpha = frame["t"], frame["a"]
         # The ticks that the Havok entry of the frame ran, and the unfinished
         # tick of the plan of the frame before.
         ran = previous_ticks if late else ticks
-        blend_alpha = alpha_before if late else alpha
-        tick_total += ran
+        keyed_ticks = latched_ticks if late else ticks
+        blend_latched = latched_alpha if late else alpha
         if late:
-            previous_ticks, alpha_before = ticks, alpha
-        # Mode 1 keys the pair on the plan of the frame, mode 2 on the ticks that ran.
-        keyed = ran if interpolate == 2 else ticks
-        if keyed:
-            has_p0, p0, span = has_p1, p1, keyed
-        p1, has_p1 = float(tick_total), True
-        history.append(ticks)
-        if k:
-            intervals.append(wall)
-        rate = min(4, len(history))
-        plans = min(8, len(history))
-        zeros = sum(1 for t in history[-rate:] if t == 0)
-        ticked = sum(1 for t in history[-plans:] if t >= 1)
-        mean = sum(intervals[-min(4, len(intervals)):]) / min(4, len(intervals)) if intervals else 0.0
-        if not rule and zeros >= 2 and mean < 25000:
-            rule = True
-        if rule and (plans >= 8 and ticked == 8 or mean >= 30000):
-            rule = False
-        if interpolate == 2:
-            active = has_p0
-            weight = alpha_weight(blend_alpha, span)
-            x = min(p1, max(p0, tick_total - 1.0 + blend_alpha)) if active else float(tick_total)
+            previous_ticks = ticks
+        pending_wall += wall
+        quiet = load and k in QUIET
+        # The rule of mode 1, and the facts, see the first sync of a frame.
+        frame_facts, frame_vehicles = [], []
+        if not quiet:
+            history.append(ticks)
+            if syncs:
+                intervals.append(pending_wall)
+            pending_wall = 0
+            latched_ticks, latched_alpha = ticks, alpha
+            rate = min(4, len(history))
+            plans = min(8, len(history))
+            zeros = sum(1 for t in history[-rate:] if t == 0)
+            ticked = sum(1 for t in history[-plans:] if t >= 1)
+            mean = sum(intervals[-min(4, len(intervals)):]) / min(4, len(intervals)) if intervals else 0.0
+            if not rule and zeros >= 2 and mean < 25000:
+                rule = True
+            if rule and (plans >= 8 and ticked == 8 or mean >= 30000):
+                rule = False
+            # One sync, or one sync per tick of the plan in a pass.
+            for index in range(max(1, ran) if per_tick else 1):
+                later = per_tick and index > 0
+                # Mode 1 keys the pair on the plan of the frame, mode 2 on the
+                # ticks that ran. A later pass keeps p0.
+                keyed = keyed_ticks if interpolate == 2 else ticks
+                if keyed and not later:
+                    has_p0, p0, span = has_p1, p1, keyed
+                # A pass runs one tick. One sync runs the ticks of the entry.
+                tick_total += (1 if ran else 0) if per_tick else ran
+                p1, has_p1 = float(tick_total), True
+                syncs += 1
+                # The module prints the facts of its first four syncs, with the log on.
+                if log and syncs <= 4:
+                    now_active = has_p0 if interpolate == 2 else interpolate == 1 and rule and has_p0
+                    frame_facts.append(dict(sync=syncs, rule=int(rule), active=int(now_active), ticks=ticks,
+                                            span=span, vehicles=1, riders=1, vehicle_dropped=0,
+                                            rider_dropped=0, evaluate_calls=active_frames,
+                                            restore_us_last=0, restore_us_max=0))
+                    frame_vehicles.append(dict(sync=syncs, i=0, hierarchy=0x10140C, object=0x106200,
+                                               members=4 if root else 3, world_setter=1, parent_setter=2,
+                                               dropped=0, node=0 if root else 1, node_kind=3 if root else 1))
+            if interpolate == 2:
+                active = has_p0
+                weight = alpha_weight(blend_latched, span)
+                x = min(p1, max(p0, tick_total - 1.0 + blend_latched)) if active else float(tick_total)
+                # The weight of a later frame without a sync is the weight of this sync.
+                latched_blend = blend_latched
+            else:
+                active = interpolate == 1 and rule and has_p0
+                weight = alpha_weight(alpha, span)
+                x = p0 + weight * (p1 - p0) if active else float(tick_total)
+            active_frames += int(active)
+            evaluates += 1
+            expected_frames.append(dict(k=k, t=ticks, a=alpha, rx=x, cx=x, kx=x, cr=x, c2=2 * x, sx=x,
+                                        tx=x, rtx=x, rpx=x, ktx=x, kpx=x, r=1, e=active_frames,
+                                        w0=x if root else 0.0))
         else:
-            active = interpolate == 1 and rule and has_p0
-            weight = alpha_weight(alpha, span)
-            x = p0 + weight * (p1 - p0) if active else float(tick_total)
-        calls = active_frames
-        active_frames += int(active)
-        expected_frames.append(dict(k=k, t=ticks, a=alpha, rx=x, cx=x, kx=x, cr=x, c2=2 * x, sx=x,
-                                    tx=x, rtx=x, rpx=x, ktx=x, kpx=x, r=1, e=active_frames))
+            # Render alone: the live bytes, with the weight of the last sync.
+            active = False
+            weight = alpha_weight(latched_blend if interpolate == 2 else alpha, span)
+            x = float(tick_total)
+            expected_frames.append(dict(k=k, t=ticks, a=alpha, rx=x, cx=-1.0, kx=-1.0, cr=-1.0, c2=-1.0,
+                                        sx=REUSED, tx=-1.0, rtx=REUSED, rpx=REUSED, ktx=-1.0, kpx=-1.0,
+                                        r=0, e=active_frames, w0=0.0))
+        facts += frame_facts
+        vehicles += frame_vehicles
         if not log:
             continue
         # The first Render has no earlier Render: its present time is 0.
-        poses.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=ticks, span=span, alpha=alpha,
-                          active=int(active), w=15 if active else 0, n=4 if active else 0,
+        # A frame without a sync prints the plan of the last sync.
+        poses.append(dict(f=k + 1, i=0, present_us=wall if k else 0,
+                          ticks=keyed_ticks if quiet else ticks, span=span,
+                          alpha=alpha, active=int(active), w=15 if active else 0, n=4 if active else 0,
                           px=x, py=0.0, pz=0.0, a=weight))
-        # The fixture sets node 0 never: its world matrix stays zero. The
-        # setters write node 2, node 3 and node 1, in this order. One evaluate
-        # window and one character update window end in each frame.
-        nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=ticks, eval=1, eval_open=0,
-                          eval_seq=k + 1, char_seq=k + 1, riders=1, n=3, vr=identity(x), hw=[0.0] * 16,
-                          rr=identity(x), rs=identity(2 * x),
-                          members=[(2, identity(x)), (3, identity(x)), (1, identity(x))]))
-        if k < 4:
-            facts.append(dict(sync=k + 1, rule=int(rule), active=int(active), ticks=ticks, span=span,
-                              vehicles=1, riders=1, vehicle_dropped=0, rider_dropped=0,
-                              evaluate_calls=calls, restore_us_last=0, restore_us_max=0))
-            vehicles.append(dict(sync=k + 1, i=0, hierarchy=0x10140C, object=0x106200, members=3,
-                                 world_setter=1, parent_setter=2, dropped=0, node=1, node_kind=1))
+        # Without "root" the fixture sets node 0 never: its world matrix stays
+        # zero. The setters write node 2, node 3 and node 1, in this order. One
+        # evaluate window and one character update window end in each synced
+        # frame.
+        if quiet:
+            nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=keyed_ticks, eval=0,
+                              eval_open=0, eval_seq=evaluates, char_seq=syncs, riders=1, n=3,
+                              vr=identity(REUSED),
+                              hw=[0.0] * 16, rr=identity(REUSED), rs=identity(REUSED),
+                              members=[(node, identity(x)) for node in (2, 3, 1)]))
+        else:
+            members = [(node, identity(x)) for node in (2, 3, 1)]
+            if root:
+                members.append((0, identity(x)))
+            nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=ticks, eval=1, eval_open=0,
+                              eval_seq=evaluates, char_seq=syncs, riders=1, n=4 if root else 3,
+                              vr=identity(x), hw=identity(x) if root else [0.0] * 16, rr=identity(x),
+                              rs=identity(2 * x), members=members))
     return expected_frames, poses, facts, vehicles, nodes
 
 
@@ -560,7 +652,7 @@ def model_live(frames):
     t, a = frames[0]["t"], frames[0]["a"]
     x = float(t)
     expected = [dict(k=0, t=t, a=a, rx=0.0, cx=0.0, kx=0.0, cr=0.0, c2=0.0, sx=x, tx=x, rtx=x, rpx=x,
-                     ktx=x, kpx=x, r=1, e=0)]
+                     ktx=x, kpx=x, r=1, e=0, w0=0.0)]
     poses = [dict(f=1, i=i, present_us=0, ticks=t, span=1, alpha=a, active=0, w=0, n=0, px=x, py=0.0,
                   pz=0.0, a=alpha_weight(a, 1)) for i in (0, 4)]
     facts = [dict(sync=1, rule=0, active=0, ticks=t, span=1, vehicles=2, riders=0, vehicle_dropped=0,
@@ -628,10 +720,12 @@ def case_problems(exe, environment, name):
         problems.append(f"{len(frames)} frames, expected {len(FRAMES[scenario])}")
     interpolate = {"model": 1, "model2": 2, "model2-quiet": 2}.get(kind, 0)
     log = kind not in ("off", "model2-quiet")
-    if scenario.startswith("late-"):
+    if scenario.startswith("late-") or scenario.startswith("tick-"):
         # The order of the game: the entry of a frame runs the plan of the frame before.
         frames = [dict(frame, late=True) for frame in frames]
-    expected = model_live(frames) if scenario == "live" else model(FRAMES[scenario], frames, interpolate, log)
+    expected = (model_live(frames) if scenario == "live" else
+                model(FRAMES[scenario], frames, interpolate, log, per_tick=scenario.startswith("tick-"),
+                      load=scenario == "late-load", root=scenario == "late-root"))
     for label, actual, wanted in zip(("frame", "pose", "facts", "vehicle", "nodes"),
                                      (frames, poses, facts, vehicles, nodes), expected):
         if len(actual) != len(wanted):
@@ -656,6 +750,23 @@ def failing_cases(exe, environment):
 
 
 MODULE_MUTANTS = {
+    # Run 982: a Render without a sync must show the live bytes and blend nothing.
+    "frame-active-survives-render": [("    s.frame_active = false;\n}\n", "}\n")],
+    # The node of the component holds the pose in a race.
+    "component-node-not-recorded": [
+        ("        if (v) record(*s, *v, v->hierarchy, vm_read32(v->component + component_node), kind_component);\n",
+         "        if (v && kind_component == 4u)\n"
+         "            record(*s, *v, v->hierarchy, vm_read32(v->component + component_node), kind_component);\n")],
+    "component-node-kind-world": [
+        ("vm_read32(v->component + component_node), kind_component);",
+         "vm_read32(v->component + component_node), kind_component == 3u ? kind_world : kind_component);")],
+    "component-node-counts-as-parent": [
+        ("            if (m.kind == kind_parent) ++parent;", "            if (m.kind != kind_world) ++parent;")],
+    # MS_UPDATE_PER_TICK: a later pass keeps p0 and keys no plan.
+    "later-pass-moves-p0": [("    const bool tick = s.ran_ticks >= 1 && !s.later_pass;",
+                             "    const bool tick = s.ran_ticks >= 1;")],
+    "later-pass-keys-again": [("    s.later_pass = update_per_tick::later_pass();",
+                               "    s.later_pass = false;")],
     "rule-always-on": [("    if (!s.rule_active && zeros >= zero_plans_needed && "
                         "mean < static_cast<double>(fast_us))",
                         "    if (!s.rule_active && zeros >= 0u * zero_plans_needed && fast_us > 0)")],

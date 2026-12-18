@@ -29,6 +29,27 @@
 // unfinished tick: alpha stays 0 and the blend shows the tick before the
 // last tick.
 //
+// A frame without a sync. The pairs belong to the frame of their sync. The
+// end of MotorStormRender::Render ends the frame: a later Render without a
+// sync shows the live bytes and writes none. The load of a race runs Render
+// without the game update, and the memory of the vehicles of the menu gets
+// other data there (run 982: the state transform held the float 177265920,
+// and the guest left with sys_process_exit).
+//
+// The node of the component. In a race the local matrix of the node at
+// VehicleComponent + 0x220 holds the pose of the vehicle, and the nodes of
+// the chassis and of the wheels stay at their place below it. The two
+// setters do not write that node, so the arm of a vehicle adds it as a
+// member with kind 3. Its pair comes from the sync, as the pair of each
+// member.
+//
+// MS_UPDATE_PER_TICK (update_per_tick.h). The wrapper runs the game update
+// once per tick of the plan of the frame before. The first pass of a frame
+// keys the plan as the entry of a frame does. A later pass keeps the plan,
+// the weight and P0 of the frame, and P1 takes the pose of its tick: the
+// present shows lerp(P0, P1, a) between the pose before the first tick of
+// the frame and the pose after its last tick.
+//
 // Members. H: the nodes of a vehicle hierarchy that the pose sync writes with
 // Hierarchy::SetLocalToWorld 0x0085CB10 or Hierarchy::SetLocalToParent
 // 0x0085BCA0 (64 bytes at *(hierarchy + 0xC) + node * 64). The hierarchy is the
@@ -145,6 +166,7 @@ constexpr std::uint32_t world_translation = 0x30;
 
 constexpr unsigned kind_world = 1;   // Hierarchy::SetLocalToWorld
 constexpr unsigned kind_parent = 2;  // Hierarchy::SetLocalToParent
+constexpr unsigned kind_component = 3;  // the node at VehicleComponent + 0x220, added by the arm
 
 // Activity rule. The rule turns on with two plans without a tick in the last
 // four plans and a mean plan interval below fast_us. It turns off after eight
@@ -297,6 +319,9 @@ struct State {
     // `previous_phase` become the plan of this sync at the next sync.
     unsigned ran_ticks = 0, previous_ticks = 0;
     double blend_phase = 0, previous_phase = 0;
+    // True in a pass after the first of MS_UPDATE_PER_TICK: the sync of the
+    // pass moves no p1 to p0 and keys no plan.
+    bool later_pass = false;
     unsigned window_bits = 0, last_written = 0;
     unsigned vehicles = 0, riders = 0, vehicle_dropped = 0, rider_dropped = 0;
     unsigned evaluate_calls = 0;
@@ -463,28 +488,34 @@ void plan_rule(State& s) {
 }
 
 void begin_sync(State& s, const std::int64_t now) {
-    if (s.syncs) {
-        s.interval[s.intervals % rate_plans] = now - s.last_sync_us;
-        ++s.intervals;
+    // MS_UPDATE_PER_TICK: a pass after the first of a frame runs the plan of
+    // the frame again. It keys no plan: the history, the rule and the
+    // intervals of the plans see the first pass of a frame.
+    s.later_pass = update_per_tick::later_pass();
+    if (!s.later_pass) {
+        if (s.syncs) {
+            s.interval[s.intervals % rate_plans] = now - s.last_sync_us;
+            ++s.intervals;
+        }
+        s.last_sync_us = now;
+        s.frame_ticks = physics_clock::clock().plannedTicks;
+        s.ran_ticks = s.frame_ticks;
+        if (mode() == 2) {
+            // The entry of this frame took the plan of the frame before when the
+            // clock holds no previous plan. A previous plan that is still there
+            // did not run, and a plan without a tick runs no tick.
+            s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? s.previous_ticks : 0;
+            s.blend_phase = s.previous_phase;
+            s.previous_ticks = s.frame_ticks;
+            s.previous_phase = physics_clock::clock().phase;
+        }
+        s.history[s.plans % history_plans] = s.frame_ticks;
+        ++s.plans;
+        plan_rule(s);
     }
-    s.last_sync_us = now;
     ++s.syncs;
     for (unsigned i = 0; i < s.vehicles; ++i) s.vehicle[i].seen = false;
     for (unsigned i = 0; i < s.riders; ++i) s.rider[i].seen = false;
-    s.frame_ticks = physics_clock::clock().plannedTicks;
-    s.ran_ticks = s.frame_ticks;
-    if (mode() == 2) {
-        // The entry of this frame took the plan of the frame before when the
-        // clock holds no previous plan. A previous plan that is still there
-        // did not run, and a plan without a tick runs no tick.
-        s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? s.previous_ticks : 0;
-        s.blend_phase = s.previous_phase;
-        s.previous_ticks = s.frame_ticks;
-        s.previous_phase = physics_clock::clock().phase;
-    }
-    s.history[s.plans % history_plans] = s.frame_ticks;
-    ++s.plans;
-    plan_rule(s);
 }
 
 bool has_pair(const State& s) {
@@ -502,7 +533,8 @@ bool has_pair(const State& s) {
 
 // The end of a frame with a tick moves p1 to p0. Then p1 takes the pose of the
 // tick that ended. A member without p1 has no p0 in this frame and shows the
-// true pose for one frame.
+// true pose for one frame. A later pass of MS_UPDATE_PER_TICK keeps p0: the
+// pair of the frame spans the ticks of the frame.
 void capture_vehicle(Vehicle& v, bool tick) {
     if (tick) {
         v.transform_p0 = v.transform_p1;
@@ -564,7 +596,8 @@ void log_facts(State& s, const ppu_context* ctx) {
         unsigned world = 0, parent = 0, kind = 0;
         for (unsigned k = 0; k < v.members; ++k) {
             const Member& m = v.member[k];
-            if (m.kind == kind_world) ++world; else ++parent;
+            if (m.kind == kind_world) ++world;
+            if (m.kind == kind_parent) ++parent;
             if (m.hierarchy == v.hierarchy && m.node == node) kind = m.kind;
         }
         std::fprintf(stderr,
@@ -579,7 +612,7 @@ void log_facts(State& s, const ppu_context* ctx) {
 // pose of the tick. The vehicles and the riders that the sync did not visit
 // are dropped.
 void end_sync(State& s, const ppu_context* ctx) {
-    const bool tick = s.ran_ticks >= 1;
+    const bool tick = s.ran_ticks >= 1 && !s.later_pass;
     for (unsigned i = 0; i < s.vehicles; ++i) {
         Vehicle& v = s.vehicle[i];
         if (!v.seen) continue;
@@ -892,7 +925,10 @@ void log_rows(State& s) {
             translation[1], translation[2], a);
     }
     log_nodes(s, since);
+    // A Render without a sync writes nothing: its line must not count the
+    // blocks of the last window of the last synced frame.
     s.window_bits = 0;
+    s.last_written = 0;
 }
 
 // Debug: a setter that runs inside a vehicle sync. `v` is null when no vehicle
@@ -1026,6 +1062,9 @@ void motorstorm_pose_vehicle_sync(ppu_context* ctx) {
     game_original_pose_vehicle_sync(ctx);
     if (s) {
         s->armed = nullptr;
+        // The node of the component is a member from the arm on: the pose of
+        // the vehicle in a race sits there, below no setter of the sync.
+        if (v) record(*s, *v, v->hierarchy, vm_read32(v->component + component_node), kind_component);
         if (v) v->seen = true;
         if (debugging()) log_arm(*s, v);
     }
@@ -1083,7 +1122,8 @@ void motorstorm_pose_evaluate(ppu_context* ctx) {
     if (track) evaluate_done.fetch_add(1, std::memory_order_relaxed);
 }
 
-// MotorStormRender::Render 0x00284564. The last consumer of the frame.
+// MotorStormRender::Render 0x00284564. The last consumer of the frame. Its
+// end ends the frame of the pairs.
 void motorstorm_pose_render(ppu_context* ctx) {
     // MS_MAIN_SPLIT=1: the command record of the RSX (MotorStormRender::Render
     // 0x00284564). It ends on both return paths.
@@ -1099,4 +1139,7 @@ void motorstorm_pose_render(ppu_context* ctx) {
     if (logging()) log_rows(s);
     if (apply) end_window(s, false);
     if (s.hierarchy_pending) final_restore(s, ctx);
+    // The end of the frame. A Render without a sync shows the live bytes and
+    // writes none: the pairs belong to the frame of their sync.
+    s.frame_active = false;
 }

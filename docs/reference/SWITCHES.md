@@ -193,7 +193,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--min-free-physical-gib` | flag | scripts/run.py:154 | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
 | `--mode` | flag | scripts/native_pad.py:269 |  |  |
 | `--modes` | flag | scripts/check_spu_dma_fast.py:317 | `modes of the fixture (its argument)` |  |
-| `--module` | flag | scripts/check_pose_interpolation.py:832 | `another text of the module` | `docs/NATIVE_GAME.md` |
+| `--module` | flag | scripts/check_pose_interpolation.py:943 | `another text of the module` | `docs/NATIVE_GAME.md` |
 | `--module-lift` | flag | scripts/spu/lift_flash_codec_at_base.py:98 | `original module lift spu_recomp.c (extern stub source)` | `docs/BUILDING.md` |
 | `--modules` | flag | scripts/spu/lift_ms1_debug_dsp.py:211 | `Comma-separated names of the modules that the dump holds (default: every module)` | `docs/BUILDING.md` |
 | `--mutant` | flag | scripts/check_spu_float_fast.py:202 | `Comma separated names: only these mutants, with no build of the forms` |  |
@@ -602,9 +602,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:317 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:323 |  | `docs/OPERATIONS.md` |
 | `MS_PHYSICS_HZ` | env | src/motorstorm/physics_clock.h:27 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:193 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:210 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:205 |  | `docs/OPERATIONS.md` |
+| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:215 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:232 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:227 |  | `docs/OPERATIONS.md` |
 | `MS_RAG_ANIM_HOLD` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_BASE_FIRST_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_NEXT_NOW` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |

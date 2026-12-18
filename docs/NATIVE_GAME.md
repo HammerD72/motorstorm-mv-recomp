@@ -1063,6 +1063,42 @@ the character window, so the bones follow the blended base matrices. With
 outside the windows: the bones then stay at the true pose while the two base
 matrices blend.
 
+A frame without a sync. The module blends from the end of the pose sync of a
+frame to the end of its Render. There it restores the live bytes. A frame
+without the pose sync blends nothing and shows the live bytes. The load of a
+race is such a frame: Render runs alone. Chain P2 on the Deck (issue 333)
+found the defect. Rides `play-20261217T211254Z` and `play-20261217T212505Z`
+ran mode 2. The memory of the vehicle of the menu held other data (the word
+177265920.0 in its state transform). The module blended it at each present of
+the load, with the render window alone (`w=8`). The game then exited with
+`sys_process_exit(code=0)` during the load of the first race. [INFERENCE] The
+blend into that memory causes the exit. The fix ends the blend with the
+Render of the frame.
+
+The node of the component. The two setters write the local matrices of the
+nodes of the parts. In a race the pose of the vehicle is the local matrix of
+its component node (`VehicleComponent + 0x220`, node 0 of the hierarchy of
+the race). No setter writes it, so the module did not blend it. The arm adds
+that node as a member after the lifted vehicle sync, and the evaluate gives
+the blended matrix to the parts. Ride `play-20261217T211818Z` shows the
+defect: the shown world of node 85 was the world of node 0 plus a constant
+local offset, and mode 2 showed the true pose of each tick. The coefficient
+of variation of the shown step was 1.3087 against 1.3121 for the step per
+tick (ride `play-20261217T211016Z` without the module: 0.4011 against
+0.4015). The two rides differ: the vehicle of the ride with mode 2 stopped
+for 15 s, and its step per tick has the coefficient 1.1526 against 0.2418.
+One ride is no verdict on the roughness.
+
+`MS_UPDATE_PER_TICK=1` (`src/motorstorm/update_per_tick.cpp`) runs the game
+update once per tick in a pass. The pose sync, the character update and the
+camera update then run once per tick, and a frame whose plan holds no tick
+runs one sync outside a pass. The first sync of a frame keys the plan and
+moves `P1` to `P0`. A later sync of the frame keeps `P0`, `span` and the
+weight, and it takes the new pose into `P1`. A frame with 2 ticks shows the
+poses from the one before its first tick to the one after its second tick,
+as a frame without the switch. The cases of mode 2 with
+`MS_UPDATE_PER_TICK=1` are in the check.
+
 Ride `play-20261217T181515Z`, slot 0, the presents after GO. The entry of
 present 2426 ran 2 ticks (6 to 8) with phase 0.1031: `a` = 0.5515 and the
 shown position is 0.5515 of the way from tick 6 to tick 8. The entry of
@@ -1900,6 +1936,11 @@ the final restore of a pending evaluate window before the lifted body, as
 the hook of the game does. The lifted sync then reads the true hierarchy
 nodes. With `MS_CHARACTER_PER_TICK=1` the tick loop runs the character
 update without the character window.
+
+With `MS_UPDATE_PER_TICK=1` the sync of each pass is a sync of the pose
+module (`src/motorstorm/pose_interpolation.cpp`). The first sync of a frame
+keys the plan. A later sync keeps `P0`. That switch refuses
+`MS_CHARACTER_PER_TICK=1`, so the per-tick record hooks do not meet it.
 
 Lines. `syncs` in the `[chartick]` line counts the syncs of the tick loop.
 `sync_stale` counts the ticks without a sync because the capture is older

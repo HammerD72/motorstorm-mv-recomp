@@ -19,6 +19,26 @@
 // adds a phase above one tick to the clock at frame 0 and a negative phase at
 // frame 1.
 //
+// The prefix "tick-" runs the order of MS_UPDATE_PER_TICK (update_per_tick.h):
+// the wrapper takes the plan of the frame before and runs the game update
+// once per tick of the plan, in a pass. Each pass holds one Havok tick, the
+// pose sync, the character update and the camera update. A plan without a
+// tick runs the game update once outside a pass. The evaluate and the render
+// run once per frame. The scenarios "tick-late-deck", "tick-late-burst" and
+// "tick-late-sixty" exist.
+//
+// The scenario "late-root" sets the node of the component to 0, and the
+// stand-in of the vehicle sync writes the local matrix of node 0 with a plain
+// copy, as the game does in a race: no setter writes it. The world of node 0
+// holds the pose, and the F line prints it as w0.
+//
+// The scenario "late-load" is the hand over from the menu to the load of a
+// race (run 982). After six synced frames the game update stops: the x of the
+// state transform, of the position and of the two matrices of the rider hold
+// the float 177265920, and Render runs alone for six frames. Four synced
+// frames follow. A frame with Render alone prints -1 for the windows that
+// did not run.
+//
 // The scenario "live" runs one frame with two live samples of host run
 // 20261215T112758Z (the [pose-debug] lines of sync 123 and sync 1311). The
 // Hierarchy is embedded at scene + 0xC, and its first word is the vtable
@@ -29,6 +49,7 @@
 #include "ppu_recomp.h"
 
 #include "physics_clock.h"
+#include "update_per_tick.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -107,13 +128,17 @@ const Region regions[] = {
 
 bool async_job;      // the evaluate job runs inside Render
 bool late;           // the order of the game: the entry runs the plan of the frame before
+bool per_tick;       // the order of MS_UPDATE_PER_TICK: the update runs once per tick, in a pass
+bool root;           // "late-root": node 0 holds the pose, and no setter writes it
 bool inject_phase;   // "late-clamp": a written clock phase at frame 0 and at frame 1
 bool live;           // the scenario "live": the two live samples
 int tick;            // the ticks that Havok ran
 std::int64_t now_us; // the clock of the module
 int evaluate_calls, job_queued;
-float rendered, rendered_position, rendered_transform, character_seen, character_rider, character_second, character_transform,
-       camera_seen, camera_transform, camera_position;
+// The float that the memory of the vehicle of the menu held in the load of run 982.
+constexpr float reused = 177265920.0f;
+float rendered, rendered_position, rendered_transform, rendered_root, character_seen, character_rider,
+       character_second, character_transform, camera_seen, camera_transform, camera_position;
 
 std::uint8_t* host(std::uint32_t address) {
     for (const Region& region : regions) {
@@ -164,7 +189,7 @@ void setup(int mode) {
     std::memset(memory, 0, sizeof memory);
     put32(component + 0x130, vehicle);     // VehicleComponent::m_vehicle
     put32(component + 0xEC, 0x00F0C0FF);   // the vehicle ID of slot 0
-    put32(component + 0x220, 1);           // the node that the pose sync reads first
+    put32(component + 0x220, root ? 0u : 1u);  // the node that the pose sync reads first
     put32(vehicle + 0x314, scene);
     put32(hierarchy + 4, resource);
     put32(hierarchy + 8, nodes);
@@ -297,34 +322,94 @@ void set_local(ppu_context* ctx) {
     vm_write8(h + 0x1C, 1);
 }
 
+// The wrapper of MS_UPDATE_PER_TICK: the plan of the frame before runs in one
+// pass per tick.
+void passes(const physics_clock::FramePlan& previous) {
+    ppu_context ctx{};
+    ctx.gpr[2] = toc;
+    if (!previous.ticks) {
+        // A plan without a tick goes back for the Havok entry, and the game
+        // update runs once outside a pass.
+        physics_clock::give_back(previous);
+        (void)physics_clock::takePrevious();  // the Havok entry of the update runs no tick
+        motorstorm_pose_sync(&ctx);
+        motorstorm_pose_character_update(&ctx);
+        motorstorm_pose_camera_update(&ctx);
+        return;
+    }
+    for (unsigned t = 0; t < previous.ticks; ++t) {
+        physics_clock::set_pass_tick(1.0f / 30.0f);
+        update_per_tick::set_pass(t);
+        (void)physics_clock::takePrevious();  // the Havok entry of the pass takes its tick
+        havok(1);
+        motorstorm_pose_sync(&ctx);
+        motorstorm_pose_character_update(&ctx);
+        motorstorm_pose_camera_update(&ctx);
+    }
+    update_per_tick::end_pass();
+}
+
+// One F line: k frame, t ticks, a alpha, then the x of the pose that each
+// window sees (see the table above), r true pose, e evaluate calls, w0 the
+// world of node 0 that the render sees.
+void print_frame(int index, const physics_clock::FramePlan& plan) {
+    std::printf("F k=%d t=%u a=%.6f", index, plan.ticks, physics_clock::clock().phase / 1000000.0);
+    std::printf(" rx=%.6f cx=%.6f kx=%.6f cr=%.6f c2=%.6f", rendered, character_seen, camera_seen, character_rider,
+                character_second);
+    std::printf(" sx=%.6f tx=%.6f rtx=%.6f rpx=%.6f ktx=%.6f kpx=%.6f", rendered_position, character_transform,
+                rendered_transform, rendered_position, camera_transform, camera_position);
+    std::printf(" r=%d e=%d w0=%.6f\n", true_pose() ? 1 : 0, evaluate_calls, rendered_root);
+}
+
 void frame(std::int64_t wall_us, int index) {
     // The frame wrapper plans the ticks. In the order of the game, the Havok
     // entry takes the plan of the frame before and runs its ticks. Without
     // "late-", the entry runs the plan of the frame.
     const physics_clock::FramePlan plan = physics_clock::planFrame(wall_us, 1.0);
     if (inject_phase && index < 2) physics_clock::clock().phase = index ? -500000.0 : 1200000.0;
-    if (late) {
-        const physics_clock::FramePlan previous = physics_clock::takePrevious();
-        if (previous.ticks) havok(previous.ticks);
-    } else if (plan.ticks) {
-        havok(plan.ticks);
-    }
     now_us += wall_us;
+    if (per_tick) {
+        passes(physics_clock::takePrevious());
+    } else {
+        if (late) {
+            const physics_clock::FramePlan previous = physics_clock::takePrevious();
+            if (previous.ticks) havok(previous.ticks);
+        } else if (plan.ticks) {
+            havok(plan.ticks);
+        }
+        ppu_context ctx{};
+        ctx.gpr[2] = toc;
+        motorstorm_pose_sync(&ctx);
+        motorstorm_pose_character_update(&ctx);
+        motorstorm_pose_camera_update(&ctx);
+    }
     ppu_context ctx{};
     ctx.gpr[2] = toc;
-    motorstorm_pose_sync(&ctx);
-    motorstorm_pose_character_update(&ctx);
-    motorstorm_pose_camera_update(&ctx);
     motorstorm_pose_evaluate(&ctx);
     motorstorm_pose_render(&ctx);
-    // One F line: k frame, t ticks, a alpha, then the x of the pose that each
-    // window sees (see the table above), r true pose, e evaluate calls.
-    std::printf("F k=%d t=%u a=%.6f", index, plan.ticks, physics_clock::clock().phase / 1000000.0);
-    std::printf(" rx=%.6f cx=%.6f kx=%.6f cr=%.6f c2=%.6f", rendered, character_seen, camera_seen, character_rider,
-                character_second);
-    std::printf(" sx=%.6f tx=%.6f rtx=%.6f rpx=%.6f ktx=%.6f kpx=%.6f", rendered_position, character_transform,
-                rendered_transform, rendered_position, camera_transform, camera_position);
-    std::printf(" r=%d e=%d\n", true_pose() ? 1 : 0, evaluate_calls);
+    print_frame(index, plan);
+}
+
+// A frame of the load of "late-load": the frame wrapper plans, the game
+// update does not run, and Render runs alone. The windows that did not run
+// print -1.
+void render_only(std::int64_t wall_us, int index) {
+    const physics_clock::FramePlan plan = physics_clock::planFrame(wall_us, 1.0);
+    now_us += wall_us;
+    character_seen = camera_seen = character_rider = character_second = character_transform = camera_transform =
+        camera_position = -1.0f;
+    ppu_context ctx{};
+    ctx.gpr[2] = toc;
+    motorstorm_pose_render(&ctx);
+    print_frame(index, plan);
+}
+
+// The memory of the vehicle gets other data: the load of "late-load".
+void reuse() {
+    put_float(transform + 0x30, reused);
+    put_float(position, reused);
+    put_float(base + 0x30, reused);
+    put_float(second + 0x30, reused);
 }
 
 } // namespace
@@ -354,6 +439,11 @@ void game_original_pose_vehicle_sync(ppu_context* ctx) {
     ctx->gpr[3] = get32(get32(self + 0x130) + 0x314) + 0xC;
     ctx->gpr[5] = source;
     put_matrix(source, static_cast<float>(tick));
+    // "late-root": the node of the component takes the pose with a plain copy.
+    if (root) {
+        put_matrix(local, static_cast<float>(tick));
+        *host(hierarchy + 0x1C) = 1;
+    }
     const int s = live_sample(self);
     if (s < 0) {
         ctx->gpr[4] = 2;
@@ -425,6 +515,7 @@ void game_original_pose_render(ppu_context*) {
     rendered = node_x(1);
     rendered_position = get_float(position);
     rendered_transform = get_float(transform + 0x30);
+    rendered_root = get_float(world + 0x30);
 }
 
 // evo::sceneresources::Hierarchy::Evaluate 0x0085BEE0: r3 = the hierarchy.
@@ -443,8 +534,11 @@ int main(int argc, char** argv) {
     std::string scenario = argc > 1 ? argv[1] : "";
     const std::string job = argc > 2 ? argv[2] : "sync";
     if (job == "async") async_job = true;
+    per_tick = scenario.rfind("tick-", 0) == 0;
+    if (per_tick) scenario.erase(0, 5);
     late = scenario.rfind("late-", 0) == 0;
     if (late) scenario.erase(0, 5);
+    root = scenario == "root";
     inject_phase = scenario == "clamp";
     const int mode = std::getenv("FIXTURE_MODE") ? std::atoi(std::getenv("FIXTURE_MODE")) : 0;
     if (scenario == "live") setup_live(mode);
@@ -485,6 +579,20 @@ int main(int argc, char** argv) {
             frame(33334, index++);
             frame(10000, index++);
             run(4, 33334, 33334);
+        } else if (scenario == "burst") {
+            // The rule of mode 1 is on at 60 presents per second; the long frame plans two ticks.
+            run(10, 16667, 16666);
+            frame(70000, index++);
+            run(10, 16667, 16666);
+        } else if (scenario == "root") {
+            // The node of the component holds the pose; no setter writes it.
+            run(16, 58000, 57000);
+        } else if (scenario == "load") {
+            // Six synced frames, six frames with Render alone, four synced frames.
+            run(6, 58000, 57000);
+            reuse();
+            for (int i = 0; i < 6; ++i) render_only(i % 2 ? 57000 : 58000, index++);
+            run(4, 58000, 57000);
         } else if (scenario == "live") {
             // One frame with the two live samples.
             frame(16667, index++);
