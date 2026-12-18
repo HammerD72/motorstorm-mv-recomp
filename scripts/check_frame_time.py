@@ -3129,6 +3129,30 @@ PLAN_CLOCK_LINES = [
     "plan clock variant 0: 19 frames, 38 readings",
 ]
 PLAN_CLOCK_OFF_LINES = [f"plan frame {frame} {point}: off" for frame in range(1, 20) for point in "ab"]
+# The measured plan (no MS_TICK_PATTERN): the fixture takes frames of 25000 us
+# and 70000 us. The plan of each frame, and the reading after the Havok entry
+# of each frame (f, r, k, c). The first frame plans no tick and turns the clock
+# on. The start frame of a countdown plans two ticks and counts one; the frame
+# after it counts two, so c moves from 1 to 3. A frame without a tick holds c.
+PLAN_CLOCK_MEASURED_PLAN = [0, 1, 1, 2, 1, 0, 1, 1, 1, 0, 1, 1, 2, 1, 0, 1, 1, 1, 0]
+PLAN_CLOCK_MEASURED_AFTER = [
+    (1, 0, -1, -1), (2, 0, -1, -1), (3, 0, -1, -1),
+    (4, 1, -1, 1), (5, 1, -1, 3), (6, 1, -1, 4), (7, 1, -1, 4), (8, 1, -1, 5),
+    (9, 1, -1, 6),
+    (10, 1, 1, -1), (11, 1, 1, -1), (12, 1, 2, -1),
+    (13, 2, -1, 1), (14, 2, -1, 3), (15, 2, -1, 4), (16, 2, -1, 4), (17, 2, -1, 5),
+    (18, 2, -1, 6), (19, 2, 1, -1),
+]
+    # The reading before the plan of frame n + 1 equals the reading after
+    # the Havok entry of frame n.
+PLAN_CLOCK_MEASURED_LINES = ["plan frame 1 a: off"] + [
+    line
+    for frame, (f, r, k, c) in enumerate(PLAN_CLOCK_MEASURED_AFTER, start=1)
+    for line in ((f"plan frame {frame} b: f={f} r={r} k={k} c={c}",
+                  f"plan frame {frame + 1} a: f={f} r={r} k={k} c={c}") if frame < 19 else
+                 (f"plan frame {frame} b: f={f} r={r} k={k} c={c}",))
+] + ["plan clock variant 2: 19 frames, 38 readings "
+      + " ".join(str(ticks) for ticks in PLAN_CLOCK_MEASURED_PLAN)]
 FIDELITY_HEADER_MUTANTS = (
     # The id of a vehicle is not in the hash.
     ("fidelity-hash-skips-vehicle-id", "        fnv(h, &s.vehicles[i].id, sizeof s.vehicles[i].id);\n", ""),
@@ -3396,11 +3420,23 @@ def main():
                 ("countdown-pattern-list",
                  dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_TICK_PATTERN="1,2")),
                 ("countdown-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")),
-                # The plan clock of the pad (PAD_SCRIPT_CLOCK=plan): on with
-                # the pattern of the list and the fidelity log, off without
-                # the log, without the pattern and without the wrappers.
+                # The plan clock of the pad (PAD_SCRIPT_CLOCK=plan): on from
+                # the first planned frame, with the pattern of the list and
+                # with the measured plan (no pattern), with the fidelity log;
+                # off without the log, without the wrappers and without a plan
+                # of the frames (MS_FRAME_TICKS=0).
                 ("plan-clock", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
                                    MS_TICK_PATTERN="1", MS_FIDELITY_LOG="1")),
+                ("plan-clock-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                            MS_FIDELITY_LOG="1")),
+                ("plan-clock-log-off", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                           MS_TICK_PATTERN="1")),
+                ("plan-clock-no-plan", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="0",
+                                           MS_FIDELITY_LOG="1")),
+                # MS_FRAME_TIME=0 cannot run with MS_PHYSICS_HZ=30 (the guard of the
+                # wrapper), so the base arm keeps the clock of the measured time.
+                ("plan-clock-base", dict(base, MS_FRAME_TICKS="1",
+                                       MS_TICK_PATTERN="1", MS_FIDELITY_LOG="1")),
                 ("plan-clock-log-off", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
                                            MS_TICK_PATTERN="1")),
                 ("plan-clock-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
@@ -3498,7 +3534,12 @@ def main():
     plan = next(case for case in results if case["mode"] == "plan-clock")
     assert plan["stdout"].split("PASS native frame time")[0].splitlines() == PLAN_CLOCK_LINES, plan["stdout"]
     assert "[dt5] rng pin" not in plan["stderr"], plan["stderr"]
-    for mode in ("plan-clock-log-off", "plan-clock-measured", "plan-clock-base"):
+    # The measured plan (no pattern) turns the clock on from its first planned
+    # frame: every field has a value there.
+    plan_measured = next(case for case in results if case["mode"] == "plan-clock-measured")
+    assert plan_measured["stdout"].split("PASS native frame time")[0].splitlines() == (
+        PLAN_CLOCK_MEASURED_LINES), plan_measured["stdout"]
+    for mode in ("plan-clock-log-off", "plan-clock-no-plan", "plan-clock-base"):
         off = next(case for case in results if case["mode"] == mode)["stdout"]
         lines = off.split("PASS native frame time")[0].splitlines()
         assert lines[:-1] == PLAN_CLOCK_OFF_LINES and lines[-1].startswith("plan clock variant"), (
@@ -4100,17 +4141,44 @@ def main():
             "            planFrames.fetch_add(1, relaxed);\n",
             "            planFrames.fetch_add(2, relaxed);\n",
         ),
-        # The clock is on before the first plan of the list.
+        # The clock is on from the first planned frame, with a pattern and
+        # with the measured plan: not before the first plan, not from the second.
         "plan-clock-ready-before-plan": (
             "fake-clock",
             "        const bool timed = lastValid;\n",
             "        const bool timed = lastValid;\n"
-            "        if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+            "        planClockReady.store(true, relaxed);\n",
         ),
-        "plan-clock-needs-no-pattern": (
+        "plan-clock-ready-after-second-plan": (
             "fake-clock",
-            "            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
             "            planClockReady.store(true, relaxed);\n",
+            "            if (planFrames.load(relaxed) > 1) planClockReady.store(true, relaxed);\n",
+        ),
+        # Not only with a pattern, and not only without one.
+        "plan-clock-needs-pattern": (
+            "fake-clock",
+            "            planClockReady.store(true, relaxed);\n",
+            "            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+        ),
+        "plan-clock-needs-measured-plan": (
+            "fake-clock",
+            "            planClockReady.store(true, relaxed);\n",
+            "            if (!physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+        ),
+        # MS_FRAME_TICKS=0 plans no frame: the clock stays off there.
+        "plan-clock-arms-without-a-plan": (
+            "fake-clock",
+            "        if (deathCamLogging())\n            logDeathCam();\n        return;\n    }\n"
+            "    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));\n",
+            "        if (deathCamLogging())\n            logDeathCam();\n"
+            "        planClockReady.store(true, relaxed);\n        return;\n    }\n"
+            "    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));\n",
+        ),
+        # The frame counter of the plan has a value with the measured plan too.
+        "plan-clock-frames-only-with-pattern": (
+            "fake-clock",
+            "            planFrames.fetch_add(1, relaxed);\n",
+            "            if (physics_clock::tickPattern()) planFrames.fetch_add(1, relaxed);\n",
         ),
         "plan-clock-needs-no-log": (
             "fake-clock",

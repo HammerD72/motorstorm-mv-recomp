@@ -251,7 +251,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--output` | flag | scripts/analyze_native_stacks.py:38 |  | `docs/WORKTREES.md` |
 | `--packet` | flag | scripts/analyze_native_stacks.py:34 |  |  |
 | `--pad-script` | flag | scripts/run.py:176 | `Pad presses for the native pad poll (PAD_SCRIPT): with --pad-script-clock wall, <seconds>:<mask>,... from the first poll; with plan, @k=<race tick>:<mask>[:<hold in ticks>], @c=<countdown tick>:<mask>[:<hold>] or @f=<plan frame>:<mask>[:...` | `docs/NATIVE_GAME.md` |
-| `--pad-script-clock` | flag | scripts/run.py:177 | `wall (default): PAD_SCRIPT fires at seconds of the host clock; plan: PAD_SCRIPT fires on the ticks of the tick pattern, so two rides get an input at the same tick; requires --pad-script, --physics-hz 30 with --frame-ticks 1, --tick-patte...` | `docs/NATIVE_GAME.md` |
+| `--pad-script-clock` | flag | scripts/run.py:177 | `wall (default): PAD_SCRIPT fires at seconds of the host clock; plan: PAD_SCRIPT fires on the counters of the physics plan; with --tick-pattern two rides get an input at the same tick, without it the counters follow the frame pacing of th...` | `docs/NATIVE_GAME.md` |
 | `--pads` | flag | scripts/bench_spu_call_path.py:304 | `comma-separated pad sizes in bytes before spu_drain_call; the two builds are measured at each pad` |  |
 | `--parallel` | flag | scripts/check_pvs_kernel.py:40 |  |  |
 | `--particle-collisions` | flag | scripts/native_game_binding.py:782 | `Bind the verified particle-box collision loop of SPU image 213` |  |
@@ -608,7 +608,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RAG_ANIM_HOLD` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_BASE_FIRST_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_NEXT_NOW` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
-| `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:300 |  | `docs/NATIVE_GAME.md` |
+| `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:301 |  | `docs/NATIVE_GAME.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
 | `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:143 |  | `docs/NATIVE_GAME.md` |
@@ -625,14 +625,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1497 |  |  |
 | `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1417 |  |  |
 | `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1474 |  |  |
-| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:1062 |  |  |
+| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:1067 |  |  |
 | `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:730 |  |  |
-| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:882 |  | `docs/NATIVE_GAME.md` |
+| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:887 |  | `docs/NATIVE_GAME.md` |
 | `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c:154 |  |  |
 | `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:753 |  | `docs/NATIVE_GAME.md` |
 | `PAD_SCRIPT_CLOCK` | env | vendor/ps3recomp/libs/input/cellPad.c:565 |  | `docs/NATIVE_GAME.md` |
-| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:947 |  |  |
-| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:962 |  |  |
+| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:952 |  |  |
+| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:967 |  |  |
 | `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:755 |  | `docs/OPERATIONS.md` |
 | `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3061 |  |  |
 | `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:132 |  |  |

@@ -13,6 +13,9 @@
  *   fire            the fire rule at and after the tick, the hold, a late poll
  *   race            the race field, the countdown field, k=0 at GO, one press
  *   hold-end        the next countdown ends a hold; an f event runs in any state
+ *   measured        the counters of the measured plan after the Havok entry of
+ *                   each frame (check_frame_time.py): a frame without a tick
+ *                   holds c, the GO frame counts one tick
  *   clock-off       the hook returns -1: one line, no event, the PAD_FILE
  *                   line of the wall clock
  *   clock-late      the hook comes on after three polls; a late event fires
@@ -284,6 +287,35 @@ static int run_mode(const char* mode, const char* script) {
         set_clock(2, 0, -1, 500);
         poll(); CHECK(pressed() == 0); /* k=100 fired in race 1 only */
         g_clock.race_tick = 100; poll(); CHECK(pressed() == 0);
+    } else if (!strcmp(mode, "measured")) {
+        /* The clock of each poll is the reading after the Havok entry of one
+         * frame of the fixture of check_frame_time.py (PLAN_CLOCK_MEASURED_AFTER):
+         * (f, r, k, c). The plan of the frames: none, one, one, two, one, none, ... A
+         * frame without a tick holds c and k. */
+        static const long long seq[19][4] = {
+            {1, 0, -1, -1}, {2, 0, -1, -1}, {3, 0, -1, -1},
+            {4, 1, -1, 1}, {5, 1, -1, 3}, {6, 1, -1, 4}, {7, 1, -1, 4}, {8, 1, -1, 5},
+            {9, 1, -1, 6},
+            {10, 1, 1, -1}, {11, 1, 1, -1}, {12, 1, 2, -1},
+            {13, 2, -1, 1}, {14, 2, -1, 3}, {15, 2, -1, 4}, {16, 2, -1, 4}, {17, 2, -1, 5},
+            {18, 2, -1, 6}, {19, 2, 1, -1},
+        };
+        /* c=3 fires in frame 5 and holds two ticks: frame 6 counts one tick,
+         * frame 7 plans none and holds c=4, frame 8 reads c=5. k=1 fires in
+         * the GO frame 10 (k=0 is stepped over: the frame counts one tick) and
+         * holds one tick. c=4 of race 2 fires in frame 15 and holds three
+         * ticks: frames 16 to 18 read 4, 5, 6. The countdown end of frame 19
+         * reads c=-1 and ends the hold. */
+        static const unsigned press[19] = {0, 0, 0, 0, 0x4000, 0x4000, 0x4000, 0, 0,
+                                           0x0010, 0x0010, 0, 0, 0,
+                                           0x8000, 0x8000, 0x8000, 0x8000, 0};
+        put("PAD_SCRIPT_CLOCK", "plan");
+        cellPadInit(7);
+        for (int i = 0; i < 19; i++) {
+            set_clock(seq[i][1], seq[i][2], seq[i][3], seq[i][0]);
+            poll();
+            CHECK(pressed() == press[i]);
+        }
     } else if (!strcmp(mode, "clock-off") || !strcmp(mode, "clock-late")) {
         put("PAD_SCRIPT_CLOCK", "plan");
         cellPadInit(7);

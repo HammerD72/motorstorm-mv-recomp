@@ -40,7 +40,7 @@ STRIP = ("<windows.h>", "<xinput.h>", "win32_compat.h", "ppu_memory.h",
 BEGINS = "[cellPad] GetData polling begins (port 0)"
 PLAN = "[cellPad] PAD_SCRIPT plan: "
 OFF = (PLAN + "the plan clock is off; no event fires (MS_FRAME_TIME=1, "
-       "MS_TICK_PATTERN with MS_FRAME_TICKS=1, MS_FIDELITY_LOG=1)")
+       "MS_PHYSICS_HZ=30 with MS_FRAME_TICKS=1, MS_FIDELITY_LOG=1)")
 COUNT = PLAN + "{} event(s)"
 PRESS = "[cellPad] PAD_SCRIPT plan {} race={} press 0x{:04X}"
 MALFORMED = PLAN + "event {} is malformed; PAD_SCRIPT is off"
@@ -66,6 +66,15 @@ MODES = {
     "clock-late": (
         "@k=5:0x0200",
         [BEGINS, COUNT.format(1), OFF, PRESS.format("k=7", 1, 0x0200)]),
+    # The measured plan (no MS_TICK_PATTERN): the clock of each poll is the
+    # reading after the Havok entry of one frame of the fixture of
+    # check_frame_time.py (PLAN_CLOCK_MEASURED_AFTER). Frame 7 plans no tick
+    # and holds c=4, so the press of c=3 stays for one more poll. The GO
+    # frame counts one tick: k=1 fires there, k=0 is stepped over.
+    "measured": (
+        "@r=1,c=3:0x4000:2,@k=1:0x0010,@r=2,c=4:0x8000:3",
+        [BEGINS, COUNT.format(3), PRESS.format("c=3", 1, 0x4000), PRESS.format("k=1", 1, 0x0010),
+         PRESS.format("c=4", 2, 0x8000)]),
     "file": (
         None,
         [BEGINS, "[cellPad] PAD_FILE press 0x4000 plan f=102 r=0 k=-1 c=-1"]),
@@ -325,7 +334,7 @@ def audit_frame_time(text, seed):
         "        countdownStartTick.store(-1);\n",
         "        physics_clock::fidelityTick().store(0);\n",
         "            planFrames.fetch_add(1, relaxed);\n",
-        "            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+        "            planClockReady.store(true, relaxed);\n",
         "    if (!planClockReady.load(relaxed) || !physics_clock::fidelityLogOn()) return -1;\n",
         "    out->race_tick = start < 0 && race > 0 ? tick : -1;\n",
         "    out->countdown_tick = start < 0 ? -1 : tick - start;\n",
@@ -367,9 +376,9 @@ FRAME_MUTANTS = {
         "    out->countdown_tick = start < 0 ? -1 : tick - start;\n",
         "    out->countdown_tick = start < 0 ? -1 : tick - start - 1;\n"),
     "race not counted": ("        planRace.fetch_add(1, relaxed);\n", ""),
-    "ready without a plan": (
-        "            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
-        "            planClockReady.store(true, relaxed);\n"),
+    "ready only with a pattern": (
+        "            planClockReady.store(true, relaxed);\n",
+        "            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n"),
 }
 
 
@@ -380,8 +389,12 @@ def audit_launcher(text):
         "ap.add_argument('--pad-script-clock',choices=('wall','plan'),default='wall',",
         "ap.add_argument('--rng-pin-at-countdown',choices=('0','1'),default='0',",
         "raise SystemExit('Pad script clock plan requires --pad-script; no process launched')",
-        "raise SystemExit('Pad script clock plan requires --physics-hz 30 with --frame-ticks 1, "
-        "--tick-pattern and --fidelity-log 1; no process launched')",
+        # The plan clock needs whole ticks and the fidelity log. A tick pattern is not
+        # required: the measured plan turns the clock on too.
+        "    if args.pad_script_clock == 'plan' and (args.physics_hz != '30' or args.frame_ticks != '1' "
+        "or args.fidelity_log != '1'):\n",
+        "raise SystemExit('Pad script clock plan requires --physics-hz 30 with --frame-ticks 1 and "
+        "--fidelity-log 1; no process launched')",
         "raise SystemExit('RNG pin at countdown requires a matching --frame-time build and "
         "MS_FRAME_TIME 1; no process launched')",
         "env['MS_RNG_PIN_AT_COUNTDOWN']=args.rng_pin_at_countdown",
@@ -399,9 +412,19 @@ LAUNCHER_MUTANTS = {
     "pin is on by default": (
         "ap.add_argument('--rng-pin-at-countdown',choices=('0','1'),default='0',",
         "ap.add_argument('--rng-pin-at-countdown',choices=('0','1'),default='1',"),
-    "no guard of the pattern": (
-        "        raise SystemExit('Pad script clock plan requires --physics-hz 30 with --frame-ticks 1, "
-        "--tick-pattern and --fidelity-log 1; no process launched')\n", ""),
+    "no guard of the plan": (
+        "        raise SystemExit('Pad script clock plan requires --physics-hz 30 with --frame-ticks 1 and "
+        "--fidelity-log 1; no process launched')\n", ""),
+    "pattern required again": (
+        "    if args.pad_script_clock == 'plan' and (args.physics_hz != '30' or args.frame_ticks != '1' "
+        "or args.fidelity_log != '1'):\n",
+        "    if args.pad_script_clock == 'plan' and (args.physics_hz != '30' or args.frame_ticks != '1' "
+        "or not args.tick_pattern or args.fidelity_log != '1'):\n"),
+    "frame ticks not required": (
+        "    if args.pad_script_clock == 'plan' and (args.physics_hz != '30' or args.frame_ticks != '1' "
+        "or args.fidelity_log != '1'):\n",
+        "    if args.pad_script_clock == 'plan' and (args.physics_hz != '30' or "
+        "args.fidelity_log != '1'):\n"),
     "no guard of the script": (
         "        raise SystemExit('Pad script clock plan requires --pad-script; no process launched')\n", ""),
     "no guard of the build": (

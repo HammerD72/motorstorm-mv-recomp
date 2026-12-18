@@ -281,8 +281,9 @@ bool countdownActive = false;
 // the first race. countdownStartTick is the fidelity tick at the countdown
 // start, or -1 outside a countdown: the first tick of a countdown is one
 // count above it. planFrames counts the frames with a plan of the frame
-// wrapper. planClockReady is set with the first plan of the list
-// (MS_TICK_PATTERN).
+// wrapper. planClockReady is set with the first planned frame: a plan of
+// the list (MS_TICK_PATTERN) or a plan of the measured frame time. With
+// the measured plan the counters follow the frame pacing of the host.
 std::atomic<std::uint32_t> planRace{0};
 std::atomic<std::int64_t> countdownStartTick{-1};
 std::atomic<std::uint64_t> planFrames{0};
@@ -655,9 +656,9 @@ void planTime(std::uint32_t self) {
 
 // The clock of PAD_SCRIPT_CLOCK=plan for the pad code. cellPad.c declares it
 // through vendor/ps3recomp/include/ps3emu/plan_clock.h, and plan_clock_weak.c
-// of the runtime gives the default: -1. Here the clock is on with the plan of
-// the list and the fidelity log: the tick of a race is the counter of the
-// [fid] lines, which the Havok wrapper of vehicle_step_log.cpp counts, 0 at
+// of the runtime gives the default: -1. Here the clock is on from the first
+// planned frame, with the fidelity log: the tick of a race is the counter of
+// the [fid] lines, which the Havok wrapper of vehicle_step_log.cpp counts, 0 at
 // the countdown end. race_tick is -1 before the first countdown and inside a
 // countdown. countdown_tick is -1 outside a countdown and 1 on the first tick
 // of a countdown.
@@ -841,9 +842,13 @@ void motorstorm_frame_time(ppu_context* context) {
         if (timed) {
             plan = physics_clock::planFrame(frameUs, stepRate);
             // The frame counter of the plan clock of the pad. The clock is on
-            // from the first plan of the list.
+            // from the first planned frame: a plan of the list or a plan of
+            // the measured frame time. Each field has a value with both: f is
+            // this counter, r and c come from the countdown wrapper, and k is
+            // the counter of the fidelity log, which the Havok entry counts
+            // with and without a pattern.
             planFrames.fetch_add(1, relaxed);
-            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);
+            planClockReady.store(true, relaxed);
             // The ticker words take the measured step: the UI keeps its speed
             // above 30 presents per second. Only the words of T1 take the
             // time of the ticks, with the time rate of the step of T1.

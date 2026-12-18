@@ -1267,8 +1267,9 @@ countdown start) describes `PAD_SCRIPT_CLOCK=plan` and
 Use them on a Deck in this order.
 
 1. Calibration ride (one ride). Start the candidate with the options of the
-   fidelity pair and the plan clock on. The clock is on only with
-   `--physics-hz 30 --frame-ticks 1 --tick-pattern 1 --fidelity-log 1`.
+   fidelity pair and the plan clock on. The clock is on with
+   `--physics-hz 30 --frame-ticks 1 --fidelity-log 1`, with or without
+   `--tick-pattern 1`.
    Leave `--pad-script` empty. Keep the screen-gated `--menu-replay` profile
    of the ride. Each `[cellPad] PAD_FILE press` receipt in `native.log` then
    ends with `plan f=<frame> r=<race> k=<tick> c=<countdown tick>`. The menu
@@ -1302,6 +1303,12 @@ and the arm bones of some AI riders and the camera differ from the third
 tick after the placement. The two switches remove the pad clock and the
 random draws. The load length, the rider bones and the camera are open
 items.
+
+A ride without `--tick-pattern` (the measured plan) uses the plan clock from
+its first planned frame. There `@c` and `@k` fire after a fixed number of
+ticks from the countdown start and from GO. A frame can hold no tick or two
+ticks, so the poll of an event can come after its value. `@f` counts the
+frames of the process and is not repeatable between rides.
 
 ## Capture discipline
 

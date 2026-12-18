@@ -7,7 +7,8 @@
  * gives the hook its default (libs/input/plan_clock_weak.c): -1, no plan. A
  * port replaces the default with a strong definition: the frame-time wrapper
  * of motorstorm-mv-recomp (src/motorstorm/frame_time.cpp) returns the
- * counters of its tick pattern and of its fidelity log.
+ * counters of its physics plan (a tick pattern or the measured frame time)
+ * and of its fidelity log.
  */
 #ifndef PS3EMU_PLAN_CLOCK_H
 #define PS3EMU_PLAN_CLOCK_H

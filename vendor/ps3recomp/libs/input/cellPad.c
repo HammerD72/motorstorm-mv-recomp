@@ -787,9 +787,14 @@ skip_inject: ;
       } }
 
     /* PAD_SCRIPT_CLOCK=plan: the events of PAD_SCRIPT hold a counter of the
-     * physics plan, not a second of the host clock. The game then gets an
-     * input at the same tick in each ride of one build, whatever the wall time
-     * of its load screens. The counters come from the host through
+     * physics plan, not a second of the host clock. With MS_TICK_PATTERN the
+     * plan does not read the wall time, so the game gets an input at the same
+     * tick in each ride of one build, whatever the wall time of its load
+     * screens. Without a pattern the plan takes the measured frame time. The
+     * clock is on from the first planned frame there too, but its counters
+     * follow the frame pacing of the host: a frame without a tick holds them,
+     * a frame with two ticks moves them by two, so a poll can step over the
+     * value of an event. The counters come from the host through
      * motorstorm_plan_clock (ps3emu/plan_clock.h).
      *
      *   PAD_SCRIPT="@f=402:0x4000,@c=85:0x0200:6,@k=30:0x0200:600,@r=1,k=650:0x0008"
@@ -839,7 +844,7 @@ skip_inject: ;
           if (motorstorm_plan_clock(&state) != 0) {
               if (!said_off++)
                   printf("[cellPad] PAD_SCRIPT plan: the plan clock is off; no event fires "
-                         "(MS_FRAME_TIME=1, MS_TICK_PATTERN with MS_FRAME_TICKS=1, MS_FIDELITY_LOG=1)\n");
+                         "(MS_FRAME_TIME=1, MS_PHYSICS_HZ=30 with MS_FRAME_TICKS=1, MS_FIDELITY_LOG=1)\n");
           } else {
               for (int i = 0; i < n_pe; i++) {
                   const struct pad_plan_event* e = &pe[i];

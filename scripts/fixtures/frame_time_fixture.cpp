@@ -1660,8 +1660,20 @@ static bool sameReading(const PlanReading &reading, long long f, long long r, lo
     return !reading.off && reading.f == f && reading.r == r && reading.k == k && reading.c == c;
 }
 
+// The wall time of one frame of the plan clock run. The variants 0, 1, 3 and 4
+// take 33333 us: one tick for the pattern. Variant 2, the measured plan,
+// takes 70000 us on the first frame of each countdown (two ticks) and 25000
+// us on each other frame (no tick or one tick).
+static std::uint32_t planClockWallUs(unsigned variant, unsigned frame) {
+    if (variant != 2) return 33333;
+    return frame == 4 || frame == 13 ? 70000 : 25000;
+}
+
 // variant 0: the pattern of the list and the fidelity log. 1: no fidelity
-// log. 2: no pattern (the plan of the wall time). 3: MS_FRAME_TIME=0.
+// log. 2: the measured plan (no pattern) and the fidelity log. 3:
+// MS_FRAME_TIME=0. 4: MS_FRAME_TICKS=0: the frame wrapper plans no frame.
+// The clock is on from the first planned frame in the variants 0 and 2, and
+// is off in the other three.
 static void checkPlanClock(unsigned variant) {
     resetPatternClock();
     takePlanInCall = false; // the Havok entry runs after the game flow update
@@ -1669,73 +1681,103 @@ static void checkPlanClock(unsigned variant) {
     store<4>(state, 14); // a menu: no countdown
     store<1>(flowTimerPaused, 0);
     readings.clear();
+    planTicks.clear();
+    const bool count = variant == 0 || variant == 2; // the fidelity log counts the ticks
     unsigned frame = 0;
     const auto runFrame = [&] {
         ++frame;
-        fakeTime += std::chrono::microseconds(33333);
+        fakeTime += std::chrono::microseconds(planClockWallUs(variant, frame));
         planClockRead();
         callApplication();
+        planTicks.push_back(physics_clock::clock().plan.ticks); // the plan of the frame
         callFlow();
-        const auto plan = physics_clock::takePrevious();
-        planTicks.push_back(plan.ticks);
-        if (variant == 0)
+        const auto plan = physics_clock::takePrevious(); // the plan of the frame before
+        if (count)
             for (unsigned n = 0; n != plan.ticks; ++n)
                 physics_clock::fidelityTick().fetch_add(1);
         planClockRead();
     };
-    for (unsigned n = 0; n != 3; ++n)
-        runFrame();
-    for (unsigned countdown = 0; countdown != 2; ++countdown) {
+    for (unsigned n = 0; n != 3; ++n) runFrame(); // the menu
+    for (unsigned race = 1; race != 3; ++race) {
         resetCountdown(33333);
         store<1>(flowTimerPaused, 0);
         store<4>(state, 12);
         // Six frames in state 13. The reader 0x392EB4 sees the difference of
-        // the call before; the step of the timer is one tick of 33333 us with
-        // 180 counts in 3 s, so the difference grows by two per call. The
-        // seventh frame sees eleven. Without the wrappers (MS_FRAME_TIME=0)
-        // the start value stays the counter: the difference grows by one.
+        // the call before. The timer of the fake manager steps 33333 us per
+        // call, with the pattern (planTime) and with the measured plan (the
+        // step of resetCountdown), so the wrapper writes a difference of 1,
+        // 3, 5, 7, 9 and 11: the seventh frame sees 11. Without the wrappers
+        // (MS_FRAME_TIME=0) the start value stays the counter: the difference
+        // grows by one.
         endAtDifference = variant == 3 ? 6 : 10;
-        for (unsigned n = 0; n != (countdown == 0 ? 9u : 7u); ++n)
-            runFrame(); // the countdown, then two race frames
+        for (unsigned n = 0; n != (race == 1 ? 9u : 7u); ++n)
+            runFrame(); // the countdown, then race frames: two, then one
         check(load<4>(state) == 14, "plan clock: the seventh frame ends the countdown");
     }
-    endAtDifference = 0;
-    takePlanInCall = true;
     for (unsigned n = 0; n != readings.size(); ++n)
         printPlanReading(n / 2 + 1, n % 2 ? "b" : "a", readings[n]);
-    // The readings after the Havok entry of the frames: the frame of the
+    std::printf("plan clock variant %u: %u frames, %zu readings", variant, frame, readings.size());
+    if (variant == 2)
+        for (const unsigned ticks : planTicks) std::printf(" %u", ticks);
+    std::printf("\n");
+    check(readings.size() == 38 && planTicks.size() == 19,
+          "plan clock: two readings and one plan for each of the 19 frames");
+    if (readings.size() != 38 || planTicks.size() != 19) return;
+    // The readings after the Havok entry of each frame: the frame of the
     // plan, the race, the tick of the race and the tick of the countdown.
     // Frames 1 to 3 are the menu. The first countdown starts in frame 4 and
-    // ends in frame 10, so GO is tick 1 of race 1. The second countdown
-    // starts in frame 13: its race is 2.
-    const long long expected[19][4] = {
+    // ends in frame 10; the second countdown starts in frame 13.
+    // The pattern plans one tick in each frame: the Havok entry of the start
+    // frame counts the first tick of the countdown, and GO is tick 1.
+    const long long expectedPattern[19][4] = {
         {1, 0, -1, -1}, {2, 0, -1, -1}, {3, 0, -1, -1},
         {4, 1, -1, 1}, {5, 1, -1, 2}, {6, 1, -1, 3}, {7, 1, -1, 4}, {8, 1, -1, 5}, {9, 1, -1, 6},
         {10, 1, 1, -1}, {11, 1, 2, -1}, {12, 1, 3, -1},
         {13, 2, -1, 1}, {14, 2, -1, 2}, {15, 2, -1, 3}, {16, 2, -1, 4}, {17, 2, -1, 5},
         {18, 2, -1, 6}, {19, 2, 1, -1}};
-    std::printf("plan clock variant %u: %u frames, %zu readings\n", variant, frame,
-                readings.size());
-    check(readings.size() == 38, "plan clock: two readings for each of the 19 frames");
-    if (readings.size() != 38)
-        return;
-    if (variant != 0) {
+    // The measured plan: the plan of each frame, and the readings after the
+    // Havok entry of each frame. The first frame plans no tick and still
+    // turns the clock on. The start frame of a countdown plans two ticks and
+    // counts one. The frame after it counts two: c moves from 1 to 3. A frame
+    // without a tick holds c and k. The GO frame counts the tick of the frame
+    // before.
+    const unsigned expectedMeasuredPlan[19] = {0, 1, 1, 2, 1, 0, 1, 1, 1, 0, 1, 1, 2, 1, 0, 1, 1, 1, 0};
+    const long long expectedMeasured[19][4] = {
+        {1, 0, -1, -1}, {2, 0, -1, -1}, {3, 0, -1, -1},
+        {4, 1, -1, 1}, {5, 1, -1, 3}, {6, 1, -1, 4}, {7, 1, -1, 4}, {8, 1, -1, 5}, {9, 1, -1, 6},
+        {10, 1, 1, -1}, {11, 1, 1, -1}, {12, 1, 2, -1},
+        {13, 2, -1, 1}, {14, 2, -1, 3}, {15, 2, -1, 4}, {16, 2, -1, 4}, {17, 2, -1, 5},
+        {18, 2, -1, 6}, {19, 2, 1, -1}};
+    if (variant == 0 || variant == 2) {
+        for (unsigned n = 0; n != 19; ++n)
+            check(planTicks[n] == (variant == 0 ? 1u : expectedMeasuredPlan[n]),
+                  "plan clock: the plan of each frame: one tick with the pattern, none, one or two "
+                  "with the measured plan");
+    }
+    if (variant != 0 && variant != 2) {
         for (unsigned n = 0; n != 38; ++n)
-            check(readings[n].off, "plan clock: the clock is off without the pattern, the log or the wrappers");
+            check(readings[n].off,
+                  "plan clock: the clock is off without the log, without the wrappers and without "
+                  "a plan of the frames");
         return;
     }
-    check(readings[0].off, "plan clock: the clock is off before the first plan of the list");
+    const bool pattern = variant == 0;
+    const auto &expected = pattern ? expectedPattern : expectedMeasured;
+    check(readings[0].off, pattern ? "plan clock: the clock is off before the first plan of the list"
+                                   : "plan clock measured: the clock is off before the first planned frame");
     for (unsigned n = 1; n != 19; ++n) {
         const PlanReading &b = readings[2 * n + 1];
         const PlanReading &a = readings[2 * n];
         check(sameReading(b, expected[n][0], expected[n][1], expected[n][2], expected[n][3]),
-              "plan clock: the reading after the Havok entry of the frame");
+              pattern ? "plan clock: the reading after the Havok entry of the frame"
+                      : "plan clock measured: the reading after the Havok entry of the frame");
         check(sameReading(a, expected[n - 1][0], expected[n - 1][1], expected[n - 1][2],
                           expected[n - 1][3]),
-              "plan clock: the reading before the plan equals the reading after the frame before");
+              pattern ? "plan clock: the reading before the plan equals the reading after the frame before"
+                      : "plan clock measured: the reading before the plan equals the reading after the "
+                        "frame before");
     }
 }
-
 static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
@@ -1815,6 +1857,8 @@ static int runFixture(int argc, char **argv) {
         checkPlanClock(2);
     else if (!std::strcmp(argv[1], "plan-clock-base"))
         checkPlanClock(3);
+    else if (!std::strcmp(argv[1], "plan-clock-no-plan"))
+        checkPlanClock(4);
     else if (!std::strcmp(argv[1], "rng-pin"))
         checkRngPin(true);
     else if (!std::strcmp(argv[1], "rng-pin-off"))

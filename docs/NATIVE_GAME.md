@@ -2459,9 +2459,12 @@ or after the tick `n` of its field:
   pressed. The default is 1. The hold ends when the field has no value: at
   the countdown end for `c`, at the countdown start for `k`.
 
-The clock is on only with `MS_FRAME_TIME=1`, a `MS_TICK_PATTERN` with
-`MS_FRAME_TICKS=1`, and `MS_FIDELITY_LOG=1`, because `k` is the counter of
-the `[fid]` lines. Without them the pad prints one line
+The clock is on only with `MS_FRAME_TIME=1`, `MS_PHYSICS_HZ=30` with
+`MS_FRAME_TICKS=1`, and `MS_FIDELITY_LOG=1`: the frame wrapper must plan
+its frames, and `k` is the counter of the `[fid]` lines. The launcher sets
+these with `--physics-hz 30 --frame-ticks 1 --fidelity-log 1`. The clock is
+on from the first planned frame of the process, with a `MS_TICK_PATTERN`
+and with the measured plan. Without them the pad prints one line
 `[cellPad] PAD_SCRIPT plan: the plan clock is off; no event fires` and
 `PAD_FILE` stays available. The pad reads the clock through one hook,
 `motorstorm_plan_clock()` in
@@ -2476,6 +2479,19 @@ two time fields, a value below 0 for `k` or below 1 for `c`, `f` and `r`, a
 mask of 0, a hold below 1, and a character after an event. The launcher
 sets the three switches with `--pad-script "<events>"`,
 `--pad-script-clock plan` and `--rng-pin-at-countdown 1`, and records them.
+
+Pattern and measured plan. With `MS_TICK_PATTERN=1` each frame plans one
+tick, so each event fires at the same tick in each ride of one build: the
+events are wall-deterministic. With a list that has a frame of two ticks or
+more, and with the measured plan (no pattern), the pad can poll after the
+counter has stepped over the value of an event. The event then fires at
+that poll, one or more ticks after its value. With a pattern that step is
+the same in each ride. With the measured plan the plan takes the frame time
+of the host, so the step can differ between two rides. There `@c` and `@k`
+count the ticks from the countdown start and from GO, so they fire after a
+fixed number of ticks, within that step. `@f` counts the frames of the
+process, and that count follows the frame pacing of the host: `@f` is not
+repeatable between rides.
 
 `MS_RNG_PIN_AT_COUNTDOWN=1` (default 0). At each countdown start (the state
 of `GAMEFLOWMANAGER` goes from Load to Countdown, section Frame time with
@@ -2535,13 +2551,20 @@ input is a calibration ride ([OPERATIONS.md](OPERATIONS.md), section Race
 input on the clock of the plan).
 
 Check: `python scripts/check_plan_input.py` builds the real `cellPad.c` with
-`scripts/fixtures/plan_pad_harness.c` and a fake plan clock. The ten modes
+`scripts/fixtures/plan_pad_harness.c` and a fake plan clock. The eleven modes
 cover the script text, the fire tick, the race filter, the end of a hold,
-the clock that is off and the clock that comes late, the receipt of
+the counters of the measured plan (a frame without a tick holds `c`, the
+frame of GO counts one tick), the clock that is off and the clock that
+comes late, the receipt of
 `PAD_FILE` with the clock, a wrong value of the switch, and the wall clock
 with and without `PAD_SCRIPT_CLOCK`. Fifteen malformed scripts must print
 the malformed line. The text audits cover the header and the default of the
 hook, the hook and the seed pin in `src/motorstorm/frame_time.cpp`, the
 launcher, the receipts of `scripts/native_pad.py`, and the seed against
 `sys_timer.c`. With `--generated DIR` the script also compares the lifted
-body of the seeder and the call in `main`.
+body of the seeder and the call in `main`. `python scripts/check_frame_time.py`
+runs the hook of `src/motorstorm/frame_time.cpp` in its fixture with the
+pattern, with the measured plan (frames of 70000 us and 25000 us), without
+the log, without the wrappers and with `MS_FRAME_TICKS=0`: the clock is on
+from the first planned frame in the first two arms and is off in the other
+three.
