@@ -58,6 +58,7 @@
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "main_split.h"
+#include "update_per_tick.h"
 
 #include <algorithm>
 #include <atomic>
@@ -999,6 +1000,7 @@ void motorstorm_pose_sync(ppu_context* ctx) {
     // MS_CHARACTER_SYNC_PER_TICK=1: the tick loop runs the sync before each
     // character update of a tick, through pose_tick_sync.
     character_tick::capture_sync(ctx, pose_tick_sync);
+    update_per_tick::count(update_per_tick::sync);
     if (!tracking()) {
         game_original_pose_sync(ctx);
         return;
@@ -1059,6 +1061,7 @@ void motorstorm_pose_set_local_to_parent(ppu_context* ctx) {
 void motorstorm_pose_character_update(ppu_context* ctx) {
     // MS_CHARACTER_PER_TICK=1: the tick loop of the frame ran the character update.
     if (character_tick::skip(ctx, game_original_pose_character_update)) return;
+    update_per_tick::count(update_per_tick::character);
     const bool track = tracking();
     if (track) character_started.fetch_add(1, std::memory_order_relaxed);
     run_window(ctx, character_bit, false, game_original_pose_character_update);
@@ -1067,6 +1070,7 @@ void motorstorm_pose_character_update(ppu_context* ctx) {
 
 // CameraSystem::Update 0x00217168.
 void motorstorm_pose_camera_update(ppu_context* ctx) {
+    update_per_tick::count(update_per_tick::camera);
     run_window(ctx, camera_bit, false, game_original_pose_camera_update);
 }
 

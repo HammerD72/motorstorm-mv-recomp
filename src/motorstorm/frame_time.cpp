@@ -12,6 +12,7 @@
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "main_split.h"
+#include "update_per_tick.h"
 #include "ps3emu/plan_clock.h"
 #include <algorithm>
 #include <atomic>
@@ -639,7 +640,11 @@ bool patternTime() {
 // thread, a plan without ticks, a time rate of 0.
 void planTime(std::uint32_t self) {
     if (vm_read8(self + kFlowTimerPaused)) return;
-    const auto plan = fixedStepUs(physics_clock::clock().plan.frameUs, rateOf(self + kFlowMode));
+    // MS_UPDATE_PER_TICK (update_per_tick.h): the update of the game runs
+    // once per tick, so the call of a pass takes one tick.
+    const auto frameUs =
+        update_per_tick::pass_active() ? physics_clock::tickUs : physics_clock::clock().plan.frameUs;
+    const auto plan = fixedStepUs(frameUs, rateOf(self + kFlowMode));
     if (plan <= 0) return;
     const auto total = static_cast<std::int64_t>(vm_read64(self + kTimerTotal));
     const auto step = static_cast<std::int64_t>(vm_read64(self + kFlowTimerStep));
@@ -669,6 +674,7 @@ int motorstorm_plan_clock(plan_clock* out) {
 }
 
 void motorstorm_countdown_time(ppu_context* context) {
+    update_per_tick::count(update_per_tick::flow);
     if (!enabled()) {
         game_original_game_flow_update(context);
         return;

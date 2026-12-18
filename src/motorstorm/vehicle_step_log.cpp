@@ -2,6 +2,7 @@
 #include "physics_clock.h"
 #include "character_tick.h"
 #include "main_split.h"
+#include "update_per_tick.h"
 #include "fidelity_log.h"
 #include "transform_jobs.h"
 #include <algorithm>
@@ -385,6 +386,24 @@ void saveChaseInput(ppu_context* context) {
 
 void advancePlannedWorld(ppu_context*, std::uint64_t construct, std::uint32_t globals, bool trace);
 
+// MS_UPDATE_PER_TICK (update_per_tick.h): the Havok entry of a pass of the
+// wrapper of MotorStorm::Update. The pass holds a plan of one tick
+// (physics_clock::set_pass_tick). The wrapper opened the Havok frame before
+// the first pass and publishes the present plan after the last pass. The
+// game update of the pass runs the sync and the character update: this path
+// runs the step and the lines of one tick only.
+void updatePass(ppu_context* context, std::uint64_t construct, bool trace) {
+    const physics_clock::FramePlan tick = physics_clock::takePrevious();
+    update_per_tick::count(update_per_tick::ticks);
+    const float seconds = tick.firstSeconds;
+    // The guest function returns void and can overwrite its r3 argument.
+    context->gpr[3] = construct;
+    game_original_havok_update(context, seconds);
+    ++trajectoryTick;
+    if (physics_clock::fidelityLogOn()) fidelityTickLine(context);
+    if (trace) printTrajectory(context, trajectoryFrame, static_cast<unsigned>(trajectoryTick), seconds);
+}
+
 void advanceWorld(ppu_context* context, bool trace) {
     static thread_local WorldClock clock;
     const auto construct = context->gpr[3];
@@ -399,6 +418,11 @@ void advanceWorld(ppu_context* context, bool trace) {
     }
     if (!globals) {
         game_original_havok_update(context, 0);
+        return;
+    }
+    if (update_per_tick::pass_active()) {
+        // MS_UPDATE_PER_TICK: one tick of a pass of the update wrapper.
+        updatePass(context, construct, trace);
         return;
     }
     if (physics_clock::wholeTickFrames()) {
@@ -498,6 +522,7 @@ void advancePlannedWorld(ppu_context* context, std::uint64_t construct, std::uin
         return;
     }
     const auto plan = physics_clock::takePrevious();
+    update_per_tick::count(update_per_tick::ticks, plan.ticks);
     // A frame without a tick is a frame too: the camera reads a span of zero.
     ++trajectoryFrame;
     // The present plan: the plan of the frame before that this entry ran.
@@ -667,6 +692,20 @@ void logSkippedEntry(const Entry& entry, unsigned left) {
                  static_cast<unsigned long long>(hostThreadId()));
 }
 
+// MS_UPDATE_PER_TICK (update_per_tick.h): the wrapper of MotorStorm::Update
+// runs the game update once per tick. It opens the Havok frame before the
+// first pass and publishes the present plan after the last pass. The Havok
+// entry of a pass (updatePass) does neither.
+void update_per_tick::vehicle_step_update_open() {
+    trajectoryFrame += 1;
+    history.count = 0;
+}
+
+void update_per_tick::vehicle_step_update_publish(unsigned ticks) {
+    // The present plan: the ticks that the passes of the frame ran.
+    presentPlan = {trajectoryFrame, ticks};
+}
+
 // HavokUpdate(Construct*) 0x4F0BF0: one game frame of physics.
 void motorstorm_observe_havok_update(ppu_context* context) {
     // MS_MAIN_SPLIT=1: the logic update starts at the race site of HavokUpdate
@@ -702,6 +741,9 @@ void motorstorm_observe_havok_update(ppu_context* context) {
         advanceWorld(context, trace);
     else
     game_original_havok_update(context, 0);
+    // MS_UPDATE_PER_TICK: the first pass closes the entry of the frame. A
+    // later pass adds its sub-steps to the same entry and prints nothing.
+    if (update_per_tick::later_pass()) return;
     if (armRagdollPerTickOn()) armRagdollPerTickLine();
     if (armRagdollTickDriveOn()) armRagdollTickDriveLine();
     if (armTrace()) entryFact.ticks = static_cast<unsigned>(trajectoryTick - entryFact.tickAtEntry);
@@ -779,6 +821,9 @@ void logFinalCamera() {
 // (physics_clock::takePrevious): the plan that the game reads. With the
 // measured step (MS_FRAME_TICKS=0) the body always runs.
 bool chase_body_runs() {
+    // MS_UPDATE_PER_TICK: a pass of the update wrapper runs the camera of the
+    // game once per tick, as the console does.
+    if (update_per_tick::pass_active()) return true;
     if (!physics_clock::wholeTickFrames()) return true;
     return presentPlan.frame == trajectoryFrame && presentPlan.ticks >= 1;
 }
@@ -977,6 +1022,7 @@ void motorstorm_observe_chase_init(ppu_context* context) {
 // HavokSystem::Update(float) 0x4F05D0: one call per step of the world.
 void motorstorm_observe_havok_system_update(ppu_context* context) {
     const MainSplitScope main_split_section(MS_SPLIT_STEP);
+    update_per_tick::count(update_per_tick::havok);
     if (logging()) ++frame.substeps;
     if (armTrace()) ++entryFact.substeps;
     game_original_havok_system_update(context);

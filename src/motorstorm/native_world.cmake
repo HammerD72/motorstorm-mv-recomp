@@ -229,6 +229,8 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_VEHICLE_STEP_LOG)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/vehicle_step_log.cpp")
+        # MS_UPDATE_PER_TICK: the wrapper of MotorStorm::Update (update_per_tick.h).
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/update_per_tick.cpp")
     endif()
     if(PORT_NATIVE_MEMORY_COPY)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/memory_copy.cpp")

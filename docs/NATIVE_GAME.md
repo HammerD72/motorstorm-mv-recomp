@@ -2105,6 +2105,92 @@ ticks.
 Measured result: no frame time is measured on this commit alone. See
 [Native frame time](OPERATIONS.md#native-frame-time).
 
+Update per tick. `MS_UPDATE_PER_TICK=1` (launcher option
+`--update-per-tick 1`) runs `MotorStorm::Update` 0x004EBD10 once per tick of
+the plan of the frame. Off, the game calls it once per frame with the time of
+all the ticks of the frame, and only the Havok step and the two character
+hooks run once per tick. The console ran one tick in each game frame. The
+module is `src/motorstorm/update_per_tick.cpp` with the header
+`src/motorstorm/update_per_tick.h`. The header holds the pass of the wrapper
+and the counters of the line. It needs no guest context, so the checks of the
+host files compile it with their stand-in `ppu_recomp.h`.
+
+On, the binding row of 0x004EBD10 (`update_tick` in
+`scripts/native_game_binding.py`) wraps the lifted body. The wrapper takes the
+plan of the frame before the Havok entry does. A plan with n ticks gives n
+passes. Each pass sets the time words of T1 to one tick (the step word at
+`GlobalVars + 0x60` and the three 1/30 s words 0xE87558, 0xE8F2B8 and
+0xE8E314), sets f1 to `firstSeconds` in the first pass or `tickSeconds` in a
+later pass, and calls the lifted body once on the entry context of the thread.
+One pass runs the order of a console frame: damage flush, the Havok entry with
+one world step, damage, the start of the AI thread,
+`Vehicle::ProcessConstraints`, debris, level objects, the wait for the AI
+thread, `AIRACEMANAGER::Update`, `ModuleManager::SyncWorldTransforms`,
+`CharacterSystem::Update`, `GameManager::Update`, `GameManager::ApplyInputs`,
+`CameraSystem::Update`, the wait for the constraints,
+`ModuleManager::EvaluateWorldTransforms`, `AIHelperSystems::update`,
+`AIRaceGod::Update`, `AIGagSystem::Update` and `GAMEFLOWMANAGER::onMsgUpdate`.
+After the last pass the wrapper restores the time words of the frame and
+publishes the present plan once. The frame number of the trajectory increases
+once, before the first pass. The chase camera body runs once in each pass.
+
+A paused game, a time rate that is not positive, a plan without a tick, or a
+session without the plan (`MS_FRAME_TICKS=0`) passes the lifted body once with
+its dt and keeps the plan for the Havok entry. The lifted units hold no direct
+call of 0x004EBD10. The only caller is the virtual call of
+`ConstructManager::Update` (return address 0x004E795C), so the wrapper runs for
+the `MotorStorm` construct only.
+
+What stays per frame: the render record (`MotorStormRender::Render`
+0x00284564), the flip, the audio and the five ticker words (the wall time of
+the frame). The pad gives one sample per frame.
+
+The switch needs `MS_FRAME_TICKS=1` with `MS_PHYSICS_HZ=30`. It does not run
+together with `MS_CHARACTER_PER_TICK=1`, `MS_CHARACTER_SYNC_PER_TICK=1` or the
+arm ragdoll tick switches: a pass runs the sync and the character update of
+the game, and `character_tick::tick` does not run. The countdown timer of
+`GAMEFLOWMANAGER::onMsgUpdate` takes one tick in a pass.
+
+`MS_UPDATE_LOG=1` (environment only) prints one line per second of host time
+at the end of a frame with a tick:
+`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid=`.
+`passes` counts the calls of the lifted body through the wrapper, `ticks` the
+ticks of the plans that the Havok entries ran, `havok` the calls of
+`HavokSystem::Update` 0x004F05D0, `sync` the calls of
+`MotorStormRender::SyncWorldTransforms` 0x0026C4F8, `char` the calls of the
+lifted `CharacterSystem::Update` 0x005BB7A4, `cam` the calls of the lifted
+`CameraSystem::Update` 0x00217168, `flow` the calls of
+`GAMEFLOWMANAGER::onMsgUpdate` 0x00390BD4, and `publish` the publications of
+the present plan. The contract "once per tick" reads from this line: with the
+switch on, `passes`, `ticks`, `havok`, `sync`, `char`, `cam` and `flow` are
+equal in a ride, and `publish` is lower because a frame can hold two ticks.
+
+The other logs with the switch on. `[fid]` and `[fidv]` stay one per tick.
+`[vstep]` and `[vskip]` count one entry per frame; a later pass adds its
+sub-steps to the entry and prints nothing. `[vcamf]` stays one line per frame;
+its `calls` counts the passes of the frame. `[pose]` stays one line per
+vehicle and present. `[chartick]` prints `mode=off` once per session.
+
+Risks. R1: the AI thread hand-shake runs once more in a frame of two ticks;
+the main thread waits for the AI thread in each pass. R2: a frame of two ticks
+runs the constraint evaluation and the transform job twice; the console ran
+them the same number of times. R3: the `[fid]` hashes differ from the ones
+without the switch in each frame of two ticks; that is the purpose of the
+change, not a proof of a gain or of a regression. R4: both ticks of a frame
+read the same pad sample. R5: UI clocks keep the wall time.
+
+`python scripts/check_update_per_tick.py` proves the switch with a fixture
+and a stand-in `ppu_recomp.h`: the switch off is the behavior of before; a
+plan of two ticks gives two passes with f1 = one tick each and the words of
+one tick in each pass; the first pass gets `firstSeconds`; a plan without a
+tick makes no body call; a paused game and a time rate of 0 pass the body
+once; the publication comes once after the last pass; the `[update]` line
+counts a frame of two ticks; bad values and bad combinations throw. Mutants
+of the header, the module, the call sites, the binding row, the cmake source
+list, the launcher and the workflow step must fail. With `--generated DIR` the
+check compiles the header and the module with the lifted `ppu_recomp.h` and
+compares the sha256 of the lifted body of 0x004EBD10 with the binding row.
+
 ## Main thread split
 
 Problem (issue 333). A race frame of the Deck is about 42 ms with 24 presents

@@ -1217,6 +1217,28 @@ limit does not prove that the game delivers 60 FPS.
 rate sequence and the launcher settings.
 
 
+### Update per tick of the game on a Steam Deck (issue 333)
+
+Use `scripts/run.py --frame-ticks 1 --physics-hz 30 --update-per-tick 1`
+to run the game update (`MotorStorm::Update` 0x004EBD10) once per tick of
+the plan of the frame. The console ran one tick per game frame. The
+option is opt-in. It refuses `--character-per-tick 1`,
+`--character-sync-per-tick 1`, `--arm-ragdoll-dt-tick 1`,
+`--arm-ragdoll-dt-plan 1` and `--arm-ragdoll-tick-drive 1`, and the
+environment switch `MS_ARM_RAGDOLL_PER_TICK=1`. The module is
+`src/motorstorm/update_per_tick.cpp` with the header
+`src/motorstorm/update_per_tick.h` (see
+[Frame time with whole ticks](NATIVE_GAME.md#frame-time-with-whole-ticks)).
+
+Set `MS_UPDATE_LOG=1` in the environment to get one `[update]` line per
+second in `native.err`:
+`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid=`.
+With the option on, a ride in the race shows `passes`, `ticks`, `havok`,
+`sync`, `char`, `cam` and `flow` equal in each line. `publish` is lower
+than or equal to `passes`. Without the option, `passes` counts the frames
+with a tick and `ticks` is above `passes`. Read `[fid]` and `[fidv]` as
+before: one line per tick.
+
 ### GPU clock of a Steam Deck session (issue 333)
 
 Use `scripts/run.py --gpu-clock MHZ` to hold the GPU at one manual

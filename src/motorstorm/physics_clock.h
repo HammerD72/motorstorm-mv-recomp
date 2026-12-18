@@ -294,4 +294,19 @@ inline FramePlan takePrevious() {
     clock().previous = FramePlan{};
     return plan;
 }
+
+// MS_UPDATE_PER_TICK (update_per_tick.h): the wrapper of MotorStorm::Update
+// reads the plan of the frame before the Havok entry does. A plan that the
+// wrapper does not loop goes back for the Havok entry.
+inline void give_back(const FramePlan& plan) { clock().previous = plan; }
+
+// A pass of the wrapper of MS_UPDATE_PER_TICK holds one tick. The Havok entry
+// of the pass takes this plan: one tick with the time of that tick.
+inline void set_pass_tick(float seconds) {
+    FramePlan plan;
+    plan.ticks = 1;
+    plan.frameUs = static_cast<std::int64_t>(static_cast<double>(seconds) * 1e6 + 0.5);
+    plan.firstSeconds = plan.tickSeconds = seconds;
+    clock().previous = plan;
+}
 } // namespace physics_clock

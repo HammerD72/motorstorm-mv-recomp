@@ -178,6 +178,7 @@ def main():
     ap.add_argument('--rng-pin-at-countdown',choices=('0','1'),default='0',help='Physics fidelity test: 1 seeds the Evolution random generator at each countdown start with the constant seed of PS3_TIMEBASE_PIN=1 (evo::math::SeedRandomNumberGenerator 0x0067A8BC), so a restart starts from the seed of the first race; one [dt5] rng pin line per countdown start; requires a matching --frame-time build with MS_FRAME_TIME 1 (MS_RNG_PIN_AT_COUNTDOWN)')
     ap.add_argument('--character-per-tick',choices=('0','1'),default='0',help='Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 with --frame-ticks 1; does not run together with --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1')
     ap.add_argument('--character-sync-per-tick',choices=('0','1'),default='0',help='Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs= and sync_stale= in the [chartick] line (MS_CHARACTER_SYNC_PER_TICK)')
+    ap.add_argument('--update-per-tick',choices=('0','1'),default='0',help='Update per tick of issue 333: 1 runs MotorStorm::Update 0x004EBD10 once per Havok tick of the plan of the frame, and each pass gets the time of that tick (the console ran one tick per game frame); requires --physics-hz 30 with --frame-ticks 1; does not run together with --character-per-tick 1, --character-sync-per-tick 1, --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1, --arm-ragdoll-tick-drive 1 or MS_ARM_RAGDOLL_PER_TICK=1; one [update] line per second with MS_UPDATE_LOG=1 (MS_UPDATE_PER_TICK)')
     preset_defaults={}
     if chosen() in PRESETS:preset_defaults=mark(ap,chosen())
     args=ap.parse_args()
@@ -356,6 +357,12 @@ def main():
         raise SystemExit('Character update per tick does not run together with --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1 or --arm-ragdoll-tick-drive 1; no process launched')
     if args.character_sync_per_tick != '0' and args.character_per_tick != '1':
         raise SystemExit('Character sync per tick requires --character-per-tick 1; no process launched')
+    if args.update_per_tick != '0' and (args.physics_hz != '30' or args.frame_ticks != '1'):
+        raise SystemExit('Update per tick requires --physics-hz 30 with --frame-ticks 1; no process launched')
+    if args.update_per_tick != '0' and (args.character_per_tick != '0' or args.character_sync_per_tick != '0'
+                                        or args.arm_ragdoll_dt_tick != '0' or args.arm_ragdoll_dt_plan != '0'
+                                        or args.arm_ragdoll_tick_drive != '0'):
+        raise SystemExit('Update per tick does not run together with --character-per-tick 1, --character-sync-per-tick 1, --arm-ragdoll-dt-tick 1, --arm-ragdoll-dt-plan 1 or --arm-ragdoll-tick-drive 1; no process launched')
     if args.capture_jobs:
         identity = admitted['build_identity']
         if not identity.get('job_capture') or not identity.get('queue_call_observation'):
@@ -415,6 +422,7 @@ def main():
     env['MS_ARM_RAGDOLL_TICK_DRIVE']=args.arm_ragdoll_tick_drive
     env['MS_CHARACTER_PER_TICK']=args.character_per_tick
     env['MS_CHARACTER_SYNC_PER_TICK']=args.character_sync_per_tick
+    env['MS_UPDATE_PER_TICK']=args.update_per_tick
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
     env.pop('LLVM_PROFILE_FILE',None)
     if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
@@ -640,6 +648,7 @@ def main():
     record['environment']['MS_ARM_RAGDOLL_TICK_DRIVE'] = env['MS_ARM_RAGDOLL_TICK_DRIVE']
     record['environment']['MS_CHARACTER_PER_TICK'] = env['MS_CHARACTER_PER_TICK']
     record['environment']['MS_CHARACTER_SYNC_PER_TICK'] = env['MS_CHARACTER_SYNC_PER_TICK']
+    record['environment']['MS_UPDATE_PER_TICK'] = env['MS_UPDATE_PER_TICK']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc

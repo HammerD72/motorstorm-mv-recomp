@@ -25,6 +25,7 @@ class Contract:
     byte_observer: str = ''
     companions: tuple = ()  # ((symbol, body_sha256), ...) verified in the same directory
     havok_tick: bool = False
+    update_tick: bool = False
     chase_ticks: bool = False
     chase_history: bool = False
 
@@ -470,9 +471,13 @@ def transform(source, contract, windows=()):
                   f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
         renamed_body = prefix + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
     renamed = source[:match.start()] + renamed_body + source[end:]
+    # A row with update_tick wraps a lifted body that reads a float argument
+    # in f1. The wrapper takes that argument as a float.
+    argument = ', float dt' if contract.update_tick else ''
+    call = ', static_cast<float>(ctx->fpr[1])' if contract.update_tick else ''
     wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
-               f'void {contract.native}({contract.context}*);\n'
-               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
+               f'void {contract.native}({contract.context}* ctx{argument});\n'
+               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx{call}); }}\n').encode()
     if contract.matcher:
         if not re.fullmatch(r'[A-Za-z_]\w*', contract.matcher) or contract.context != 'spu_context':
             raise ValueError('Invalid local-store matcher')
@@ -800,6 +805,7 @@ def main():
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:
         selected.extend(VEHICLE_STEP_OBSERVERS)
+
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.native_bind_auto:
@@ -897,6 +903,18 @@ ARM_TRANSFORM_LOCAL_TO_WORLD = Contract(PRODUCTION.elf_sha256,
     'func_009C140C', 'game_original_transform_local_to_world', 'motorstorm_observe_transform_local_to_world')
 VEHICLE_STEP_OBSERVERS += (ARM_IK_FIXUP, ARM_DO_ARM_IK, ARM_DO_FOOT_IK, ARM_HIERARCHY_GET, ARM_EVALUATE,
                           ARM_APPLY_RAGDOLL, ARM_TRANSFORM_LOCAL_TO_WORLD)
+# Update per tick (issue 333, docs/NATIVE_GAME.md "Update per tick"): the
+# wrapper runs MotorStorm::Update 0x004EBD10 once per tick of the plan of the
+# frame. It binds with the vehicle step observers. The wrapper and the lifted
+# body stand in src/motorstorm/update_per_tick.cpp. The lifted body is in unit
+# 002 of the tree build/vdirect/native-world-input/ppu. The block stands after
+# main() (docs/reference/SWITCHES.md pins the line numbers of the options in
+# main()) and before the two ragdoll contracts: check_vehicle_step_log.py
+# pins the last two entries of the vehicle step observers.
+UPDATE_PER_TICK = Contract(PRODUCTION.elf_sha256,
+    'ff6e78763c641c9b930b49a9d151a324378547a380704d494f944735f685228c',
+    'func_004EBD10', 'game_original_motorstorm_update', 'motorstorm_update_per_tick', update_tick=True)
+VEHICLE_STEP_OBSERVERS += (UPDATE_PER_TICK,)
 # The ragdoll drive with the tick as dt (issue 333, candidate E):
 # RagDollController::DoRagdollFeedback 0x2432B0. The observer gives the tick
 # seconds of the Havok wrapper as dt to the call of the player rider with

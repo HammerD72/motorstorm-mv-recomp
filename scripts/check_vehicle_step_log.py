@@ -34,6 +34,7 @@ import native_game_binding as binding  # noqa: E402
 
 LAUNCHER = ROOT / "scripts/run.py"
 HOOK = ROOT / "src/motorstorm/vehicle_step_log.cpp"
+UPDATE = ROOT / "src/motorstorm/update_per_tick.cpp"
 CMAKE = ROOT / "src/motorstorm/native_world.cmake"
 BUILD = ROOT / "scripts/project.py"
 SCRIPT = ROOT / "scripts/native_game_binding.py"
@@ -78,6 +79,8 @@ FUNCTIONS = (
      "7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392"),
     ("func_009C140C", "game_original_transform_local_to_world", "motorstorm_observe_transform_local_to_world",
      "f57b870f1bb4487c24ed8335ea07a83b7b335bad6683acb0ae8b7b561a68e075"),
+    ("func_004EBD10", "game_original_motorstorm_update", "motorstorm_update_per_tick",
+     "ff6e78763c641c9b930b49a9d151a324378547a380704d494f944735f685228c"),
     ("func_002432B0", "game_original_ragdoll_feedback", "motorstorm_observe_ragdoll_feedback",
      "7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807"),
     ("func_009A02E4", "game_original_drive_to_pose", "motorstorm_observe_drive_to_pose",
@@ -222,10 +225,15 @@ def audit_registration(cmake, build, script, hook):
     assert tuple((c.symbol, c.original, c.native, c.body_sha256, c.elf_sha256)
                  for c in observers) == tuple(f + (binding.PRODUCTION.elf_sha256,) for f in FUNCTIONS)
     for _symbol, original, native, _sha in FUNCTIONS:
+        # The hook of the game update per tick stands in its own module.
+        text = UPDATE.read_text(encoding="utf-8") if native == "motorstorm_update_per_tick" else hook
         extra = {"game_original_havok_update": ", float tick_seconds",
-                 "game_original_chase_update": ", unsigned chase_ticks, const physics_clock::ChaseInput* past"}.get(original, "")
-        assert hook.count(f"void {original}(ppu_context*{extra});") == 1, original
-        assert hook.count(f"void {native}(ppu_context* context) {{") == 1, native
+                 "game_original_chase_update": ", unsigned chase_ticks, const physics_clock::ChaseInput* past",
+                 "game_original_motorstorm_update": " context"}.get(original, "")
+        # The hook of the game update per tick gets f1 of the call as dt.
+        native_extra = {"motorstorm_update_per_tick": ", float dt"}.get(native, "")
+        assert text.count(f"void {original}(ppu_context*{extra});") == 1, original
+        assert text.count(f"void {native}(ppu_context* context{native_extra}) {{") == 1, native
 
 
 def changed(text, replacements):
