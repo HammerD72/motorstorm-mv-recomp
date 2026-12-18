@@ -41,13 +41,14 @@ MAIN_LINES = (
     "[mainsplit] frames=1 havok=0 steps=0 flips=0 wall_us=1000100 frame=100/80 logic=0/0 "
     "havok=0/0 step=0/0 render=100/80 flip=0/0 tid=1\n")
 PART_LINES = (
-    # Frame one: shadow 150/100, wait 350/250, hle 100/100 and 40/40, host 60/60, bindauto 100/90.
-    # Frame two: shadow 100/100, two hle parts of no time, wait 150/150.
-    # Frame three: eight parts in each other: shadow, bindauto and wait 20/10 each, hle and host 10/5.
-    "[rendersplit] frames=4 render=2600/2200 shadow=270/210,4 bindauto=120/100,3 wait=520/410,4 "
-    "hle=150/145,5 host=70/65,2 guest=1470/1270 tid=1\n"
-    "[rendersplit] frames=1 render=100/80 shadow=0/0,0 bindauto=0/0,0 wait=0/0,0 "
-    "hle=100/80,1 host=0/0,0 guest=0/0 tid=1\n")
+    # A part has the wall clock only (see the header): wall_us,count.
+    # Frame one: shadow 150, wait 350, hle 100 and 40, host 60, bindauto 100.
+    # Frame two: shadow 100, two hle parts of no time, wait 150.
+    # Frame three: eight parts in each other: shadow, bindauto and wait 20 each, hle and host 10.
+    "[rendersplit] frames=4 render=2600/2200 shadow=270,4 bindauto=120,3 wait=520,4 "
+    "hle=150,5 host=70,2 guest=1470 tid=1\n"
+    "[rendersplit] frames=1 render=100/80 shadow=0,0 bindauto=0,0 wait=0,0 "
+    "hle=100,1 host=0,0 guest=0 tid=1\n")
 BAD_LINES = "[rendersplit] MS_RENDER_SPLIT must be 0 or 1, got '%s'; the parts are off\n"
 assert len(MAIN_LINES.splitlines()) == len(PART_LINES.splitlines()) == 2
 # The line of the parts follows the line of its second.
@@ -67,10 +68,8 @@ MODES = {
 
 # 1. The mutants of the header. Each replaces a text once.
 ENTER_CHECK = "    if (s->mode != MS_SPLIT_ON || s->render_depth == 0 || part < 0) return 0;\n"
-SUMS = ("    own->wall_us += wall - s->part_inner_wall[top];\n"
-        "    own->cpu_us += span_cpu - s->part_inner_cpu[top];\n")
-INNER = ("        s->part_inner_wall[top - 1] += wall;\n"
-         "        s->part_inner_cpu[top - 1] += span_cpu;\n")
+SUMS = "    own->wall_us += wall - s->part_inner_wall[top];\n"
+INNER = "    if (top > 0) s->part_inner_wall[top - 1] += wall;\n"
 MODULE_MUTANTS = [
     ("parts on by default",
      [('    const int off = value == NULL || strcmp(value, "0") == 0;\n', '    const int off = 0;\n', 1)]),
@@ -81,9 +80,9 @@ MODULE_MUTANTS = [
     ("line of the parts never", [("    if (s->part_mode == MS_SPLIT_ON) main_split_part_line(s,",
                                   "    if (0) main_split_part_line(s,", 1)]),
     ("parts not reset", [("    memset(s->part, 0, sizeof s->part);\n", "", 1)]),
-    ("inner time counted twice", [(SUMS, "    own->wall_us += wall;\n    own->cpu_us += span_cpu;\n", 1)]),
+    ("inner time counted twice", [(SUMS, "    own->wall_us += wall;\n", 1)]),
     ("inner time not passed up", [(INNER, "", 1)]),
-    ("part time not summed", [(SUMS, "    own->wall_us += 0 * wall; own->cpu_us += 0 * span_cpu;\n", 1)]),
+    ("part time not summed", [(SUMS, "    own->wall_us += 0 * wall;\n", 1)]),
     ("part closes not counted", [("    ++own->count;\n", "", 1)]),
     ("part outside the render section", [(ENTER_CHECK, ENTER_CHECK.replace(" || s->render_depth == 0", ""), 1)]),
     ("part of another thread counts",
@@ -94,18 +93,39 @@ MODULE_MUTANTS = [
                                        "    if (token <= 0) return;", 1)]),
     ("leave closes nothing", [("    if (token <= 0 || token != s->part_depth) return;", "    if (token >= 0) return;", 1)]),
     ("open part survives its section",
-     [("    while (s->part_depth > 0) main_split_part_close(s, now, cpu);\n", "", 1)]),
+     [("    while (s->part_depth > 0) main_split_part_close(s, now);\n", "", 1)]),
     ("render section not counted", [("    if (section == MS_SPLIT_RENDER) ++s->render_depth;\n", "", 1)]),
     ("render section not released", [("    if (s->render_depth > 0) --s->render_depth;\n", "", 1)]),
     ("guest is the render section",
-     [("(render_wall > wall ? render_wall - wall : 0)", "render_wall - wall + wall", 1),
-      ("(render_cpu > cpu ? render_cpu - cpu : 0)", "render_cpu - cpu + cpu", 1)]),
+     [("(render_wall > wall ? render_wall - wall : 0)", "render_wall - wall + wall", 1)]),
     ("scope does not close", [("        if (token > 0) main_split_part_leave(token);\n", "", 1)]),
     ("state per translation unit",
      [("__declspec(selectany)\n", "", 1), ("__attribute__((weak))\n", "", 1)]),
 ]
 LINK_MUTANTS = {"state per translation unit"}
 LINK_FAILURES = ("LNK", "multiple definition", "duplicate symbol")
+
+# The parts read the wall clock only. The CPU clock of a thread costs too much
+# per part (Cost in docs/NATIVE_GAME.md). A read that changes no sum of the
+# fixture is still caught: the audit is on the text.
+PARTS_BEGIN = "/* ---- The parts of the render section (MS_RENDER_SPLIT). ---- */\n"
+PARTS_END = "#ifdef __cplusplus\n// A section from its construction to the end of the scope, on every return\n"
+CPU_READ = "MS_SPLIT_CPU_US()"
+PART_ENTER_NOW = "    const uint64_t now = MS_SPLIT_NOW_US();\n    const int top = s->part_depth;\n"
+PART_LEAVE_NOW = "    main_split_part_close(s, MS_SPLIT_NOW_US());\n"
+TEXT_MUTANTS = [
+    ("CPU clock in the enter of a part",
+     [(PART_ENTER_NOW, PART_ENTER_NOW.replace("MS_SPLIT_NOW_US();", "MS_SPLIT_NOW_US() + MS_SPLIT_CPU_US();"), 1)]),
+    ("CPU clock in the leave of a part",
+     [(PART_LEAVE_NOW, PART_LEAVE_NOW.replace("MS_SPLIT_NOW_US()", "MS_SPLIT_NOW_US() + MS_SPLIT_CPU_US()"), 1)]),
+]
+
+
+def audit_module(text):
+    """The code of the parts has no reading of the CPU clock."""
+    assert PARTS_BEGIN in text and PARTS_END in text, "main_split.h: the block of the parts is not found"
+    parts = text[text.index(PARTS_BEGIN):text.index(PARTS_END)]
+    assert CPU_READ not in parts, "main_split.h: a part of the render section reads the CPU clock"
 
 # 3. The call sites: every edit reversed, and a wrong form of each hook.
 def part_scope(part):
@@ -285,8 +305,9 @@ def main():
     assert not problems, problems
 
     # 2. The mutants of the header.
-    module_mutants = []
     module = HEADER.read_text(encoding="utf-8")
+    text_mutants = base.rejects(module, audit_module, TEXT_MUTANTS)
+    module_mutants = []
     for name, replacements in MODULE_MUTANTS:
         built = fixture.build(OUT / "module" / base.slug(name), header=base.changed(module, replacements))
         if name in LINK_MUTANTS:
@@ -314,13 +335,13 @@ def main():
     assert not clock, clock
 
     count = sum(len(names) for names in site_mutants.values())
-    result = {"modes": list(MODES), "module mutants": module_mutants,
+    result = {"modes": list(MODES), "module mutants": module_mutants, "text mutants": text_mutants,
               "call site mutants": site_mutants, "workflow mutants": workflow_mutants,
               "real clock": ["c11", "c++17"], "toolchain": kind, "compiler": str(compiler),
               "header": str(HEADER)}
     (OUT / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"PASS render split: {len(MODES)} modes, {len(module_mutants)} header mutants, "
-          f"{count} call site mutants over {len(sites.FILES)} files, "
+          f"{len(text_mutants)} text mutants, {count} call site mutants over {len(sites.FILES)} files, "
           f"{len(workflow_mutants)} workflow mutants, real clock c11 and c++17, {kind}")
     return 0
 

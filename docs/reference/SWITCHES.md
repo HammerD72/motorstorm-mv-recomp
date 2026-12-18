@@ -587,7 +587,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_WAIT_SPIN_US` | env | src/motorstorm/job_wait_adapter.cpp:51 |  | `docs/OPERATIONS.md` |
 | `MS_LOAD_HOLD_TICKS` | env | src/motorstorm/load_hold.h:68 |  | `docs/NATIVE_GAME.md` |
-| `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:378 |  | `docs/NATIVE_GAME.md` |
+| `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:379 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1437 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |
@@ -617,7 +617,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RAG_ANIM_HOLD` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_BASE_FIRST_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_NEXT_NOW` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
-| `MS_RENDER_SPLIT` | env | src/motorstorm/main_split.h:289 |  | `docs/NATIVE_GAME.md` |
+| `MS_RENDER_SPLIT` | env | src/motorstorm/main_split.h:298 |  | `docs/NATIVE_GAME.md` |
 | `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:304 |  | `docs/NATIVE_GAME.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |

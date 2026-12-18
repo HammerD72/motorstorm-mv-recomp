@@ -46,15 +46,24 @@
  *
  * MS_RENDER_SPLIT (off; on with 1, only with MS_MAIN_SPLIT=1): the parts of
  * the render section. One [rendersplit] line follows each [mainsplit] line.
- * A part is the time of a hook of the host code inside an open render section
- * of the owner thread. A part inside another part keeps its time: the outer
- * part counts only its own time. guest is the render section minus the parts.
+ * A part is the wall time of a hook of the host code inside an open render
+ * section of the owner thread. A part inside another part keeps its time: the
+ * outer part counts only its own time. guest is the render section minus the
+ * parts.
  *
  *   shadow    native_shadow_pass_scope, native_shadow_pass_list   shadow_pass.cpp
  *   bindauto  native_bind_auto, every mode                         bind_auto.cpp
  *   wait      motorstorm_job_marker_wait                           job_wait_adapter.cpp
  *   hle       ps3_hle_call                                         ppu_hle.cpp
  *   host      cellGcm_with_fifo_boundary, ppu_gcm_pump             cellGcmSys.c
+ *
+ * A part reads the wall clock only. The CPU time of a thread is too expensive
+ * per part: the bind-auto hook runs more than 1000 times in a race frame, and
+ * one reading of the CPU clock of a Windows build costs about 22 us on the
+ * Deck (the Windows build under Proton, 2026-12-18). With the CPU clock a
+ * part cost 44 us there and a race frame grew from 33 ms to 143 ms. The CPU
+ * time of the render section stays in render=wall/cpu: wall minus CPU of the
+ * section is the time off the CPU in the section, the parts included.
  *
  * A hook outside a render section costs one load and one branch. A part that
  * is still open ends with the render section. A module that the build left
@@ -246,8 +255,8 @@ typedef struct MsSplitState {
     int part_mode;         /* MS_SPLIT_UNREAD, _OFF or _ON */
     int part_depth;        /* open parts: the token of the next part */
     int part_stack[MS_PART_DEPTH_MAX];
-    uint64_t part_wall_at[MS_PART_DEPTH_MAX], part_cpu_at[MS_PART_DEPTH_MAX];
-    uint64_t part_inner_wall[MS_PART_DEPTH_MAX], part_inner_cpu[MS_PART_DEPTH_MAX];  /* the parts inside */
+    uint64_t part_wall_at[MS_PART_DEPTH_MAX];
+    uint64_t part_inner_wall[MS_PART_DEPTH_MAX];  /* the parts inside */
     MsSplitSection part[MS_PART_COUNT];
 } MsSplitState;
 
@@ -303,18 +312,14 @@ static inline void main_split_part_read_switch(MsSplitState* s) {
 
 /* The innermost part closes. Its own time is its span minus the time of the
  * parts inside it. The whole span goes to the inner time of the part around it. */
-static inline void main_split_part_close(MsSplitState* s, uint64_t now, uint64_t cpu) {
+static inline void main_split_part_close(MsSplitState* s, uint64_t now) {
     const int top = s->part_depth - 1;
     MsSplitSection* own = &s->part[s->part_stack[top]];
-    const uint64_t wall = now - s->part_wall_at[top], span_cpu = cpu - s->part_cpu_at[top];
+    const uint64_t wall = now - s->part_wall_at[top];
     own->wall_us += wall - s->part_inner_wall[top];
-    own->cpu_us += span_cpu - s->part_inner_cpu[top];
     ++own->count;
     s->part_depth = top;
-    if (top > 0) {
-        s->part_inner_wall[top - 1] += wall;
-        s->part_inner_cpu[top - 1] += span_cpu;
-    }
+    if (top > 0) s->part_inner_wall[top - 1] += wall;
 }
 
 /* The line of the parts, after the line of the sections. guest is the render
@@ -322,30 +327,26 @@ static inline void main_split_part_close(MsSplitState* s, uint64_t now, uint64_t
  * difference is never below 0: a clock that stands still keeps it there. */
 static inline void main_split_part_line(const MsSplitState* s, uint64_t frames) {
     const MsSplitSection* part = s->part;
-    uint64_t wall = 0, cpu = 0;
+    uint64_t wall = 0;
     int i;
-    for (i = 0; i < MS_PART_COUNT; ++i) {
-        wall += part[i].wall_us;
-        cpu += part[i].cpu_us;
-    }
+    for (i = 0; i < MS_PART_COUNT; ++i) wall += part[i].wall_us;
     const uint64_t render_wall = s->section[MS_SPLIT_RENDER].wall_us, render_cpu = s->section[MS_SPLIT_RENDER].cpu_us;
     char line[512];
     snprintf(line, sizeof line,
-             "[rendersplit] frames=%llu render=%llu/%llu shadow=%llu/%llu,%llu bindauto=%llu/%llu,%llu "
-             "wait=%llu/%llu,%llu hle=%llu/%llu,%llu host=%llu/%llu,%llu guest=%llu/%llu tid=%lu",
+             "[rendersplit] frames=%llu render=%llu/%llu shadow=%llu,%llu bindauto=%llu,%llu "
+             "wait=%llu,%llu hle=%llu,%llu host=%llu,%llu guest=%llu tid=%lu",
              (unsigned long long)frames, (unsigned long long)render_wall, (unsigned long long)render_cpu,
-             (unsigned long long)part[MS_PART_SHADOW].wall_us, (unsigned long long)part[MS_PART_SHADOW].cpu_us,
+             (unsigned long long)part[MS_PART_SHADOW].wall_us,
              (unsigned long long)part[MS_PART_SHADOW].count,
-             (unsigned long long)part[MS_PART_BINDAUTO].wall_us, (unsigned long long)part[MS_PART_BINDAUTO].cpu_us,
+             (unsigned long long)part[MS_PART_BINDAUTO].wall_us,
              (unsigned long long)part[MS_PART_BINDAUTO].count,
-             (unsigned long long)part[MS_PART_WAIT].wall_us, (unsigned long long)part[MS_PART_WAIT].cpu_us,
+             (unsigned long long)part[MS_PART_WAIT].wall_us,
              (unsigned long long)part[MS_PART_WAIT].count,
-             (unsigned long long)part[MS_PART_HLE].wall_us, (unsigned long long)part[MS_PART_HLE].cpu_us,
+             (unsigned long long)part[MS_PART_HLE].wall_us,
              (unsigned long long)part[MS_PART_HLE].count,
-             (unsigned long long)part[MS_PART_HOST].wall_us, (unsigned long long)part[MS_PART_HOST].cpu_us,
+             (unsigned long long)part[MS_PART_HOST].wall_us,
              (unsigned long long)part[MS_PART_HOST].count,
-             (unsigned long long)(render_wall > wall ? render_wall - wall : 0),
-             (unsigned long long)(render_cpu > cpu ? render_cpu - cpu : 0), s->owner);
+             (unsigned long long)(render_wall > wall ? render_wall - wall : 0), s->owner);
     MS_SPLIT_EMIT(line);
 }
 
@@ -363,7 +364,7 @@ static inline void main_split_close(MsSplitState* s, uint64_t now, uint64_t cpu)
     if (section != MS_SPLIT_RENDER) return;
     if (s->render_depth > 0) --s->render_depth;
     /* A part that is still open ends with its render section. */
-    while (s->part_depth > 0) main_split_part_close(s, now, cpu);
+    while (s->part_depth > 0) main_split_part_close(s, now);
 }
 
 static inline void main_split_open(MsSplitState* s, int section, uint64_t now, uint64_t cpu) {
@@ -467,13 +468,11 @@ MS_SPLIT_LINKAGE int main_split_part_enter(int part) {
     if (s->part_mode != MS_SPLIT_ON) return 0;
     if (MS_SPLIT_THREAD() != s->owner) return 0;
     if (s->part_depth >= MS_PART_DEPTH_MAX) return 0;
-    const uint64_t now = MS_SPLIT_NOW_US(), cpu = MS_SPLIT_CPU_US();
+    const uint64_t now = MS_SPLIT_NOW_US();
     const int top = s->part_depth;
     s->part_stack[top] = part;
     s->part_wall_at[top] = now;
-    s->part_cpu_at[top] = cpu;
     s->part_inner_wall[top] = 0;
-    s->part_inner_cpu[top] = 0;
     s->part_depth = top + 1;
     return top + 1;
 }
@@ -481,8 +480,7 @@ MS_SPLIT_LINKAGE int main_split_part_enter(int part) {
 MS_SPLIT_LINKAGE void main_split_part_leave(int token) {
     MsSplitState* s = &g_main_split;
     if (token <= 0 || token != s->part_depth) return;
-    const uint64_t now = MS_SPLIT_NOW_US(), cpu = MS_SPLIT_CPU_US();
-    main_split_part_close(s, now, cpu);
+    main_split_part_close(s, MS_SPLIT_NOW_US());
 }
 
 #ifdef __cplusplus

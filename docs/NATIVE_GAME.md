@@ -2396,7 +2396,7 @@ variable.
 Parts. A part is host code that runs inside the `render` section of the owner
 thread. The parts do not overlap: the time of a part inside another part
 belongs to the inner part. `guest` is the `render` section minus the five
-parts: lifted guest code and the PPU runtime.
+parts: lifted guest code and the PPU runtime. A part has the wall clock only.
 
 | Part | Guest code of the part | Hook of the host code |
 |---|---|---|
@@ -2429,20 +2429,23 @@ second. The values are the sums of the second.
 
 ```
 [mainsplit] frames=4 havok=0 steps=0 flips=0 wall_us=1097900 frame=2750/2270 logic=0/0 havok=0/0 step=0/0 render=2600/2200 flip=0/0 tid=1
-[rendersplit] frames=4 render=2600/2200 shadow=270/210,4 bindauto=120/100,3 wait=520/410,4 hle=150/145,5 host=70/65,2 guest=1470/1270 tid=1
+[rendersplit] frames=4 render=2600/2200 shadow=270,4 bindauto=120,3 wait=520,4 hle=150,5 host=70,2 guest=1470 tid=1
 ```
 
-The lines above are the output of the fixture, not a measurement. Each pair
-`wall_us/cpu_us` of a part is followed by the number of the closes of the part
-in the second. The microseconds of a field divided by `frames` give the time of
-a frame. Wall minus CPU of a part is the time of the main thread off the CPU in
-that part.
+The lines above are the output of the fixture, not a measurement. `render` is
+the pair `wall_us/cpu_us` of the `render` section. A part and `guest` hold the
+wall time of the second. A part is followed by the number of its closes in the
+second. The microseconds of a field divided by `frames` give the time of a
+frame. The parts have no CPU time. Wall minus CPU of the `render` section is
+the time of the main thread off the CPU in the section, the parts included.
 
-Cost. Two clock readings per hook that starts a part and two per close, and
-one thread check per hook that does not start a part. The hook of `bindauto`
-runs once per call of `Technique::BindAutoParams` (one per draw in the modes
-`off` and `shadow`) and the hook of `hle` runs once per HLE call. The cost per
-frame grows with the draws of the frame.
+Cost. One reading of the wall clock per hook that starts a part and one per
+close, and one thread check per hook that does not start a part. The hook of
+`bindauto` runs once per call of `Technique::BindAutoParams` (1000 to 3800
+calls in a race frame, 55 in a menu frame) and the hook of `hle` runs once per
+HLE call. A part reads no CPU clock. The first version read the CPU time of
+the thread two times per part. That cost changed the frame that the line
+measured (Measured result).
 
 Risk. The marks of `hle` and `host` are in units of `vendor/ps3recomp`.
 `src/motorstorm/native_world.cmake` gives `cellGcmSys.c` and `ppu_hle.cpp` the
@@ -2457,10 +2460,26 @@ modes `off`, `off with 0` and `on` pass. `reject value 2` and `reject empty
 value` print the message. `main split off` prints no line. The 20 mutants of
 the header (the switch, the enter rules, the exclusive time, the close at the
 end of the render section, the line, the state per translation unit) must fail
-a mode or the link. The 26 mutants of the call sites in the six files and the 3
-mutants of the workflow step must fail the audit.
+a mode or the link. The 2 text mutants (a reading of the CPU clock in the enter
+or in the leave of a part) must fail the audit. The 26 mutants of the call
+sites in the six files and the 3 mutants of the workflow step must fail the
+audit.
 
-Measured result: no ride has the line on this commit.
+Measured result (2026-12-18, Deck, build cand32, 19 rides with
+`MS_RENDER_SPLIT=1` and 950 race windows; the parts had the CPU clock then).
+One reading of the CPU clock of the thread costs about 22 us on the Deck. The
+regression of the frame time outside the `logic` section is 7.67 ms + 46.9 us x
+timed hooks of the frame (R2 0.997). The own time of `bindauto` is 22.07 us per
+call (R2 0.999). A race frame has 1000 to 3800 timed hooks. The race frame took
+128 to 180 ms (5 to 8 frames per second). Probe R on cand32 (bind-auto `off`,
+memory copy 0, no present limit) gave a race frame of 33.0 ms with
+`MS_MAIN_SPLIT=1` and `MS_RENDER_SPLIT=0` (ride R2) and 142.7 ms with
+`MS_RENDER_SPLIT=1` (ride R3): the parts cost 110 ms per frame there. The
+rides without the parts on the builds cand28 and cand31 took 29 to 31 ms. The
+menu frame took 20.4 ms against 16.7 ms. The tick plan of the slow frame ran 4
+to 6 steps per frame, so `logic` took 42 ms per frame against 14 ms. The mode
+`off` of `MS_NATIVE_BIND_AUTO` costs the same: the hook is in every mode. The
+parts with the wall clock only have no ride on this commit.
 
 ## Physics fidelity test
 
