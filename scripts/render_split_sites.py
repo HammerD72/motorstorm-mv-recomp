@@ -67,7 +67,9 @@ SITE_EDITS = {
         (SHADOW_LIST, SHADOW_LIST.replace("    Runtime& rt", part_scope("MS_PART_SHADOW") + "    Runtime& rt")),
     ],
     BIND_AUTO: [
-        ('#include "native_bind_auto_api.h"\n', PART_INCLUDE + '#include "native_bind_auto_api.h"\n'),
+        # Line 1, before the fixture ifdef: the production build includes the
+        # part scope too (the call site is outside the ifdef).
+        ('#ifdef MOTORSTORM_BIND_AUTO_FIXTURE\n', PART_INCLUDE + '#ifdef MOTORSTORM_BIND_AUTO_FIXTURE\n'),
         (BIND_AUTO_ENTRY, BIND_AUTO_ENTRY.replace("    State& s = state();", part_scope("MS_PART_BINDAUTO") + "    State& s = state();")),
     ],
     JOB_WAIT: [

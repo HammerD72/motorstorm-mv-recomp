@@ -124,6 +124,9 @@ CALL_SITE_MUTANTS = {
     ],
     sites.BIND_AUTO: [
         ("bind auto without the include", [sites.SITE_EDITS[sites.BIND_AUTO][0][::-1] + (1,)]),
+        ("bind auto include inside the fixture branch",
+         [(sites.PART_INCLUDE + '#ifdef MOTORSTORM_BIND_AUTO_FIXTURE\n',
+           '#ifdef MOTORSTORM_BIND_AUTO_FIXTURE\n' + sites.PART_INCLUDE, 1)]),
         ("bind auto without the part", [sites.SITE_EDITS[sites.BIND_AUTO][1][::-1] + (1,)]),
         ("bind auto after the early return",
          [(sites.BIND_AUTO_ENTRY.replace("    State& s = state();", part_scope("MS_PART_BINDAUTO") + "    State& s = state();"),
