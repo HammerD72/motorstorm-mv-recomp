@@ -40,10 +40,12 @@ def ppu_patch_table(c, no_patches=False):
     """The guest instruction patch table that generate --stage ppu applies, or None."""
     # One table for each ELF build (docs/BUILDING.md). The debug build gets its table by
     # SHA256, so a dump saved as EBOOT.elf does not get the retail table.
+    # The key "no_patches": true of config/local.json has the effect of --no-patches for
+    # the generate and the build of that checkout.
     from native_game_binding import PRODUCTION
     debug=hashlib.sha256(c['elf'].read_bytes()).hexdigest()==PRODUCTION.elf_sha256
     patches=ROOT/'scripts/analysis/patches'/(('EBOOT_MSMVdbgUS' if debug else c['elf'].stem)+'.json')
-    return patches if patches.is_file() and not no_patches else None
+    return patches if patches.is_file() and not (no_patches or c.get('no_patches')) else None
 
 def build_environment():
     env=dict(os.environ)

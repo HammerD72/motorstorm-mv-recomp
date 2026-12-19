@@ -74,7 +74,9 @@ retail table. Each entry holds the `address`, the word of the ELF (`expect`), th
 `word` and a `name`. The lifter reads these four fields. It stops when the ELF
 holds a different word at the address, so a table cannot patch a wrong build.
 The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
-each patched statement. `--no-patches` lifts the ELF words as they are.
+each patched statement. `--no-patches` lifts the ELF words as they are. The key
+`"no_patches": true` of `config/local.json` has the same effect for the generate
+and the build of that checkout.
 
 An entry can also name its instructions for the check: `was` is the
 instruction of `expect` and `now` is the instruction of `word`, in the text of
