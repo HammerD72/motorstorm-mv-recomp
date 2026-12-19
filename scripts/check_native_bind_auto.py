@@ -728,14 +728,14 @@ def check_expected(digests):
     return ""
 
 
-def write_expected(digests):
+def write_expected(digests, tree):
     EXPECTED.write_text(
         json.dumps(
             {
                 "kind": "native_bind_auto_digest",
                 "note": (
                     "Output of 'digest native' of scripts/fixtures/native_bind_auto.cpp built with the "
-                    "lifted tree ppu5-mainlift-20261204 after 'compare' and 'shadow' passed. "
+                    "lifted tree " + tree + " after 'compare' and 'shadow' passed. "
                     "Write it with: python scripts/check_native_bind_auto.py --lifted <tree>/ppu --write-expected"
                 ),
                 "native": {config: dict(sorted(cases.items())) for config, cases in sorted(digests.items())},
@@ -1321,7 +1321,7 @@ def main():
 
         # The expected digests come from this lifted run.
         if options.write_expected:
-            write_expected(lifted_nat)
+            write_expected(lifted_nat, tree.parent.name)
             print(f"WROTE {EXPECTED.relative_to(ROOT)} configs={len(lifted_nat)}", flush=True)
         else:
             err = check_expected(lifted_nat)
