@@ -18,7 +18,7 @@ def config():
     p = ROOT / 'config/local.json'
     if not p.exists(): raise SystemExit('Run: python scripts/project.py setup --elf YOUR_ELF --disc YOUR_PS3_GAME --ffmpeg YOUR_FFMPEG')
     result=json.loads(p.read_text())
-    return {k: (ROOT / v).resolve() for k,v in result.items()}
+    return {k: (ROOT / v).resolve() if isinstance(v, str) else v for k,v in result.items()}
 
 def run(args, **kwargs):
     subprocess.run([str(x) for x in args], cwd=ROOT, check=True, **kwargs)
