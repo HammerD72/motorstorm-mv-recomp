@@ -384,7 +384,7 @@ FRAME_MUTANTS = {
 
 def audit_launcher(text):
     """c. scripts/run.py: the flags, the guards, the environment and the record."""
-    return missing(text, [
+    problems = missing(text, [
         "ap.add_argument('--pad-script',default='',",
         "ap.add_argument('--pad-script-clock',choices=('wall','plan'),default='wall',",
         "ap.add_argument('--rng-pin-at-countdown',choices=('0','1'),default='0',",
@@ -403,9 +403,24 @@ def audit_launcher(text):
         "record['environment']['MS_RNG_PIN_AT_COUNTDOWN'] = env['MS_RNG_PIN_AT_COUNTDOWN']",
         "for key in ('PAD_SCRIPT', 'PAD_SCRIPT_CLOCK'):",
     ], "scripts/run.py")
-
+    # The clear loop removes every inherited PAD_ key. The pad script of this
+    # run comes after that loop. Before the loop, the loop removed the script.
+    clear = text.find("if key.startswith(('SPU_','FLOW_','RSX_','GCM_','PAD_'")
+    script = text.find("env['PAD_SCRIPT']=args.pad_script")
+    if clear < 0 or script < clear:
+        problems.append("scripts/run.py sets PAD_SCRIPT after the clear loop of the PAD_ keys")
+    return problems
 
 LAUNCHER_MUTANTS = {
+    "script before the clear loop": (
+        "    env['MS_LOAD_HOLD_UNTIL']=str(int(load_hold_until))\n"
+        "    env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy\n",
+        "    env['MS_LOAD_HOLD_UNTIL']=str(int(load_hold_until))\n"
+        "    if args.pad_script:\n"
+        "        env['PAD_SCRIPT']=args.pad_script\n"
+        "        if args.pad_script_clock != 'wall':\n"
+        "            env['PAD_SCRIPT_CLOCK']=args.pad_script_clock\n"
+        "    env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy\n"),
     "plan is the default clock": (
         "ap.add_argument('--pad-script-clock',choices=('wall','plan'),default='wall',",
         "ap.add_argument('--pad-script-clock',choices=('wall','plan'),default='plan',"),

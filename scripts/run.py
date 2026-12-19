@@ -426,10 +426,6 @@ def main():
     env['MS_RNG_PIN_AT_COUNTDOWN']=args.rng_pin_at_countdown
     env['MS_LOAD_HOLD_TICKS']=str(int(load_hold_ticks))
     env['MS_LOAD_HOLD_UNTIL']=str(int(load_hold_until))
-    if args.pad_script:
-        env['PAD_SCRIPT']=args.pad_script
-        if args.pad_script_clock != 'wall':
-            env['PAD_SCRIPT_CLOCK']=args.pad_script_clock
     env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy
     env['MS_NATIVE_MEMORY_COPY_PROFILE']='1' if args.native_memory_copy_profile else '0'
     env['MS_NATIVE_BIND_AUTO']=args.native_bind_auto
@@ -454,6 +450,11 @@ def main():
     # Clear inherited diagnostics before applying the documented booting configuration.
     for key in list(env):
         if key.startswith(('SPU_','FLOW_','RSX_','GCM_','PAD_','FPS_','PM_','CAP_HAVOK','CAP_BIKE','LOADTIME_','AUDIO_','TEX_')) or key in ('FLIP_LAT','FP_PICK','SCREEN_AS_TEX','RD_WWSJOB_SHIM','VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG','MS_JOB_CAPTURE_DIR','MS_JOB_CAPTURE_EXECUTION_PCS','MS_BOOT_MENU','MS_NATIVE_JOB_WAIT','MS_NATIVE_JOB_WAIT_PROFILE'):env.pop(key)
+    # The pad script of this run is set after the clear loop, which removes every inherited PAD_ key.
+    if args.pad_script:
+        env['PAD_SCRIPT']=args.pad_script
+        if args.pad_script_clock != 'wall':
+            env['PAD_SCRIPT_CLOCK']=args.pad_script_clock
     env.update(PATH=str(c['ffmpeg']/'bin')+os.pathsep+env.get('PATH',''),PS3_VFS_ROOT=str(c['disc']),PS3_HDD0_ROOT=str(c['userdata']),PS3_SAVEDATA_ROOT=str(c['userdata']/'home/00000001/savedata'),AUDIO_MUTE='1',SCREEN_AS_TEX='0',PAD_FILE=str(out/'pad.txt'),FPS_STATS='1',FPS_STATS_CSV=str(out/'frames.csv'),RECOMP_TITLE='MotorStorm MV native')
     env.update(admitted['execution_environment'])
     env['MS_BOOT_MENU'] = '1' if menu_boot else '0'
