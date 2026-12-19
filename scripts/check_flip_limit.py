@@ -1,4 +1,5 @@
-"""Compile the production GCM_FLIP_LIMIT_FPS hold decision against an authored frame clock."""
+"""Compile the production GCM_FLIP_LIMIT_FPS hold decision (and its GCM_FLIP_LIMIT_GRID deadline grid)
+against an authored frame clock."""
 import os
 import re
 import subprocess
@@ -13,6 +14,7 @@ SEQ = 'MS_TEST_FLIP_SEQUENCE'
 ARM = 'MS_TEST_FLIP_ARM'
 # Values of MS_TEST_FLIP_SEQUENCE that keep the diagnostic off.
 SEQ_OFF_VALUES = ('', '0', '2', '01', ' 1', '1 ', 'yes', 'true', '-1', 'x')
+GRID = 'GCM_FLIP_LIMIT_GRID'
 REPORT = 'GCM_FLIP_LIMIT_FPS must be a decimal 1..240'
 LAUNCH_RANGE = 'Frame limit must be 0 (off) or 1..240'
 # Production parts. Each one is found in its file by the anchor.
@@ -75,9 +77,15 @@ static ULONGLONG GetTickCount64(void) { return (ULONGLONG)(clock_read() / MS); }
 #endif
 static unsigned env_reads;
 static const char* rsx_env_once(const char* name) { env_reads++; return getenv(name); }
-/* The environment reads of src/main.cpp: main_env_reads counts each one. */
-static unsigned main_env_reads;
-static const char* main_getenv(const char* name) { main_env_reads++; return getenv(name); }
+/* The environment reads of src/main.cpp: main_env_reads counts each one,
+   main_test_env_reads those of the MS_TEST_ names (GCM_FLIP_LIMIT_GRID is read
+   once in the loop, at the first present of a limited run). */
+static unsigned main_env_reads, main_test_env_reads;
+static const char* main_getenv(const char* name) {
+    main_env_reads++;
+    if (!strncmp(name, "MS_TEST_", 8)) main_test_env_reads++;
+    return getenv(name);
+}
 #define getenv main_getenv
 /* MS_TEST_FLIP_ARM: the arm file. file_checks counts each look at it. */
 #define INVALID_FILE_ATTRIBUTES 0xFFFFFFFFu
@@ -439,14 +447,17 @@ static void check_lines(unsigned configured) {
     expect_u64("one line per change", (u64)index, (u64)count);
 }
 
-/* The diagnostic is off: the rate is the configured one, and the loop reads no file, also when the arm file exists. */
+/* The diagnostic is off: the rate is the configured one, and the loop reads no file and no
+   diagnostic switch, also when the arm file exists. The one environment read of a limited
+   run is the first read of GCM_FLIP_LIMIT_GRID. */
 static void check_sequence_off(unsigned configured) {
     loop_start(configured);
-    const unsigned reads = main_env_reads;
+    const unsigned reads = main_env_reads, test_reads = main_test_env_reads;
     run_until(configured, 5001);                  /* the passes at 1..5000 ms */
     expect_u64("the rate is the configured one", (u64)loop_fps, (u64)configured);
     expect_u64("looks at the arm file", (u64)file_checks, 0);
-    expect_u64("reads of the environment in the loop", (u64)(main_env_reads - reads), 0);
+    expect_u64("reads of the environment in the loop", (u64)(main_env_reads - reads), (u64)(configured ? 1 : 0));
+    expect_u64("reads of a diagnostic switch in the loop", (u64)(main_test_env_reads - test_reads), 0);
     expect("writes no line of the diagnostic", !strstr(log_text, "[FLIPSEQ]"));
     if (configured)
         expect("the limit holds as before: 140..156 presents in 5 s", presented() >= 140 && presented() <= 156);
@@ -541,6 +552,46 @@ static void state_seq_noarm(void) { arm_file = 1; check_sequence_off(0); }    /*
 static void state_seq_run(void) { check_sequence_run(0); }
 static void state_seq_configured30(void) { check_sequence_run(30); }
 
+/* GCM_FLIP_LIMIT_FPS=60. All times are whole ms, which the POSIX frame clock
+ * reads exactly. A present taken 18 ms after the previous one, less than one
+ * eighth of a period late (18.75 ms), moves the grid by one period (to
+ * 116.667 ms) with GCM_FLIP_LIMIT_GRID=1 and restarts it at the take (118 ms)
+ * without. A frame at 134 ms is due on the grid (133.333 ms) and early
+ * without (134.667 ms). */
+static void grid_start(unsigned fps) {
+    at(100 * MS); frame_ready(1); iterate(fps);
+    expect_u64("the first flip presents at once", (u64)presented(), 1);
+    at(101 * MS); frame_ready(1); iterate(fps);
+    expect_u64("an early flip waits", (u64)presented(), 1);
+    at(118 * MS); iterate(fps);
+    expect_u64("the held flip presents after its period", (u64)presented(), 2);
+    at(119 * MS); frame_ready(1); iterate(fps);
+    expect_u64("the next flip waits", (u64)presented(), 2);
+}
+static void state_grid(void) {
+    unsigned fps = cellGcm_flip_limit_fps();
+    grid_start(fps);
+    at(134 * MS); iterate(fps);
+    expect_u64("the grid: due at 133.333 ms, presents at 134 ms", (u64)presented(), 3);
+    /* 160 ms is 26.7 ms after the deadline of 133.333 ms: more than one
+     * eighth of a period, so the grid restarts at the take; no catch-up. */
+    at(160 * MS); frame_ready(1); iterate(fps);
+    expect_u64("a late flip presents at once", (u64)presented(), 4);
+    at(161 * MS); frame_ready(1); iterate(fps);
+    at(176 * MS); iterate(fps);
+    expect_u64("after a late frame the grid starts at its take: 176 ms is early", (u64)presented(), 4);
+    at(177 * MS); iterate(fps);
+    expect_u64("177 ms is due (176.667 ms)", (u64)presented(), 5);
+}
+static void state_nogrid(void) {
+    unsigned fps = cellGcm_flip_limit_fps();
+    grid_start(fps);
+    at(134 * MS); iterate(fps);
+    expect_u64("without the grid the period starts at the take of 118 ms: 134 ms is early", (u64)presented(), 2);
+    at(135 * MS); iterate(fps);
+    expect_u64("due at 134.667 ms", (u64)presented(), 3);
+}
+
 int main(int argc, char** argv) {
     static const struct { const char* name; void (*run)(void); } states[] = {
         {"off", state_nolimit}, {"zero", state_nolimit}, {"empty", state_nolimit},
@@ -556,6 +607,7 @@ int main(int argc, char** argv) {
         {"seq_off", state_seq_off}, {"seq_value", state_seq_value}, {"seq_noarm", state_seq_noarm},
         {"seq_wait", state_seq_wait}, {"seq_run", state_seq_run}, {"seq_configured30", state_seq_configured30},
         {"seq_late", state_seq_late},
+        {"grid", state_grid}, {"nogrid", state_nogrid}, {"grid_rejected", state_nogrid},
     };
     if (argc != 2) return 2;
     for (unsigned i = 0; i < sizeof(states) / sizeof(states[0]); i++)
@@ -590,9 +642,12 @@ STATES = (
     ('seq_run', {SEQ: '1', ARM: 'flip-sequence.arm'}),
     ('seq_configured30', {SEQ: '1', ARM: 'flip-sequence.arm', FPS: '30'}),
     ('seq_late', {SEQ: '1', ARM: 'flip-sequence.arm'}),
+    ('grid', {FPS: '60', GRID: '1'}), ('nogrid', {FPS: '60'}),
+    ('grid_rejected', [{FPS: '60', GRID: value} for value in ('10', '1 ', ' 1', '', '0', '2', 'true', 'on')]),
 )
 # The run log line of the first hold: state: frames a second.
-HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30, 'seq_value': 30}
+HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30, 'seq_value': 30,
+        'grid': 60, 'nogrid': 60, 'grid_rejected': 60}
 # name, part, original, replacement, state that must fail
 MUTANTS = (
     ('limit on by default', 'PARSER', '    fps = 0;\n', '    fps = 30;\n', 'off'),
@@ -640,6 +695,14 @@ MUTANTS = (
      'flip_sequence_log(from, s_flip_sequence_next_ns);', 'seq_run'),
     ('line has not the frames presented', 'SEQUENCE', 'now, flip_sequence_host_ns(), (unsigned)g_frames_presented);',
      'now, flip_sequence_host_ns(), s_flip_sequence_number);', 'seq_run'),
+    ('grid on by default', 'LIMIT', "on = e && e[0] == '1' && !e[1];", "on = !e || (e[0] == '1' && !e[1]);", 'nogrid'),
+    ('grid value not exact', 'LIMIT', "on = e && e[0] == '1' && !e[1];", "on = e && e[0] == '1';", 'grid_rejected'),
+    ('grid off', 'ITERATION', 'if (flip_limit_grid_on() && s_flip_limit_presents &&',
+     'if (0 && flip_limit_grid_on() && s_flip_limit_presents &&', 'grid'),
+    ('grid tolerance of a period', 'ITERATION', 'now - s_flip_limit_present_ns < period + period / 8)',
+     'now - s_flip_limit_present_ns < period + period)', 'grid'),
+    ('grid never restarts', 'ITERATION', '                s_flip_limit_present_ns = now;',
+     '                s_flip_limit_present_ns = s_flip_limit_presents ? s_flip_limit_present_ns + period : now;', 'grid'),
 )
 
 
@@ -753,7 +816,8 @@ def check_launcher():
     """The launcher option sets and records the switch, and only the option does."""
     text = (ROOT / 'scripts/run.py').read_text(encoding='utf-8')
     marks = ("ap.add_argument('--fps-limit',", 'if not 0<=args.fps_limit<=240:', 'for key in list(env):',
-             "if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)", "'GCM_FLIP_LIMIT_FPS','PERF'")
+             "if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)",
+             "if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'", "'GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF'")
     places = [text.index(mark) for mark in marks]
     assert places == sorted(places), 'launcher: the strip must come before the set, the record last'
     import check_runtime_profile as profiles
@@ -766,7 +830,7 @@ def check_launcher():
         try:
             with patch.dict(os.environ, inherited or {}):
                 record, env = made.launch(*options)
-            return record['environment'].get(FPS), env.get(FPS)
+            return record['environment'].get(FPS), env.get(FPS), record['environment'].get(GRID), env.get(GRID)
         finally:
             made.doCleanups()
     def rejected(*options):
@@ -775,21 +839,29 @@ def check_launcher():
             made.rejected(re.escape(LAUNCH_RANGE), *options)
         finally:
             made.doCleanups()
+    off = (None, None, None, None)
     results = (
-        ('default', launch(), (None, None)),
-        ('inherited value cleared', launch(inherited={FPS: '30'}), (None, None)),
-        ('--fps-limit 0', launch('--fps-limit', '0'), (None, None)),
-        ('--fps-limit 30', launch('--fps-limit', '30'), ('30', '30')),
-        ('--fps-limit 1', launch('--fps-limit', '1'), ('1', '1')),
-        ('--fps-limit 240', launch('--fps-limit', '240'), ('240', '240')),
-        ('--fps-limit 30 over an inherited value', launch('--fps-limit', '30', inherited={FPS: '240'}), ('30', '30')),
+        ('default', launch(), off),
+        ('inherited value cleared', launch(inherited={FPS: '30'}), off),
+        ('inherited grid cleared', launch('--fps-limit', '30', inherited={GRID: '1'}), ('30', '30', None, None)),
+        ('--fps-limit 0', launch('--fps-limit', '0'), off),
+        ('--fps-limit 30', launch('--fps-limit', '30'), ('30', '30', None, None)),
+        ('--fps-limit 1', launch('--fps-limit', '1'), ('1', '1', None, None)),
+        ('--fps-limit 240', launch('--fps-limit', '240'), ('240', '240', None, None)),
+        ('--fps-limit 30 over an inherited value', launch('--fps-limit', '30', inherited={FPS: '240'}), ('30', '30', None, None)),
+        ('--fps-limit 60 --fps-limit-grid', launch('--fps-limit', '60', '--fps-limit-grid'), ('60', '60', '1', '1')),
     )
     for name, got, want in results:
         if got != want:
             raise RuntimeError(f'launcher {name}: record, env = {got}; want {want}')
     for value in ('241', '1000', '-1'):
         rejected('--fps-limit', value)
-    return len(results) + 3
+    made = case()
+    try:
+        made.rejected(re.escape('--fps-limit-grid needs --fps-limit'), '--fps-limit-grid')
+    finally:
+        made.doCleanups()
+    return len(results) + 4
 
 
 def check_fixture(out):
@@ -811,8 +883,8 @@ def main():
         states = check_states(Path(directory))
         check_fixture(Path(directory))
     launches = check_launcher()
-    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip and MS_TEST_FLIP_SEQUENCE '
-          f'changes its rate in one run; {states} states, {len(MUTANTS)} mutants exposed; '
+    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip (GCM_FLIP_LIMIT_GRID: deadline grid) '
+          f'and MS_TEST_FLIP_SEQUENCE changes its rate in one run; {states} states, {len(MUTANTS)} mutants exposed; '
           f'the flip fixture in mode both with the limit only; launcher: {launches} launches')
 
 
