@@ -77,7 +77,7 @@ BODY_SHA256 = {
     # evo::renderer::RenderList::Render and its three companions
     'func_00778E08': 'c6a2143fd5ff1c8b14a7b7bba4832e128116b9031ed4218d34a740cd34f00c78',
     'func_007974F0': '7caba658438f8b61ca3b69c46c51fe26e8da844a432833ed0adf9c8adac7b8cb',
-    'func_00776750': 'bbd86f4bc5f7555d69fad9ca54a241f0e0ccc407c61389553f8e2e124373064d',
+    'func_00776750': '51277f94f5ebdc51d305c813306f94968fe86f22920e55610c52617987bb45e5',
     'func_0079E8A8': '906045f7dd19cc313c86d5ac4f47b9d4f826fcda81e98b8ea17119f3ea6135f3',
 }
 

@@ -5613,6 +5613,16 @@ Tree checks on `ppu5-mainlift-20261204/ppu`:
 `python scripts/check_ppu_jumptables.py --tree <dir>` and
 `python scripts/check_ppu_lift_coverage.py --tree <dir>` pass.
 
+The tree `ppu5-mainlift-float536-20261219` is the lift of the lifter with the
+console float results (pull request #536): fused `vmaddfp` and `vnmsubfp`,
+single-rounded `fmadds` and `fsqrts`, and the bit copy of `stfs`. The lift has
+no patch table (`"no_patches": true`), so each function has the words of the
+ELF. Of its 34,219 functions, 30,929 are equal to `ppu5-mainlift-20261204`
+and 3,290 differ in float lines only. It is a local input. `config/local.json`
+names it in `generated`. The native bindings that pin a lifted body pin the
+bodies of this tree from the identity commit of the float lift on. The two
+tree checks above pass on it.
+
 Measured result (2026-12-06, chain R, game commit `194e9743`, 4 runs per
 arm, alternating arms, race start with idle race input, last 60 s of each
 run):

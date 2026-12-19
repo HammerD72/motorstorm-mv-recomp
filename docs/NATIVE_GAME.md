@@ -1362,7 +1362,7 @@ Production ELF SHA-256:
 `SHADOW_PASS_LIST` pins three lifted companions of unit 003: `func_007974F0`
 (`View::Render`) `7caba658438f8b61ca3b69c46c51fe26e8da844a432833ed0adf9c8adac7b8cb`,
 `func_00776750` (`RenderCommandExecutor::Execute`)
-`bbd86f4bc5f7555d69fad9ca54a241f0e0ccc407c61389553f8e2e124373064d`, and
+`51277f94f5ebdc51d305c813306f94968fe86f22920e55610c52617987bb45e5`, and
 `func_0079E8A8` (`RenderSystemATG::DrawIndexed`)
 `906045f7dd19cc313c86d5ac4f47b9d4f826fcda81e98b8ea17119f3ea6135f3`.
 The build stops when the ELF, a body or a companion body has another hash.
@@ -1576,7 +1576,7 @@ a tick returns at once: the springs and the look target keep their values and
 the call leaves no last chase call. With `MS_FRAME_TICKS=0` the body always
 runs. The `[vcam]` line prints `body=run` or `body=skip`. Contract
 `CHASE_UPDATE` in `scripts/native_game_binding.py` holds the body hash
-`e75586e7991912a0a3f072a7072f47381470071c9558cb3919e6c9ccc5987f50`.
+`3fae582007c0c0b7e3ea67251ce7d3decc74b488bab8f270d19a163d2419fc37`.
 
 Check: `python scripts/check_vehicle_step_log.py` (19 cases, 55 hook mutants,
 3 clock mutants). Mutant `hook reads the current plan` must fail. Mutants
@@ -2123,9 +2123,9 @@ the start value only.
 
 Hash rule. The build binds the two natives only when three hashes match: the
 production ELF SHA-256, the body SHA-256 of `func_00390BD4`
-(`e2454e8f4b4b2b7f9ff00474193212f87895a363c44a423ffa2581ecb3111bd9`) and the
+(`54378b3d16dbea3295edb165dbd3359f02b592c6645e4109fa6ae9e61de047b2`) and the
 body SHA-256 of `func_00011238`
-(`566e49a0ddc80d11dc9b6e1517e456a8d4b2855a9535469a33aa61c2b57e0833`). The build
+(`f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470`). The build
 stops at another hash. A review of the three source files holds for the
 SHA-256 of each file. `python scripts/check_frame_time.py` writes the hashes
 to `build/self-tests/frame-time/result.json`.

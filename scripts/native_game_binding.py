@@ -80,11 +80,11 @@ VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
     '8170e84c8028fc4ec03216e4595880dc9d5dc384048560caf36fa090eb875151',
     'func_00655B2C', 'game_original_apply_bike_action', 'motorstorm_observe_apply_bike_action')
 CHASE_UPDATE = Contract(PRODUCTION.elf_sha256,
-    'e75586e7991912a0a3f072a7072f47381470071c9558cb3919e6c9ccc5987f50',
+    '3fae582007c0c0b7e3ea67251ce7d3decc74b488bab8f270d19a163d2419fc37',
     'func_0020AD84', 'game_original_chase_update', 'motorstorm_observe_chase_update',
     chase_ticks=True, chase_history=True)
 CHASE_INIT = Contract(PRODUCTION.elf_sha256,
-    '97a0be1ef48aee7b45cbb1e38150d2ef979921dc8ece9f4ba1904976a10dfca9',
+    '02ace7b62818c248f6d12e8ff42e00b8ae09048d3d7ed6c4bfc2288c20480003',
     'func_001F3060', 'game_original_chase_init', 'motorstorm_observe_chase_init')
 VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
     VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
@@ -126,7 +126,7 @@ SHADOW_PASS_LIST = Contract(PRODUCTION.elf_sha256,
     'func_00778E08', 'game_original_shadow_pass_list', 'native_shadow_pass_list',
     companions=(
         ('func_007974F0', '7caba658438f8b61ca3b69c46c51fe26e8da844a432833ed0adf9c8adac7b8cb'),
-        ('func_00776750', 'bbd86f4bc5f7555d69fad9ca54a241f0e0ccc407c61389553f8e2e124373064d'),
+        ('func_00776750', '51277f94f5ebdc51d305c813306f94968fe86f22920e55610c52617987bb45e5'),
         ('func_0079E8A8', '906045f7dd19cc313c86d5ac4f47b9d4f826fcda81e98b8ea17119f3ea6135f3'),
     ))
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
@@ -237,10 +237,10 @@ POSE_SYNC = Contract(PRODUCTION.elf_sha256,
         ('func_006D73FC', 'acd5742ddc79bd1014fc1941ccc1eed1294e06b5bc5becfc4c30851bd05b9dff'),
     ))
 POSE_VEHICLE_SYNC = Contract(PRODUCTION.elf_sha256,
-    'c71c77e509bd4acf646395301be0c9d08a1c9b0ec359db7eba5389d97cc72abd',
+    '20cd0a4f1ac63d3639c208ed814de595668d60a2f36baa2c27dfc330662c67e9',
     'func_003304E8', 'game_original_pose_vehicle_sync', 'motorstorm_pose_vehicle_sync')
 POSE_RIDER_SYNC = Contract(PRODUCTION.elf_sha256,
-    '2fb6648f9c70fa7bb092123f1181822a98cc96105a798dff13d96a49a3c02a57',
+    '284f1628a3d5c26d9ebf68002082843c625e9cb0ec97c61ce7ef70b6a0f3a949',
     'func_002340CC', 'game_original_pose_rider_sync', 'motorstorm_pose_rider_sync')
 POSE_SET_LOCAL_TO_WORLD = Contract(PRODUCTION.elf_sha256,
     '409e9d62afa22413a1e8b093ed70f1a0b5ad153a7736b861a61a0f2b946daab0',
@@ -262,12 +262,12 @@ POSE_CHARACTER = Contract(PRODUCTION.elf_sha256,
     '0d3d1a8cb4f0856bc6bf50ce50ae53b3c95e70fd947151310b62bb95adc21382',
     'func_005BB7A4', 'game_original_pose_character_update', 'motorstorm_pose_character_update',
     companions=(
-        ('func_00238814', 'b420b753d1463dec2ad0520070d8e2dcd39995a1e9ea44b01c8cdba78d8444c9'),
+        ('func_00238814', '09eebc1c1309c6c5f01d17d0feb047229759b95ac4e85c1efc2f8935f179a5ce'),
         ('func_00236920', '6f50aa20e41dbd329a5ea5b0fba82c1116a6c56b54479a26ed7d2a068c7751bf'),
-        ('func_00237FC4', '7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392'),
+        ('func_00237FC4', 'dec07228dd1db8d44cd29972dcbf8e4f13014c43a254e52765be266b1b2cce3f'),
     ))
 POSE_CAMERA = Contract(PRODUCTION.elf_sha256,
-    'd610b084194adf82a712b874356305dc896ef3552a68c0a481269f5682547b8f',
+    '0c77692877e4965753c2db8da3fcfb2615d1a60f307e8a8a8cf1f8a5c5a42e96',
     'func_00217168', 'game_original_pose_camera_update', 'motorstorm_pose_camera_update')
 POSE_EVALUATE = Contract(PRODUCTION.elf_sha256,
     '66e250f06bf56222287ea46d322164005f76ef83feac921eeeac1be37164905b',
@@ -276,10 +276,10 @@ POSE_RENDER = Contract(PRODUCTION.elf_sha256,
     '704b5072da2f3af50f987b306ffad7f8e01b5a751eeec5ed42484a7c044b4aa7',
     'func_00284564', 'game_original_pose_render', 'motorstorm_pose_render',
     companions=(
-        ('func_0026E11C', '1ebd0f3362750b19b61a2e50a2627498bc0f843fc43539e329bfef754bb62c11'),
-        ('func_00281B2C', '8f73899092bf2f7d442049f8c36380c8eeca296f915fd364192704b180e48713'),
-        ('func_0026D0A8', '0576c959bb9c6b5db4a237547eade13963306c4cbd4b5b0fc15ab40c3ce6fd37'),
-        ('func_0027096C', 'c139a6f299eb49f56c730ecf28441e80cdf596bc4d3e0cb988a147943aef268f'),
+        ('func_0026E11C', 'c4204c111812547853f7d90d58f710a3e1d54a05496777a1cb2c0d766c4bf70e'),
+        ('func_00281B2C', '1f1bc32af66df94084174e88bc5be4326b7405bf8bd72a447894943afb54853e'),
+        ('func_0026D0A8', '7476ee6c92afde2a3516af34317bc2b64e062b2a0565ec78857fe374f22b3570'),
+        ('func_0027096C', '6d7597ac4e9e494a291872fa83e71d55df73f0c56dc58f48dba7a40aeaf5c1e6'),
         ('func_006E3474', '1208ab19350daa521c76b21e0421776a259ea96a7647fdd4004deb466f078b69'),
     ))
 POSE_INTERPOLATION = (POSE_SYNC, POSE_VEHICLE_SYNC, POSE_RIDER_SYNC, POSE_SET_LOCAL_TO_WORLD,
@@ -845,10 +845,10 @@ def main():
 # The block stands after main(): docs/reference/SWITCHES.md pins the line
 # numbers of the options in main().
 DISMOUNT_APPLY_DAMAGE = Contract(PRODUCTION.elf_sha256,
-    '941f9678a037ff2e453c544bcfe9e6503f1752e7c9b622e011b26f328514a23f',
+    '500837983f74b218e12fcceb101a2cb7fcf733d7f7656c4f584530ece37b42f0',
     'func_00338474', 'game_original_apply_damage', 'motorstorm_observe_apply_damage')
 DISMOUNT_LEVEL_DAMAGE = Contract(PRODUCTION.elf_sha256,
-    'e2b76f7a35cdc88883e22a1da481dd97eacbd241d28425817fe1d30ba1deaf1b',
+    'ad5c9d0a1f601e6f3aaaa1869e312f7b03cf543f4d1bdd92a4eaf97ae84fae92',
     'func_00335058', 'game_original_level_damage', 'motorstorm_observe_level_damage')
 DISMOUNT_KILL_DRIVER = Contract(PRODUCTION.elf_sha256,
     '3f883c3c16cc49da8c75bf4cac736e175c8e6968bf248ab84174a59af5c42fa7',
@@ -880,7 +880,7 @@ ARM_IK_FIXUP = Contract(PRODUCTION.elf_sha256,
     '6f50aa20e41dbd329a5ea5b0fba82c1116a6c56b54479a26ed7d2a068c7751bf',
     'func_00236920', 'game_original_ik_fixup', 'motorstorm_observe_ik_fixup')
 ARM_DO_ARM_IK = Contract(PRODUCTION.elf_sha256,
-    'f49bc63b50f610e7f29286b1b3314b3238fea0455c69f0e0b8709da8b08449cc',
+    'f5e2bd4d092751dace4aba9147f8f814550b0c5109572137fb93d6459f2d552c',
     'func_0023D638', 'game_original_do_arm_ik', 'motorstorm_observe_do_arm_ik')
 ARM_DO_FOOT_IK = Contract(PRODUCTION.elf_sha256,
     'ed2f636e765837c2924970ed8b34d59b8f5ec4f575f48d473063a76fb8bb9a4b',
@@ -892,7 +892,7 @@ ARM_EVALUATE = Contract(PRODUCTION.elf_sha256,
     '5a8a4cbb3f31a711e79ae7d6df9b6ad47b16c19f2e21bdc703157d54bb15a04f',
     'func_0085BEE0', 'game_original_evaluate_hierarchy', 'motorstorm_observe_evaluate_hierarchy')
 ARM_APPLY_RAGDOLL = Contract(PRODUCTION.elf_sha256,
-    '7b52e7c6ca7103046dac0dfa764aaf14425f6468dbd40a882f023aab65eb8392',
+    'dec07228dd1db8d44cd29972dcbf8e4f13014c43a254e52765be266b1b2cce3f',
     'func_00237FC4', 'game_original_apply_ragdoll', 'motorstorm_observe_apply_ragdoll')
 # The arm limit (issue 333, candidate 3): hkSkeletonUtils::transformLocalPoseToWorldPose
 # 0x9C140C. The observer changes the blended local pose of the player rider at
@@ -920,7 +920,7 @@ VEHICLE_STEP_OBSERVERS += (UPDATE_PER_TICK,)
 # seconds of the Havok wrapper as dt to the call of the player rider with
 # MS_ARM_RAGDOLL_DT_TICK=1. The body is in unit 001.
 ARM_RAGDOLL_FEEDBACK = Contract(PRODUCTION.elf_sha256,
-    '7a9f896bf1e7a9d4cb110230c046c960e5d7b8ee0cd5f7567a7edbce5f582807',
+    '6720cc79f54d953d47b08afb63c23d159cfc29b13d344773f6409007305d9f86',
     'func_002432B0', 'game_original_ragdoll_feedback', 'motorstorm_observe_ragdoll_feedback')
 VEHICLE_STEP_OBSERVERS += (ARM_RAGDOLL_FEEDBACK,)
 # The ragdoll drive refreshed at each further tick (issue 333, candidate D
@@ -944,7 +944,7 @@ RAGDOLL_POSE_MODEL_SPACE = Contract(PRODUCTION.elf_sha256,
     'dc1af5cf35d8922b6ae5fae5d3c32f0552ca456c8f9e7688325fa3d6e0320c6a',
     'func_009BF690', 'game_original_pose_model_space', 'motorstorm_observe_pose_model_space')
 RAGDOLL_INSTANCE_POSE_MODEL_SPACE = Contract(PRODUCTION.elf_sha256,
-    'fdfd86d07125d62929470718d9df6235962f86f5b82ea6f07fa57a760e73692d',
+    '33227ca0438f0a45ffb7b0f63a21a219ab15fe367b0b9df90d580c522b15a37a',
     'func_009A1F40', 'game_original_ragdoll_pose_model_space', 'motorstorm_observe_ragdoll_pose_model_space')
 ANIMATED_UPDATE = Contract(PRODUCTION.elf_sha256,
     '083271465a8daf13722311594da3623bec05436b12ee23ff65af51d45b35d86f',
