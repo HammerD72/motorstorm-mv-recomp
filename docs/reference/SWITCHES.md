@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1212 switch names in 4 tables.
-508 rows have a complete mention. 704 rows have none.
+Scan result: 1213 switch names in 4 tables.
+508 rows have a complete mention. 705 rows have none.
 
 Exclusions of the scan:
 
@@ -97,6 +97,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--compiler` | flag | scripts/check_compressor_block.py:48 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--compiler-style` | flag | scripts/check_native_world_properties.py:45 | `compiler command syntax; Windows MinGW clang++ can use gnu` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--configure-only` | flag | scripts/project.py:70 |  |  |
+| `--count` | flag | scripts/check_ppu_fp_console.py:410 |  |  |
 | `--cpu` | flag | scripts/bench_spu_call_path.py:309 | `pin the thread to this CPU (default: no affinity)` |  |
 | `--cpu-surface-fast` | flag | scripts/run.py:104 | `Serve current-generation CPU surface reads on the calling thread (default 0); 1 enables the fast path` | `docs/OPERATIONS.md` |
 | `--cpu-surface-flush` | flag | scripts/run.py:129 | `Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump` | `docs/VENDOR.md` |
@@ -307,7 +308,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py:19 | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--rng-pin-at-countdown` | flag | scripts/run.py:179 | `Physics fidelity test: 1 seeds the Evolution random generator at each countdown start with the constant seed of PS3_TIMEBASE_PIN=1 (evo::math::SeedRandomNumberGenerator 0x0067A8BC), so a restart starts from the seed of the first race; on...` | `docs/NATIVE_GAME.md` |
 | `--roi` | flag | scripts/native_pad.py:265 | `x,y,width,height of observed text` |  |
-| `--rounds` | flag | scripts/check_ppu_vmx_float.py:190 |  |  |
+| `--rounds` | flag | scripts/check_ppu_vmx_float.py:195 |  |  |
 | `--rsx-switch` | flag | scripts/run.py:117 | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
 | `--run` | flag | scripts/native_pad.py:263 |  |  |
 | `--runs` | flag | scripts/check_spu_dma_fast.py:318 | `comma list of run names` |  |
@@ -345,7 +346,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--stage` | flag | scripts/project.py:125 |  | `docs/BUILDING.md` |
 | `--stamp-existing` | flag | scripts/project.py:126 | `Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)` | `docs/BUILDING.md` |
 | `--steps` | flag | scripts/bench_spu_call_path.py:310 | `measure one variant for each step of the path` |  |
-| `--strict-nan` | flag | scripts/check_ppu_vmx_float.py:191 | `fail the -O1 SSE2 build on NaN-choice lanes too` | `docs/VENDOR.md` |
+| `--strict-nan` | flag | scripts/check_ppu_vmx_float.py:196 | `fail the -O1 SSE2 build on NaN-choice lanes too` | `docs/VENDOR.md` |
 | `--submit-draws` | flag | scripts/run.py:121 | `Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)` | `docs/OPERATIONS.md` |
 | `--surface-prefetch` | flag | scripts/run.py:101 | `Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)` | `docs/OPERATIONS.md` |
 | `--syntax` | flag | scripts/check_native_atomic_observer.py:17 | `Also compile the full production SPU translation unit` | `docs/VENDOR.md` |
@@ -1274,7 +1275,7 @@ Literal `os.environ` and `os.getenv` reads in the Python tools under
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `JT_DEBUG` | env tool | vendor/ps3recomp/tools/ppu_lifter.py:3783 |  |  |
+| `JT_DEBUG` | env tool | vendor/ps3recomp/tools/ppu_lifter.py:3911 |  |  |
 | `LBP_JOBMOD_EXTRA_FUNCS` | env tool | vendor/ps3recomp/tools/lift_jobmods.py:58 |  |  |
 | `PS3_KEYS_FILE` | env tool | vendor/ps3recomp/tools/private_keys.py:8 |  | `docs/BUILDING.md` |
 | `PS3_USRDIR` | env tool | vendor/ps3recomp/tools/extract_jobmods.py:121 |  |  |
@@ -1289,12 +1290,12 @@ switches of the game.
 |---|---|---|---|---|
 | `CC` | env host | scripts/check_compressor_block.py:48 |  | `docs/BUILDING.md` |
 | `CXX` | env host | scripts/check_deformation_depth.py:64 |  | `docs/NATIVE_GAME.md` |
-| `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
-| `LIB` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
+| `INCLUDE` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
+| `LIB` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
 | `MS_FIXED_STEP` | env host | scripts/run.py:309 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TIME` | env host | scripts/run.py:309 |  | `docs/BUILDING.md` |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
-| `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
+| `MV_CLANGXX` | env host | scripts/check_ppu_fp_console.py:409 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |
 | `PATH` | env host | scripts/check_gpu_clock.py:373 |  | `docs/BUILDING.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py:51 |  |  |
