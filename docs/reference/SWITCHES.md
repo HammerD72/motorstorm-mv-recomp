@@ -1140,7 +1140,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_SYSCALL_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3223 |  |  |
 | `SPU_TAGPROBE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:2383 |  |  |
 | `SPU_TAILRET` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:504 |  |  |
-| `SPU_TASK_FINGERPRINT_MEMO` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:206 |  | `docs/OPERATIONS.md` |
+| `SPU_TASK_FINGERPRINT_MEMO` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:206 |  | `docs/BUILDING.md` |
 | `SPU_TASK_LIFECYCLE_IMAGE` | env | vendor/ps3recomp/runtime/spu/spu_task_lifecycle_trace.h:31 |  |  |
 | `SPU_TASK_LIFECYCLE_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_task_lifecycle_trace.h:27 |  |  |
 | `SPU_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/OPERATIONS.md` |

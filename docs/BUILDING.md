@@ -488,10 +488,17 @@ Each run preserves source and binary hashes plus build/run logs under
 dispatch APIs with an authored fingerprint adapter that publishes another
 caller's identity before capture. It checks 256 owner-preserving dispatches,
 unowned generic work, copied arguments, invalid slots, registry misses and
-spawn refusal. Thread creation, phantom registration and diagnostic timing
-are adapters; no guest code or real host threads execute. Raw source, fixture
-and executable hashes and build/run logs remain under `temp/checks`. This
-checks dispatcher ownership, without proving task recycling or race entry.
+spawn refusal. The owned dispatcher calls the real task-image fingerprint
+owner, so the check extracts its definitions from the same production file into
+the link set and runs a second case with `SPU_TASK_FINGERPRINT_MEMO=1`: the
+fingerprint of the image must equal the value the check computes on its own,
+an unchanged image must reuse it, and a changed image must never reuse the
+stored hash. The first run keeps `SPU_TASK_FINGERPRINT_MEMO` off, so the
+authored adapter still exercises the interleaving. Thread creation, phantom
+registration and diagnostic timing are adapters; no guest code or real host
+threads execute. Raw source, fixture and executable hashes and build/run logs
+remain under `temp/checks`. This checks dispatcher ownership, without proving
+task recycling or race entry.
 `--baseline f8d6a35 --expect-failure` reproduces both old ownership failures.
 
 The authored lifecycle regression, `python scripts/check_task_lifecycle.py`, links
