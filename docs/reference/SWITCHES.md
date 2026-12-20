@@ -389,8 +389,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--window` | flag | scripts/analysis/cpu_surface_report.py:199 | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
 | `--window-state` | flag | scripts/run.py:71 | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
 | `--without-world-transforms` | flag | scripts/native_game_binding.py:763 |  |  |
-| `--workload` | flag | scripts/check_spu_task_fingerprint_memo.py:234 |  |  |
-| `--workload-header` | flag | scripts/check_spu_task_fingerprint_memo.py:235 |  |  |
+| `--workload` | flag | scripts/check_spu_task_fingerprint_memo.py:255 |  |  |
+| `--workload-header` | flag | scripts/check_spu_task_fingerprint_memo.py:256 |  |  |
 | `--write-expected` | flag | scripts/check_native_bind_auto.py:1106 | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
 
 ## Runtime environment switches
