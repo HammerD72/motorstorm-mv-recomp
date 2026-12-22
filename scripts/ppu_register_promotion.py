@@ -7,7 +7,9 @@ two calls that receive the context pointer, the compiler can keep the fields of
 the local copy in host registers because the address of the copy never leaves
 the function. The pass writes changed fields back to the context before each
 call that receives the context, before each return, and at the end of the
-function. The pass reads all used fields again after each call.
+function. The pass reads all used fields again after each call, or only the
+fields that the callee can change when the build gives it the call effects
+(ppu_call_effects.py).
 
 The reservation fields (reserve_addr, reserve_value, reserve_valid) stay on the
 context. ppu_stwcx32 and ppu_stdcx64 read reserve_addr of the active context
@@ -26,6 +28,7 @@ FIELD = r'(?:[A-Za-z_][A-Za-z_0-9]*(?:\[\d+\])?)'
 SUFFIX = r'(?:\.[A-Za-z_][A-Za-z_0-9]*|\[[^\]]*\])*'
 REF_RE = re.compile(r'ctx->(' + FIELD + r')(?![A-Za-z_0-9\[])')
 OPEN_ARRAY_RE = re.compile(r'ctx->(?:gpr|fpr|vr)(?!\[\d+\])')
+DIRECT_CALL_RE = re.compile(r'\b(func_[0-9A-Fa-f]{8})\(ctx\);\s*DRAIN_TRAMPOLINE\(ctx\);')
 BARE_RE = re.compile(r'\bctx\b(?!\s*->)')
 WRITE_RE = re.compile(r'ctx->(' + FIELD + r')' + SUFFIX + r'\s*(?:\+\+|--|(?:[+\-*/%&|^]|<<|>>)?=(?!=))')
 ADDR_RE = re.compile(r'&\s*ctx->(' + FIELD + r')')
@@ -125,8 +128,13 @@ def function_end(lines, start):
     return k
 
 
-def promote_function(lines, start, end):
-    """Promote one function slice and return (new_lines, stats)."""
+def promote_function(lines, start, end, effects=None):
+    """Promote one function slice and return (new_lines, stats).
+
+    effects is the result of ppu_call_effects.call_effects, or None. After a
+    line of direct calls only, the pass reads again just the fields that the
+    callees can change. The write-back before the call stays complete.
+    """
     header = lines[start]
     body = lines[start + 1:end - 1]
     n = len(body)
@@ -257,8 +265,23 @@ def promote_function(lines, start, end):
             return []
         return ['    ' + ' '.join('ctx->%s = %s.%s;' % (f, LOCAL, f) for f in sorted(fs)) + ' /* rpp write-back */']
 
-    def reload():
-        return ['    ' + ' '.join('%s.%s = ctx->%s;' % (LOCAL, f, f) for f in order) + ' /* rpp read-back */']
+    def reload(changed=None):
+        fs = order if changed is None else [f for f in order if f in changed]
+        if not fs:
+            return []
+        return ['    ' + ' '.join('%s.%s = ctx->%s;' % (LOCAL, f, f) for f in fs) + ' /* rpp read-back */']
+
+    def call_changes(text_mask):
+        """The fields that the calls of one line can change, or None for every field."""
+        if effects is None or BARE_RE.search(DIRECT_CALL_RE.sub(' ', text_mask)):
+            return None
+        changed = set()
+        for name in DIRECT_CALL_RE.findall(text_mask):
+            one = effects.get(name)
+            if one is None:
+                return None
+            changed |= one
+        return changed
 
     def exits(text_raw, text_mask, base):
         """Wrap each inline return with a write-back of base and earlier writes on the line."""
@@ -317,7 +340,7 @@ def promote_function(lines, start, end):
             n_flush += 1
             n_flush_fields += len(fs)
             out.append(lead + mid.strip())
-            out.extend(reload())
+            out.extend(reload(call_changes(s[spans[esc[0]][0]:spans[esc[-1]][1]])))
             n_escapes += 1
             if tail.strip():
                 out.append(lead + exits(tail.strip(), s[spans[esc[-1]][1]:].strip(), set()))
@@ -370,7 +393,7 @@ def roundtrip(old_lines, new_lines):
         raise AssertionError('round-trip fails in the count: %d | %d' % (len(a), len(b)))
 
 
-def promote_text(text, keep=frozenset()):
+def promote_text(text, keep=frozenset(), effects=None):
     """Promote the lifted functions of LF-normalized unit text.
 
     Returns the new text, the statistics of each promoted function, the count
@@ -391,7 +414,7 @@ def promote_text(text, keep=frozenset()):
             name = lines[s].split('(')[0].split()[1]
             if name in keep_set:
                 raise Skip('pinned by the native binding')
-            new, stats = promote_function(lines, s, e)
+            new, stats = promote_function(lines, s, e, effects)
             roundtrip(lines[s:e], new)
             done.append(stats)
         except Skip as ex:
@@ -405,7 +428,7 @@ def promote_text(text, keep=frozenset()):
     return '\n'.join(out), done, skipped, samples
 
 
-def promote_unit(source: bytes, keep=frozenset()) -> bytes:
+def promote_unit(source: bytes, keep=frozenset(), effects=None) -> bytes:
     """Promote one lifted PPU translation unit while preserving line endings.
 
     keep holds the pinned functions. The result is `source` when the pass
@@ -415,7 +438,7 @@ def promote_unit(source: bytes, keep=frozenset()) -> bytes:
     crlf = '\r\n' in text
     if crlf:
         text = text.replace('\r\n', '\n')
-    new_text, done, _, _ = promote_text(text, keep)
+    new_text, done, _, _ = promote_text(text, keep, effects)
     if not done:
         return source
     if crlf:
