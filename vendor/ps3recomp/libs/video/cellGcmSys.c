@@ -832,6 +832,25 @@ void cellGcmSetFlipMode(u32 mode)
 }
 
 /* NID: 0xC44D8F34 */
+/* GCM_FLIP_KICK=1: a title that waits here for its flip wakes the present
+ * thread. The title can request the flip and wait for it before it stores the
+ * `put` of the next frame (libgcm queues the wait as a command, this one blocks
+ * the caller). The FIFO is then empty, and the present thread takes the flip
+ * only at the end of its slice of 1 ms. Useful with GCM_FLIP_AT_TAKE, where the
+ * take ends the wait. Off by default. */
+void* cellGcm_fifo_kick_event(void);
+static int gcm_flip_kick_on(void)
+{
+    static _Atomic int cached = -1;
+    int on = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (on < 0) {
+        const char* e = getenv("GCM_FLIP_KICK");
+        on = e && e[0] == '1' && !e[1];   /* GCM_FLIP_KICK */
+        atomic_store_explicit(&cached, on, memory_order_relaxed);
+    }
+    return on;
+}
+
 void cellGcmSetWaitFlip(void)
 {
     /* Block until the pending flip completes (the present thread marks it done
@@ -851,6 +870,7 @@ void cellGcmSetWaitFlip(void)
     const u64 lat_enter = lat ? get_timestamp_ns() : 0;
     unsigned lat_timeouts = 0;
     const int prompt = gcm_flip_prompt();
+    if (gcm_flip_kick_on() && gcm_flip_waiting(generation)) SetEvent((HANDLE)cellGcm_fifo_kick_event());
 #ifdef _WIN32
     HANDLE ev = gcm_flip_done_event();
     for (int i = 0; i < 64 && gcm_flip_waiting(generation); i++) {

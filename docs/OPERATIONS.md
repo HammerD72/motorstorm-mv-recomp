@@ -1056,6 +1056,21 @@ at the 59.94 Hz cap gave +0.10 FPS (6 and 5 runs, p = 0.95), so the gain is
 the lifted cap. In one driven race with both switches at about 58 FPS the
 tyre grip felt like the console; one race is a feel check, not a fall rate.
 
+### Wake the present thread when the title waits for its flip
+
+At the end of a frame `0xC8F9F0` calls `cellGcmSetFlip` and `cellGcmSetWaitFlip`
+and only then stores `put` of the new frame. On the console the wait is a
+command in the FIFO. In this port it blocks the main thread until the present
+thread takes the flip. The FIFO is empty at that point and nothing signals the
+flip, so the present thread first sleeps to the end of its slice of 1 ms.
+
+`scripts/run.py --flip-kick` sets `GCM_FLIP_KICK=1`: the wait signals the kick
+event of the present thread, once for each wait that has a flip to wait for. The
+option needs `--prompt-flip` or `--fps-limit`. The default is off.
+
+`python scripts/check_gcm_flip_kick.py` checks the signal with four mutants, and
+the launcher lines.
+
 ## Capture discipline
 
 The Havok observer check allows 120 seconds for its compiler/linker and 15
