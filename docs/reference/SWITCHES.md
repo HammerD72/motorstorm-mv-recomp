@@ -1195,7 +1195,7 @@ switches of the game.
 | `INCLUDE` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
 | `LIB` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
-| `MV_CLANGXX` | env host | scripts/check_ppu_fp_console.py:409 |  |  |
+| `MV_CLANGXX` | env host | scripts/check_cpu_surface_display_rows.py:61 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py:51 |  |  |
 | `VCINSTALLDIR` | env host | scripts/check_spu_stage_probe.py:619 |  |  |
