@@ -134,7 +134,7 @@ def record_failure(run):
 # (name, where, [(before, after), ...])
 MUTANTS = [
     ("store-copies-nothing", "region", [(STORE_COPY, STORE_COPY.replace("        cpu_surface_copy(r);\n", ""))]),
-    ("store-copies-every-surface", "region", [(STORE_RANGE, "")]),
+    ("store-copies-every-surface", "region", [(STORE_RANGE, "        if(stop<first)continue;\n")]),
     ("store-ignores-a-pending-surface", "region", [(STORE_SCAN + "    }\n    return cpu_surface_view_load", "        (void)state;\n    }\n    return cpu_surface_view_load")]),
     ("store-ignores-recorded-draws", "region", [(STORE_RECORDED, "        if((recorded&1) || ")]),
     ("views-off-without-the-fast-read", "region", [(" && !s_cpu_surface_stale_count && !s_cpu_surface_write_sync)return;", " && !s_cpu_surface_stale_count)return;")]),
