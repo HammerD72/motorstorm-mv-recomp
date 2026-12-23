@@ -21,9 +21,17 @@ count as a write. A call that receives the context in another way (an indirect
 call, a system call, a helper) and a pinned function read each field except the
 volatile condition fields. Least fixpoints over the call graph.
 
+Options (the levels 2 and 3 of --register-promotion-uses): saves, the stack slot
+of a saved register has no reader; abi, an indirect call and a system call read
+only what the ABI passes. A direct call has no such rule: the title's compiler
+keeps values in volatile registers across calls of functions that it knows. The
+junk build (poison) fills each field that is not stored, so a wrong
+assumption shows at once.
+
 Idea (whole-program use/mod sets): K2XPC tools/ppurecomp/regs.cpp. Own code.
 """
 import collections
+import gc
 import heapq
 import re
 
@@ -139,7 +147,7 @@ def line_items(text, bits, abi=False):
             continue
         m = re.match(r'^\s*(func_[0-9A-Fa-f]{8})\(ctx\);\s*$', s)
         if m: items.append(('c', m.group(1)))
-        elif abi and re.match(r'^\s*ps3_indirect_call\(ctx\);\s*$', s): items.append(('c', fx.INDIRECT))
+        elif abi and re.match(r'^\s*(?:ps3_indirect_call|lv2_syscall)\(ctx\);\s*$', s): items.append(('c', fx.INDIRECT))
         elif re.match(r'^\s*DRAIN_TRAMPOLINE\(ctx\);\s*$', s) and items and items[-1][0] == 'c' and items[-1][1]: pass
         else:
             r, _ = statement(s, bits)
@@ -148,7 +156,7 @@ def line_items(text, bits, abi=False):
     return items
 
 
-def parse(lines, bits, saves=False, abi=False):
+def parse(lines, bits, saves=False, abi=False, seen=None):
     """The lines of one body as (items, exits, successors), or None for an unknown form.
 
     exits: '' for a plain return, a function name for a tail call, None for an unknown target."""
@@ -189,7 +197,11 @@ def parse(lines, bits, saves=False, abi=False):
             succ.append(labels[g])
         t = s.strip()
         if not (t.startswith('return') or t.startswith('goto ') or re.match(r'\{ g_trampoline_fn = [^;]*; return; \}$', t)): succ.append(k + 1)
-        ops.append((line_items(s, bits, abi), tuple(exits), tuple(succ)))
+        items = seen.get(s) if seen is not None else None
+        if items is None:
+            items = tuple(line_items(s, bits, abi))
+            if seen is not None: seen[s] = items
+        ops.append((items, tuple(exits), tuple(succ)))
     return ops
 
 
@@ -202,10 +214,10 @@ def before(live, item):
 class Program:
     def __init__(self, texts, pinned=frozenset(), saves=False, abi=False):
         self.bits = Bits(); self.ops = {}; self.pinned = pinned
-        self.callers = collections.defaultdict(set); loose = set()
+        self.callers = collections.defaultdict(set); loose = set(); seen = {}         # seen: many lines occur often
         for text in texts:
             for name, body in fx.functions(text):
-                ops = None if name in pinned else parse(body, self.bits, saves, abi)
+                ops = None if name in pinned else parse(body, self.bits, saves, abi, seen)
                 self.ops[name] = ops
                 if ops is None: loose.update(re.findall(r'\bfunc_[0-9A-Fa-f]{8}\b', '\n'.join(body)))
                 for items, exits, _ in ops or ():
@@ -362,7 +374,9 @@ class Plans:
     """The plans of each function, small enough to hand to the worker processes."""
     def __init__(self, texts, pinned=frozenset(), saves=False, abi=False, poison=False):
         self.poison = poison
-        program = Program(texts, pinned, saves, abi)
+        collect = gc.isenabled(); gc.disable()                # millions of small tuples, no cycles
+        try: program = Program(texts, pinned, saves, abi)
+        finally: collect and gc.enable()
         self.fields = [f if '#' not in f and '~' not in f else 'cr' for f in program.bits.index]
         self.plans = {name: program.plan(name) for name in program.ops}
 
