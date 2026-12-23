@@ -1179,8 +1179,11 @@ Render first writes the blended nodes and calls the lifted
 `Hierarchy::Evaluate` 0x0085BEE0 for each hierarchy, and the final restore ends
 the window as usual. A Render without an update of its own ends the pair.
 
-Two more rules apply to these frames:
+Three more rules apply to these frames:
 
+- The evaluate of the game places the exhaust flames on their vehicles
+  (`MotorStormRender::EvaluateWorldTransforms` 0x0026D0A8). The module keeps
+  the place of each flame on its vehicle and moves the flame with it.
 - The weight and the count of the ticks come from the plan of the frame before
   (`physics_clock::Clock::before`), not from the plan of the last sync. This
   applies to mode 2 as well.

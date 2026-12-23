@@ -26,6 +26,7 @@
 //   the nodes of the scene object of each rider,
 //   the bone matrices that CharacterSystem::PrepareForRender makes for the draw,
 //   the matrix and the field of view of the current camera.
+// The exhaust flames keep their place on the blended vehicle.
 // A cut (CameraSystem::HasCut), a new camera and a step of more than
 // far_per_tick show the live pose. Mode 3 turns the axes of a matrix and does
 // not blend them: a wheel turns by more than a quarter turn in one tick, and
@@ -215,6 +216,19 @@ constexpr std::uint32_t toc_camera_system = 0x3320;
 constexpr std::uint32_t camera_flags = 0x9E8;
 constexpr std::uint32_t camera_cut = 1;
 constexpr std::uint32_t camera_matrix = 0x10;
+// MotorStormRender::EvaluateWorldTransforms 0x0026D0A8 gives each exhaust flame
+// a place on its vehicle. The vehicle state holds four flame indices at + 0x38
+// (-1: none). The flames of the ExhaustFlameManager *(*(TOC - 0x3310)) stand at
+// *(manager + 0x18), 0xA0 bytes each, with the scene object at + 8.
+// ExhaustFlame's update 0x00317BCC writes the world pose to the root node of the
+// object: *(*(*(object) + 0x24)).
+constexpr std::uint32_t toc_flames = 0x3310;
+constexpr std::uint32_t state_flames = 0x38;
+constexpr unsigned flames_per_vehicle = 4;
+constexpr std::uint32_t flames_begin = 0x18;
+constexpr std::uint32_t flame_stride = 0xA0;
+constexpr std::uint32_t flame_object = 8;
+constexpr std::uint32_t object_model = 0x24;
 constexpr unsigned max_tree_nodes = 64;
 constexpr unsigned max_bones = 128;
 constexpr float far_per_tick = 8.0f;  // metres in one tick: 240 m/s
@@ -317,7 +331,7 @@ struct Member {
 };
 
 struct Vehicle {
-    std::uint32_t component = 0, index = 0, hierarchy = 0, object = 0;
+    std::uint32_t component = 0, index = 0, hierarchy = 0, object = 0, state = 0;
     bool seen = false;
     bool has_p1 = false, has_p0 = false;
     Matrix transform_p0{}, transform_p1{};
@@ -360,7 +374,15 @@ struct Camera {
     Matrix p0{}, p1{};
 };
 
+// Mode 3: an exhaust flame, relative to the vehicle that the evaluate showed.
+struct Flame {
+    std::uint32_t hierarchy = 0, node = 0, vehicle = 0;
+    Matrix place{};
+};
+
 struct Presentation {
+    unsigned flames = 0;
+    Flame flame[max_vehicles * flames_per_vehicle];
     Tree tree[max_riders];
     Bones bones[max_riders];
     Camera camera;
@@ -383,7 +405,9 @@ struct SavedFlag {
 
 // The blocks of one window: the vehicles, the two matrices of each rider and the camera.
 constexpr unsigned max_state_matrices = max_vehicles + max_riders * 2 + 1;
-constexpr unsigned max_hierarchy_matrices = max_vehicles * max_members + max_riders * max_tree_nodes;
+constexpr unsigned max_hierarchy_matrices =
+    max_vehicles * (max_members + flames_per_vehicle) + max_riders * max_tree_nodes;
+constexpr unsigned max_hierarchies = max_vehicles * (1 + flames_per_vehicle) + max_riders;
 
 // State block and rider bytes of one window. The end of the window restores them.
 struct Scratch {
@@ -398,7 +422,7 @@ struct Scratch {
 struct HierarchyScratch {
     unsigned matrices = 0, flags = 0, written = 0;
     std::vector<SavedMatrix> matrix;  // sized at the first save
-    SavedFlag flag[max_vehicles + max_riders];
+    SavedFlag flag[max_hierarchies];
 
     void clear() { matrices = flags = written = 0; }
 };
@@ -545,7 +569,7 @@ bool save_hierarchy_matrix(HierarchyScratch& h, std::uint32_t address) {
 void save_hierarchy_flag(HierarchyScratch& h, std::uint32_t hierarchy) {
     for (unsigned i = 0; i < h.flags; ++i)
         if (h.flag[i].hierarchy == hierarchy) return;
-    if (h.flags == max_vehicles + max_riders) return;
+    if (h.flags == max_hierarchies) return;
     SavedFlag& saved = h.flag[h.flags++];
     saved.hierarchy = hierarchy;
     saved.flag = vm_read8(hierarchy + hierarchy_flag);
@@ -888,7 +912,7 @@ Vehicle* arm_vehicle(State& s, const ppu_context* ctx) {
     s.debug_index = index;
     // GameVehicleSystem::GetState 0x0064DFDC with this = *(*(TOC - 0x1888)).
     // The callers pass the vehicle ID. The state is an address.
-    std::uint32_t object = 0;
+    std::uint32_t object = 0, state_address = 0;
     if (index < max_vehicles) {
         const std::uint32_t owner = vm_read32(static_cast<std::uint32_t>(ctx->gpr[2]) - toc_vehicle_owner);
         if (owner) {
@@ -898,6 +922,7 @@ Vehicle* arm_vehicle(State& s, const ppu_context* ctx) {
                 const std::uint32_t state = system + id * state_stride + static_cast<std::uint32_t>(state_bias);
                 s.debug_state = state;
                 object = vm_read32(state + state_object);
+                state_address = state;
             }
         }
     }
@@ -922,6 +947,7 @@ Vehicle* arm_vehicle(State& s, const ppu_context* ctx) {
     v->component = component;
     v->hierarchy = hierarchy;
     v->object = object;
+    v->state = state_address;
     s.debug_reason = 0;
     return v;
 }
@@ -999,6 +1025,80 @@ void blend_trees(State& s, HierarchyScratch& h, float a) {
                 h.written += blend_pose(address, t.p0[node].v, a);
             }
             vm_write8(t.hierarchy + hierarchy_flag, 1);
+        }
+    }
+}
+
+// The local matrix of the node that holds the pose of the vehicle.
+std::uint32_t vehicle_node(const Vehicle& v) {
+    return vm_read32(v.hierarchy + hierarchy_local) + vm_read32(v.component + component_node) * matrix_bytes;
+}
+
+// out = a * b, with rows as vectors: first a, then b.
+void multiply(const Matrix& a, const Matrix& b, Matrix& out) {
+    for (unsigned row = 0; row < 4; ++row)
+        for (unsigned column = 0; column < 4; ++column) {
+            float sum = 0;
+            for (unsigned k = 0; k < 4; ++k) sum += a.v[row * 4 + k] * b.v[k * 4 + column];
+            out.v[row * 4 + column] = sum;
+        }
+}
+
+// The inverse of a turn and a translation.
+void invert(const Matrix& m, Matrix& out) {
+    out = Matrix{};
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j) {
+            out.v[i * 4 + j] = m.v[j * 4 + i];
+            out.v[12 + i] -= m.v[12 + j] * m.v[i * 4 + j];
+        }
+    out.v[15] = 1.0f;
+}
+
+// Mode 3, after the evaluate of the game: the place of each flame on the
+// vehicle that this evaluate showed. The hierarchies still hold that pose.
+void capture_flames(State& s, const ppu_context* ctx) {
+    Presentation& p = presentation(s);
+    p.flames = 0;
+    const std::uint32_t cell = vm_read32(static_cast<std::uint32_t>(ctx->gpr[2]) - toc_flames);
+    const std::uint32_t manager = cell ? vm_read32(cell) : 0;
+    const std::uint32_t first = manager ? vm_read32(manager + flames_begin) : 0;
+    if (!first) return;
+    for (unsigned i = 0; i < s.vehicles; ++i) {
+        const Vehicle& v = s.vehicle[i];
+        if (!v.seen || !v.state) continue;
+        Matrix shown, back, live;
+        read_floats(vehicle_node(v), matrix_floats, shown.v);
+        invert(shown, back);
+        for (unsigned k = 0; k < flames_per_vehicle; ++k) {
+            const std::uint32_t index = vm_read32(v.state + state_flames + k * 4);
+            if (index == ~0u) continue;
+            const std::uint32_t object = vm_read32(first + index * flame_stride + flame_object);
+            if (!object) continue;
+            Flame& flame = p.flame[p.flames++];
+            flame.hierarchy = object + scene_hierarchy;
+            flame.node = vm_read32(vm_read32(vm_read32(object) + object_model));
+            flame.vehicle = v.index;
+            read_floats(vm_read32(flame.hierarchy + hierarchy_local) + flame.node * matrix_bytes, matrix_floats, live.v);
+            multiply(live, back, flame.place);
+        }
+    }
+}
+
+// Mode 3, a frame between two ticks: the flames follow the blended vehicles.
+void place_flames(State& s, HierarchyScratch& h) {
+    const Presentation& p = presentation(s);
+    for (unsigned i = 0; i < p.flames; ++i) {
+        const Flame& flame = p.flame[i];
+        for (unsigned k = 0; k < s.vehicles; ++k) {
+            if (s.vehicle[k].index != flame.vehicle) continue;
+            const std::uint32_t address = vm_read32(flame.hierarchy + hierarchy_local) + flame.node * matrix_bytes;
+            if (!save_hierarchy_matrix(h, address)) return;
+            save_hierarchy_flag(h, flame.hierarchy);
+            Matrix shown, live;
+            read_floats(vehicle_node(s.vehicle[k]), matrix_floats, shown.v);
+            multiply(flame.place, shown, live);
+            write_floats(address, matrix_floats, live.v);
         }
     }
 }
@@ -1189,6 +1289,7 @@ void final_restore(State& s, ppu_context* ctx) {
 // ends the window, as it ends the window of the game.
 void evaluate_between(State& s, ppu_context* ctx) {
     begin_window(s, evaluate_bit, true);
+    place_flames(s, *s.live);
     std::swap(s.live, s.keep);
     s.hierarchy_pending = true;
     end_window(s, true);
@@ -1519,7 +1620,10 @@ void motorstorm_pose_camera_update(ppu_context* ctx) {
 void motorstorm_pose_evaluate(ppu_context* ctx) {
     const bool track = tracking();
     if (track) evaluate_started.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t toc = ctx->gpr[2];
     run_window(ctx, evaluate_bit, true, game_original_pose_evaluate);
+    ctx->gpr[2] = toc;
+    if (presenting() && state().frame_active) capture_flames(state(), ctx);
     if (track) evaluate_done.fetch_add(1, std::memory_order_relaxed);
 }
 

@@ -10,7 +10,7 @@
 // Output. T: one line per tick with the true values. F: one line per present
 // with the shown values: b bike, w0..w2 the first axis of the wheel and l its
 // length, r the scene root of the rider, n the first bone of the rider relative
-// to its base, c the camera, v the field of view, S the hash after the frame.
+// to its base, x the exhaust flame, c the camera, v the field of view, S the hash after the frame.
 #include "ppu_recomp.h"
 
 #include "physics_clock.h"
@@ -54,6 +54,10 @@ constexpr std::uint32_t characters = origin + 0x7A00, list = origin + 0x7A40;
 constexpr std::uint32_t camera_system = origin + 0xA000, camera_cell = origin + 0xAB00, system_cell = origin + 0xAB04;
 constexpr std::uint32_t camera_a = origin + 0xAC00, camera_b = origin + 0xAD00;
 constexpr std::uint32_t source = origin + 0xB000;
+// The flame manager: one flame, 2 m behind the bike, placed by the evaluate.
+constexpr std::uint32_t flames_cell = origin + 0xB100, flames = origin + 0xB110, flame = origin + 0xB200 + 0xA0;
+constexpr std::uint32_t flame_object = origin + 0xB400, flame_tree = flame_object + 0xC, flame_model = origin + 0xB480;
+constexpr std::uint32_t flame_nodes = origin + 0xB4C0, flame_local = origin + 0xB500, flame_world = origin + 0xB600;
 constexpr std::uint32_t nodes = 2, rider_nodes = 2, bone_count = 2;
 
 std::uint8_t memory[extent];
@@ -146,6 +150,17 @@ void setup() {
     put32(table + 0x14, object);
     put32(object + 4, transform - 0x12A0);
     put32(object + 8, position - 0xE0);
+    put32(table + 0x8 + 0x38, 1);  // the state of the vehicle: flame 1, then none
+    for (std::uint32_t k = 1; k < 4; ++k) put32(table + 0x8 + 0x38 + k * 4, ~0u);
+    put32(toc - 0x3310, flames_cell);
+    put32(flames_cell, flames);
+    put32(flames + 0x18, flame - 0xA0);
+    put32(flame + 8, flame_object);
+    put32(flame_object, flame_model);
+    put32(flame_model + 0x24, flame_nodes);
+    put32(flame_nodes, 0);
+    put32(flame_tree + 0xC, flame_local);
+    put32(flame_tree + 0x10, flame_world);
     put32(toc + 0x4A40, evaluate_mode);
     put32(rider + 0x90, rider_scene);
     put32(rider + 0x68, bones);
@@ -232,7 +247,13 @@ void frame(std::int64_t wall, int index) {
         }
         update_per_tick::end_pass();
     }
+    // The evaluate alone places the flame: a Render leaves its bytes.
+    std::uint8_t before[128];
+    std::memcpy(before, host(flame_local), 64);
+    std::memcpy(before + 64, host(flame_world), 64);
     render(index, plan);
+    if (std::memcmp(before, host(flame_local), 64) || std::memcmp(before + 64, host(flame_world), 64))
+        std::fprintf(stderr, "FIXTURE the Render of frame %d moved the flame\n", index);
 }
 
 } // namespace
@@ -308,6 +329,9 @@ void game_original_pose_camera_update(ppu_context*) {
 void game_original_pose_evaluate(ppu_context*) {
     evaluate_tree(tree, nodes);
     evaluate_tree(rider_tree, rider_nodes);
+    put_matrix(flame_local, get(world + 0x30) - 2.0f, 0.4f);
+    *host(flame_tree + 0x1C) = 1;
+    evaluate_tree(flame_tree, 1);
 }
 
 // UpdateShaderMatrices: the bones relative to the base.
@@ -323,17 +347,17 @@ void game_original_pose_render(ppu_context* ctx) {
     ctx->gpr[3] = characters;
     motorstorm_pose_prepare_characters(ctx);
     const float y = get(world + 64 + 0x14), z = get(world + 64 + 0x18);
-    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f n=%.6f c=%.6f v=%.6f", get(world + 0x30), y, z,
-                std::sqrt(y * y + z * z), get(rider_world + 0x30), get(bones + 64 + 0x30), view, fov);
+    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f n=%.6f x=%.6f c=%.6f v=%.6f", get(world + 0x30), y, z,
+                std::sqrt(y * y + z * z), get(rider_world + 0x30), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov);
 }
 
 void func_0085BEE0(ppu_context* ctx) {
     const auto h = static_cast<std::uint32_t>(ctx->gpr[3]);
-    if (h != tree && h != rider_tree) {
+    if (h != tree && h != rider_tree && h != flame_tree) {
         std::fprintf(stderr, "FIXTURE evaluate of %08x\n", h);
         std::abort();
     }
-    evaluate_tree(h, 2);
+    evaluate_tree(h, h == flame_tree ? 1 : 2);
 }
 
 int main(int argc, char** argv) {

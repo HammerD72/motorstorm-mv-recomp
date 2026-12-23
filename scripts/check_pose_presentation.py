@@ -11,8 +11,9 @@ switch off, in mode 2 and in mode 3 and tests:
 2. The picture of mode 3. Every shown value is the value at one time: the blend
    of the two true poses around it, with the weight of the clock of the ticks.
    The bike, the scene root of the rider, its bones, the camera and the field of
-   view use the same two ticks and the same weight. The wheel keeps its length
-   and turns on the shorter way. A frame between two ticks runs no sync and no
+   view use the same two ticks and the same weight. The exhaust flame stays at its
+   place on the bike. The wheel keeps its length and turns on the shorter way. A
+   frame between two ticks runs no sync and no
    evaluate of the game: at 175 presents per second four of five frames.
 3. The picture of mode 2 fails test 2: the camera and the bones step by ticks.
 4. A cut, another camera and a respawn show the new pose at once. A Render
@@ -40,7 +41,7 @@ EVENT = 9            # the tick of the cut, of the other camera and of the respa
 TURN = 2.2           # rad per tick of the wheel
 NUMBER = r"(-?[0-9.]+)"
 TICK = re.compile(rf"T k=(\d+) b={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER}")
-FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER} "
+FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} n={NUMBER} x={NUMBER} c={NUMBER} v={NUMBER} "
                    rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+)")
 
 
@@ -54,8 +55,8 @@ def run(exe, environment, scenario, mode):
     ticks = {0: dict(b=0.0, r=0.0, n=0.0, c=-5.0, v=1.0)}
     for match in TICK.finditer(done.stdout):
         ticks[int(match[1])] = dict(zip("brncv", (float(match[i]) for i in range(2, 7))))
-    frames = [dict(zip(("b", "wy", "wz", "l", "r", "n", "c", "v"), (float(m[i]) for i in range(1, 9))),
-                   s=m[9], k=int(m[10]), t=int(m[11]), a=float(m[12])) for m in FRAME.finditer(done.stdout)]
+    frames = [dict(zip(("b", "wy", "wz", "l", "r", "n", "x", "c", "v"), (float(m[i]) for i in range(1, 10))),
+                   s=m[10], k=int(m[11]), t=int(m[12]), a=float(m[13])) for m in FRAME.finditer(done.stdout)]
     assert frames, done.stdout[-300:]
     return ticks, frames
 
@@ -95,6 +96,10 @@ def picture_problems(scenario, ticks, frames):
             whole = TURN * (k - first)
             angle = TURN * first + weight * (math.remainder(whole, 2 * math.pi))
             angle = TURN * k if moved else angle
+        # The flame stays 2 m behind the bike once an evaluate placed it. The live
+        # pose of a frame without a pair leaves it at the place of the last evaluate.
+        if k and not lost and abs(frame["x"] - (frame["b"] - 2.0)) > 2e-3:
+            problems.append(f"frame {index}: the flame is at {frame['x']}, the bike at {frame['b']}")
         if abs(frame["l"] - 1.0) > 1e-3:
             problems.append(f"frame {index}: the wheel has the length {frame['l']}")
         elif max(abs(frame["wy"] - math.cos(angle)), abs(frame["wz"] - math.sin(angle))) > 4e-3:
@@ -117,6 +122,9 @@ def failures(exe, environment):
 
 
 MUTANTS = {
+    "flames stay behind": [("    place_flames(s, *s.live);\n", "    if (s.presents == 0) place_flames(s, *s.live);\n")],
+    "flame place in the world": [("            multiply(live, back, flame.place);", "            multiply(live, live, flame.place);")],
+    "flame not restored": [("            save_hierarchy_flag(h, flame.hierarchy);\n", "")],
     "no blend between the ticks": [("    if (presenting() && between && s.held_pairs && !s.frame_active) {",
                                     "    if (presenting() && !between && s.held_pairs && !s.frame_active) {")],
     "no evaluate between the ticks": [("        evaluate_between(s, ctx);\n", "        if (!s.presents) evaluate_between(s, ctx);\n")],
