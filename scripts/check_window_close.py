@@ -45,7 +45,7 @@ MUTANTS = {
     'never ends': ('if (now_ms < end_ms) return;', '(void)end_ms; return;'),
     'end moves with each tick': ('if (now_ms < end_ms) return;',
                                  'if (now_ms < end_ms) { end_ms = now_ms + CLOSE_EXIT_GRACE_MS; return; }'),
-    'no profile': ('    pgo_profile_flush();\n', ''),
+    'no profile': ('    pgo_profile_flush();\n', '    (void)pgo_profile_flush;\n'),
     'the switch is ignored': ('!strcmp(value, "0") ? 2 : 1', '!strcmp(value, "x") ? 2 : 1'),
 }
 
