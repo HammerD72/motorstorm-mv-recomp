@@ -11,6 +11,7 @@ import re
 import shutil
 
 import ppu_call_effects
+import ppu_call_uses
 import ppu_register_promotion
 
 IGNORED_CACHES = {'.neuronav', '__pycache__', '.cache', '.git'}
@@ -322,14 +323,14 @@ def plain_form(roots, relative, combination, elf):
     return base
 
 
-def _promoted_form(roots, elf, keep, effects, relative, combination):
+def _promoted_form(roots, elf, keep, effects, uses, relative, combination):
     """The identity and the bytes of the promoted form of one unit. This function runs in a worker process."""
-    form = ppu_register_promotion.promote_unit(plain_form(roots, relative, combination, elf), keep, effects)
+    form = ppu_register_promotion.promote_unit(plain_form(roots, relative, combination, elf), keep, effects, uses)
     return hashlib.sha256(form).hexdigest(), form
 
 
 def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=None, known_contracts=None,
-            spu_generated=None, register_promotion=False, call_effects=False):
+            spu_generated=None, register_promotion=False, call_effects=False, call_uses=0, poison=False):
     generated, output, elf, manifest = map(lambda p: Path(p).resolve(), (generated, output, elf, manifest))
     spu_root = generated if spu_generated is None else Path(spu_generated).resolve()
     # The lifted SPU images of one build come from one tree: the second, where it is given.
@@ -341,6 +342,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     selected = tuple(contracts) if contracts is not None else (contract,)
     if call_effects and not register_promotion:
         raise ValueError('The call effects need the register promotion')
+    if call_uses not in (0, 1, 2, 3) or (call_uses and not call_effects):
+        raise ValueError('The call uses are 0 to 3 and need the call effects')
     if (not selected and not register_promotion) or len({c.symbol for c in selected}) != len(selected):
         raise ValueError('Expected nonempty unique native bindings')
     elf_sha = digest(elf)
@@ -410,14 +413,17 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     # of each unit. The other promoted forms run only for a copy that needs
     # them (see the stale check below).
     eager = {}
-    effects = None
+    effects = uses = None
     if call_effects:
-        effects = ppu_call_effects.call_effects(
-            ((source_root(roots, entry)/entry).read_text(encoding='utf-8', errors='surrogateescape')
-             for entry in ppu_units), keep_ppu)
+        texts = [(source_root(roots, entry)/entry).read_text(encoding='utf-8', errors='surrogateescape')
+                 for entry in ppu_units]
+        effects = ppu_call_effects.call_effects(texts, keep_ppu, abi=call_uses >= 3)
+        if call_uses:
+            uses = ppu_call_uses.Plans(texts, keep_ppu, saves=call_uses >= 2, abi=call_uses >= 3,
+                                        poison=poison)
     if register_promotion:
         selected_forms = [(relative, combinations(relative)[1]) for relative in ppu_units]
-        promote = functools.partial(_promoted_form, roots, elf, keep_ppu, effects)
+        promote = functools.partial(_promoted_form, roots, elf, keep_ppu, effects, uses)
         if len(selected_forms) > 1:
             with concurrent.futures.ProcessPoolExecutor(min(len(selected_forms), PROMOTION_WORKERS)) as workers:
                 eager = dict(zip((form[0] for form in selected_forms),
@@ -489,7 +495,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 if plain_sha not in promoted.setdefault(entry, set()):
                     promoted[entry].add(plain_sha)
                     allowed.setdefault(entry, set()).add(hashlib.sha256(
-                        ppu_register_promotion.promote_unit(plain, keep_ppu, effects)).hexdigest())
+                        ppu_register_promotion.promote_unit(plain, keep_ppu, effects, uses)).hexdigest())
                     if actual in allowed[entry]:
                         break
         if actual not in {expected, sha, *allowed.get(entry, ())}:
@@ -511,6 +517,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     result = dict(base_result, elf_sha256=elf_sha, bindings=bindings,
                   register_promotion=bool(register_promotion),
                   register_promotion_calls=bool(call_effects),
+                  register_promotion_uses=int(call_uses), register_promotion_junk=bool(poison),
                   promoted_units=promoted_units,
                   input_files={str(p): sha for p, sha in files.items()})
     encoded = json.dumps(result, indent=2)+'\n'
@@ -555,6 +562,11 @@ def main():
                         help='Second generated tree that holds the lifted SPU images')
     parser.add_argument('--register-promotion-calls', action='store_true',
                         help='After a direct call, read back only the context fields that the callee can change')
+    parser.add_argument('--register-promotion-uses', type=int, choices=(0, 1, 2, 3), default=0,
+                        help='Store only the context fields that someone can still read: 1 at direct calls and returns, '
+                             '2 the slots of saved registers have no reader, 3 indirect calls follow the ABI')
+    parser.add_argument('--register-promotion-junk', action='store_true',
+                        help='Test build: overwrite each context field that the call uses do not store')
     parser.add_argument('--register-promotion', action='store_true',
                         help='Promote lifted PPU context fields into a local copy per function')
     args = parser.parse_args()
@@ -589,7 +601,8 @@ def main():
         selected.append(PVS_JOB)
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
                      spu_generated=args.spu_generated, register_promotion=args.register_promotion,
-                     call_effects=args.register_promotion_calls)
+                     call_effects=args.register_promotion_calls, call_uses=args.register_promotion_uses,
+                     poison=args.register_promotion_junk)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))
     if args.register_promotion:
         print('Register promotion:', ', '.join(unit['unit'] for unit in result['promoted_units']) or 'no unit changed')

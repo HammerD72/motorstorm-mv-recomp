@@ -35,6 +35,11 @@ GOTO_RE = re.compile(r'\bgoto\s+(\w+)\s*;')
 HARD_RE = re.compile(r'\b(try|catch|throw|setjmp|longjmp|break|continue)\b')
 STR_RE = re.compile(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*')
 RET_RE = re.compile(r'\breturn\b')
+INDIRECT_RE = re.compile(r'\bps3_indirect_call\(ctx\);\s*DRAIN_TRAMPOLINE\(ctx\);')
+INDIRECT = '?'                                      # the callee of an indirect call that follows the ABI
+# What the ABI lets a callee change (the TOC register too: the target can be in another module).
+VOLATILE = (['gpr[%d]' % i for i in (0, *range(2, 13))] + ['fpr[%d]' % i for i in range(14)] + ['vr[%d]' % i for i in range(20)]
+            + ['cr', 'lr', 'ctr', 'xer', 'fpscr', 'vscr'])
 HOST = {'reserve_addr', 'reserve_value', 'reserve_valid'}
 R1 = 'gpr[1]'
 
@@ -44,7 +49,7 @@ class Names:
     def bit(self, f): return 1 << self.i.setdefault(f, len(self.i))
 
 
-def parse(lines, names):
+def parse(lines, names, abi=False):
     """Return the operations of one function, or None for an unknown form.
 
     ops[k] = (kill mask, restore mask, r1 step or None or 'bad', callees or None for unknown,
@@ -74,6 +79,8 @@ def parse(lines, names):
             for f in w - HOST: kill |= names.bit(f)
         calls = CALL_RE.findall(s)
         left = CALL_RE.sub(' ', s)
+        if abi and INDIRECT_RE.search(left):
+            calls.append(INDIRECT); left = INDIRECT_RE.sub(' ', left)
         unknown = bool(BARE_RE.search(left))
         callees = None if unknown else tuple(calls)
         exits = []; tails = TAIL_RE.findall(s); nret = len(RET_RE.findall(s))
@@ -145,11 +152,11 @@ def functions(text):
         k += 1
 
 
-def analyse(units, pinned=frozenset(), names=None):
+def analyse(units, pinned=frozenset(), names=None, abi=False):
     names = names or Names(); prog = {}; users = collections.defaultdict(set); forms = 0
     for u in units:
         for name, body in functions(u):
-            ops = None if name in pinned else parse(body, names)
+            ops = None if name in pinned else parse(body, names, abi)
             prog[name] = ops
             if ops is None: forms += 1; continue
             for o in ops:
@@ -157,6 +164,7 @@ def analyse(units, pinned=frozenset(), names=None):
                 for c in o[4]:
                     if c: users[c].add(name)
     mods = {f: ((ALL, BAD) if ops is None else None) for f, ops in prog.items()}
+    if abi: mods[INDIRECT] = (sum(names.bit(f) for f in VOLATILE), 0)
     work = collections.deque(f for f, ops in prog.items() if ops is not None); queued = set(work); steps = 0
     while work:
         f = work.popleft(); queued.discard(f); steps += 1
@@ -168,9 +176,11 @@ def analyse(units, pinned=frozenset(), names=None):
     return mods, names, prog, forms, steps
 
 
-def call_effects(texts, pinned=frozenset()):
-    """name -> None (a call can change every field) or the fields that it can change."""
-    mods, names, prog, _, _ = analyse(texts, pinned)
+def call_effects(texts, pinned=frozenset(), abi=False):
+    """name -> None (a call can change every field) or the fields that it can change.
+
+    abi: an indirect call changes the volatile registers of the ABI only; its summary has the name '?'."""
+    mods, names, prog, _, _ = analyse(texts, pinned, abi=abi)
     fields = list(names.i)
     out = {}
     for name, summary in mods.items():
