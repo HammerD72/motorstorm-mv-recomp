@@ -54,6 +54,8 @@ def run(exe, state):
 def main():
     source = flip.SOURCE.read_text(encoding='utf-8')
     flip.FIXTURE = ROOT / 'scripts/fixtures/gcm_put_kick.c'
+    # This fixture signals and waits for a real event. On POSIX hosts these calls are in win32_compat.c.
+    flip.POSIX_EXTRA = [flip.PS3 / 'runtime/platform/win32_compat.c']
     with tempfile.TemporaryDirectory(prefix='put-kick-') as directory:
         out = Path(directory)
         exe, log = flip.build(out, 'production', source)
