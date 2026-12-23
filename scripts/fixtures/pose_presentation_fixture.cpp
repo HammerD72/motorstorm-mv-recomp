@@ -63,6 +63,7 @@ bool stepped;               // the running update holds a tick
 int cut_at = -1, swap_at = -1, respawn_at = -1;
 float offset;               // the respawn moves the bike by this much
 std::int64_t now_us;
+bool paused;                // the game updates the camera only
 
 std::uint8_t* host(std::uint32_t address) {
     if (address < origin || address - origin >= extent) {
@@ -128,6 +129,8 @@ std::uint64_t digest() {
     return hash;
 }
 
+void update();
+
 void setup() {
     put32(component + 0x130, vehicle);
     put32(component + 0xEC, 0x00F0C0FF);
@@ -160,6 +163,10 @@ void setup() {
     put32(camera_cell, camera_a);
     put_matrix(rider_local + 64, 0.0f, 0.5f);
     camera_x = -5.0f;
+    // The bike stands on the grid.
+    paused = true;
+    update();
+    paused = false;
 }
 
 // One Havok tick.
@@ -192,6 +199,7 @@ void update() {
     motorstorm_pose_sync(&ctx);
     motorstorm_pose_character_update(&ctx);
     motorstorm_pose_camera_update(&ctx);
+    motorstorm_pose_evaluate(&ctx);
     if (stepped)
         std::printf("T k=%d b=%.6f r=%.6f n=%.6f c=%.6f v=%.6f\n", tick, bike(), get(rider + 0x40),
                     lean - get(rider + 0x40), camera_x, get(camera()));
@@ -206,13 +214,16 @@ void render(int index, const physics_clock::FramePlan& plan) {
                 physics_clock::clock().phase / 1000000.0, index);
 }
 
-void frame(std::int64_t wall, int index, bool per_tick) {
+// A plan without a tick: the lifted update runs the camera and no other system.
+void frame(std::int64_t wall, int index) {
     const physics_clock::FramePlan plan = physics_clock::planFrame(wall, 1.0);
     now_us += wall;
     const physics_clock::FramePlan previous = physics_clock::takePrevious();
-    if (!per_tick || !previous.ticks) {
-        for (unsigned t = 0; t < previous.ticks; ++t) havok();
-        update();
+    update_per_tick::set_between(!paused && !previous.ticks);
+    if (paused || !previous.ticks) {
+        ppu_context ctx{};
+        ctx.gpr[2] = toc;
+        motorstorm_pose_camera_update(&ctx);
     } else {
         for (unsigned t = 0; t < previous.ticks; ++t) {
             update_per_tick::set_pass(t);
@@ -221,9 +232,6 @@ void frame(std::int64_t wall, int index, bool per_tick) {
         }
         update_per_tick::end_pass();
     }
-    ppu_context ctx{};
-    ctx.gpr[2] = toc;
-    motorstorm_pose_evaluate(&ctx);
     render(index, plan);
 }
 
@@ -233,6 +241,7 @@ std::uint8_t vm_read8(std::uint32_t address) { return *host(address); }
 std::uint32_t vm_read32(std::uint32_t address) { return get32(address); }
 void vm_write8(std::uint32_t address, std::uint8_t value) { *host(address) = value; }
 std::int64_t motorstorm_pose_fixture_now_us() { return now_us; }
+bool update_per_tick::on() { return !std::getenv("FIXTURE_UPDATE_OFF"); }
 extern "C" {
 PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
 }
@@ -289,6 +298,8 @@ void game_original_pose_camera_update(ppu_context*) {
             camera_x = get(transform + 0x30) - 2.5f;  // below the limit of a far step
             put32(camera_cell, camera_b);
         }
+    } else if (!paused) {
+        camera_x += 0.01f;  // the spring of a frame without a tick
     }
     put(camera(), 1.0f + 0.01f * static_cast<float>(tick));
     put_matrix(camera() + 0x10, camera_x, 2.0f);
@@ -327,12 +338,11 @@ void func_0085BEE0(ppu_context* ctx) {
 
 int main(int argc, char** argv) {
     const std::string scenario = argc > 1 ? argv[1] : "";
-    const bool per_tick = argc > 2 && std::string(argv[2]) == "tick";
-    setup();
     try {
+        setup();
         int index = 0;
         const auto run = [&](int count, std::int64_t first, std::int64_t second) {
-            for (int i = 0; i < count; ++i, ++index) frame(i % 2 ? second : first, index, per_tick);
+            for (int i = 0; i < count; ++i, ++index) frame(i % 2 ? second : first, index);
         };
         if (scenario == "fast") {
             run(120, 5714, 5715);  // 175 presents per second: 0 or 1 tick
@@ -344,7 +354,7 @@ int main(int argc, char** argv) {
             run(12, 95000, 98000);  // 2 or 3 ticks
         } else if (scenario == "uneven") {
             for (const int wall : {7000, 31000, 9000, 52000, 6000, 6000, 6000, 101000, 12000, 40000, 6000, 23000, 8000, 34000})
-                frame(wall, index++, per_tick);
+                frame(wall, index++);
         } else if (scenario == "cut" || scenario == "swap" || scenario == "respawn") {
             (scenario == "cut" ? cut_at : scenario == "swap" ? swap_at : respawn_at) = 9;
             run(90, 5714, 5715);
@@ -358,6 +368,12 @@ int main(int argc, char** argv) {
                 render(index, plan);
             }
             run(12, 16667, 16666);
+        } else if (scenario == "pause") {
+            run(30, 5714, 5715);
+            paused = true;
+            run(8, 5714, 5715);
+            paused = false;
+            run(30, 5714, 5715);
         } else {
             std::fprintf(stderr, "FIXTURE unknown scenario %s\n", scenario.c_str());
             return 2;

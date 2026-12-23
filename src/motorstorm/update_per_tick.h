@@ -18,12 +18,18 @@
 // each frame (ConstructManager::Update 0x004E78F0). The wrapper does the same
 // before each pass.
 //
+// A frame between two ticks (a plan without a tick in the unpaused race) runs
+// no pass. The lifted update then skips all its systems but the camera, and
+// the springs of the camera would take a step for each frame. The hook of
+// CameraSystem::Update (pose_interpolation.cpp) leaves that step out: the
+// camera runs once per tick, as each other system.
+//
 // The loop runs in the window of the race only: the countdown and the race of
 // the game flow. The menus, the load of a level and the placement of the
 // vehicles keep the update once per frame. The window and the pause and rate
 // tests are in src/motorstorm/update_per_tick.cpp.
 //
-// What stays per frame: the frame words, the pad, the render record, the
+// What stays per frame: the camera of a paused game, the frame words, the pad, the render record, the
 // present and the audio.
 //
 // The header holds the state that the host files read: the pass of the
@@ -74,6 +80,8 @@ namespace detail {
 inline std::atomic<std::uint64_t> counts[field_count]{};
 // The pass of the loop of the wrapper on this thread: -1 outside the loop.
 inline thread_local std::int64_t pass = -1;
+// True from the update of a frame between two ticks to the next update.
+inline thread_local bool between = false;
 
 } // namespace detail
 
@@ -116,6 +124,10 @@ inline bool pass_active() { return detail::pass >= 0; }
 inline bool later_pass() { return detail::pass > 0; }
 inline void set_pass(unsigned tick) { detail::pass = static_cast<std::int64_t>(tick); }
 inline void end_pass() { detail::pass = -1; }
+// True in a frame between two ticks: the switch is on, the race runs, and the
+// plan of the frame has no tick. The last sync still holds.
+inline bool between_ticks() { return detail::between; }
+inline void set_between(bool value) { detail::between = value; }
 
 // Adds to a field of the [update] line.
 inline void count(Field field, std::uint64_t n = 1) {

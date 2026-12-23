@@ -46,7 +46,15 @@
 // unfinished tick: alpha stays 0 and the blend shows the tick before the
 // last tick.
 //
-// A frame without a sync. The pairs belong to the frame of their sync. The
+// A frame between two ticks. The lifted update runs no sync and no evaluate in
+// a frame whose plan has no tick: at 120 presents per second three of four
+// presents. Mode 3 blends these frames too. The pair
+// of the last sync still holds, and the weight takes the phase of the frame.
+// Render first opens an evaluate window of its own: the blended local
+// matrices, then the lifted Hierarchy::Evaluate of each hierarchy.
+//
+// A frame without a sync. The pairs belong to the frame of their sync, and in
+// mode 3 to the frames between two ticks that follow it without a gap. The
 // end of MotorStormRender::Render ends the frame: a later Render without a
 // sync shows the live bytes and writes none. The load of a race runs Render
 // without the game update, and the memory of the vehicles of the menu gets
@@ -81,7 +89,7 @@
 // pose again.
 //
 // Switches. MS_POSE_INTERPOLATION=1 turns mode 1 on, =2 mode 2 and =3 mode 3. All need
-// MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30. MS_POSE_INTERPOLATION_LOG=1 prints one
+// MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30, and mode 3 needs MS_UPDATE_PER_TICK=1. MS_POSE_INTERPOLATION_LOG=1 prints one
 // [pose] line per vehicle and present, with or without the interpolation, and
 // the [pose-facts] lines of step 1. The default of both is 0.
 // MS_POSE_INTERPOLATION_LOG=1 also prints one [pose-nodes] line per present for
@@ -266,6 +274,8 @@ unsigned mode() {
             throw std::runtime_error("MS_POSE_INTERPOLATION must be 0, 1, 2 or 3");
         if (!physics_clock::wholeTickFrames())
             throw std::runtime_error("MS_POSE_INTERPOLATION requires MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30");
+        if (text[0] == '3' && !update_per_tick::on())
+            throw std::runtime_error("MS_POSE_INTERPOLATION=3 requires MS_UPDATE_PER_TICK=1");
         return static_cast<unsigned>(text[0] - '0');
     }();
     return value;
@@ -403,17 +413,16 @@ struct State {
     bool hierarchy_pending = false, facts_header = false;
     unsigned frame_ticks = 0, span = 1;
     // Mode 2. `ran_ticks` is the count of the ticks that the Havok entry of
-    // the frame ran. `blend_phase` is the unfinished tick of the plan whose
-    // ticks it ran: the plan of the previous sync. `previous_ticks` and
-    // `previous_phase` become the plan of this sync at the next sync.
-    unsigned ran_ticks = 0, previous_ticks = 0;
-    double blend_phase = 0, previous_phase = 0;
+    // the frame ran.
+    unsigned ran_ticks = 0;
     // True in a pass after the first of MS_UPDATE_PER_TICK: the sync of the
     // pass moves no p1 to p0 and keys no plan.
     bool later_pass = false;
     // Mode 3. `tick` is true in the sync that moves p1 to p0. `ticked` stays
     // true from that sync to the end of the Render of the frame.
     bool tick = false, ticked = false;
+    // Mode 3. True while each Render since the last sync showed the pairs.
+    bool held_pairs = false;
     std::uint64_t presents = 0;
     std::unique_ptr<Presentation> presentation;
     unsigned window_bits = 0, last_written = 0;
@@ -651,9 +660,9 @@ bool far_step(const State& s, const Matrix& p0, const Matrix& p1) {
 
 // a = (alpha + span - 1) / span, cut to 0..1. Mode 1 takes alpha from the plan
 // of the frame. Mode 2 takes it from the plan whose ticks the Havok entry of
-// the frame ran: the plan of the frame before.
+// the frame ran: the plan of the frame before, with or without a sync there.
 float weight(const State& s) {
-    const double phase = every_present() ? s.blend_phase : physics_clock::clock().phase;
+    const double phase = every_present() ? physics_clock::clock().before.phase : physics_clock::clock().phase;
     const double alpha = phase / 1000000.0;
     const double span = s.span > 0 ? s.span : 1.0;
     const double a = (alpha + span - 1.0) / span;
@@ -695,10 +704,7 @@ void begin_sync(State& s, const std::int64_t now) {
             // The entry of this frame took the plan of the frame before when the
             // clock holds no previous plan. A previous plan that is still there
             // did not run, and a plan without a tick runs no tick.
-            s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? s.previous_ticks : 0;
-            s.blend_phase = s.previous_phase;
-            s.previous_ticks = s.frame_ticks;
-            s.previous_phase = physics_clock::clock().phase;
+            s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? physics_clock::clock().before.ticks : 0;
         }
         s.history[s.plans % history_plans] = s.frame_ticks;
         ++s.plans;
@@ -1148,14 +1154,9 @@ void drain(ppu_context* ctx) {
     }
 }
 
-// Final restore of the hierarchy nodes. The true local matrices go back. Each
-// hierarchy is then dirty, and the lifted evaluate recomputes its world
-// matrices and clears the flag. The game state is the state of a run without
-// the interpolation.
-void final_restore(State& s, ppu_context* ctx) {
-    const std::int64_t start = steady_us();
-    HierarchyScratch& h = *s.keep;
-    for (unsigned i = 0; i < h.matrices; ++i) copy_to_guest(h.matrix[i].address, h.matrix[i].bytes, matrix_bytes);
+// The lifted evaluate of each hierarchy of the scratch: the world matrices from
+// the local matrices that the hierarchy holds now. It clears the flag.
+void evaluate_hierarchies(State& s, ppu_context* ctx, const HierarchyScratch& h) {
     for (unsigned i = 0; i < h.flags; ++i) vm_write8(h.flag[i].hierarchy + hierarchy_flag, 1);
     const std::uint64_t r3 = ctx->gpr[3], lr = ctx->lr;
     for (unsigned i = 0; i < h.flags; ++i) {
@@ -1166,10 +1167,32 @@ void final_restore(State& s, ppu_context* ctx) {
     }
     ctx->gpr[3] = r3;
     ctx->lr = lr;
+}
+
+// Final restore of the hierarchy nodes. The true local matrices go back. Each
+// hierarchy is then dirty, and the lifted evaluate recomputes its world
+// matrices and clears the flag. The game state is the state of a run without
+// the interpolation.
+void final_restore(State& s, ppu_context* ctx) {
+    const std::int64_t start = steady_us();
+    HierarchyScratch& h = *s.keep;
+    for (unsigned i = 0; i < h.matrices; ++i) copy_to_guest(h.matrix[i].address, h.matrix[i].bytes, matrix_bytes);
+    evaluate_hierarchies(s, ctx, h);
     h.clear();
     s.hierarchy_pending = false;
     s.restore_us_last = static_cast<std::uint32_t>(std::max<std::int64_t>(0, steady_us() - start));
     s.restore_us_max = std::max(s.restore_us_max, s.restore_us_last);
+}
+
+// Mode 3, a frame between two ticks: the evaluate window of the game did not
+// run, so the hierarchies take the pose of this present here. The final restore
+// ends the window, as it ends the window of the game.
+void evaluate_between(State& s, ppu_context* ctx) {
+    begin_window(s, evaluate_bit, true);
+    std::swap(s.live, s.keep);
+    s.hierarchy_pending = true;
+    end_window(s, true);
+    evaluate_hierarchies(s, ctx, *s.keep);
 }
 
 // Prints 16 guest floats of a matrix, or "-" without an address.
@@ -1477,6 +1500,8 @@ void motorstorm_pose_character_update(ppu_context* ctx) {
 
 // CameraSystem::Update 0x00217168.
 void motorstorm_pose_camera_update(ppu_context* ctx) {
+    // MS_UPDATE_PER_TICK: the camera runs once per tick.
+    if (update_per_tick::between_ticks()) return;
     update_per_tick::count(update_per_tick::camera);
     if (!presenting()) {
         run_window(ctx, camera_bit, false, game_original_pose_camera_update);
@@ -1516,6 +1541,13 @@ void motorstorm_pose_render(ppu_context* ctx) {
         return;
     }
     State& s = state();
+    // The flag ends here: a Render without an update of its own has no pair.
+    const bool between = update_per_tick::between_ticks();
+    update_per_tick::set_between(false);
+    if (presenting() && between && s.held_pairs && !s.frame_active) {
+        s.frame_active = true;
+        evaluate_between(s, ctx);
+    }
     const bool apply = s.frame_active;
     ++s.presents;
     if (apply) begin_window(s, render_bit, !s.hierarchy_pending);
@@ -1525,6 +1557,7 @@ void motorstorm_pose_render(ppu_context* ctx) {
     if (s.hierarchy_pending) final_restore(s, ctx);
     // The end of the frame. A Render without a sync shows the live bytes and
     // writes none: the pairs belong to the frame of their sync.
+    s.held_pairs = apply;
     s.frame_active = false;
     s.ticked = false;
 }

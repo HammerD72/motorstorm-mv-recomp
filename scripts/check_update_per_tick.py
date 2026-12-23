@@ -151,7 +151,9 @@ POSE_SYNC = "    character_tick::capture_sync(ctx, pose_tick_sync);\n    update_
 POSE_CHARACTER = ("    if (character_tick::skip(ctx, game_original_pose_character_update)) {\n"
                   "        if (presenting()) capture_trees(state());\n        return;\n    }\n"
                   "    update_per_tick::count(update_per_tick::character);\n")
-POSE_CAMERA = ("void motorstorm_pose_camera_update(ppu_context* ctx) {\n    update_per_tick::count(update_per_tick::camera);\n"
+POSE_CAMERA = ("void motorstorm_pose_camera_update(ppu_context* ctx) {\n"
+               "    // MS_UPDATE_PER_TICK: the camera runs once per tick.\n"
+               "    if (update_per_tick::between_ticks()) return;\n    update_per_tick::count(update_per_tick::camera);\n"
                "    if (!presenting()) {\n        run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n")
 POSE_INCLUDE = '#include "update_per_tick.h"\n'
 FRAME_COUNT = "void motorstorm_countdown_time(ppu_context* context) {\n    update_per_tick::count(update_per_tick::flow);\n"
@@ -201,6 +203,8 @@ HEADER_MUTANTS = [
                                "inline bool later_pass() { return false; }", 1)]),
     ("pass not known", [("inline bool pass_active() { return detail::pass >= 0; }",
                          "inline bool pass_active() { return false; }", 1)]),
+    ("frame between two ticks not known", [("inline bool between_ticks() { return detail::between; }",
+                                            "inline bool between_ticks() { return false; }", 1)]),
     ("pass index kept", [("inline void end_pass() { detail::pass = -1; }", "inline void end_pass() {}", 1)]),
     ("entry not declared", [("void run(ppu_context* context, float dt);\n", "", 1)]),
     ("argfix field removed", [("    argfix,     // passes that did not start with the construct in r3\n", "", 1)]),
@@ -223,9 +227,11 @@ MODULE_MUTANTS = [
         ("    vehicle_step_update_publish(plan.ticks);\n    count(publish);\n", "", 1)]),
     ("frame not opened", [("    vehicle_step_update_open();\n", "", 1)]),
     ("plan not given back", [("        physics_clock::give_back(plan);\n", "", 1)]),
-    ("paused game loops", [("plan.ticks == 0 || vm_read8(globals + 0x6Cu)) return false;",
-                            "plan.ticks == 0 || 0) return false;", 1)]),
-    ("plan without a tick loops", [("!globals || plan.ticks == 0 || ", "!globals || ", 1)]),
+    ("paused game loops", [("!globals || vm_read8(globals + 0x6Cu)) return false;", "!globals || 0) return false;", 1)]),
+    ("plan without a tick loops", [("    return plan.ticks != 0 && runs(globals);\n", "    return runs(globals);\n", 1)]),
+    ("every frame between two ticks", [("set_between(plan.ticks == 0 && in_race", "set_between(in_race", 1)]),
+    ("between two ticks outside the race", [("plan.ticks == 0 && in_race(construct) && runs", "plan.ticks == 0 && runs", 1)]),
+    ("between two ticks in a pause", [("in_race(construct) && runs(globals));", "in_race(construct));", 1)]),
     ("rate 0 loops", [("    return rate > 0.0f;\n", "    return true;\n", 1)]),
     ("publication not counted", [("    count(publish);\n    line();\n", "    line();\n", 1)]),
     ("no line", [("    vehicle_step_update_publish(plan.ticks);\n    count(publish);\n    line();\n",
@@ -414,6 +420,7 @@ def audit_header(text):
         "inline bool later_pass() { return detail::pass > 0; }\n",
         "inline void set_pass(unsigned tick) { detail::pass = static_cast<std::int64_t>(tick); }\n",
         "inline void end_pass() { detail::pass = -1; }\n",
+        "inline bool between_ticks() { return detail::between; }\n",
         "inline void count(Field field, std::uint64_t n = 1) {\n"
         "    if (logging()) detail::counts[field].fetch_add(n, std::memory_order_relaxed);\n}\n"))
     assert "character_tick" not in text, "update_per_tick.h: the pass must not call character_tick"
@@ -455,7 +462,9 @@ def audit_module(text):
         "        context->fpr[1] = seconds;\n",
         "    end_pass();\n    frame_time_update_words_restore(globals);\n"
         "    vehicle_step_update_publish(plan.ticks);\n    count(publish);\n    line();\n",
-        "    if (!globals || plan.ticks == 0 || vm_read8(globals + 0x6Cu)) return false;\n",
+        "    if (!globals || vm_read8(globals + 0x6Cu)) return false;\n",
+        "    return plan.ticks != 0 && runs(globals);\n",
+        "    set_between(plan.ticks == 0 && in_race(construct) && runs(globals));\n",
         "    return rate > 0.0f;\n",
         'const char* mode = std::getenv("MS_UPDATE_PER_TICK");\n',
         '        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))\n'

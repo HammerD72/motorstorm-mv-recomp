@@ -524,8 +524,8 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
     first four syncs, and char_seq counts the syncs.
     `load`: frames 6 to 11 run Render without a sync. The x of the state
     transform, of the position and of the two matrices of the rider hold
-    REUSED. Those frames show the live bytes and blend nothing. The module
-    keys the plan of the last synced frame at the next sync.
+    REUSED. Those frames show the live bytes and blend nothing. The next sync
+    keys the plan of the frame before it, as each sync does.
     `root`: node 0 holds the pose without a setter. The arm adds it after
     the members of the setters.
     Every window shows the same pose x. The final restore of each active
@@ -536,11 +536,10 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
     p0 = p1 = 0.0
     history, intervals = [], []
     rule = False
-    previous_ticks = 0
-    # The plan of the last synced frame: what the module keys after a frame
-    # without a sync.
-    latched_ticks, latched_alpha = 0, 0.0
-    latched_blend = 0.0
+    # The plan of the frame before, and the ticks of the plan of the last sync:
+    # a frame without a sync prints these.
+    previous_ticks, previous_alpha = 0, 0.0
+    latched_ticks = 0
     syncs, evaluates = 0, 0
     pending_wall = 0
     expected_frames, poses, facts, vehicles, nodes = [], [], [], [], []
@@ -549,10 +548,9 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
         # The ticks that the Havok entry of the frame ran, and the unfinished
         # tick of the plan of the frame before.
         ran = previous_ticks if late else ticks
-        keyed_ticks = latched_ticks if late else ticks
-        blend_latched = latched_alpha if late else alpha
+        blend_alpha = previous_alpha if late else alpha
         if late:
-            previous_ticks = ticks
+            previous_ticks, previous_alpha = ticks, alpha
         pending_wall += wall
         quiet = load and k in QUIET
         # The rule of mode 1, and the facts, see the first sync of a frame.
@@ -562,7 +560,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
             if syncs:
                 intervals.append(pending_wall)
             pending_wall = 0
-            latched_ticks, latched_alpha = ticks, alpha
+            latched_ticks = ticks
             rate = min(4, len(history))
             plans = min(8, len(history))
             zeros = sum(1 for t in history[-rate:] if t == 0)
@@ -577,7 +575,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
                 later = per_tick and index > 0
                 # Mode 1 keys the pair on the plan of the frame, mode 2 on the
                 # ticks that ran. A later pass keeps p0.
-                keyed = keyed_ticks if interpolate == 2 else ticks
+                keyed = ran if interpolate == 2 else ticks
                 if keyed and not later:
                     has_p0, p0, span = has_p1, p1, keyed
                 # A pass runs one tick. One sync runs the ticks of the entry.
@@ -596,10 +594,8 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
                                                dropped=0, node=0 if root else 1, node_kind=3 if root else 1))
             if interpolate == 2:
                 active = has_p0
-                weight = alpha_weight(blend_latched, span)
-                x = min(p1, max(p0, tick_total - 1.0 + blend_latched)) if active else float(tick_total)
-                # The weight of a later frame without a sync is the weight of this sync.
-                latched_blend = blend_latched
+                weight = alpha_weight(blend_alpha, span)
+                x = min(p1, max(p0, tick_total - 1.0 + blend_alpha)) if active else float(tick_total)
             else:
                 active = interpolate == 1 and rule and has_p0
                 weight = alpha_weight(alpha, span)
@@ -610,9 +606,9 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
                                         tx=x, rtx=x, rpx=x, ktx=x, kpx=x, r=1, e=active_frames,
                                         w0=x if root else 0.0))
         else:
-            # Render alone: the live bytes, with the weight of the last sync.
+            # Render alone: the live bytes. The line prints the weight of the clock.
             active = False
-            weight = alpha_weight(latched_blend if interpolate == 2 else alpha, span)
+            weight = alpha_weight(blend_alpha if interpolate == 2 else alpha, span)
             x = float(tick_total)
             expected_frames.append(dict(k=k, t=ticks, a=alpha, rx=x, cx=-1.0, kx=-1.0, cr=-1.0, c2=-1.0,
                                         sx=REUSED, tx=-1.0, rtx=REUSED, rpx=REUSED, ktx=-1.0, kpx=-1.0,
@@ -624,7 +620,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
         # The first Render has no earlier Render: its present time is 0.
         # A frame without a sync prints the plan of the last sync.
         poses.append(dict(f=k + 1, i=0, present_us=wall if k else 0,
-                          ticks=keyed_ticks if quiet else ticks, span=span,
+                          ticks=latched_ticks if quiet else ticks, span=span,
                           alpha=alpha, active=int(active), w=15 if active else 0, n=4 if active else 0,
                           px=x, py=0.0, pz=0.0, a=weight))
         # Without "root" the fixture sets node 0 never: its world matrix stays
@@ -632,7 +628,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
         # evaluate window and one character update window end in each synced
         # frame.
         if quiet:
-            nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=keyed_ticks, eval=0,
+            nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=latched_ticks, eval=0,
                               eval_open=0, eval_seq=evaluates, char_seq=syncs, riders=1, n=3,
                               vr=identity(REUSED),
                               hw=[0.0] * 16, rr=identity(REUSED), rs=identity(REUSED),
@@ -807,11 +803,10 @@ MODULE_MUTANTS = {
     "mode-value-accepted": [('        if (std::strcmp(text, "1") && std::strcmp(text, "2") && std::strcmp(text, "3"))',
                              "        if (false)")],
     "mode-two-phase-of-the-frame": [
-        ("    const double phase = every_present() ? s.blend_phase : physics_clock::clock().phase;",
+        ("    const double phase = every_present() ? physics_clock::clock().before.phase : physics_clock::clock().phase;",
          "    const double phase = physics_clock::clock().phase;")],
-    "mode-two-phase-not-kept": [("        s.previous_phase = physics_clock::clock().phase;", "")],
     "mode-two-key-on-plan": [
-        ("        s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? s.previous_ticks : 0;",
+        ("        s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? physics_clock::clock().before.ticks : 0;",
          "        s.ran_ticks = s.frame_ticks;")],
     "clamp-above-removed": [("    return static_cast<float>(std::clamp(a, 0.0, 1.0));",
                              "    return static_cast<float>(std::max(a, 0.0));")],

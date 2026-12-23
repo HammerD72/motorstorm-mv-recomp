@@ -12,11 +12,13 @@ switch off, in mode 2 and in mode 3 and tests:
    of the two true poses around it, with the weight of the clock of the ticks.
    The bike, the scene root of the rider, its bones, the camera and the field of
    view use the same two ticks and the same weight. The wheel keeps its length
-   and turns on the shorter way.
+   and turns on the shorter way. A frame between two ticks runs no sync and no
+   evaluate of the game: at 175 presents per second four of five frames.
 3. The picture of mode 2 fails test 2: the camera and the bones step by ticks.
 4. A cut, another camera and a respawn show the new pose at once. A Render
-   without the game update shows the live pose.
-5. Each mutant of the module fails.
+   without the game update and a paused game show the live pose.
+5. Mode 3 without MS_UPDATE_PER_TICK=1 stops with a message.
+6. Each mutant of the module fails.
 
 Run: python scripts/check_pose_presentation.py
 """
@@ -33,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "src/motorstorm/pose_interpolation.cpp"
 FIXTURE = ROOT / "scripts/fixtures/pose_presentation_fixture.cpp"
 VARIABLE = "MS_POSE_INTERPOLATION"
-SCENARIOS = ("fast", "sixty", "deck", "threes", "uneven", "cut", "swap", "respawn", "again")
+SCENARIOS = ("fast", "sixty", "deck", "threes", "uneven", "cut", "swap", "respawn", "again", "pause")
 EVENT = 9            # the tick of the cut, of the other camera and of the respawn
 TURN = 2.2           # rad per tick of the wheel
 NUMBER = r"(-?[0-9.]+)"
@@ -42,13 +44,13 @@ FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} n={
                    rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+)")
 
 
-def run(exe, environment, scenario, order, mode):
+def run(exe, environment, scenario, mode):
     child = dict(environment, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")
     child.update({VARIABLE: mode, "MS_POSE_INTERPOLATION_LOG": "0"})
-    done = subprocess.run([str(exe), scenario, order], env=child, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([str(exe), scenario], env=child, capture_output=True, text=True, timeout=60)
     # The character tick module reports its mode at the exit.
     noise = [line for line in done.stderr.splitlines() if not line.startswith("[chartick] ")]
-    assert done.returncode == 0 and not noise, f"{scenario} {order} {mode}: {done.returncode} {done.stderr[-300:]}"
+    assert done.returncode == 0 and not noise, f"{scenario} {mode}: {done.returncode} {done.stderr[-300:]}"
     ticks = {0: dict(b=0.0, r=0.0, n=0.0, c=-5.0, v=1.0)}
     for match in TICK.finditer(done.stdout):
         ticks[int(match[1])] = dict(zip("brncv", (float(match[i]) for i in range(2, 7))))
@@ -61,11 +63,16 @@ def run(exe, environment, scenario, order, mode):
 def picture_problems(scenario, ticks, frames):
     """The frames whose shown values are not one time of the simulation."""
     problems = []
-    before, span, start = 0, 1, None
+    before, span, start, lost = 0, 1, None, False
     for index, frame in enumerate(frames):
         k = frame["k"]
-        quiet = scenario == "again" and index in (12, 13)
-        if quiet:
+        # The pair ends with a Render without an update or in a paused game. The
+        # next tick makes a new one.
+        lost = (lost and k == before) or (scenario == "again" and index in (12, 13)) or \
+            (scenario == "pause" and 30 <= index < 38)
+        if lost:
+            if k > before:
+                start, span = before, k - before
             weight, first = 1.0, k
         else:
             if k > before:
@@ -74,8 +81,6 @@ def picture_problems(scenario, ticks, frames):
             weight = min(1.0, max(0.0, (alpha + span - 1.0) / span))
             first = k if start is None else start
         before = k
-        if scenario == "again" and 13 < index < 18:
-            continue  # the plans of the two frames without an update are lost
         moved = scenario == "respawn" and first < EVENT <= k
         cut = scenario in ("cut", "swap") and first < EVENT <= k
         for name in "brncv":
@@ -101,18 +106,25 @@ def failures(exe, environment):
     """The failed tests of mode 3, by name."""
     failed = {}
     for scenario in SCENARIOS:
-        for order in ("tick", "plain"):
-            _, off = run(exe, environment, scenario, order, "0")
-            ticks, frames = run(exe, environment, scenario, order, "3")
-            if [f["s"] for f in off] != [f["s"] for f in frames]:
-                failed[f"{scenario} {order}: simulation"] = "the bytes of the simulation differ"
-            problems = picture_problems(scenario, ticks, frames)
-            if problems:
-                failed[f"{scenario} {order}: picture"] = problems[:4]
+        _, off = run(exe, environment, scenario, "0")
+        ticks, frames = run(exe, environment, scenario, "3")
+        if [f["s"] for f in off] != [f["s"] for f in frames]:
+            failed[f"{scenario}: simulation"] = "the bytes of the simulation differ"
+        problems = picture_problems(scenario, ticks, frames)
+        if problems:
+            failed[f"{scenario}: picture"] = problems[:4]
     return failed
 
 
 MUTANTS = {
+    "no blend between the ticks": [("    if (presenting() && between && s.held_pairs && !s.frame_active) {",
+                                    "    if (presenting() && !between && s.held_pairs && !s.frame_active) {")],
+    "no evaluate between the ticks": [("        evaluate_between(s, ctx);\n", "        if (!s.presents) evaluate_between(s, ctx);\n")],
+    "pair without an update": [("presenting() && between && s.held_pairs", "presenting() && (between || s.presents) && s.held_pairs")],
+    "pair never ends": [("    s.held_pairs = apply;\n", "    s.held_pairs = s.held_pairs || apply;\n")],
+    "camera steps between the ticks": [("    if (update_per_tick::between_ticks()) return;\n", "")],
+    "phase of this frame": [("every_present() ? physics_clock::clock().before.phase", "every_present() ? physics_clock::clock().phase")],
+    "ticks of the last sync": [("physics_clock::clock().before.ticks : 0;", "s.span : 0;")],
     "character update in a window": [("    if (presenting()) {\n        // Mode 3: the update reads the true pose.\n"
                                       "        game_original_pose_character_update(ctx);",
                                       "    if (presenting()) {\n        run_window(ctx, character_bit, false, "
@@ -184,11 +196,16 @@ def main():
 
     # Mode 2 on the same scenarios: the defect of issue 561.
     for scenario in ("fast", "sixty", "deck"):
-        _, off = run(exe, environment, scenario, "tick", "0")
-        ticks, frames = run(exe, environment, scenario, "tick", "2")
+        _, off = run(exe, environment, scenario, "0")
+        ticks, frames = run(exe, environment, scenario, "2")
         assert [f["s"] for f in off] != [f["s"] for f in frames], f"{scenario}: mode 2 keeps the simulation"
         problems = picture_problems(scenario, ticks, frames)
         assert any(": c is" in p for p in problems) and any(": n is" in p for p in problems), scenario
+
+    # Without the update per tick no frame between two ticks can blend.
+    child = dict(environment, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", FIXTURE_UPDATE_OFF="1", **{VARIABLE: "3"})
+    refused = subprocess.run([str(exe), "fast"], env=child, capture_output=True, text=True, timeout=60)
+    assert "X message=MS_POSE_INTERPOLATION=3 requires MS_UPDATE_PER_TICK=1" in refused.stdout, refused.stdout[-300:]
 
     def mutate(item):
         name, replacements = item
@@ -206,7 +223,7 @@ def main():
     with ThreadPoolExecutor(4) as pool:
         survived = [name for name, caught in pool.map(mutate, MUTANTS.items()) if not caught]
     assert not survived, f"mutants survived: {survived}"
-    print(f"PASS pose presentation: {len(SCENARIOS)} scenarios in 2 orders, {len(MUTANTS)} mutants")
+    print(f"PASS pose presentation: {len(SCENARIOS)} scenarios, {len(MUTANTS)} mutants")
 
 
 if __name__ == "__main__":

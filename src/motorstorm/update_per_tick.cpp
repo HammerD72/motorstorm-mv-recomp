@@ -177,13 +177,18 @@ bool in_race(std::uint32_t construct) {
 
 // The game pauses at GlobalVars + 0x6C and reads the time rate of its time
 // mode at GlobalVars + 0x68 (TimeMode + 0x14), as advancePlannedWorld does.
-bool loops(std::uint32_t globals, const physics_clock::FramePlan& plan) {
-    if (!globals || plan.ticks == 0 || vm_read8(globals + 0x6Cu)) return false;
+bool runs(std::uint32_t globals) {
+    if (!globals || vm_read8(globals + 0x6Cu)) return false;
     const auto mode = vm_read32(globals + 0x68u);
     const auto bits = mode ? vm_read32(mode + 0x14u) : 0x3F800000u;
     float rate = 0.0f;
     std::memcpy(&rate, &bits, sizeof(rate));
     return rate > 0.0f;
+}
+
+// The plan of the frame has a tick, and the game runs.
+bool loops(std::uint32_t globals, const physics_clock::FramePlan& plan) {
+    return plan.ticks != 0 && runs(globals);
 }
 
 // The guest words of the last call of the wrapper on this thread, for the
@@ -263,6 +268,7 @@ void run(ppu_context* context, float dt) {
     // Outside the window of the race, a paused game, a time rate of 0 or a
     // plan without a tick: the update of the game runs as without the switch,
     // and its Havok entry takes the plan.
+    set_between(plan.ticks == 0 && in_race(construct) && runs(globals));
     if (!in_race(construct) || !loops(globals, plan)) {
         physics_clock::give_back(plan);
         count(passes);

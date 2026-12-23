@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1215 switch names in 4 tables.
-510 rows have a complete mention. 705 rows have none.
+Scan result: 1217 switch names in 4 tables.
+510 rows have a complete mention. 707 rows have none.
 
 Exclusions of the scan:
 
@@ -142,6 +142,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--fps-limit-grid` | flag | scripts/run.py:133 | `With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)` | `docs/OPERATIONS.md` |
 | `--frame-ticks` | flag | scripts/run.py:116 | `0 (default): keeps the measured game time; 1: with --physics-hz 30 the game time of a frame is the whole 30 Hz ticks that Havok runs (MS_FRAME_TICKS=1), so animation, IK and camera step with the vehicle; no effect without --physics-hz 30` | `docs/NATIVE_GAME.md` |
 | `--frame-time` | flag | scripts/native_game_binding.py:782 | `Bind the measured game step, race countdown and UI step` | `docs/NATIVE_GAME.md` |
+| `--from` | flag | scripts/pose_relative.py:145 | `seconds of the log` |  |
 | `--functions` | flag | scripts/check_ppu_jumptables.py:258 | `function list of the lift (named.functions.json); default: the header` |  |
 | `--gcm-sync-wait` | flag | scripts/run.py:126 | `1: the main thread waits for the reference publish of the renderer instead of spinning in sys_timer_usleep (GCM sync wait), the default; 0: GCM_SYNC_WAIT=0 keeps the spin` | `docs/NATIVE_GAME.md` |
 | `--generated` | flag | scripts/check_character_tick.py:436 | `lifted tree, the directory that holds ppu_recomp.h` | `docs/NATIVE_GAME.md` |
@@ -199,7 +200,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--min-free-physical-gib` | flag | scripts/run.py:156 | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
 | `--mode` | flag | scripts/native_pad.py:269 |  |  |
 | `--modes` | flag | scripts/check_spu_dma_fast.py:317 | `modes of the fixture (its argument)` |  |
-| `--module` | flag | scripts/check_pose_interpolation.py:949 | `another text of the module` | `docs/NATIVE_GAME.md` |
+| `--module` | flag | scripts/check_pose_interpolation.py:944 | `another text of the module` | `docs/NATIVE_GAME.md` |
 | `--module-lift` | flag | scripts/spu/lift_flash_codec_at_base.py:98 | `original module lift spu_recomp.c (extern stub source)` | `docs/BUILDING.md` |
 | `--modules` | flag | scripts/spu/lift_ms1_debug_dsp.py:211 | `Comma-separated names of the modules that the dump holds (default: every module)` | `docs/BUILDING.md` |
 | `--mutant` | flag | scripts/check_spu_float_fast.py:202 | `Comma separated names: only these mutants, with no build of the forms` |  |
@@ -364,6 +365,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--time` | flag | scripts/check_native_bind_auto.py:1100 | `also run the timing mode (implies --lifted)` | `docs/NATIVE_GAME.md` |
 | `--timeout` | flag | scripts/quiet_run.py:194 | `seconds until a blocked command ends (exit 124); 0 for no limit` | `docs/BUILDING.md` |
 | `--title` | flag | scripts/run.py:70 | `Base of the game window title: names the run and what it tests (default ps3recomp)` | `docs/OPERATIONS.md` |
+| `--to` | flag | scripts/pose_relative.py:146 |  |  |
 | `--toc` | flag | scripts/check_ppu_jumptables.py:260 | `TOC candidates in place of the ones collected from the ELF` |  |
 | `--top` | flag | scripts/analysis/loadtime_report.py:122 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--trace-task-image` | flag | scripts/run.py:72 | `Restrict the lifecycle trace to a registered image ID` | `docs/OPERATIONS.md` |
@@ -583,7 +585,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:194 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:85 |  | `docs/OPERATIONS.md` |
-| `MS_FIDELITY_LOG` | env | src/motorstorm/physics_clock.h:118 |  | `docs/NATIVE_GAME.md` |
+| `MS_FIDELITY_LOG` | env | src/motorstorm/physics_clock.h:121 |  | `docs/NATIVE_GAME.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:99 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TICKS` | env | src/motorstorm/physics_clock.h:45 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:57 |  | `docs/BUILDING.md` |
@@ -618,9 +620,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:317 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:323 |  | `docs/OPERATIONS.md` |
 | `MS_PHYSICS_HZ` | env | src/motorstorm/physics_clock.h:27 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:263 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:285 |  | `docs/NATIVE_GAME.md` |
-| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:280 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:271 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:295 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:290 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_ANIM_HOLD` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_BASE_FIRST_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_NEXT_NOW` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
@@ -628,8 +630,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:305 |  | `docs/NATIVE_GAME.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:368 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:366 |  | `docs/OPERATIONS.md` |
-| `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:143 |  | `docs/NATIVE_GAME.md` |
-| `MS_UPDATE_LOG` | env | src/motorstorm/update_per_tick.h:104 |  | `docs/NATIVE_GAME.md` |
+| `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:146 |  | `docs/NATIVE_GAME.md` |
+| `MS_UPDATE_LOG` | env | src/motorstorm/update_per_tick.h:112 |  | `docs/NATIVE_GAME.md` |
 | `MS_UPDATE_PER_TICK` | env | src/motorstorm/update_per_tick.cpp:98 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:105 |  | `docs/OPERATIONS.md` |

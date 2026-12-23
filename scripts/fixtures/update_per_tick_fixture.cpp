@@ -293,6 +293,23 @@ void case_zero() {
     CHECK(opens == 0 && publishes == 0);
     CHECK(same_order({"body"}));
     words_of_the_frame("zero");
+    // The race runs and the frame has no tick: a frame between two ticks. The
+    // next frame with a tick, a pause, a time rate of 0 and a state outside the
+    // race are none.
+    CHECK(update_per_tick::between_ticks());
+    plan(1);
+    frame(ctx, 0.0333f);
+    CHECK(!update_per_tick::between_ticks());
+    for (unsigned i = 0; i < 3; ++i) {
+        setup();
+        if (i == 0) memory[pause] = 1;
+        if (i == 1) memory[mode + 0x14u] = 0;
+        if (i == 2) memory[flow_state] = load;
+        update_per_tick::set_between(true);
+        plan(0);
+        frame(ctx, 0.0f);
+        CHECK(!update_per_tick::between_ticks());
+    }
 }
 
 // A paused game: the plan goes back for the Havok entry.

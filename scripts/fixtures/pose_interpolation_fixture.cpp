@@ -366,7 +366,10 @@ void frame(std::int64_t wall_us, int index) {
     // entry takes the plan of the frame before and runs its ticks. Without
     // "late-", the entry runs the plan of the frame.
     const physics_clock::FramePlan plan = physics_clock::planFrame(wall_us, 1.0);
-    if (inject_phase && index < 2) physics_clock::clock().phase = index ? -500000.0 : 1200000.0;
+    if (inject_phase && index < 2) {
+        physics_clock::Clock& clock = physics_clock::clock();
+        clock.phase = clock.plan.phase = index ? -500000.0 : 1200000.0;
+    }
     now_us += wall_us;
     if (per_tick) {
         passes(physics_clock::takePrevious());
@@ -420,6 +423,7 @@ std::uint8_t vm_read8(std::uint32_t address) { return *host(address); }
 std::uint32_t vm_read32(std::uint32_t address) { return get32(address); }
 void vm_write8(std::uint32_t address, std::uint8_t value) { *host(address) = value; }
 std::int64_t motorstorm_pose_fixture_now_us() { return now_us; }
+bool update_per_tick::on() { return true; }
 extern "C" {
 // The lifted tree defines this thread-local in ppu_recomp.cpp.
 PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;

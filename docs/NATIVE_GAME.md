@@ -1169,6 +1169,26 @@ translation. A wheel turns above 90 degrees in one tick at race speed, and a
 lerp of its axes makes it thin. A step above 8 m per tick of the span, a cut of
 the camera and another view record show the new pose at once.
 
+A frame between two ticks. The lifted update runs no sync and no evaluate in a
+frame whose plan has no tick. At 120 presents per second these are three of four
+frames, and modes 1 and 2 show the live pose there: one blended present, then a
+jump to the pose of the last tick. Mode 3 needs `MS_UPDATE_PER_TICK=1` and
+blends these frames too. `update_per_tick::between_ticks()` names them: the race
+runs, no pause, a plan without a tick. The pair of the last sync still holds.
+Render first writes the blended nodes and calls the lifted
+`Hierarchy::Evaluate` 0x0085BEE0 for each hierarchy, and the final restore ends
+the window as usual. A Render without an update of its own ends the pair.
+
+Two more rules apply to these frames:
+
+- The weight and the count of the ticks come from the plan of the frame before
+  (`physics_clock::Clock::before`), not from the plan of the last sync. This
+  applies to mode 2 as well.
+- `CameraSystem::Update` is the one system that the lifted update still calls
+  without a tick. Its springs then took a step per frame. With
+  `MS_UPDATE_PER_TICK=1` the hook leaves this call out, so the camera runs once
+  per tick as each other system. The camera of a paused game still runs.
+
 Check: `python scripts/check_pose_presentation.py`. Its fixture has a small
 simulation (a bike that speeds up, a rider that leans, a camera on a spring, a
 wheel with 2.2 rad per tick). Each shown value must be the value at one time,
