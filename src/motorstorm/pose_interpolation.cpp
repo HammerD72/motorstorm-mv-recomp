@@ -685,9 +685,22 @@ bool far_step(const State& s, const Matrix& p0, const Matrix& p1) {
 // a = (alpha + span - 1) / span, cut to 0..1. Mode 1 takes alpha from the plan
 // of the frame. Mode 2 takes it from the plan whose ticks the Havok entry of
 // the frame ran: the plan of the frame before, with or without a sync there.
+//
+// Mode 3 takes alpha from the plan of this frame, less a lag. The time of a
+// frame reaches the clock one frame later, and a frame with a tick takes longer
+// than a frame between two ticks. With the plan of the frame before, the long
+// step of the clock then falls on a short frame. The lag is the mean time of
+// the frames with a tick: the shown time moves on by the time of the frame that
+// shows it, and it stays in the last tick.
+double presentation_alpha() {
+    const physics_clock::Clock& clock = physics_clock::clock();
+    if (physics_clock::tickPattern()) return 0.0;
+    return clock.phase / 1000000.0 + clock.plan.ticks - clock.tickFrameUs * physics_clock::hz / 1000000.0;
+}
+
 float weight(const State& s) {
     const double phase = every_present() ? physics_clock::clock().before.phase : physics_clock::clock().phase;
-    const double alpha = phase / 1000000.0;
+    const double alpha = presenting() ? presentation_alpha() : phase / 1000000.0;
     const double span = s.span > 0 ? s.span : 1.0;
     const double a = (alpha + span - 1.0) / span;
     return static_cast<float>(std::clamp(a, 0.0, 1.0));
@@ -841,8 +854,10 @@ void end_sync(State& s, const ppu_context* ctx) {
         capture_vehicle(v, tick);
         for (unsigned k = 0; k < v.members; ++k) capture_member(v.member[k], tick);
     }
-    for (unsigned i = 0; i < s.riders; ++i)
-        if (s.rider[i].seen) capture_rider(s.rider[i], tick);
+    // Mode 3 takes the base after the character update: capture_trees.
+    if (!presenting())
+        for (unsigned i = 0; i < s.riders; ++i)
+            if (s.rider[i].seen) capture_rider(s.rider[i], tick);
     unsigned kept = 0;
     for (unsigned i = 0; i < s.vehicles; ++i)
         if (s.vehicle[i].seen) {
@@ -970,13 +985,16 @@ Presentation& presentation(State& s) {
     return *s.presentation;
 }
 
-// Mode 3, after the character update of a pass: the scene nodes of each rider
-// of the last sync. A frame with a tick moves p1 to p0 in its first pass, as
-// the sync does. A rider without the update of the sync before has no pair.
+// Mode 3, after the character update of a pass: the base and the scene nodes of
+// each rider of the last sync. The sync puts the base of a rider on the bike,
+// and the character update moves the base of a thrown rider to its ragdoll. A
+// frame with a tick moves p1 to p0 in its first pass, as the sync does. A rider
+// without the update of the sync before has no pair.
 void capture_trees(State& s) {
     Presentation& p = presentation(s);
     for (unsigned i = 0; i < s.riders; ++i) {
         const std::uint32_t self = s.rider[i].self;
+        if (s.rider[i].seen) capture_rider(s.rider[i], s.tick);
         Tree* t = nullptr;
         for (Tree& candidate : p.tree)
             if (candidate.self == self) t = &candidate;

@@ -16,7 +16,8 @@ switch off, in mode 2 and in mode 3 and tests:
    frame between two ticks runs no sync and no
    evaluate of the game: at 175 presents per second four of five frames.
 3. The picture of mode 2 fails test 2: the camera and the bones step by ticks.
-4. A cut, another camera and a respawn show the new pose at once. A Render
+4. A thrown rider: the character update moves the base of the rider away from the
+   bike. A cut, another camera and a respawn show the new pose at once. A Render
    without the game update and a paused game show the live pose.
 5. Mode 3 without MS_UPDATE_PER_TICK=1 stops with a message.
 6. Each mutant of the module fails.
@@ -36,13 +37,13 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "src/motorstorm/pose_interpolation.cpp"
 FIXTURE = ROOT / "scripts/fixtures/pose_presentation_fixture.cpp"
 VARIABLE = "MS_POSE_INTERPOLATION"
-SCENARIOS = ("fast", "sixty", "deck", "threes", "uneven", "cut", "swap", "respawn", "again", "pause")
+SCENARIOS = ("fast", "sixty", "deck", "threes", "uneven", "cut", "swap", "respawn", "again", "pause", "paced", "thrown")
 EVENT = 9            # the tick of the cut, of the other camera and of the respawn
 TURN = 2.2           # rad per tick of the wheel
 NUMBER = r"(-?[0-9.]+)"
 TICK = re.compile(rf"T k=(\d+) b={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER}")
-FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} n={NUMBER} x={NUMBER} c={NUMBER} v={NUMBER} "
-                   rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+)")
+FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} q={NUMBER} n={NUMBER} x={NUMBER} c={NUMBER} v={NUMBER} "
+                   rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+) u=(\d+)")
 
 
 def run(exe, environment, scenario, mode):
@@ -55,8 +56,8 @@ def run(exe, environment, scenario, mode):
     ticks = {0: dict(b=0.0, r=0.0, n=0.0, c=-5.0, v=1.0)}
     for match in TICK.finditer(done.stdout):
         ticks[int(match[1])] = dict(zip("brncv", (float(match[i]) for i in range(2, 7))))
-    frames = [dict(zip(("b", "wy", "wz", "l", "r", "n", "x", "c", "v"), (float(m[i]) for i in range(1, 10))),
-                   s=m[10], k=int(m[11]), t=int(m[12]), a=float(m[13])) for m in FRAME.finditer(done.stdout)]
+    frames = [dict(zip(("b", "wy", "wz", "l", "r", "q", "n", "x", "c", "v"), (float(m[i]) for i in range(1, 11))),
+                   s=m[11], k=int(m[12]), t=int(m[13]), a=float(m[14]), u=int(m[16])) for m in FRAME.finditer(done.stdout)]
     assert frames, done.stdout[-300:]
     return ticks, frames
 
@@ -65,8 +66,13 @@ def picture_problems(scenario, ticks, frames):
     """The frames whose shown values are not one time of the simulation."""
     problems = []
     before, span, start, lost = 0, 1, None, False
+    lag, times = 0.0, []
     for index, frame in enumerate(frames):
         k = frame["k"]
+        # The wall time of a frame reaches the clock with the plan of the next
+        # frame. The lag is the mean time of the frames that ran a tick.
+        if index > 1 and frames[index - 2]["t"]:
+            lag += (0.15 if lag else 1.0) * (frame["u"] - lag)
         # The pair ends with a Render without an update or in a paused game. The
         # next tick makes a new one.
         lost = (lost and k == before) or (scenario == "again" and index in (12, 13)) or \
@@ -78,10 +84,11 @@ def picture_problems(scenario, ticks, frames):
         else:
             if k > before:
                 start, span = before, k - before
-            alpha = frames[index - 1]["a"] if index else 0.0
+            alpha = frame["a"] + frame["t"] - lag * 30 / 1e6
             weight = min(1.0, max(0.0, (alpha + span - 1.0) / span))
             first = k if start is None else start
         before = k
+        times.append(first + weight * (k - first))
         moved = scenario == "respawn" and first < EVENT <= k
         cut = scenario in ("cut", "swap") and first < EVENT <= k
         for name in "brncv":
@@ -96,6 +103,8 @@ def picture_problems(scenario, ticks, frames):
             whole = TURN * (k - first)
             angle = TURN * first + weight * (math.remainder(whole, 2 * math.pi))
             angle = TURN * k if moved else angle
+        if abs(frame["q"] - frame["r"]) > 2e-3:
+            problems.append(f"frame {index}: the base of the rider is at {frame['q']}, its root at {frame['r']}")
         # The flame stays 2 m behind the bike once an evaluate placed it. The live
         # pose of a frame without a pair leaves it at the place of the last evaluate.
         if k and not lost and abs(frame["x"] - (frame["b"] - 2.0)) > 2e-3:
@@ -104,6 +113,13 @@ def picture_problems(scenario, ticks, frames):
             problems.append(f"frame {index}: the wheel has the length {frame['l']}")
         elif max(abs(frame["wy"] - math.cos(angle)), abs(frame["wz"] - math.sin(angle))) > 4e-3:
             problems.append(f"frame {index}: the wheel turns to {frame['wy']}, {frame['wz']}")
+    if scenario == "paced":
+        # Each shown step is the time of the frame that shows it (the wall time
+        # of the next plan).
+        errors = sorted(abs((times[i] - times[i - 1]) * 1e6 / 30 - frames[i + 1]["u"])
+                        for i in range(40, len(frames) - 1))
+        if errors[len(errors) // 2] > 1500:
+            problems.append(f"the shown time misses the frame time by {errors[len(errors) // 2]:.0f} us")
     return problems
 
 
@@ -122,6 +138,9 @@ def failures(exe, environment):
 
 
 MUTANTS = {
+    "base of the rider before its update": [
+        ("    if (!presenting())\n        for (unsigned i = 0; i < s.riders", "    if (tracking())\n        for (unsigned i = 0; i < s.riders"),
+        ("        if (s.rider[i].seen) capture_rider(s.rider[i], s.tick);\n        Tree", "        Tree")],
     "flames stay behind": [("    place_flames(s, *s.live);\n", "    if (s.presents == 0) place_flames(s, *s.live);\n")],
     "flame place in the world": [("            multiply(live, back, flame.place);", "            multiply(live, live, flame.place);")],
     "flame not restored": [("            save_hierarchy_flag(h, flame.hierarchy);\n", "")],
@@ -131,7 +150,8 @@ MUTANTS = {
     "pair without an update": [("presenting() && between && s.held_pairs", "presenting() && (between || s.presents) && s.held_pairs")],
     "pair never ends": [("    s.held_pairs = apply;\n", "    s.held_pairs = s.held_pairs || apply;\n")],
     "camera steps between the ticks": [("    if (update_per_tick::between_ticks()) return;\n", "")],
-    "phase of this frame": [("every_present() ? physics_clock::clock().before.phase", "every_present() ? physics_clock::clock().phase")],
+    "phase of the frame before": [("presenting() ? presentation_alpha() : phase", "s.presents + 1 ? phase : presentation_alpha() + phase")],
+    "no lag": [("clock.plan.ticks - clock.tickFrameUs * ", "clock.plan.ticks - 0.0 * clock.tickFrameUs * ")],
     "ticks of the last sync": [("physics_clock::clock().before.ticks : 0;", "s.span : 0;")],
     "character update in a window": [("    if (presenting()) {\n        // Mode 3: the update reads the true pose.\n"
                                       "        game_original_pose_character_update(ctx);",

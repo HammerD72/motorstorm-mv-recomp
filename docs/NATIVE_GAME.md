@@ -1179,14 +1179,22 @@ Render first writes the blended nodes and calls the lifted
 `Hierarchy::Evaluate` 0x0085BEE0 for each hierarchy, and the final restore ends
 the window as usual. A Render without an update of its own ends the pair.
 
-Three more rules apply to these frames:
+Five more rules of mode 3:
 
 - The evaluate of the game places the exhaust flames on their vehicles
   (`MotorStormRender::EvaluateWorldTransforms` 0x0026D0A8). The module keeps
   the place of each flame on its vehicle and moves the flame with it.
-- The weight and the count of the ticks come from the plan of the frame before
-  (`physics_clock::Clock::before`), not from the plan of the last sync. This
-  applies to mode 2 as well.
+- The count of the ticks, and the weight of mode 2, come from the plan of the frame before
+  (`physics_clock::Clock::before`), not from the plan of the last sync.
+- Pacing. A frame with a tick takes longer than a frame between two ticks, and
+  the clock gets the time of a frame one frame later. The weight of mode 3 takes
+  the plan of this frame less the mean time of the frames with a tick
+  (`Clock::tickFrameUs`), so a long frame shows a long step. On a recorded race
+  at 140 presents per second the median error of a step was 1.0 ms, and 2.0 ms
+  with the plan of the frame before.
+- A thrown rider. The sync puts the base of the rider on the bike, and the
+  character update then moves it to the ragdoll. The pair of the base comes
+  from after the character update.
 - `CameraSystem::Update` is the one system that the lifted update still calls
   without a tick. Its springs then took a step per frame. With
   `MS_UPDATE_PER_TICK=1` the hook leaves this call out, so the camera runs once

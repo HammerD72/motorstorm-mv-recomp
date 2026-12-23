@@ -9,7 +9,7 @@
 //
 // Output. T: one line per tick with the true values. F: one line per present
 // with the shown values: b bike, w0..w2 the first axis of the wheel and l its
-// length, r the scene root of the rider, n the first bone of the rider relative
+// length, r the scene root of the rider, q its base in the Render, n the first bone of the rider relative
 // to its base, x the exhaust flame, c the camera, v the field of view, S the hash after the frame.
 #include "ppu_recomp.h"
 
@@ -64,7 +64,8 @@ std::uint8_t memory[extent];
 int tick;
 float lean, camera_x;       // the state of the rider and of the spring
 bool stepped;               // the running update holds a tick
-int cut_at = -1, swap_at = -1, respawn_at = -1;
+int cut_at = -1, swap_at = -1, respawn_at = -1, throw_at = -1;
+float base_x;               // the base of the rider after its update
 float offset;               // the respawn moves the bike by this much
 std::int64_t now_us;
 bool paused;                // the game updates the camera only
@@ -221,12 +222,12 @@ void update() {
     stepped = false;
 }
 
-void render(int index, const physics_clock::FramePlan& plan) {
+void render(int index, const physics_clock::FramePlan& plan, std::int64_t wall) {
     ppu_context ctx{};
     ctx.gpr[2] = toc;
     motorstorm_pose_render(&ctx);
-    std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
-                physics_clock::clock().phase / 1000000.0, index);
+    std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d u=%lld\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
+                physics_clock::clock().phase / 1000000.0, index, static_cast<long long>(wall));
 }
 
 // A plan without a tick: the lifted update runs the camera and no other system.
@@ -251,7 +252,7 @@ void frame(std::int64_t wall, int index) {
     std::uint8_t before[128];
     std::memcpy(before, host(flame_local), 64);
     std::memcpy(before + 64, host(flame_world), 64);
-    render(index, plan);
+    render(index, plan, wall);
     if (std::memcmp(before, host(flame_local), 64) || std::memcmp(before + 64, host(flame_world), 64))
         std::fprintf(stderr, "FIXTURE the Render of frame %d moved the flame\n", index);
 }
@@ -298,7 +299,12 @@ void game_original_pose_sync(ppu_context* ctx) {
 // The rider leans after its base, then SetSceneObjectTransforms: the root of
 // the scene object takes the base.
 void game_original_pose_character_update(ppu_context* ctx) {
-    if (stepped) lean += 0.5f * (get(rider + 0x40) - lean);
+    // A thrown rider: the sync wrote the base on the bike, and the ragdoll holds
+    // it behind the bike.
+    if (throw_at >= 0 && tick >= throw_at)
+        put_matrix(rider + 0x10, bike() - 0.4f * static_cast<float>(tick - throw_at + 1), 1.0f);
+    base_x = get(rider + 0x40);
+    if (stepped) lean += 0.5f * (base_x - lean);
     ctx->gpr[3] = rider_tree;
     ctx->gpr[4] = 0;
     ctx->gpr[5] = rider + 0x10;
@@ -337,7 +343,7 @@ void game_original_pose_evaluate(ppu_context*) {
 // UpdateShaderMatrices: the bones relative to the base.
 void game_original_pose_prepare_characters(ppu_context*) {
     for (std::uint32_t bone = 0; bone < bone_count; ++bone)
-        put_matrix(bones + bone * 64, lean - bike(), static_cast<float>(bone));
+        put_matrix(bones + bone * 64, lean - base_x, static_cast<float>(bone));
 }
 
 void game_original_pose_render(ppu_context* ctx) {
@@ -347,8 +353,8 @@ void game_original_pose_render(ppu_context* ctx) {
     ctx->gpr[3] = characters;
     motorstorm_pose_prepare_characters(ctx);
     const float y = get(world + 64 + 0x14), z = get(world + 64 + 0x18);
-    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f n=%.6f x=%.6f c=%.6f v=%.6f", get(world + 0x30), y, z,
-                std::sqrt(y * y + z * z), get(rider_world + 0x30), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov);
+    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f", get(world + 0x30), y, z,
+                std::sqrt(y * y + z * z), get(rider_world + 0x30), get(rider + 0x40), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov);
 }
 
 void func_0085BEE0(ppu_context* ctx) {
@@ -379,8 +385,8 @@ int main(int argc, char** argv) {
         } else if (scenario == "uneven") {
             for (const int wall : {7000, 31000, 9000, 52000, 6000, 6000, 6000, 101000, 12000, 40000, 6000, 23000, 8000, 34000})
                 frame(wall, index++);
-        } else if (scenario == "cut" || scenario == "swap" || scenario == "respawn") {
-            (scenario == "cut" ? cut_at : scenario == "swap" ? swap_at : respawn_at) = 9;
+        } else if (scenario == "cut" || scenario == "swap" || scenario == "respawn" || scenario == "thrown") {
+            (scenario == "cut" ? cut_at : scenario == "swap" ? swap_at : scenario == "thrown" ? throw_at : respawn_at) = 9;
             run(90, 5714, 5715);
             run(10, 58000, 57000);
         } else if (scenario == "again") {
@@ -389,9 +395,16 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 2; ++i, ++index) {
                 const physics_clock::FramePlan plan = physics_clock::planFrame(16667, 1.0);
                 now_us += 16667;
-                render(index, plan);
+                render(index, plan, 16667);
             }
             run(12, 16667, 16666);
+        } else if (scenario == "paced") {
+            // As in the game: the frame after a tick takes twice the time.
+            for (int last = 0; index < 160; ++index) {
+                const int now = tick;
+                frame(now != last ? 12000 : 6000, index);
+                last = now;
+            }
         } else if (scenario == "pause") {
             run(30, 5714, 5715);
             paused = true;

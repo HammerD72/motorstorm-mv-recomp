@@ -585,7 +585,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:194 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:85 |  | `docs/OPERATIONS.md` |
-| `MS_FIDELITY_LOG` | env | src/motorstorm/physics_clock.h:121 |  | `docs/NATIVE_GAME.md` |
+| `MS_FIDELITY_LOG` | env | src/motorstorm/physics_clock.h:122 |  | `docs/NATIVE_GAME.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:99 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TICKS` | env | src/motorstorm/physics_clock.h:45 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:57 |  | `docs/BUILDING.md` |
@@ -630,7 +630,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:305 |  | `docs/NATIVE_GAME.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:368 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:366 |  | `docs/OPERATIONS.md` |
-| `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:146 |  | `docs/NATIVE_GAME.md` |
+| `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:147 |  | `docs/NATIVE_GAME.md` |
 | `MS_UPDATE_LOG` | env | src/motorstorm/update_per_tick.h:112 |  | `docs/NATIVE_GAME.md` |
 | `MS_UPDATE_PER_TICK` | env | src/motorstorm/update_per_tick.cpp:98 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |

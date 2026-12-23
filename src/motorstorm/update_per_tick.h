@@ -29,8 +29,8 @@
 // vehicles keep the update once per frame. The window and the pause and rate
 // tests are in src/motorstorm/update_per_tick.cpp.
 //
-// What stays per frame: the camera of a paused game, the frame words, the pad, the render record, the
-// present and the audio.
+// What stays per frame: the camera of a paused game, the frame words, the pad,
+// the render record, the present and the audio.
 //
 // The header holds the state that the host files read: the pass of the
 // wrapper on the calling thread, and the counters of MS_UPDATE_LOG. It also
