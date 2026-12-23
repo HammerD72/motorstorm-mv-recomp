@@ -25,11 +25,11 @@ CALL = "if(cpu_surface_fast_request(address,bytes,client_thread))return;"
 SWITCH = "const char *fast=getenv(\"RSX_CPU_SURFACE_FAST\");s_cpu_surface_fast=fast&&fast[0]=='1'&&!fast[1];"
 STORE_SWITCH = "s_cpu_surface_write_sync=!(write_sync&&write_sync[0]=='0'&&!write_sync[1]);"
 STORE_INSTALL = "    if(s_cpu_surface_write_sync)vm_write_sync_set_handler(cpu_surface_write_request,NULL);\n"
-STORE_ROUTE = "    if(write){if(cpu_surface_write_clear(address,bytes))return;}\n"
+STORE_ROUTE = "        if(cpu_surface_write_clear(address,bytes))return;\n    } else {\n"
 STORE_SCAN = "        if(state!=CPU_SURFACE_VIEW_CLEAR && state!=CPU_SURFACE_VIEW_READY)return 0;\n"
 STORE_RANGE = "        if(address>=stop || (u64)address+bytes<=first)continue;\n"
 STORE_COPY = "            address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);\n        cpu_surface_copy(r);\n"
-STORE_RECORDED = "        if((recorded&1) || cpu_surface_pending_overlaps(address,bytes) || "
+STORE_RECORDED = "        if(overlaps)return 0;\n"
 NOTE = "            if(!cpu_surface_view_load(&v->noted))cpu_surface_view_store(&v->noted,1);\n"
 REFRESH_NOTE = "if(view && cpu_surface_view_exchange(&view->noted,0))e->wanted=1;"
 REFRESH_VIEW = "        CpuSurfaceView *view=r?cpu_surface_view_entry(cpu_surface_view_index(r)):NULL;\n"
@@ -136,7 +136,7 @@ MUTANTS = [
     ("store-copies-nothing", "region", [(STORE_COPY, STORE_COPY.replace("        cpu_surface_copy(r);\n", ""))]),
     ("store-copies-every-surface", "region", [(STORE_RANGE, "        if(stop<first)continue;\n")]),
     ("store-ignores-a-pending-surface", "region", [(STORE_SCAN + "    }\n    return cpu_surface_view_load", "        (void)state;\n    }\n    return cpu_surface_view_load")]),
-    ("store-ignores-recorded-draws", "region", [(STORE_RECORDED, "        if((recorded&1) || ")]),
+    ("store-ignores-recorded-draws", "region", [(STORE_RECORDED, "        (void)overlaps;\n")]),
     ("views-off-without-the-fast-read", "region", [(" && !s_cpu_surface_stale_count && !s_cpu_surface_write_sync)return;", " && !s_cpu_surface_stale_count)return;")]),
     ("serves-superseded-generation", "region",
      [("return ready?CPU_SURFACE_VIEW_READY:CPU_SURFACE_VIEW_PENDING;", "return ready?CPU_SURFACE_VIEW_READY:CPU_SURFACE_VIEW_READY;")]),
