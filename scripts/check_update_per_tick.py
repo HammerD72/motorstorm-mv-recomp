@@ -148,10 +148,11 @@ STEP_PUBLISH = ("void update_per_tick::vehicle_step_update_publish(unsigned tick
                 "    presentPlan = {trajectoryFrame, ticks};\n}\n")
 STEP_TICKS_OFF = "    const auto plan = physics_clock::takePrevious();\n    update_per_tick::count(update_per_tick::ticks, plan.ticks);\n"
 POSE_SYNC = "    character_tick::capture_sync(ctx, pose_tick_sync);\n    update_per_tick::count(update_per_tick::sync);\n"
-POSE_CHARACTER = ("    if (character_tick::skip(ctx, game_original_pose_character_update)) return;\n"
+POSE_CHARACTER = ("    if (character_tick::skip(ctx, game_original_pose_character_update)) {\n"
+                  "        if (presenting()) capture_trees(state());\n        return;\n    }\n"
                   "    update_per_tick::count(update_per_tick::character);\n")
 POSE_CAMERA = ("void motorstorm_pose_camera_update(ppu_context* ctx) {\n    update_per_tick::count(update_per_tick::camera);\n"
-               "    run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n")
+               "    if (!presenting()) {\n        run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n")
 POSE_INCLUDE = '#include "update_per_tick.h"\n'
 FRAME_COUNT = "void motorstorm_countdown_time(ppu_context* context) {\n    update_per_tick::count(update_per_tick::flow);\n"
 FRAME_ONE_TICK = ("    const auto frameUs =\n"
@@ -329,10 +330,11 @@ SITE_MUTANTS = [
     (STEP, "include removed", [(STEP_INCLUDE, "", 1)]),
     (POSE, "sync not counted", [(POSE_SYNC, "    character_tick::capture_sync(ctx, pose_tick_sync);\n", 1)]),
     (POSE, "character not counted", [
-        (POSE_CHARACTER, "    if (character_tick::skip(ctx, game_original_pose_character_update)) return;\n", 1)]),
+        (POSE_CHARACTER, POSE_CHARACTER[:POSE_CHARACTER.index("    update_per_tick::count(")], 1)]),
     (POSE, "camera not counted", [
         (POSE_CAMERA, "void motorstorm_pose_camera_update(ppu_context* ctx) {\n"
-                      "    run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n", 1)]),
+                      "    if (!presenting()) {\n"
+                      "        run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n", 1)]),
     (POSE, "include removed", [(POSE_INCLUDE, "", 1)]),
     (FRAME, "flow not counted", [("void motorstorm_countdown_time(ppu_context* context) {\n"
                                   "    update_per_tick::count(update_per_tick::flow);\n",

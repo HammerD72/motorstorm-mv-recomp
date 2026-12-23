@@ -1,0 +1,213 @@
+"""Mode 3 of MS_POSE_INTERPOLATION: one presentation time for bike, rider and camera (issue 561).
+
+The fixture scripts/fixtures/pose_presentation_fixture.cpp runs the module with
+a small simulation: a bike that speeds up, a rider that leans after it, a chase
+camera on a spring, a wheel with 2.2 rad per tick. The check runs it with the
+switch off, in mode 2 and in mode 3 and tests:
+
+1. The simulation. The hash of its bytes after each present is the same in mode
+   3 and with the switch off: every write is restored, and no update reads a
+   blended pose. In mode 2 the hashes differ.
+2. The picture of mode 3. Every shown value is the value at one time: the blend
+   of the two true poses around it, with the weight of the clock of the ticks.
+   The bike, the scene root of the rider, its bones, the camera and the field of
+   view use the same two ticks and the same weight. The wheel keeps its length
+   and turns on the shorter way.
+3. The picture of mode 2 fails test 2: the camera and the bones step by ticks.
+4. A cut, another camera and a respawn show the new pose at once. A Render
+   without the game update shows the live pose.
+5. Each mutant of the module fails.
+
+Run: python scripts/check_pose_presentation.py
+"""
+import argparse
+import math
+import re
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import check_pose_interpolation as base
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / "src/motorstorm/pose_interpolation.cpp"
+FIXTURE = ROOT / "scripts/fixtures/pose_presentation_fixture.cpp"
+VARIABLE = "MS_POSE_INTERPOLATION"
+SCENARIOS = ("fast", "sixty", "deck", "threes", "uneven", "cut", "swap", "respawn", "again")
+EVENT = 9            # the tick of the cut, of the other camera and of the respawn
+TURN = 2.2           # rad per tick of the wheel
+NUMBER = r"(-?[0-9.]+)"
+TICK = re.compile(rf"T k=(\d+) b={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER}")
+FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER} "
+                   rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+)")
+
+
+def run(exe, environment, scenario, order, mode):
+    child = dict(environment, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")
+    child.update({VARIABLE: mode, "MS_POSE_INTERPOLATION_LOG": "0"})
+    done = subprocess.run([str(exe), scenario, order], env=child, capture_output=True, text=True, timeout=60)
+    # The character tick module reports its mode at the exit.
+    noise = [line for line in done.stderr.splitlines() if not line.startswith("[chartick] ")]
+    assert done.returncode == 0 and not noise, f"{scenario} {order} {mode}: {done.returncode} {done.stderr[-300:]}"
+    ticks = {0: dict(b=0.0, r=0.0, n=0.0, c=-5.0, v=1.0)}
+    for match in TICK.finditer(done.stdout):
+        ticks[int(match[1])] = dict(zip("brncv", (float(match[i]) for i in range(2, 7))))
+    frames = [dict(zip(("b", "wy", "wz", "l", "r", "n", "c", "v"), (float(m[i]) for i in range(1, 9))),
+                   s=m[9], k=int(m[10]), t=int(m[11]), a=float(m[12])) for m in FRAME.finditer(done.stdout)]
+    assert frames, done.stdout[-300:]
+    return ticks, frames
+
+
+def picture_problems(scenario, ticks, frames):
+    """The frames whose shown values are not one time of the simulation."""
+    problems = []
+    before, span, start = 0, 1, None
+    for index, frame in enumerate(frames):
+        k = frame["k"]
+        quiet = scenario == "again" and index in (12, 13)
+        if quiet:
+            weight, first = 1.0, k
+        else:
+            if k > before:
+                start, span = before, k - before
+            alpha = frames[index - 1]["a"] if index else 0.0
+            weight = min(1.0, max(0.0, (alpha + span - 1.0) / span))
+            first = k if start is None else start
+        before = k
+        if scenario == "again" and 13 < index < 18:
+            continue  # the plans of the two frames without an update are lost
+        moved = scenario == "respawn" and first < EVENT <= k
+        cut = scenario in ("cut", "swap") and first < EVENT <= k
+        for name in "brncv":
+            w = 1.0 if (moved and name != "n") or (cut and name in "cv") else weight
+            wanted = ticks[first][name] + w * (ticks[k][name] - ticks[first][name])
+            if abs(frame[name] - wanted) > 2e-3:
+                problems.append(f"frame {index} (tick {k}, weight {weight:.3f}): {name} is {frame[name]}, "
+                                f"expected {wanted:.6f}")
+        angle = TURN * (k if moved else first + weight * (k - first))
+        if k - first > 1:
+            # The turn of 2 or 3 ticks is above half a turn: the shorter way.
+            whole = TURN * (k - first)
+            angle = TURN * first + weight * (math.remainder(whole, 2 * math.pi))
+            angle = TURN * k if moved else angle
+        if abs(frame["l"] - 1.0) > 1e-3:
+            problems.append(f"frame {index}: the wheel has the length {frame['l']}")
+        elif max(abs(frame["wy"] - math.cos(angle)), abs(frame["wz"] - math.sin(angle))) > 4e-3:
+            problems.append(f"frame {index}: the wheel turns to {frame['wy']}, {frame['wz']}")
+    return problems
+
+
+def failures(exe, environment):
+    """The failed tests of mode 3, by name."""
+    failed = {}
+    for scenario in SCENARIOS:
+        for order in ("tick", "plain"):
+            _, off = run(exe, environment, scenario, order, "0")
+            ticks, frames = run(exe, environment, scenario, order, "3")
+            if [f["s"] for f in off] != [f["s"] for f in frames]:
+                failed[f"{scenario} {order}: simulation"] = "the bytes of the simulation differ"
+            problems = picture_problems(scenario, ticks, frames)
+            if problems:
+                failed[f"{scenario} {order}: picture"] = problems[:4]
+    return failed
+
+
+MUTANTS = {
+    "character update in a window": [("    if (presenting()) {\n        // Mode 3: the update reads the true pose.\n"
+                                      "        game_original_pose_character_update(ctx);",
+                                      "    if (presenting()) {\n        run_window(ctx, character_bit, false, "
+                                      "game_original_pose_character_update);")],
+    "camera update in a window": [("    const std::uint64_t toc = ctx->gpr[2];\n    game_original_pose_camera_update(ctx);",
+                                   "    const std::uint64_t toc = ctx->gpr[2];\n    run_window(ctx, camera_bit, false, "
+                                   "game_original_pose_camera_update);")],
+    "rider base as a pointer": [("    return r.self + rider_base;", "    return vm_read32(r.self + rider_base - 0x10 + 0x90);")],
+    "no scene nodes of the rider": [("        if (presenting()) blend_trees(s, h, a);\n",
+                                     "        if (presenting() && s.syncs == 0) blend_trees(s, h, a);\n")],
+    "no bones": [("    if (presenting() && system) blend_bones(state(), system);",
+                  "    if (presenting() && !system) blend_bones(state(), system);")],
+    "no camera": [("    if (presenting() && bit == render_bit) w.written += blend_camera(s, w, a);",
+                   "    if (presenting() && bit == 0) w.written += blend_camera(s, w, a);")],
+    "camera in the evaluate window": [("    if (presenting() && bit == render_bit) w.written",
+                                       "    if (presenting() && bit == evaluate_bit) w.written")],
+    "no field of view": [("written += blend(c.record, 1, &c.fov_p0, a);", "written += 1;")],
+    "cut ignored": [("    if (camera_has_cut(ctx)) c.has_p0 = false;", "    (void)camera_has_cut(ctx);")],
+    "other camera ignored": [("    if (c.record != record || c.sync + 1 < s.syncs) c.has_p0 = c.has_p1 = false;",
+                              "    if (c.sync + 1 < s.syncs) c.has_p0 = c.has_p1 = false;")],
+    "far step ignored": [("    return !(x * x + y * y + z * z <= limit * limit);",
+                          "    return x * x + y * y + z * z < 0.0f * limit;")],
+    "far step of one tick for all": [("far_per_tick * static_cast<float>(s.span > 0 ? s.span : 1u)",
+                                      "far_per_tick * (s.span > 0 ? 0.1f : 1.0f)")],
+    "axes on a line": [("    if (!presenting()) return blend(address, matrix_floats, p0, weight);",
+                        "    if (address) return blend(address, matrix_floats, p0, weight);")],
+    "turn on the longer way": [("dot < 0.0f ? -1.0f : 1.0f;", "dot < 0.0f ? 1.0f : -1.0f;")],
+    "turn backwards": [("        a = std::sin((1.0f - w) * angle) / s;\n        b = std::sin(w * angle) / s;",
+                        "        b = std::sin((1.0f - w) * angle) / s;\n        a = std::sin(w * angle) / s;")],
+    "tree moves p0 in each pass": [("        if (s.tick) {\n            std::memcpy(t->p0",
+                                    "        if (s.ran_ticks) {\n            std::memcpy(t->p0")],
+    "camera moves p0 in each pass": [("    if (s.tick) {\n        c.p0 = c.p1;", "    if (s.ran_ticks) {\n        c.p0 = c.p1;")],
+    "bones move p0 without a tick": [("        if (s.ticked) {\n", "        if (s.presents) {\n")],
+    "ticked stays": [("    s.ticked = false;\n", "")],
+    "camera not restored": [("    if (save_matrix(w, c.record + camera_matrix)) written",
+                             "    if (c.record) written")],
+    "tree flag stays down": [("            vm_write8(t.hierarchy + hierarchy_flag, 1);\n",
+                              "            vm_write8(t.hierarchy + hierarchy_flag, 0);\n")],
+    "tree not restored": [("            save_hierarchy_flag(h, t.hierarchy);\n", "")],
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--module", type=Path, default=MODULE, help="another text of the module")
+    parser.add_argument("--out", type=Path, default=ROOT / "build/self-tests/pose-presentation")
+    arguments = parser.parse_args()
+    out = arguments.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    environment, compiler, msvc = base.toolchain()
+    (out / "ppu_recomp.h").write_text(base.HEADER, encoding="utf-8")
+    text = arguments.module.read_text(encoding="utf-8")
+
+    def build(name, source):
+        work = out / name
+        work.mkdir(exist_ok=True)
+        module = work / "module.cpp"
+        module.write_text(source, encoding="utf-8")
+        exe = work / "fixture.exe"
+        command = base.compile_command(compiler, msvc, work, exe, [out, ROOT / "src/motorstorm"],
+                                       [module, FIXTURE], False, True)
+        built = subprocess.run(command, env=environment, capture_output=True, text=True, cwd=work)
+        assert built.returncode == 0, f"{name}: {(built.stdout + built.stderr)[-3000:]}"
+        return exe
+
+    exe = build("module", text)
+    failed = failures(exe, environment)
+    assert not failed, failed
+
+    # Mode 2 on the same scenarios: the defect of issue 561.
+    for scenario in ("fast", "sixty", "deck"):
+        _, off = run(exe, environment, scenario, "tick", "0")
+        ticks, frames = run(exe, environment, scenario, "tick", "2")
+        assert [f["s"] for f in off] != [f["s"] for f in frames], f"{scenario}: mode 2 keeps the simulation"
+        problems = picture_problems(scenario, ticks, frames)
+        assert any(": c is" in p for p in problems) and any(": n is" in p for p in problems), scenario
+
+    def mutate(item):
+        name, replacements = item
+        source = text
+        for old, new in replacements:
+            assert source.count(old) == 1, f"mutant {name}: {source.count(old)} places"
+            source = source.replace(old, new)
+        try:
+            return name, bool(failures(build("mutant-" + re.sub(r"\W+", "-", name), source), environment))
+        except AssertionError as error:
+            if "error" in str(error) and ".cpp" in str(error):
+                raise
+            return name, True  # the fixture stopped
+
+    with ThreadPoolExecutor(4) as pool:
+        survived = [name for name, caught in pool.map(mutate, MUTANTS.items()) if not caught]
+    assert not survived, f"mutants survived: {survived}"
+    print(f"PASS pose presentation: {len(SCENARIOS)} scenarios in 2 orders, {len(MUTANTS)} mutants")
+
+
+if __name__ == "__main__":
+    main()

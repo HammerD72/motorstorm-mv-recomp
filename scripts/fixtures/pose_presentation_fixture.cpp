@@ -1,0 +1,369 @@
+// Fixture of scripts/check_pose_presentation.py: one bike, its rider and a chase
+// camera, with the order of the game (issue 561).
+//
+// The stand-ins of the lifted guests are a small simulation. A tick moves the
+// bike, the rider leans after it and the camera follows it on a spring; both
+// read the pose that the module leaves in the guest memory. So a window around
+// the character or the camera update changes the simulation, and the S field of
+// a frame line shows it: it is a hash of the bytes that the simulation keeps.
+//
+// Output. T: one line per tick with the true values. F: one line per present
+// with the shown values: b bike, w0..w2 the first axis of the wheel and l its
+// length, r the scene root of the rider, n the first bone of the rider relative
+// to its base, c the camera, v the field of view, S the hash after the frame.
+#include "ppu_recomp.h"
+
+#include "physics_clock.h"
+#include "update_per_tick.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <string>
+
+void motorstorm_pose_sync(ppu_context*);
+void motorstorm_pose_vehicle_sync(ppu_context*);
+void motorstorm_pose_rider_sync(ppu_context*);
+void motorstorm_pose_set_local_to_world(ppu_context*);
+void motorstorm_pose_set_local_to_parent(ppu_context*);
+void motorstorm_pose_character_update(ppu_context*);
+void motorstorm_pose_camera_update(ppu_context*);
+void motorstorm_pose_evaluate(ppu_context*);
+void motorstorm_pose_prepare_characters(ppu_context*);
+void motorstorm_pose_render(ppu_context*);
+
+namespace {
+
+constexpr std::uint32_t origin = 0x100000;
+constexpr std::size_t extent = 0x40000;
+constexpr std::uint32_t component = origin + 0x1000, vehicle = origin + 0x1300, scene = origin + 0x1400;
+constexpr std::uint32_t tree = scene + 0xC, resource = origin + 0x1580;
+constexpr std::uint32_t local = origin + 0x2000, world = origin + 0x2100;
+constexpr std::uint32_t toc = origin + 0x30000 + 0x3320;
+constexpr std::uint32_t owner = origin + 0x3080, table = origin + 0x6000, object = origin + 0x6200;
+constexpr std::uint32_t evaluate_mode = origin + 0x3100;
+constexpr std::uint32_t transform = origin + 0x8000, position = origin + 0x9500;
+constexpr std::uint32_t rider = origin + 0x7000;  // the Character; its base is in place at + 0x10
+constexpr std::uint32_t rider_scene = origin + 0x7600, rider_tree = rider_scene + 0xC;
+constexpr std::uint32_t rider_resource = origin + 0x7680, rider_local = origin + 0x7700, rider_world = origin + 0x7800;
+constexpr std::uint32_t bones = origin + 0x7900;
+constexpr std::uint32_t characters = origin + 0x7A00, list = origin + 0x7A40;
+constexpr std::uint32_t camera_system = origin + 0xA000, camera_cell = origin + 0xAB00, system_cell = origin + 0xAB04;
+constexpr std::uint32_t camera_a = origin + 0xAC00, camera_b = origin + 0xAD00;
+constexpr std::uint32_t source = origin + 0xB000;
+constexpr std::uint32_t nodes = 2, rider_nodes = 2, bone_count = 2;
+
+std::uint8_t memory[extent];
+int tick;
+float lean, camera_x;       // the state of the rider and of the spring
+bool stepped;               // the running update holds a tick
+int cut_at = -1, swap_at = -1, respawn_at = -1;
+float offset;               // the respawn moves the bike by this much
+std::int64_t now_us;
+
+std::uint8_t* host(std::uint32_t address) {
+    if (address < origin || address - origin >= extent) {
+        std::fprintf(stderr, "FIXTURE bad address %08x\n", address);
+        std::abort();
+    }
+    return memory + (address - origin);
+}
+void put32(std::uint32_t address, std::uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) *host(address + i) = static_cast<std::uint8_t>(value >> (24 - 8 * i));
+}
+std::uint32_t get32(std::uint32_t address) {
+    std::uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i) value = value << 8 | *host(address + i);
+    return value;
+}
+void put(std::uint32_t address, float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, 4);
+    put32(address, bits);
+}
+float get(std::uint32_t address) {
+    const std::uint32_t bits = get32(address);
+    float value;
+    std::memcpy(&value, &bits, 4);
+    return value;
+}
+// A matrix with a turn about the x axis and the translation x, y.
+void put_matrix(std::uint32_t address, float x, float y, float angle = 0.0f) {
+    for (unsigned i = 0; i < 16; ++i) put(address + i * 4, i % 5 == 0 ? 1.0f : 0.0f);
+    put(address + 0x14, std::cos(angle));
+    put(address + 0x18, std::sin(angle));
+    put(address + 0x24, -std::sin(angle));
+    put(address + 0x28, std::cos(angle));
+    put(address + 0x30, x);
+    put(address + 0x34, y);
+}
+// The bike speeds up: 1 m in the first tick and 0.02 m more in each tick.
+float bike() { return static_cast<float>(tick) + 0.01f * static_cast<float>(tick * tick) + offset; }
+float wheel() { return 2.2f * static_cast<float>(tick); }  // more than a quarter turn in one tick
+std::uint32_t camera() { return get32(camera_cell); }
+
+std::uint64_t digest() {
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto add = [&](std::uint32_t begin, std::uint32_t bytes) {
+        for (std::uint32_t i = 0; i < bytes; ++i) hash = (hash ^ *host(begin + i)) * 1099511628211ull;
+    };
+    add(local, nodes * 64);
+    add(world, nodes * 64);
+    add(tree, 0x20);
+    add(transform, 64);
+    add(position, 16);
+    add(rider, 0x320);
+    add(rider_tree, 0x20);
+    add(rider_local, rider_nodes * 64);
+    add(rider_world, rider_nodes * 64);
+    add(camera_system + 0x9E8, 4);
+    add(camera_a, 0x60);
+    add(camera_b, 0x60);
+    put(source + 0x80, lean);
+    put(source + 0x84, camera_x);
+    add(source + 0x80, 8);
+    return hash;
+}
+
+void setup() {
+    put32(component + 0x130, vehicle);
+    put32(component + 0xEC, 0x00F0C0FF);
+    put32(component + 0x220, 0);
+    put32(vehicle + 0x314, scene);
+    put32(tree + 4, resource);
+    put32(tree + 8, nodes);
+    put32(tree + 0xC, local);
+    put32(tree + 0x10, world);
+    put32(resource + 0x20, nodes);
+    put32(toc - 0x1888, owner);
+    put32(owner, table);
+    put32(table + 0x14, object);
+    put32(object + 4, transform - 0x12A0);
+    put32(object + 8, position - 0xE0);
+    put32(toc + 0x4A40, evaluate_mode);
+    put32(rider + 0x90, rider_scene);
+    put32(rider + 0x68, bones);
+    put32(rider + 0x70, bone_count);
+    put32(rider_tree + 4, rider_resource);
+    put32(rider_tree + 0xC, rider_local);
+    put32(rider_tree + 0x10, rider_world);
+    put32(rider_resource + 0x20, rider_nodes);
+    put32(characters + 0x18, list);
+    put32(characters + 0x1C, list + 4);
+    put32(list, rider);
+    put32(toc - 0x3040, camera_cell);
+    put32(toc - 0x3320, system_cell);
+    put32(system_cell, camera_system);
+    put32(camera_cell, camera_a);
+    put_matrix(rider_local + 64, 0.0f, 0.5f);
+    camera_x = -5.0f;
+}
+
+// One Havok tick.
+void havok() {
+    ++tick;
+    if (tick == respawn_at) offset = 400.0f;
+    put_matrix(transform, bike(), 0.0f);
+    put(position, bike());
+    stepped = true;
+}
+
+void evaluate_tree(std::uint32_t h, std::uint32_t count) {
+    if (!*host(h + 0x1C)) return;
+    const std::uint32_t from = get32(h + 0xC), to = get32(h + 0x10);
+    for (std::uint32_t node = 0; node < count; ++node)
+        for (unsigned i = 0; i < 64; ++i) *host(to + node * 64 + i) = *host(from + node * 64 + i);
+    *host(h + 0x1C) = 0;
+}
+
+void set_local(ppu_context* ctx) {
+    const auto h = static_cast<std::uint32_t>(ctx->gpr[3]), node = static_cast<std::uint32_t>(ctx->gpr[4]);
+    for (unsigned i = 0; i < 64; ++i)
+        *host(get32(h + 0xC) + node * 64 + i) = *host(static_cast<std::uint32_t>(ctx->gpr[5]) + i);
+    *host(h + 0x1C) = 1;
+}
+
+void update() {
+    ppu_context ctx{};
+    ctx.gpr[2] = toc;
+    motorstorm_pose_sync(&ctx);
+    motorstorm_pose_character_update(&ctx);
+    motorstorm_pose_camera_update(&ctx);
+    if (stepped)
+        std::printf("T k=%d b=%.6f r=%.6f n=%.6f c=%.6f v=%.6f\n", tick, bike(), get(rider + 0x40),
+                    lean - get(rider + 0x40), camera_x, get(camera()));
+    stepped = false;
+}
+
+void render(int index, const physics_clock::FramePlan& plan) {
+    ppu_context ctx{};
+    ctx.gpr[2] = toc;
+    motorstorm_pose_render(&ctx);
+    std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
+                physics_clock::clock().phase / 1000000.0, index);
+}
+
+void frame(std::int64_t wall, int index, bool per_tick) {
+    const physics_clock::FramePlan plan = physics_clock::planFrame(wall, 1.0);
+    now_us += wall;
+    const physics_clock::FramePlan previous = physics_clock::takePrevious();
+    if (!per_tick || !previous.ticks) {
+        for (unsigned t = 0; t < previous.ticks; ++t) havok();
+        update();
+    } else {
+        for (unsigned t = 0; t < previous.ticks; ++t) {
+            update_per_tick::set_pass(t);
+            havok();
+            update();
+        }
+        update_per_tick::end_pass();
+    }
+    ppu_context ctx{};
+    ctx.gpr[2] = toc;
+    motorstorm_pose_evaluate(&ctx);
+    render(index, plan);
+}
+
+} // namespace
+
+std::uint8_t vm_read8(std::uint32_t address) { return *host(address); }
+std::uint32_t vm_read32(std::uint32_t address) { return get32(address); }
+void vm_write8(std::uint32_t address, std::uint8_t value) { *host(address) = value; }
+std::int64_t motorstorm_pose_fixture_now_us() { return now_us; }
+extern "C" {
+PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
+}
+
+void game_original_pose_set_local_to_parent(ppu_context* ctx) { set_local(ctx); }
+void game_original_pose_set_local_to_world(ppu_context* ctx) { set_local(ctx); }
+
+// The node of the component by a plain copy, the wheel by its setter.
+void game_original_pose_vehicle_sync(ppu_context* ctx) {
+    put_matrix(local, bike(), 0.0f);
+    *host(tree + 0x1C) = 1;
+    put_matrix(source, 0.0f, 0.3f, wheel());
+    ctx->gpr[3] = tree;
+    ctx->gpr[4] = 1;
+    ctx->gpr[5] = source;
+    motorstorm_pose_set_local_to_parent(ctx);
+}
+
+// Character::UpdatePosition writes the base in place.
+void game_original_pose_rider_sync(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    put_matrix(self + 0x10, bike(), 1.0f);
+    put_matrix(self + 0x2D0, bike(), 2.0f);
+}
+
+void game_original_pose_sync(ppu_context* ctx) {
+    ctx->gpr[3] = component;
+    motorstorm_pose_vehicle_sync(ctx);
+    ctx->gpr[3] = rider;
+    motorstorm_pose_rider_sync(ctx);
+}
+
+// The rider leans after its base, then SetSceneObjectTransforms: the root of
+// the scene object takes the base.
+void game_original_pose_character_update(ppu_context* ctx) {
+    if (stepped) lean += 0.5f * (get(rider + 0x40) - lean);
+    ctx->gpr[3] = rider_tree;
+    ctx->gpr[4] = 0;
+    ctx->gpr[5] = rider + 0x10;
+    set_local(ctx);
+}
+
+// The spring follows the state transform of the bike. HasCut: bit 0 is the
+// cut, and the next update after a read (bit 1) clears both.
+void game_original_pose_camera_update(ppu_context*) {
+    if (get32(camera_system + 0x9E8) & 2u) put32(camera_system + 0x9E8, 0);
+    if (stepped) {
+        camera_x += 0.3f * (get(transform + 0x30) - 5.0f - camera_x);
+        if (tick == cut_at || tick == respawn_at) {
+            camera_x = get(transform + 0x30) - 2.0f;
+            put32(camera_system + 0x9E8, 1);
+        }
+        if (tick == swap_at) {
+            camera_x = get(transform + 0x30) - 2.5f;  // below the limit of a far step
+            put32(camera_cell, camera_b);
+        }
+    }
+    put(camera(), 1.0f + 0.01f * static_cast<float>(tick));
+    put_matrix(camera() + 0x10, camera_x, 2.0f);
+}
+
+void game_original_pose_evaluate(ppu_context*) {
+    evaluate_tree(tree, nodes);
+    evaluate_tree(rider_tree, rider_nodes);
+}
+
+// UpdateShaderMatrices: the bones relative to the base.
+void game_original_pose_prepare_characters(ppu_context*) {
+    for (std::uint32_t bone = 0; bone < bone_count; ++bone)
+        put_matrix(bones + bone * 64, lean - bike(), static_cast<float>(bone));
+}
+
+void game_original_pose_render(ppu_context* ctx) {
+    std::uint32_t flags = get32(camera_system + 0x9E8);
+    if (flags & 1u) put32(camera_system + 0x9E8, flags | 2u);
+    const float view = get(camera() + 0x40), fov = get(camera());
+    ctx->gpr[3] = characters;
+    motorstorm_pose_prepare_characters(ctx);
+    const float y = get(world + 64 + 0x14), z = get(world + 64 + 0x18);
+    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f n=%.6f c=%.6f v=%.6f", get(world + 0x30), y, z,
+                std::sqrt(y * y + z * z), get(rider_world + 0x30), get(bones + 64 + 0x30), view, fov);
+}
+
+void func_0085BEE0(ppu_context* ctx) {
+    const auto h = static_cast<std::uint32_t>(ctx->gpr[3]);
+    if (h != tree && h != rider_tree) {
+        std::fprintf(stderr, "FIXTURE evaluate of %08x\n", h);
+        std::abort();
+    }
+    evaluate_tree(h, 2);
+}
+
+int main(int argc, char** argv) {
+    const std::string scenario = argc > 1 ? argv[1] : "";
+    const bool per_tick = argc > 2 && std::string(argv[2]) == "tick";
+    setup();
+    try {
+        int index = 0;
+        const auto run = [&](int count, std::int64_t first, std::int64_t second) {
+            for (int i = 0; i < count; ++i, ++index) frame(i % 2 ? second : first, index, per_tick);
+        };
+        if (scenario == "fast") {
+            run(120, 5714, 5715);  // 175 presents per second: 0 or 1 tick
+        } else if (scenario == "sixty") {
+            run(60, 16667, 16666);
+        } else if (scenario == "deck") {
+            run(30, 58000, 57000);  // 1 or 2 ticks
+        } else if (scenario == "threes") {
+            run(12, 95000, 98000);  // 2 or 3 ticks
+        } else if (scenario == "uneven") {
+            for (const int wall : {7000, 31000, 9000, 52000, 6000, 6000, 6000, 101000, 12000, 40000, 6000, 23000, 8000, 34000})
+                frame(wall, index++, per_tick);
+        } else if (scenario == "cut" || scenario == "swap" || scenario == "respawn") {
+            (scenario == "cut" ? cut_at : scenario == "swap" ? swap_at : respawn_at) = 9;
+            run(90, 5714, 5715);
+            run(10, 58000, 57000);
+        } else if (scenario == "again") {
+            // Render without the game update, twice: the live pose and no write.
+            run(12, 16667, 16666);
+            for (int i = 0; i < 2; ++i, ++index) {
+                const physics_clock::FramePlan plan = physics_clock::planFrame(16667, 1.0);
+                now_us += 16667;
+                render(index, plan);
+            }
+            run(12, 16667, 16666);
+        } else {
+            std::fprintf(stderr, "FIXTURE unknown scenario %s\n", scenario.c_str());
+            return 2;
+        }
+    } catch (const std::exception& error) {
+        std::printf("X message=%s\n", error.what());
+    }
+    return 0;
+}

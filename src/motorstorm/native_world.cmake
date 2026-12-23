@@ -22,7 +22,7 @@ option(PORT_VEHICLE_STEP_LOG "Bind the vehicle step rate observers" OFF)
 option(PORT_NATIVE_VEHICLE_BATCH "Bind the native vehicle batch execution and verification hooks" OFF)
 option(PORT_NATIVE_BIND_AUTO "Bind the native renderer::Technique::BindAutoParams" OFF)
 option(PORT_NATIVE_SHADOW_PASS "Bind the native shadow pass producer hooks of issue 333" OFF)
-option(PORT_NATIVE_POSE_INTERPOLATION "Bind the nine render pose interpolation hooks of issue 333" OFF)
+option(PORT_NATIVE_POSE_INTERPOLATION "Bind the ten render pose interpolation hooks of issue 333" OFF)
 set(PORT_TARGET_ELF "" CACHE FILEPATH "Original ELF for verified native game binding")
 
 function(motorstorm_bind_world_transforms)

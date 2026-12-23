@@ -1130,6 +1130,53 @@ the displayed step per present against the step per tick:
 `python scripts/pose_uniformity.py RUN`. `python scripts/pose_uniformity.py
 --test` runs its test.
 
+### One presentation time (mode 3)
+
+`MS_POSE_INTERPOLATION=3` (`--pose-interp 3`) shows the vehicle, the rider and
+the chase camera at the same time of the simulation. It continues mode 2 for
+issue 561: with mode 2 the bike moved against the rider and the camera.
+
+Three causes in the code of modes 1 and 2:
+
+- The base matrix of a rider is in place at `Character + 0x10`
+  (`Character::UpdatePosition` 0x002340CC writes 64 bytes there and
+  `Character::SetSceneObjectTransforms` 0x005B3614 reads them there). The
+  module read the first word of the matrix as an address, so it never blended
+  the base. The fix of the address applies to each mode.
+- The windows around `CharacterSystem::Update` and `CameraSystem::Update` put
+  the blended pose of the vehicle into the inputs of the simulation: the rider
+  ragdoll, the arm IK and the springs of the camera then step from a pose that
+  was only for the screen.
+- The outputs of these two updates (the scene nodes and the bone matrices of
+  the rider, and the matrix and the field of view of the camera) were not
+  blended. They stepped once per tick while the vehicle moved at each present.
+
+Mode 3 has no window around the two updates. They read true poses, and the
+bytes of the simulation are the same with the switch on and off. The module
+records the outputs per tick and blends them only for the evaluate of the scene
+and for the Render, with the span and the weight of the vehicle (the table of
+mode 2). It then restores each word.
+
+| Pose | Address | Window |
+| --- | --- | --- |
+| Vehicle and rider base | as in mode 2 | evaluate and Render |
+| Scene nodes of the rider | hierarchy at `*(Character + 0x90) + 0xC` | evaluate |
+| Bone matrices of the rider | `*(Character + 0x68)`, count at `+0x70` | in the Render, after `CharacterSystem::PrepareForRender` 0x005BB924 |
+| Camera | view record `*(*(TOC - 0x3040))`: field of view at `+0`, matrix at `+0x10` | Render |
+
+Rotations use a slerp on the shorter way, with a lerp of the scale and of the
+translation. A wheel turns above 90 degrees in one tick at race speed, and a
+lerp of its axes makes it thin. A step above 8 m per tick of the span, a cut of
+the camera and another view record show the new pose at once.
+
+Check: `python scripts/check_pose_presentation.py`. Its fixture has a small
+simulation (a bike that speeds up, a rider that leans, a camera on a spring, a
+wheel with 2.2 rad per tick). Each shown value must be the value at one time,
+and the hash of the simulation must equal the run with the switch off. Mode 2
+fails both tests there.
+
+`MS_POSE_INTERPOLATION_LOG=1` adds one `[pose-camera]` line per Render.
+
 ### Guest proof of the model of the pose module
 
 The first host run of the module printed no `[pose]` line while the fixture

@@ -211,6 +211,10 @@ jobs:
         run: python scripts/check_native_shadow_pass.py
       - name: Native render pose interpolation binding, fixture and negative controls
         run: python scripts/check_pose_interpolation.py
+      - name: Audit the one presentation time of the pose module
+        run: python scripts/check_pose_presentation.py
+      - name: Relative motion reader self test
+        run: python scripts/pose_relative.py --test
       - name: Pose uniformity reader self test
         run: python scripts/pose_uniformity.py --test
       - name: Fidelity reader self test
@@ -796,6 +800,10 @@ jobs:
         run: python scripts/check_native_shadow_pass.py
       - name: Native render pose interpolation binding, fixture and negative controls
         run: python scripts/check_pose_interpolation.py
+      - name: Audit the one presentation time of the pose module
+        run: python scripts/check_pose_presentation.py
+      - name: Relative motion reader self test
+        run: python scripts/pose_relative.py --test
       - name: Pose uniformity reader self test
         run: python scripts/pose_uniformity.py --test
       - name: Fidelity reader self test

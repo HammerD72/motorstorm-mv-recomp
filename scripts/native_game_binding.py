@@ -282,8 +282,20 @@ POSE_RENDER = Contract(PRODUCTION.elf_sha256,
         ('func_0027096C', '6d7597ac4e9e494a291872fa83e71d55df73f0c56dc58f48dba7a40aeaf5c1e6'),
         ('func_006E3474', '1208ab19350daa521c76b21e0421776a259ea96a7647fdd4004deb466f078b69'),
     ))
+# Mode 3 (issue 561): the bone matrices of the riders, made inside Render. The
+# companions pin the guest layout that mode 3 reads: the scene nodes and the bone
+# matrices of a Character, the view record of the camera and its cut flag.
+POSE_PREPARE = Contract(PRODUCTION.elf_sha256,
+    'bd35502c50466c2b9f65d772729ff1c10578ac9be35e368e02888fb5578c8ee6',
+    'func_005BB924', 'game_original_pose_prepare_characters', 'motorstorm_pose_prepare_characters',
+    companions=(
+        ('func_005B319C', '2e21252601f3faa7706af640167c94bcdc01f9b3ede210698a78eb68fed53bf6'),
+        ('func_005B3614', '5a383b334fcd48a61d4c1fa0549dbbeb53197f0bac44291567faf2a018fcaba7'),
+        ('func_00274BA0', '60df87ad03ed49ffd535072af91ce7eafcfb56fbb414c9689dd6ce232f386a4b'),
+        ('func_001ECBF4', 'eed6efec9b1fa0bd21293a6f963cbabeb7b2c5bb7a380374749da2d94cb59f72'),
+    ))
 POSE_INTERPOLATION = (POSE_SYNC, POSE_VEHICLE_SYNC, POSE_RIDER_SYNC, POSE_SET_LOCAL_TO_WORLD,
-    POSE_SET_LOCAL_TO_PARENT, POSE_CHARACTER, POSE_CAMERA, POSE_EVALUATE, POSE_RENDER)
+    POSE_SET_LOCAL_TO_PARENT, POSE_CHARACTER, POSE_CAMERA, POSE_EVALUATE, POSE_RENDER, POSE_PREPARE)
 
 
 def digest(path):
