@@ -208,8 +208,8 @@ def fixture(workload):
             .replace('@SMALL8@',str(oracle(data[:8192])))
             .replace('@OVERSIZED@',oversized).replace('@CHANGED@',','.join(changed)))
 def build(compiler,directory,workload,header):
-    source=directory/'test.c';source.write_text(fixture(workload))
-    (directory/'spu_fingerprint_cache.h').write_text(header)
+    source=directory/'test.c';source.write_text(fixture(workload),encoding='utf-8')
+    (directory/'spu_fingerprint_cache.h').write_text(header,encoding='utf-8')
     exe=directory/('test.exe' if os.name=='nt' else 'test')
     if os.name=='nt':command=[compiler,'/nologo','/TC','/O2','/UNDEBUG','/D_CRT_SECURE_NO_WARNINGS','/I'+str(directory),str(source),'/Fe:'+str(exe)]
     else:command=[compiler,'-std=gnu11','-O2','-UNDEBUG','-Wall','-Wextra','-Werror','-pthread','-I'+str(directory),str(source),'-o',str(exe)]
@@ -236,7 +236,7 @@ def main():
     parser.add_argument('--launcher',type=Path,default=LAUNCHER)
     parser.add_argument('--operations',type=Path,default=OPERATIONS)
     args=parser.parse_args()
-    header,workload,workload_header,launcher,operations=(p.read_text() for p in (args.header,args.workload,args.workload_header,args.launcher,args.operations))
+    header,workload,workload_header,launcher,operations=(p.read_text(encoding='utf-8') for p in (args.header,args.workload,args.workload_header,args.launcher,args.operations))
     audit(header,workload,workload_header,launcher,operations)
     # The header mutants keep every audited text: only the built fixture rejects them.
     for name,before,after,mode in HEADER_MUTANTS:
