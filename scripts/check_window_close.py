@@ -40,9 +40,9 @@ int main(void) {
 }
 '''
 MUTANTS = {
-    'an open window ends the run': ('if (!closed || state == 2) return;', 'if (state == 2) return;'),
-    'no grace period': ('if (now_ms < end_ms) return;', ''),
-    'never ends': ('if (now_ms < end_ms) return;', 'return;'),
+    'an open window ends the run': ('if (!closed || state == 2) return;', 'if ((void)closed, state == 2) return;'),
+    'no grace period': ('if (now_ms < end_ms) return;', '(void)end_ms;'),
+    'never ends': ('if (now_ms < end_ms) return;', '(void)end_ms; return;'),
     'end moves with each tick': ('if (now_ms < end_ms) return;',
                                  'if (now_ms < end_ms) { end_ms = now_ms + CLOSE_EXIT_GRACE_MS; return; }'),
     'no profile': ('    pgo_profile_flush();\n', ''),
