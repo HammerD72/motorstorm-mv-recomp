@@ -56,7 +56,7 @@ int main(void) {
         else if (op < 3) { r->res = NULL; cpu_surface_view_update(r); }
         else if (op < 6) { r->gpu_generation++; cpu_surface_view_update(r); }
         else if (op < 9) { r->cpu_generation = r->gpu_generation; cpu_surface_view_update(r); }
-        else if (op < 11 && recorded_count < 60) record(0x100 + draw(SPACE / 128) * 128, 128, draw(40) ? 1 + draw(8) : 0);
+        else if (op < 11 && recorded_count < 60) { u32 at = 0x100 + draw(SPACE / 128) * 128, rows = draw(40) ? 1 + draw(8) : 0; record(at, 128, rows); }
         else if (op < 13) { cpu_surface_batch_submitted(); recorded_count = 0; unknown = 0; }
         else {
             static u32 last[2]; int write = (int)draw(2), whole; u32 n = sizes[draw(6)];
@@ -87,7 +87,7 @@ MUTANTS = [
      "    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}"),
     ("ignores-version", " || n->version!=cpu_surface_view_load(&s_cpu_surface_extent_version))return 0;", ")return 0;"),
     ("ignores-ready", "(sequence&1) || !cpu_surface_view_load(&n->view->ready) || ", "(sequence&1) || "),
-    ("ignores-end", " || (u64)address+bytes>n->end", ""),
+    ("ignores-end", " || (u64)address+bytes>n->end", " || !bytes"),
     ("ignores-unknown", "    if(unknown || meets)return 0;\n", "    (void)unknown;if(meets)return 0;\n"),
     ("ignores-recorded", "    if(unknown || meets)return 0;\n", "    (void)meets;if(unknown)return 0;\n"),
     ("two-surfaces", "        if(n.view)return 0;\n", ""),
