@@ -15,12 +15,16 @@ void motorstorm_rider_fall(ppu_context*);
 void motorstorm_bike_steering(ppu_context*);
 void motorstorm_weight_shift(ppu_context*);
 void motorstorm_time_mode_values(ppu_context*);
+void motorstorm_camera_shake(ppu_context*);
 
 static std::uint8_t memory[0x2000];
+static std::uint64_t main_step = 0; // T1: the slot of g_pGlobalVars gives the address 0x10
 static unsigned stores = 0;
 
 std::uint8_t vm_read8(std::uint64_t address) { return memory[address]; }
+std::uint64_t vm_read64(std::uint64_t) { return main_step; }
 std::uint32_t vm_read32(std::uint64_t address) {
+    if (address == 0xE829CC) return 0x1F00;
     std::uint32_t value = 0;
     std::memcpy(&value, memory + address, sizeof(value));
     return value;
@@ -90,6 +94,18 @@ void game_original_time_mode_values(ppu_context* ctx) {
     ctx->gpr[3] = 0x77;  // the game leaves another value there
 }
 
+// CameraShake::Update without its cosines: the output is the strength.
+static bool shake_vehicle = true;
+void game_original_camera_shake(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    if (!shake_vehicle) return;
+    put(self + 0x44, 0.7f * get(self + 0x44) + 0.3f * get(self + 0x48));
+    put(self + 4, get(self + 0x44));
+    for (unsigned i = 0; i < 16; i += 4) put(self + 0x14 + i, get(self + 0x14 + i) + get(self + 0x34 + i));
+    put(self + 0x48, get(self + 0x48) * 0.85f);
+    put(self + 0x4C, std::max(0.0f, get(self + 0x4C) - 0.8f));
+}
+
 static void rider() {
     std::memset(memory, 0, sizeof(memory));
     memory[controller + 0x8D] = 1;
@@ -149,6 +165,12 @@ int main(int argc, char** argv) {
         // A steady push of 40 m/s2, and a hit of 3 m/s at t = 1.
         std::printf("push %.3f\n", limit_of(rate, [](double t) { return 40.0 * t; }) / root);
         std::printf("hit %.3f\n", limit_of(rate, [](double t) { return t < 1.0 ? 0.0 : 3.0; }) / root);
+        // Noise of the seat: the velocity jumps by 6 m/s from call to call.
+        bool up = false;
+        std::printf("noise %.3f\n", limit_of(rate, [&up](double t) {
+                        up = !up;
+                        return t > 0 ? (up ? 3.0 : -3.0) : 0.0;
+                    }) / root);
         // A reset by the game: the velocity of the call before gets a new value.
         rider();
         for (unsigned i = 0; i < 40; ++i) fall(frame(rate, i), 5.0, 1e9);
@@ -204,6 +226,36 @@ int main(int argc, char** argv) {
         ctx.fpr[1] = 0;
         motorstorm_rider_apply_ragdoll(&ctx);
         std::printf("dt %.6f\n", ragdoll_dt);
+    } else if (mode == "shake") {
+        constexpr std::uint32_t shake = 0x1500;
+        rider();
+        word(0x1F00, 0x1E00);
+        for (unsigned i = 0; i < 4; ++i) put(shake + 0x34 + 4 * i, 0.5 + i);
+        put(shake + 0x48, 100.0);
+        put(shake + 0x4C, 60.0);
+        double time = 0;
+        for (unsigned i = 0; time < 0.4; ++i) {
+            // The steps of T1 are whole microseconds. The last one ends at 0.4 s.
+            main_step = static_cast<std::uint64_t>(1e6 * std::min(frame(rate, i), 0.4 - time) + 0.5);
+            if (!main_step) break;
+            time += static_cast<double>(main_step) * 1e-6;
+            ppu_context ctx{};
+            ctx.gpr[3] = shake;
+            motorstorm_camera_shake(&ctx);
+        }
+        std::printf("phase %.4f %.4f\nimpact %.4f\ndaze %.4f\nstrength %.4f %.4f\n", get(shake + 0x14), get(shake + 0x20),
+                    get(shake + 0x48), get(shake + 0x4C), get(shake + 0x44), get(shake + 4));
+        // A pause, and a camera without a vehicle.
+        const std::vector<std::uint8_t> kept(memory + shake, memory + shake + 0x60);
+        ppu_context ctx{};
+        ctx.gpr[3] = shake;
+        main_step = 0;
+        motorstorm_camera_shake(&ctx);
+        std::printf("pause %d\n", std::memcmp(kept.data() + 0x14, memory + shake + 0x14, 0x10) ? 1 : 0);
+        shake_vehicle = false;
+        main_step = 5700;
+        motorstorm_camera_shake(&ctx);
+        std::printf("none %d\n", std::memcmp(kept.data() + 0x14, memory + shake + 0x14, 0x10) ? 1 : 0);
     } else if (mode == "rate") {
         // A frame of 5.7 ms that changes the time rate, another time mode, no
         // chosen step, a long frame.

@@ -612,7 +612,7 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 
 Without `MS_PHYSICS_HZ` the game makes one Havok step per frame, and the step has
 the length of the frame before. Some code of the game assumes that a frame is
-1/30 s, or that two frames in a row have the same length. Four switches correct
+1/30 s, or that two frames in a row have the same length. Five switches correct
 that code. Each is off by default (`0` or unset), takes `0` or `1`, and has no
 effect on the physics rate:
 
@@ -620,8 +620,9 @@ effect on the physics rate:
 |---|---|
 | `MS_STEP_SMOOTH=1` | T1 gets an even step: the mean frame time plus 5 % of the distance to the wall clock, at most 15 % of the mean. The game keeps the time of the wall clock. `MS_FIXED_STEP` and `MS_DYNAMIC_FPS=1` have priority. |
 | `MS_RIDER_NEXT_STEP=1` | `Character::ApplyRagdoll` `0x237FC4` gives the rider's body the velocity that reaches the seat in the *next* Havok step, which is the step that applies it. The game uses the step of this frame. It needs a step that is known before the frame: `MS_STEP_SMOOTH=1`, `MS_FIXED_STEP` or `MS_DYNAMIC_FPS=1`. |
-| `MS_RIDER_FALL_TIME=1` | `RagDollController::ShouldRagdollDie` `0x240584` compares the velocity of the rider with the velocity 1/30 s before. The game compares with the call before and multiplies by the constant 30, which is right only at 30 frames per second. |
+| `MS_RIDER_FALL_TIME=1` | `RagDollController::ShouldRagdollDie` `0x240584` compares the mean velocity of the last 1/30 s with that of the 1/30 s before. The game compares two calls and multiplies by the constant 30, which is right only at 30 frames per second. |
 | `MS_BIKE_FILTER_TIME=1` | Two filters of a bike keep the speed of the console: the steer (`Steering::setBikeSteering` `0x653AA8`, 0.9 / 0.1 per half step) and the weight shift of the rider (`Weightshift::CalculateNewCMPos` `0x656C00`, 0.8 / 0.2 per half step). The game has no time in them, so at 175 frames per second they run almost six times faster. |
+| `MS_CAMERA_SHAKE_TIME=1` | `CameraShake::Update` `0x1DDF7C` moves its phases, its strength and its decay by the step of T1. The game moves them by a fixed amount per frame. |
 
 `MS_RIDER_FALL_LOG=1` prints one `[fall]` line per rider and second, and one per
 fall: `change` is the velocity change per second of the fall test, `most` the

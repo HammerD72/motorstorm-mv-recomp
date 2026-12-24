@@ -14,6 +14,7 @@ void game_original_rider_fall(ppu_context*);
 void game_original_bike_steering(ppu_context*);
 void game_original_weight_shift(ppu_context*);
 void game_original_time_mode_values(ppu_context*);
+void game_original_camera_shake(ppu_context*);
 
 namespace {
 // MS_RIDER_NEXT_STEP=1: Character::ApplyRagdoll 0x237FC4 takes the step of the
@@ -26,7 +27,8 @@ bool nextStep() {
     return value;
 }
 
-// MS_RIDER_FALL_TIME=1: the fall test compares with the velocity 1/30 s ago.
+// MS_RIDER_FALL_TIME=1: the fall test compares the mean velocities of two
+// periods of 1/30 s, as the console does with its frames.
 // RagDollController::ShouldRagdollDie 0x240584 lets the rider fall when
 // |velocity - velocity at the call before| x 30 is above a limit: the change
 // per second at the 30 frames per second of the console. The 30 is a constant
@@ -48,6 +50,16 @@ bool fallTime() {
 //   (0x656C30). 75 ms on the console, 13 ms at 175 frames per second.
 bool filterTime() {
     static const bool value = step_smooth::readSwitch("MS_BIKE_FILTER_TIME");
+    return value;
+}
+
+// MS_CAMERA_SHAKE_TIME=1: the shake of the camera keeps its speed.
+// CameraShake::Update 0x1DDF7C runs once per frame and has no time in it. Per
+// call it moves four phases by a fixed angle, takes 0.3 of the distance to the
+// wanted strength and lets the impact and the daze of a crash decay. At 175
+// frames per second the camera shakes six times faster than on the console.
+bool shakeTime() {
+    static const bool value = step_smooth::readSwitch("MS_CAMERA_SHAKE_TIME");
     return value;
 }
 
@@ -96,53 +108,64 @@ float distance(const Vector& a, const Vector& b) {
 
 bool same(const Vector& a, const Vector& b) { return !std::memcmp(&a, &b, sizeof(a)); }
 
-// The velocities of one rider over the last 1/30 s.
+// The way of one rider over the last two frames of the console. The velocity of
+// a body of the rider is a command: its distance to the seat divided by the step.
+// At short steps one value holds much noise, and the sum of the way does not.
 struct Rider {
-    static constexpr unsigned size = 64;
+    static constexpr unsigned size = 256;
     std::uint32_t self = 0;
     unsigned count = 0, first = 0;
-    double time[size] = {};
-    Vector velocity[size];
-    double now = 0;
+    double time[size] = {}, way[size][3] = {};
+    Vector start, last;
 
     unsigned at(unsigned i) const { return (first + i) % size; }
 
-    void start(const Vector& value) {
+    void begin(const Vector& value) {
         count = 1;
         first = 0;
-        now = 0;
         time[0] = 0;
-        velocity[0] = value;
+        way[0][0] = way[0][1] = way[0][2] = 0;
+        start = last = value;
     }
 
     void add(double seconds, const Vector& value) {
-        now += seconds;
         if (count == size) {
             first = at(1);
             --count;
         }
-        time[at(count)] = now;
-        velocity[at(count)] = value;
+        const unsigned from = at(count - 1), to = at(count);
+        time[to] = time[from] + seconds;
+        way[to][0] = way[from][0] + seconds * value.x;
+        way[to][1] = way[from][1] + seconds * value.y;
+        way[to][2] = way[from][2] + seconds * value.z;
         ++count;
+        last = value;
         // One sample at or before the start of the window stays.
-        while (count > 2 && time[at(1)] <= now - consoleFrame) {
+        while (count > 2 && time[at(1)] <= time[to] - 2 * consoleFrame) {
             first = at(1);
             --count;
         }
     }
 
-    // The velocity `seconds` from now and 1/30 s before that.
-    Vector before(double seconds) const {
-        const double wanted = now + seconds - consoleFrame;
-        if (wanted <= time[at(0)]) return velocity[at(0)];
+    // The way along one axis at `when`. The start velocity holds before the
+    // first sample.
+    double wayAt(double when, unsigned axis) const {
+        const float startAxis[] = {start.x, start.y, start.z};
+        if (when <= time[at(0)]) return way[at(0)][axis] + (when - time[at(0)]) * startAxis[axis];
         for (unsigned i = 1; i < count; ++i) {
             const double a = time[at(i - 1)], b = time[at(i)];
-            if (wanted > b) continue;
-            const float part = b > a ? static_cast<float>((wanted - a) / (b - a)) : 1.0f;
-            const Vector &p = velocity[at(i - 1)], &q = velocity[at(i)];
-            return {p.x + part * (q.x - p.x), p.y + part * (q.y - p.y), p.z + part * (q.z - p.z)};
+            if (when > b) continue;
+            const double part = b > a ? (when - a) / (b - a) : 1.0;
+            return way[at(i - 1)][axis] + part * (way[at(i)][axis] - way[at(i - 1)][axis]);
         }
-        return velocity[at(count - 1)];
+        return way[at(count - 1)][axis];
+    }
+
+    // The mean velocity of the last 1/30 s minus that of the 1/30 s before.
+    float change(unsigned axis) const {
+        const double now = time[at(count - 1)];
+        const double middle = wayAt(now - consoleFrame, axis);
+        return static_cast<float>((wayAt(now, axis) - 2 * middle + wayAt(now - 2 * consoleFrame, axis)) / consoleFrame);
     }
 };
 
@@ -153,6 +176,12 @@ double keptPart(double part, double seconds) { return std::pow(part, seconds / c
 // A half step of the length of the console (30 frames per second, or a tick of
 // 1/30 s) keeps the bytes of the game.
 bool ownLength(double seconds) { return std::fabs(seconds - consoleHalfStep) < 1e-5; }
+
+// CameraShake: four phases, their steps, the strength, the wanted strength and the daze.
+constexpr std::uint32_t phaseOffset = 0x14, phaseStepOffset = 0x34, strengthOffset = 0x44, impactOffset = 0x48,
+                        dazeOffset = 0x4C;
+// The step of T1 (GlobalVars + 0x50 + 0x10), in microseconds, through the TOC slot of g_pGlobalVars.
+constexpr std::uint32_t globalVarsSlot = 0xE829CC, mainStepOffset = 0x60;
 
 constexpr std::uint32_t rateOffset = 0x14;      // TimeMode: the time rate
 constexpr double havokClamp = 0.050847456;      // HavokUpdate cuts a longer step
@@ -221,12 +250,14 @@ void motorstorm_rider_fall(ppu_context* ctx) {
         // The game sets the velocity of the call before after a reset and at the
         // start of a ride: the window starts there again.
         const Vector before = readVector(self + beforeOffset);
-        if (!rider.count || !same(before, rider.velocity[rider.at(rider.count - 1)])) rider.start(before);
-        const Vector past = rider.before(dt);
-        writeFloat(self + beforeOffset, past.x);
-        writeFloat(self + beforeOffset + 4, past.y);
-        writeFloat(self + beforeOffset + 8, past.z);
+        if (!rider.count || !same(before, rider.last)) rider.begin(before);
         rider.add(dt, velocity);
+        // A frame of 1/30 s or longer keeps the test of the game.
+        if (dt < consoleFrame - 1e-5) {
+            writeFloat(self + beforeOffset, velocity.x - rider.change(0));
+            writeFloat(self + beforeOffset + 4, velocity.y - rider.change(1));
+            writeFloat(self + beforeOffset + 8, velocity.z - rider.change(2));
+        }
     }
     const float change = 30.0f * distance(velocity, readVector(self + beforeOffset));
     game_original_rider_fall(ctx);
@@ -278,4 +309,41 @@ void motorstorm_time_mode_values(ppu_context* ctx) {
     const auto stepUs = static_cast<std::int64_t>(readFloat(mode + rateOffset) * static_cast<float>(chosen.us));
     vm_write64(mode, static_cast<std::uint64_t>(stepUs));
     step_smooth::nextStepSeconds() = std::min(static_cast<double>(stepUs) * 1e-6, havokClamp);
+}
+
+void motorstorm_camera_shake(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    const std::uint32_t globals = shakeTime() ? vm_read32(vm_read32(globalVarsSlot)) : 0;
+    if (!globals) {
+        game_original_camera_shake(ctx);
+        return;
+    }
+    // The time of this call in frames of the console.
+    const double frames =
+        std::clamp(static_cast<double>(vm_read64(globals + mainStepOffset)) * 1e-6, 0.0, havokClamp) / consoleFrame;
+    if (std::fabs(frames - 1.0) < 1e-3) {
+        game_original_camera_shake(ctx);
+        return;
+    }
+    float phase[4];
+    for (std::uint32_t i = 0; i < 4; ++i) phase[i] = readFloat(self + phaseOffset + 4 * i);
+    const double strength = readFloat(self + strengthOffset), impact = readFloat(self + impactOffset);
+    const double daze = readFloat(self + dazeOffset);
+    // The function takes 0.3 of the way to the impact and then shakes with the
+    // result. It gets the strength that makes this result the wanted one.
+    constexpr double part = 0.7;
+    const double wanted = impact + (strength - impact) * std::pow(part, frames);
+    writeFloat(self + strengthOffset, static_cast<float>((wanted - (1.0 - part) * impact) / part));
+    game_original_camera_shake(ctx);
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        // A camera without a vehicle returns before the phases move.
+        if (readFloat(self + phaseOffset + 4 * i) == phase[i]) continue;
+        const double step = readFloat(self + phaseStepOffset + 4 * i);
+        writeFloat(self + phaseOffset + 4 * i, static_cast<float>(phase[i] + frames * step));
+    }
+    const double impactAfter = readFloat(self + impactOffset), dazeAfter = readFloat(self + dazeOffset);
+    if (impact > 0 && impactAfter > 0)
+        writeFloat(self + impactOffset, static_cast<float>(impact * std::pow(impactAfter / impact, frames)));
+    if (daze > dazeAfter)
+        writeFloat(self + dazeOffset, static_cast<float>(std::max(0.0, daze - frames * (daze - dazeAfter))));
 }

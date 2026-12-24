@@ -111,7 +111,7 @@ FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
 # Code that assumes the 1/30 s frame of the console (src/motorstorm/short_steps.cpp):
 # Character::ApplyRagdoll 0x237FC4 and RagDollController::ShouldRagdollDie 0x240584
-# in unit 001, Steering::setBikeSteering 0x653AA8 and
+# in unit 001, CameraShake::Update 0x1DDF7C, Steering::setBikeSteering 0x653AA8 and
 # Weightshift::CalculateNewCMPos 0x656C00 and TimeMode::updateValues 0x672CC8 in
 # unit 003.
 RIDER_APPLY_RAGDOLL = Contract(PRODUCTION.elf_sha256,
@@ -129,7 +129,10 @@ WEIGHT_SHIFT = Contract(PRODUCTION.elf_sha256,
 TIME_MODE_VALUES = Contract(PRODUCTION.elf_sha256,
     'd1bb45036d059d2426220bd95944590579ac962b52a277c95ecaf25fde45a007',
     'func_00672CC8', 'game_original_time_mode_values', 'motorstorm_time_mode_values')
-SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT, TIME_MODE_VALUES)
+CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
+    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
+    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
+SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT, TIME_MODE_VALUES, CAMERA_SHAKE)
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
