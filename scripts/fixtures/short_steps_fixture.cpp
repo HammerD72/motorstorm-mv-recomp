@@ -18,8 +18,10 @@ void motorstorm_bike_steering(ppu_context*);
 void motorstorm_weight_shift(ppu_context*);
 void motorstorm_steer_weights(ppu_context*);
 void motorstorm_camera_shake(ppu_context*);
+void motorstorm_vehicle_phase3(ppu_context*);
+void motorstorm_vehicle_phase7(ppu_context*);
 
-static std::uint8_t memory[0x2000];
+static std::uint8_t memory[0x6000];
 static std::uint64_t main_step = 0; // T1: the slot of g_pGlobalVars gives the address 0x10
 static unsigned stores = 0;
 
@@ -115,6 +117,21 @@ void game_original_camera_shake(ppu_context* ctx) {
     for (unsigned i = 0; i < 16; i += 4) put(self + 0x14 + i, get(self + 0x14 + i) + get(self + 0x34 + i));
     put(self + 0x48, get(self + 0x48) * 0.85f);
     put(self + 0x4C, std::max(0.0f, get(self + 0x4C) - 0.8f));
+}
+
+// GameVehicleAction: the velocity of the body goes to the vehicle and back.
+constexpr std::uint32_t action = 0x2000, other = 0x2100, vehicle = 0x3000, body = 0x5000;
+static unsigned phases = 0;
+void game_original_vehicle_phase3(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    for (const std::uint32_t offset : {0x1224u, 0x1384u})
+        word(vm_read32(self + 4) + offset, vm_read32(vm_read32(self + 8) + 0x184));
+    ++phases;
+}
+void game_original_vehicle_phase7(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    word(vm_read32(self + 8) + 0x184, vm_read32(vm_read32(self + 4) + 0x1384));
+    ++phases;
 }
 
 static double slow = 1; // the time rate of T1
@@ -288,6 +305,67 @@ int main(int argc, char** argv) {
             }
             std::printf("lean %.4f %.4f %.4f %.4f\n", get(controller + 0x32C), get(controller + 0x330), get(0x700), get(0x704));
         }
+    } else if (mode == "rest") {
+        // A parked bike of 180 kg on two tyres, with the order of the game: two
+        // half steps of 8 sub-steps, the first of which gives no force, and then
+        // the gravity of the whole step. The numbers are those of a memory dump.
+        constexpr double mass = 180, spring = 33000, damper = 8000, gravity = 9.81;
+        rider();
+        word(action + 4, vehicle);
+        word(action + 8, body);
+        word(other + 4, vehicle);
+        word(other + 8, body);
+        double depth = 0.02, time = 0, mean = 0, load = 0, weight = 0;
+        for (unsigned i = 0; time < 4.0; ++i) {
+            const double step = frame(rate, i);
+            for (unsigned half = 0; half < 2; ++half) {
+                ppu_context ctx{};
+                ctx.gpr[3] = action;
+                ctx.fpr[1] = step / 2;
+                const double before = get(body + 0x184);
+                motorstorm_vehicle_phase3(&ctx);
+                if (get(body + 0x184) != static_cast<float>(before)) std::printf("at the body changes\n");
+                double up = get(vehicle + 0x1384);
+                for (unsigned sub = 1; sub < 8; ++sub) {
+                    const double force = std::max(0.0, spring * depth - damper * up);
+                    up += force / mass * step / 16;
+                    if (time > 3.0) load += force * step / 16;
+                }
+                put(vehicle + 0x1384, up);
+                put(vehicle + 0x1224, up);
+                ctx = ppu_context{};
+                ctx.gpr[3] = action;
+                ctx.fpr[1] = step / 2;
+                motorstorm_vehicle_phase7(&ctx);
+                if (get(vehicle + 0x1224) != get(vehicle + 0x1384)) std::printf("at the two speeds differ\n");
+            }
+            put(body + 0x184, get(body + 0x184) - gravity * step);
+            depth -= get(body + 0x184) * step;
+            time += step;
+            if (time > 3.0) mean += step * depth, weight += step;
+        }
+        std::printf("depth %.5f\nload %.2f\n", mean / weight, load / weight);
+        // An end without a start, a start of another vehicle, and a pause change nothing.
+        put(body + 0x184, 1.0);
+        put(vehicle + 0x1384, 2.0);
+        put(vehicle + 0x1224, 2.0);
+        ppu_context ctx{};
+        ctx.gpr[3] = action;
+        ctx.fpr[1] = 0.003;
+        motorstorm_vehicle_phase7(&ctx);
+        std::printf("alone %.4f\n", get(body + 0x184));
+        put(body + 0x184, 1.0);
+        ctx.gpr[3] = other;
+        motorstorm_vehicle_phase3(&ctx);
+        std::printf("start %.4f\n", get(vehicle + 0x1384));
+        put(vehicle + 0x1384, 2.0);
+        ctx.gpr[3] = action;
+        motorstorm_vehicle_phase7(&ctx);
+        std::printf("other %.4f\n", get(body + 0x184));
+        put(body + 0x184, 1.0);
+        ctx.fpr[1] = 0;
+        motorstorm_vehicle_phase3(&ctx);
+        std::printf("pause %.4f\nphases %u\n", get(vehicle + 0x1384), phases % 2);
     } else if (mode == "shake") {
         slow = argc > 3 ? 0.25 : 1.0;
         constexpr std::uint32_t shake = 0x1500;

@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SWITCHES = ("MS_STEP_SMOOTH", "MS_RIDER_NEXT_STEP", "MS_RIDER_FALL_TIME", "MS_RIDER_FALL_LOG", "MS_BIKE_FILTER_TIME",
-            "MS_RIDER_LEAN_TIME", "MS_CAMERA_SHAKE_TIME")
+            "MS_RIDER_LEAN_TIME", "MS_CAMERA_SHAKE_TIME", "MS_VEHICLE_GRAVITY_TIME")
 CONTEXT = """#pragma once
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };
@@ -56,6 +56,15 @@ MUTANTS = {
     "shake daze per call": ("short_steps.cpp", "daze - frames * (daze - dazeAfter)", "dazeAfter"),
     "shake strength per call": ("short_steps.cpp", "(strength - impact) * std::pow(part, frames)", "(strength - impact) * part"),
     "shake phase without a vehicle": ("short_steps.cpp", "        if (readFloat(self + phaseOffset + 4 * i) == phase[i]) continue;\n", ""),
+    "gravity of the half step": ("short_steps.cpp", "const double step = 2.0 * ctx->fpr[1];", "const double step = ctx->fpr[1];"),
+    "gravity of the whole frame": ("short_steps.cpp", "9.81 * (consoleFrame - step) / 2)", "9.81 * (consoleFrame - step))"),
+    "gravity pulls down": ("short_steps.cpp", "before + missing.speed", "before - missing.speed"),
+    "gravity stays in the body": ("short_steps.cpp", "    writeFloat(speed, before);\n", ""),
+    "gravity stays in the vehicle": ("short_steps.cpp", "readFloat(vehicle + offset) - missing.speed", "readFloat(vehicle + offset)"),
+    "gravity of one speed": ("short_steps.cpp", "{chassisSpeedOffset, bodySpeedOffset}", "{chassisSpeedOffset + 0x100, bodySpeedOffset}"),
+    "gravity taken twice": ("short_steps.cpp", "            missing.speed = 0;\n", ""),
+    "gravity of another vehicle": ("short_steps.cpp", "if (entry.action == action) return entry;", "if (entry.action || action) return entry;"),
+    "gravity of a long step": ("short_steps.cpp", "step < consoleFrame - 2e-5 ?", "step < 1.0 ?"),
     "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
     "step without the pull": ("step_smooth.h", "pull * (behindUs - meanUs)", "0 * (behindUs - meanUs)"),
     "step without a limit": ("step_smooth.h", "constexpr double most = 0.15", "constexpr double most = 1e9"),
@@ -169,6 +178,23 @@ def main():
         for rate in ("30", "175"):
             on, off = (run(exe, "lean", rate, "no pause", MS_RIDER_LEAN_TIME=switch)[1] for switch in "10")
             expect((on == off) == (rate == "30"), f"bytes of the lean at {rate}")
+        # The bike stands as deep in its tyres as on the console (107 mm). Without the
+        # switch it is 25 mm higher at 60 and 39 mm at 175 frames per second. The mean
+        # speed is right; its course inside the step leaves 6 mm.
+        console = values(run(exe, "rest", "30")[1])
+        for rate in ("30", "60", "175", "uneven", "20"):
+            text = run(exe, "rest", rate, MS_VEHICLE_GRAVITY_TIME="1")[1]
+            rest = values(text)
+            if rate != "20":
+                expect(abs(rest["depth"][0] - console["depth"][0]) < 0.0065, f"rest at {rate}: {text} console {console}")
+            expect(close(rest["load"][0], 180 * 9.81, 0.05), f"load at {rate}: {text}")
+            expect("changes" not in text and "differ" not in text, f"speeds at {rate}: {text[:200]}")
+            # 9.81 x (1/30 - 0.006) / 2 on top of the speed of the body.
+            expect(rest["alone"] == [2] and rest["other"] == [2] and rest["start"] == [1.1341] and rest["pause"] == [1]
+                   and rest["phases"] == [0], f"vehicles at {rate}: {text}")
+        for rate in ("30", "20", "175"):
+            on, off = (run(exe, "rest", rate, MS_VEHICLE_GRAVITY_TIME=switch)[1].split("alone")[0] for switch in "10")
+            expect((on == off) == (rate != "175"), f"bytes of the vehicles at {rate}")
         code, text, _ = run(exe, "smooth")
         largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
         # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.

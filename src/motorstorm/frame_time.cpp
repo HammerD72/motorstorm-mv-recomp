@@ -98,17 +98,26 @@ const FixedGrid* fixedGrid() {
 }
 
 // MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps of each half
-// step to the count of the console. The default (unset or 0) writes no word.
-// When unset and MS_DYNAMIC_FPS=1, enables the mode.
-bool vehicleSubsteps() {
-    static const bool value = [] {
+// step to the count of the console, for a step of T1 from 14 to 28 ms. The
+// value all does so for each step up to the cap of the game. The default (unset
+// or 0) writes no word. When unset and MS_DYNAMIC_FPS=1, enables the mode 8.
+enum class Substeps { off, window, all };
+Substeps vehicleSubstepMode() {
+    static const Substeps value = [] {
         const char* mode = std::getenv("MS_VEHICLE_SUBSTEPS");
-        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "8"))
-            throw std::runtime_error("MS_VEHICLE_SUBSTEPS must be 0 or 8");
-        return mode ? std::strcmp(mode, "0") != 0 : dynamicFps();
+        if (!mode)
+            return dynamicFps() ? Substeps::window : Substeps::off;
+        if (!std::strcmp(mode, "0"))
+            return Substeps::off;
+        if (!std::strcmp(mode, "8"))
+            return Substeps::window;
+        if (!std::strcmp(mode, "all"))
+            return Substeps::all;
+        throw std::runtime_error("MS_VEHICLE_SUBSTEPS must be 0, 8 or all");
     }();
     return value;
 }
+bool vehicleSubsteps() { return vehicleSubstepMode() != Substeps::off; }
 
 // MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf (0x7F800000) in GOT 0xE915B0 once,
 // so applyActionPreUpdate never takes the cap branch (count = 8) below
@@ -127,6 +136,7 @@ bool vehicleSubstepUncap() {
 // (0x6EF0(r2)) and caps count at 8 when half > word (0.01669449f).
 constexpr std::uint32_t kSubstepCapWord = 0xE915B0u;
 constexpr std::uint32_t kSubstepCapUncapBits = 0x7F800000u; // +inf
+constexpr float kSubstepCap = 0.0166944899f; // the constant of the ELF
 
 // GOT 0xE915B8. applyActionPreUpdate reads the word with lfs at 0x8A36A4 and
 // computes count = ceil(half x word), with half = the step of T1 x 0.5. No
@@ -415,7 +425,14 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     // constant of the ELF.
     if (vehicleSubsteps()) {
         std::uint32_t substep = 0;
-        if (0.014f < t1 && t1 < 0.028f) {
+        // The part of a half step that adds the forces to the body runs
+        // count - 1 times (0x8A32E8): the body gets (count - 1) / count of them.
+        // The console has the count 8 at each step. With the constant of the ELF
+        // the count at 175 fps is 2, and the body gets half of the forces.
+        const bool all = vehicleSubstepMode() == Substeps::all;
+        const float low = all ? 0.0f : 0.014f;
+        const float high = all ? 2.0f * kSubstepCap : 0.028f;
+        if (low < t1 && t1 < high) {
             const float forced = 7.5f / (0.5f * t1);
             std::memcpy(&substep, &forced, sizeof(substep));
         }

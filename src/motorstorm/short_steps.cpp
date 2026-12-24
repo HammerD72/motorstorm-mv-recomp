@@ -16,6 +16,8 @@ void game_original_bike_steering(ppu_context*);
 void game_original_weight_shift(ppu_context*);
 void game_original_steer_weights(ppu_context*);
 void game_original_camera_shake(ppu_context*);
+void game_original_vehicle_phase3(ppu_context*);
+void game_original_vehicle_phase7(ppu_context*);
 
 namespace {
 // MS_RIDER_NEXT_STEP=1: Character::ApplyRagdoll 0x237FC4 takes the step of the
@@ -73,6 +75,20 @@ bool leanTime() {
 // frames per second the camera shakes six times faster than on the console.
 bool shakeTime() {
     static const bool value = step_smooth::readSwitch("MS_CAMERA_SHAKE_TIME");
+    return value;
+}
+
+// MS_VEHICLE_GRAVITY_TIME=1: the wheels see the vertical speed of the console.
+// The vehicle code runs before the Havok step, and Havok adds the gravity of the
+// whole step at its end. So inside a step of the time dt a vehicle at rest seems
+// to move up, at g x dt / 2 on average, and the dampers of the tyres and of the
+// suspension pull it down. At 30 frames per second that is 0.16 m/s, and the
+// game places its vehicles with that pull. At 175 frames per second the pull is
+// almost gone, and a parked bike stands 4.6 cm higher. The vehicle code gets the
+// missing speed on top, and the velocity that it gives back loses it again. The
+// slow motion of a crash keeps the value, so the vehicles keep their height.
+bool gravityTime() {
+    static const bool value = step_smooth::readSwitch("MS_VEHICLE_GRAVITY_TIME");
     return value;
 }
 
@@ -228,6 +244,25 @@ double consoleFrames() {
 
 // Character: the two filtered weights of the lean poses and the kind of its vehicle.
 constexpr std::uint32_t leanOffset = 0x32C, kindOffset = 0x368;
+
+// GameVehicleAction: the vehicle and its body. Vehicle: the vertical velocity of
+// the chassis and the one that goes back to the body.
+constexpr std::uint32_t vehicleOffset = 4, bodyOffset = 8, chassisSpeedOffset = 0x1224, bodySpeedOffset = 0x1384;
+
+// The speed that each vehicle got at the start of its half step.
+struct MissingSpeed {
+    std::uint32_t action = 0;
+    float speed = 0;
+};
+MissingSpeed& missingSpeedOf(std::uint32_t action) {
+    static thread_local MissingSpeed entries[64];
+    static thread_local unsigned turn = 0;
+    for (MissingSpeed& entry : entries)
+        if (entry.action == action) return entry;
+    MissingSpeed& entry = entries[turn++ % 64];
+    entry = {action, 0};
+    return entry;
+}
 
 constexpr unsigned maxRiders = 32;
 Rider& riderOf(std::uint32_t self) {
@@ -398,4 +433,42 @@ void motorstorm_camera_shake(ppu_context* ctx) {
         writeFloat(self + impactOffset, static_cast<float>(impact * std::pow(impactAfter / impact, frames)));
     if (daze > dazeAfter)
         writeFloat(self + dazeOffset, static_cast<float>(std::max(0.0, daze - frames * (daze - dazeAfter))));
+}
+
+// GameVehicleAction::applyActionPhase3 0x65495C: the start of a half step. It
+// copies the velocity of the body to the vehicle.
+void motorstorm_vehicle_phase3(ppu_context* ctx) {
+    const double step = 2.0 * ctx->fpr[1];
+    if (!gravityTime() || !(step > 0)) {
+        game_original_vehicle_phase3(ctx);
+        return;
+    }
+    const auto action = static_cast<std::uint32_t>(ctx->gpr[3]);
+    MissingSpeed& missing = missingSpeedOf(action);
+    missing.speed = step < consoleFrame - 2e-5 ? static_cast<float>(9.81 * (consoleFrame - step) / 2) : 0.0f;
+    if (missing.speed == 0.0f) {
+        game_original_vehicle_phase3(ctx);
+        return;
+    }
+    const std::uint32_t speed = vm_read32(action + bodyOffset) + velocityOffset + 4;
+    const float before = readFloat(speed);
+    writeFloat(speed, before + missing.speed);
+    game_original_vehicle_phase3(ctx);
+    writeFloat(speed, before);
+}
+
+// GameVehicleAction::applyActionPhase7 0x656ACC: the end of a half step. It
+// gives the velocity of the vehicle to the body.
+void motorstorm_vehicle_phase7(ppu_context* ctx) {
+    if (gravityTime()) {
+        const auto action = static_cast<std::uint32_t>(ctx->gpr[3]);
+        MissingSpeed& missing = missingSpeedOf(action);
+        if (missing.speed != 0.0f) {
+            const std::uint32_t vehicle = vm_read32(action + vehicleOffset);
+            for (const std::uint32_t offset : {chassisSpeedOffset, bodySpeedOffset})
+                writeFloat(vehicle + offset, readFloat(vehicle + offset) - missing.speed);
+            missing.speed = 0;
+        }
+    }
+    game_original_vehicle_phase7(ctx);
 }

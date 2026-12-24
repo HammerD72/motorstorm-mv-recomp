@@ -542,11 +542,19 @@ console at each frame rate. The default is off. The mode is experimental (see
 | Value | Result |
 |---|---|
 | `0` or unset | Off. The wrapper does not write the word. With `MS_DYNAMIC_FPS=1` and the value unset, the preset turns mode `8` on. |
-| `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+| `8` | On for a step of T1 from 14 ms to 28 ms. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+| `all` | On for each step of T1 up to the cap of the game (33.389 ms). Use it with `MS_STEP_SMOOTH=1`. |
 
-Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
-launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
-`environment`.
+Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0, 8 or all`. The
+launcher flag is `--vehicle-substeps 8` or `--vehicle-substeps all`.
+`launch.json` records the value in `environment`.
+
+The count sets the share of the forces that a vehicle gets. The part of a half
+step that adds the forces to the body runs `count - 1` times with the time
+`half / count`: the body gets `(count - 1) / count` of the forces of the wheels. That is 7/8 at the console step, 3/4 at 60 FPS and 1/2 at 175 FPS. At
+about 120 FPS the count changes between 2 and 3 from frame to frame, and the
+share between 1/2 and 2/3. With `all` the share is 7/8 at each frame rate. A
+measurement of a parked bike is in `docs/research/VEHICLE_STEP_RATE.md`.
 
 `applyActionPreUpdate` reads the word and computes
 `count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
@@ -555,7 +563,8 @@ on and a step of T1 from 14 ms to 28 ms, the wrapper stores
 `7.5 / (0.5 x T1 step)`: the multiplier that gives the count 8 with that step.
 The count is 8 only when `applyActionPreUpdate` reads the step of T1 and the
 multiplier of the same frame. Outside that window the wrapper stores the
-constant of the ELF (479.2). At a time rate below 1.0 (the death cam slow
+constant of the ELF (479.2). The value `all` has the same multiplier and no
+lower limit. At a time rate below 1.0 (the death cam slow
 motion) the step of T1 is shorter than the frame time of the host.
 
 With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line holds `substep_k=<n>` when the
@@ -612,7 +621,7 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 
 Without `MS_PHYSICS_HZ` the game makes one Havok step per frame, and the step has
 the length of the frame before. Some code of the game assumes that a frame is
-1/30 s, or that two frames in a row have the same length. Six switches correct
+1/30 s, or that two frames in a row have the same length. Seven switches correct
 that code. Each is off by default (`0` or unset), takes `0` or `1`, and has no
 effect on the physics rate:
 
@@ -624,6 +633,10 @@ effect on the physics rate:
 | `MS_RIDER_LEAN_TIME=1` | `Character::UpdateSteerWeights` `0x232BDC` moves the lean of the rider by the time of the frame. The game moves it by 5 % (6.5 %) of the way per frame, so at 175 frames per second riders throw their bodies from side to side almost six times faster, and that jolts them off. |
 | `MS_BIKE_FILTER_TIME=1` | Two filters of a bike keep the speed of the console: the steer (`Steering::setBikeSteering` `0x653AA8`, 0.9 / 0.1 per half step) and the weight shift of the rider (`Weightshift::CalculateNewCMPos` `0x656C00`, 0.8 / 0.2 per half step). The game has no time in them, so at 175 frames per second they run almost six times faster. |
 | `MS_CAMERA_SHAKE_TIME=1` | `CameraShake::Update` `0x1DDF7C` moves its phases, its strength and its decay by the step of T1. The game moves them by a fixed amount per frame. |
+| `MS_VEHICLE_GRAVITY_TIME=1` | The wheels see the vertical speed of the console (`GameVehicleAction::applyActionPhase3` `0x65495C` and `applyActionPhase7` `0x656ACC`). Havok adds the gravity of the whole step after the vehicle code, so inside a step a vehicle at rest seems to move up, and its dampers pull it down: 0.16 m/s at 30 frames per second and almost nothing at 175, where a parked bike stands 4.6 cm higher. Use it with `MS_VEHICLE_SUBSTEPS=all`. |
+
+`MS_VEHICLE_SUBSTEPS=all` (above) belongs to this set: it gives the vehicles the
+forces of the console at each frame rate.
 
 In the slow motion of a crash a frame of the console holds less time of the race
 (the time rate of T1). The switches count such frames there, as the console does.

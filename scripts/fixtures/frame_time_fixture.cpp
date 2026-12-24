@@ -1067,6 +1067,53 @@ static void checkSubsteps(bool on) {
     }
 }
 
+// The share of the forces of the wheels that reaches the body in a half step:
+// the first sub-step only probes the ground.
+static double forceShare(std::uint32_t count) { return (count - 1.0) / count; }
+
+// MS_VEHICLE_SUBSTEPS=all: the count 8 for each step up to the cap of the game
+// (2 x 16.694 ms), also in slow motion. The body gets the 7/8 of the console.
+static void checkSubstepsAll() {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    check(!written.count(substepWord), "all sub-steps: the first call of a thread writes no word");
+    struct Row {
+        std::uint64_t frame;
+        std::uint32_t rateBits;
+        bool forced;
+    };
+    static const Row rows[] = {
+        {4167, 0x3F800000u, true},   {5714, 0x3F800000u, true},   {8333, 0x3F800000u, true},
+        {14000, 0x3F800000u, true},  {16667, 0x3F800000u, true},  {28000, 0x3F800000u, true},
+        {33333, 0x3F800000u, true},  {33387, 0x3F800000u, true},  {33391, 0x3F800000u, false},
+        {50000, 0x3F800000u, false}, {100000, 0x3F800000u, false}, {5714, 0x3E4CCCCDu, true},
+        {50000, 0x3F000000u, true},
+    };
+    for (const auto &row : rows) {
+        store<4>(mode + 0x14, row.rateBits);
+        fakeTime += std::chrono::microseconds(row.frame);
+        t1StepUs = row.frame;
+        callApplication();
+        const double rate = bitsFloat(row.rateBits);
+        const auto t1Us = static_cast<std::uint64_t>(rate * static_cast<double>(row.frame));
+        const std::string name = "all sub-steps, " + std::to_string(row.frame) + " us at the rate " + std::to_string(rate) + ": ";
+        const std::uint32_t word = load<4>(substepWord);
+        check(written.count(substepWord), (name + "the wrapper writes the word").c_str());
+        check((word != substepConstant) == row.forced, (name + "forced or the constant of the ELF").c_str());
+        check(forceShare(subStepCount(t1Us, bitsFloat(word))) == 7.0 / 8.0,
+              (name + "the body gets 7/8 of the forces").c_str());
+    }
+    check(forceShare(subStepCount(5714, 479.2f)) == 0.5, "the constant of the ELF gives half of the forces at 175 fps");
+    // A frame of no length (rate 0) writes no infinite multiplier.
+    store<4>(mode + 0x14, 0);
+    fakeTime += std::chrono::microseconds(5714);
+    t1StepUs = 0;
+    callApplication();
+    check(load<4>(substepWord) == substepConstant, "all sub-steps: a step of 0 gets the constant of the ELF");
+}
+
 // MS_FRAME_TIME_LOG=1 with MS_VEHICLE_SUBSTEPS=8: the line holds the rounded
 // multiplier for the forced frames and - for the constant of the ELF.
 static void checkSubstepsLog(const char *capture) {
@@ -1270,6 +1317,8 @@ static int runFixture(int argc, char **argv) {
         checkGridInvalid(argv[2]);
     else if (!std::strcmp(argv[1], "substeps"))
         checkSubsteps(true);
+    else if (!std::strcmp(argv[1], "substeps-all"))
+        checkSubstepsAll();
     else if (!std::strcmp(argv[1], "substeps-off"))
         checkSubsteps(false);
     else if (!std::strcmp(argv[1], "substeps-log"))

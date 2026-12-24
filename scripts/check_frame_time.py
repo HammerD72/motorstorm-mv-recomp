@@ -3155,6 +3155,7 @@ def main():
                 ("t1-no-log", measured),
                 ("t1-pace-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
                 ("substeps", dict(on, MS_VEHICLE_SUBSTEPS="8")),
+                ("substeps-all", dict(on, MS_VEHICLE_SUBSTEPS="all")),
                 ("substeps-off", on),
                 ("substeps-log", dict(on, MS_VEHICLE_SUBSTEPS="8", MS_FRAME_TIME_LOG="1")),
                 ("substep-uncap", dict(on, MS_VEHICLE_SUBSTEP_UNCAP="1")),
@@ -3223,12 +3224,12 @@ def main():
     clock = [str(executable("native", "clock")), "countdown"]
     invalid_env = dict(env, MS_FRAME_TIME="1")
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
-    # MS_VEHICLE_SUBSTEPS throws on a value that is not 0 or 8: the run stops
+    # MS_VEHICLE_SUBSTEPS throws on a value that is not 0, 8 or all: the run stops
     # with the name of the switch.
     for name, value, arguments, message in (
         ("MS_FRAME_TIME", "invalid", clock, "must be 0 or 1"),
         ("MS_FRAME_TIME_LOG", "invalid", fake, "must be 0 or 1"),
-        ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
+        ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0, 8 or all"),
         ("MS_DYNAMIC_FPS", "2", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEP_UNCAP", "2", fake, "must be 0 or 1"),
     ):
@@ -3611,13 +3612,38 @@ def main():
         ),
         "substep-low-bound": (
             "fake-clock",
-            "        if (0.014f < t1 && t1 < 0.028f) {",
-            "        if (0.0167f < t1 && t1 < 0.028f) {",
+            "all ? 0.0f : 0.014f;",
+            "all ? 0.0f : 0.0167f;",
         ),
         "substep-high-bound": (
             "fake-clock",
-            "        if (0.014f < t1 && t1 < 0.028f) {",
-            "        if (0.014f < t1 && t1 < 0.0208f) {",
+            "kSubstepCap : 0.028f;",
+            "kSubstepCap : 0.0208f;",
+        ),
+        "substep-all-low": (
+            "fake-clock",
+            "all ? 0.0f : 0.014f;",
+            "all ? 0.0042f : 0.014f;",
+        ),
+        "substep-all-high": (
+            "fake-clock",
+            "all ? 2.0f * kSubstepCap : 0.028f;",
+            "all ? 1.97f * kSubstepCap : 0.028f;",
+        ),
+        "substep-all-above-the-cap": (
+            "fake-clock",
+            "all ? 2.0f * kSubstepCap : 0.028f;",
+            "all ? 60.0f * kSubstepCap : 0.028f;",
+        ),
+        "substep-all-is-the-window": (
+            "fake-clock",
+            "vehicleSubstepMode() == Substeps::all;",
+            "vehicleSubstepMode() == Substeps::off;",
+        ),
+        "substep-window-is-all": (
+            "fake-clock",
+            "vehicleSubstepMode() == Substeps::all;",
+            "vehicleSubsteps();",
         ),
         "substep-numerator-seven": (
             "fake-clock",
@@ -3628,9 +3654,9 @@ def main():
         # the host. The two rows with the time rate 0.5 tell the two apart.
         "substep-host-frame": (
             "fake-clock",
-            "        if (0.014f < t1 && t1 < 0.028f) {\n"
+            "        if (low < t1 && t1 < high) {\n"
             "            const float forced = 7.5f / (0.5f * t1);",
-            "        if (0.014f < frame && frame < 0.028f) {\n"
+            "        if (low < frame && frame < high) {\n"
             "            const float forced = 7.5f / (0.5f * frame);",
         ),
         "substep-other-elf-constant": (
@@ -3651,16 +3677,8 @@ def main():
         ),
         "dynamic-fps-forgets-substep-word": (
             "fake-clock",
-            "        return mode ? std::strcmp(mode, \"0\") != 0 : dynamicFps();\n"
-            "    }();\n"
-            "    return value;\n"
-            "}\n\n"
-            "// MS_VEHICLE_SUBSTEP_UNCAP=1",
-            "        return mode && std::strcmp(mode, \"0\") != 0;\n"
-            "    }();\n"
-            "    return value;\n"
-            "}\n\n"
-            "// MS_VEHICLE_SUBSTEP_UNCAP=1",
+            "return dynamicFps() ? Substeps::window : Substeps::off;",
+            "return Substeps::off;",
         ),
         "dynamic-fps-forgets-cap-word": (
             "fake-clock",
@@ -3688,13 +3706,13 @@ def main():
         # The limits of the window are open: 14 ms and 28 ms get the constant of the ELF.
         "substep-window-includes-14-ms": (
             "fake-clock",
-            "if (0.014f < t1 && t1 < 0.028f) {",
-            "if (0.014f <= t1 && t1 < 0.028f) {",
+            "if (low < t1 && t1 < high) {",
+            "if (low <= t1 && t1 < high) {",
         ),
         "substep-window-includes-28-ms": (
             "fake-clock",
-            "if (0.014f < t1 && t1 < 0.028f) {",
-            "if (0.014f < t1 && t1 <= 0.028f) {",
+            "if (low < t1 && t1 < high) {",
+            "if (low < t1 && t1 <= high) {",
         ),
         # A paused frame steps T1 by 0 and stores the words with the time of
         # the host frame. Without the store the words hold the frame before
