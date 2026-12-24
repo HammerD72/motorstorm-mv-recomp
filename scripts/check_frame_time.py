@@ -3087,6 +3087,7 @@ def main():
                 "/WX",
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
+                f"/I{native.parent}",
                 *(f"/D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3101,6 +3102,8 @@ def main():
                 "-Werror",
                 "-I",
                 str(out),
+                "-I",
+                str(native.parent),
                 *(f"-D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3138,7 +3141,9 @@ def main():
             (
                 ("fixed-step", fixed_on),
                 ("fixed-step-slowmo", dict(fixed_on, MS_DEATH_CAM_SLOWMO="0")),
-                ("grid-60", dict(on, MS_FIXED_STEP="60")),
+                ("smooth", dict(on, MS_STEP_SMOOTH="1")),
+                # The grid keeps its own step.
+                ("grid-60", dict(on, MS_FIXED_STEP="60", MS_STEP_SMOOTH="1")),
                 ("grid-240", dict(on, MS_FIXED_STEP="240")),
                 ("grid-240-log", dict(on, MS_FIXED_STEP="240", MS_FRAME_TIME_LOG="1")),
                 ("grid-invalid", dict(on, MS_FIXED_STEP="61")),
@@ -3347,6 +3352,7 @@ def main():
         "t1-log-read-before-original": (
             "fake-clock",
             "    game_original_application_processing(context);\n"
+            "    step_smooth::chosenStep() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    // Frame pacing at the end of a 1-step frame. Account for the wall time\n"
             "    // spent inside ApplicationProcessing so we wait only the remaining part\n"
@@ -3366,6 +3372,7 @@ def main():
             "    if (log)\n"
             "        logMainTimer(steps, droppedUs);\n"
             "    game_original_application_processing(context);\n"
+            "    step_smooth::chosenStep() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    if (pacing) {\n"
             "        const auto workUs = std::max<std::int64_t>(\n"
@@ -3707,6 +3714,15 @@ def main():
             "            (void)frameUs;\n"
             "        }\n",
         ),
+        "smooth-over-grid": ("fake-clock", "const bool smooth = !grid && step_smooth::enabled();",
+                             "const bool smooth = step_smooth::enabled();"),
+        "smooth-steps-in-a-pause": ("fake-clock", "paused ? smoother.hold() : smoother.next(frameUs)",
+                                    "smoother.next(frameUs)"),
+        "smooth-keeps-the-chosen-step": ("fake-clock", "            step_smooth::chosenStep() = {};\n", ""),
+        "smooth-keeps-the-step-mode": (
+            "fake-clock",
+            "            vm_write64(mode + kTimeModeStep, savedModeStep);\n            forceMeasuredStep(mode);\n",
+            "            vm_write64(mode + kTimeModeStep, savedModeStep);\n"),
         # An invalid MS_FIXED_STEP turns the fixed step off. With the preset
         # the measured step must stay: the explicit value keeps its priority.
         "invalid-fixed-step-leaves-preset-grid": (

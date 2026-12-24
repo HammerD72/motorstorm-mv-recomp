@@ -1,0 +1,243 @@
+// Fixture of scripts/check_short_steps.py: src/motorstorm/short_steps.cpp and the
+// even step of src/motorstorm/step_smooth.h on a small guest memory.
+#include "ppu_recomp.h"
+#include "step_smooth.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+void motorstorm_rider_apply_ragdoll(ppu_context*);
+void motorstorm_rider_fall(ppu_context*);
+void motorstorm_bike_steering(ppu_context*);
+void motorstorm_weight_shift(ppu_context*);
+void motorstorm_time_mode_values(ppu_context*);
+
+static std::uint8_t memory[0x2000];
+static unsigned stores = 0;
+
+std::uint8_t vm_read8(std::uint64_t address) { return memory[address]; }
+std::uint32_t vm_read32(std::uint64_t address) {
+    std::uint32_t value = 0;
+    std::memcpy(&value, memory + address, sizeof(value));
+    return value;
+}
+void vm_write32(std::uint64_t address, std::uint32_t value) {
+    ++stores;
+    std::memcpy(memory + address, &value, sizeof(value));
+}
+
+void vm_write64(std::uint64_t address, std::uint64_t value) { std::memcpy(memory + address, &value, sizeof(value)); }
+
+static float get(std::uint64_t address) {
+    float value = 0;
+    std::memcpy(&value, memory + address, sizeof(value));
+    return value;
+}
+static void put(std::uint64_t address, double wide) {
+    const float value = static_cast<float>(wide);
+    std::memcpy(memory + address, &value, sizeof(value));
+}
+static void word(std::uint64_t address, std::uint32_t value) { std::memcpy(memory + address, &value, sizeof(value)); }
+
+// The guest objects.
+constexpr std::uint32_t controller = 0x100, ragdoll = 0x200, bodies = 0x300, pelvis = 0x400, chest = 0x800;
+constexpr std::uint32_t target = 0x1000, steering = 0x1100, shift = 0x1200, chassis = 0x1300;
+
+// The lifted bodies: the arithmetic of the ELF.
+static double ragdoll_dt = -1;
+void game_original_rider_apply_ragdoll(ppu_context* ctx) { ragdoll_dt = ctx->fpr[1]; }
+
+void game_original_rider_fall(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    ctx->gpr[3] = 0;
+    if (!memory[self + 0x8D]) return;
+    double away = 0, change = 0;
+    for (unsigned i = 0; i < 12; i += 4) {
+        const double d = get(target + 0x30 + i) - get(pelvis + 0xB0 + 0x30 + i);
+        away += d * d;
+    }
+    if (away > 1.125) {
+        ctx->gpr[3] = 1;
+        return;
+    }
+    for (unsigned i = 0; i < 16; i += 4) {
+        const float now = get(chest + 0xA0 + 0xE0 + i);
+        const double d = i < 12 ? now - get(self + 0x70 + i) : 0.0;
+        change += d * d;
+        put(self + 0x70 + i, now);
+    }
+    if (change * 900.0 > ctx->fpr[2] * ctx->fpr[2]) ctx->gpr[3] = 1;
+}
+
+static float wanted_steer = 0;
+void game_original_bike_steering(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    put(self + 0x14, 0.9f * get(self + 0x14) + 0.1f * wanted_steer);
+}
+void game_original_weight_shift(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]), state = static_cast<std::uint32_t>(ctx->gpr[4]);
+    for (unsigned i = 0; i < 16; i += 4)
+        put(self + 0x30 + i, 0.8f * get(self + 0x30 + i) + 0.2f * get(state + 0x120 + i));
+}
+
+void game_original_time_mode_values(ppu_context* ctx) {
+    const auto mode = static_cast<std::uint32_t>(ctx->gpr[3]);
+    vm_write64(mode, static_cast<std::uint64_t>(get(mode + 0x14) * 16666.0f));
+    ctx->gpr[3] = 0x77;  // the game leaves another value there
+}
+
+static void rider() {
+    std::memset(memory, 0, sizeof(memory));
+    memory[controller + 0x8D] = 1;
+    word(controller + 0x14, ragdoll);
+    word(ragdoll + 8, bodies);
+    word(bodies, pelvis);
+    word(bodies + 4, chest);
+}
+
+static bool fall(double dt, double speed, double limit, double away = 0) {
+    put(chest + 0x180, speed);
+    put(chest + 0x184, 2 * speed);
+    put(target + 0x34, away);
+    ppu_context ctx{};
+    ctx.gpr[3] = controller;
+    ctx.gpr[5] = target;
+    ctx.fpr[1] = dt;
+    ctx.fpr[2] = limit;
+    motorstorm_rider_fall(&ctx);
+    return ctx.gpr[3] != 0;
+}
+
+// The frame times of a mode, in seconds.
+static double frame(const std::string& rate, unsigned i) {
+    if (rate == "30") return 1.0 / 30.0;
+    if (rate == "60") return 1.0 / 60.0;
+    if (rate == "175") return 1.0 / 175.0;
+    if (rate == "20") return 1.0 / 20.0;
+    static const double uneven[] = {0.0057, 0.0121, 0.0064, 0.0049, 0.0180, 0.0058, 0.0072};
+    return uneven[i % 7];
+}
+
+// The lowest limit without a fall, for a speed over time.
+template <class Speed> static double limit_of(const std::string& rate, Speed speed) {
+    double low = 0, high = 100000;
+    for (int round = 0; round < 40; ++round) {
+        const double limit = (low + high) / 2;
+        rider();
+        put(controller + 0x70, speed(0.0));
+        put(controller + 0x74, 2 * speed(0.0));
+        double time = 0;
+        bool fell = false;
+        for (unsigned i = 0; time < 2.0 && !fell; ++i) {
+            const double dt = frame(rate, i);
+            time += dt;
+            fell = fall(dt, speed(time), limit);
+        }
+        (fell ? low : high) = limit;
+    }
+    return high;
+}
+
+int main(int argc, char** argv) {
+    const std::string mode = argc > 1 ? argv[1] : "", rate = argc > 2 ? argv[2] : "30";
+    if (mode == "fall") {
+        const double root = std::sqrt(5.0);
+        // A steady push of 40 m/s2, and a hit of 3 m/s at t = 1.
+        std::printf("push %.3f\n", limit_of(rate, [](double t) { return 40.0 * t; }) / root);
+        std::printf("hit %.3f\n", limit_of(rate, [](double t) { return t < 1.0 ? 0.0 : 3.0; }) / root);
+        // A reset by the game: the velocity of the call before gets a new value.
+        rider();
+        for (unsigned i = 0; i < 40; ++i) fall(frame(rate, i), 5.0, 1e9);
+        put(controller + 0x70, 50.0);
+        put(controller + 0x74, 100.0);
+        std::printf("reset %d\n", fall(frame(rate, 0), 50.0, 10.0) ? 1 : 0);
+        // The distance to the seat, and the flag that switches the test off.
+        std::printf("away %d %d\n", fall(frame(rate, 0), 50.0, 1e9, 1.0) ? 1 : 0, fall(frame(rate, 0), 50.0, 1e9, 1.1) ? 1 : 0);
+        memory[controller + 0x8D] = 0;
+        std::printf("asleep %d\n", fall(frame(rate, 0), 9000.0, 1.0, 9.0) ? 1 : 0);
+    } else if (mode == "filter") {
+        rider();
+        put(steering + 0x14, -0.4);
+        wanted_steer = 0.6f;
+        for (unsigned i = 0; i < 12; i += 4) {
+            put(shift + 0x30 + i, 2.0 + i);
+            put(chassis + 0x120 + i, -3.0 + i);
+        }
+        double time = 0;
+        unsigned next = 0;
+        stores = 0;
+        for (unsigned i = 0; next < 4; ++i) {
+            const double half = frame(rate, i) / 2;
+            for (int pass = 0; pass < 2; ++pass) {
+                ppu_context ctx{};
+                ctx.gpr[3] = steering;
+                ctx.fpr[1] = 0.25;
+                ctx.fpr[2] = static_cast<float>(half);
+                motorstorm_bike_steering(&ctx);
+                ctx.gpr[3] = shift;
+                ctx.gpr[4] = chassis;
+                ctx.fpr[1] = static_cast<float>(half);
+                motorstorm_weight_shift(&ctx);
+                time += half;
+            }
+            static const double at[] = {0.1, 0.2, 0.4, 0.8};
+            // The values as a part of the way, on the curve of the console.
+            if (time + 1e-9 >= at[next]) {
+                const double steer = (get(steering + 0x14) - 0.6) / -1.0, pull = (get(shift + 0x34) - 1.0) / 5.0;
+                std::printf("at %.5f steer %.5f pull %.5f\n", time, std::log(steer) / time, std::log(pull) / time);
+                ++next;
+            }
+        }
+        std::printf("stores %u\n", stores);
+    } else if (mode == "drive") {
+        ppu_context ctx{};
+        for (const double next : {0.0, 0.00625}) {
+            step_smooth::nextStepSeconds() = next;
+            ctx.fpr[1] = 0.0125;
+            motorstorm_rider_apply_ragdoll(&ctx);
+            std::printf("dt %.6f\n", ragdoll_dt);
+        }
+        ctx.fpr[1] = 0;
+        motorstorm_rider_apply_ragdoll(&ctx);
+        std::printf("dt %.6f\n", ragdoll_dt);
+    } else if (mode == "rate") {
+        // A frame of 5.7 ms that changes the time rate, another time mode, no
+        // chosen step, a long frame.
+        constexpr std::uint32_t timeMode = 0x1400;
+        const step_smooth::ChosenStep steps[] = {{timeMode, 5700}, {timeMode + 0x50, 5700}, {}, {timeMode, 90000}};
+        put(timeMode + 0x14, 0.75);
+        for (const auto& step : steps) {
+            step_smooth::nextStepSeconds() = 0;
+            step_smooth::chosenStep() = step;
+            ppu_context ctx{};
+            ctx.gpr[3] = timeMode;
+            motorstorm_time_mode_values(&ctx);
+            std::printf("step %u next %.6f\n", vm_read32(timeMode), step_smooth::nextStepSeconds());
+        }
+    } else if (mode == "smooth") {
+        // Uneven frames, three stalls of 40 ms, another rate, a pause.
+        step_smooth::Smoother smoother;
+        std::int64_t wall = 0, game = 0, before = 0, largest = 0, farthest = 0, faster = 0;
+        for (unsigned i = 0; i < 2000; ++i) {
+            const auto us = static_cast<std::int64_t>(1e6 * frame(i < 1000 ? "uneven" : "60", i)) + (i >= 500 && i < 503 ? 40000 : 0);
+            const std::int64_t step = smoother.next(us);
+            wall += us;
+            game += step;
+            if (i > 100 && i < 500) {
+                largest = std::max(largest, std::llabs(step - before));
+                farthest = std::max(farthest, std::llabs(wall - game));
+            }
+            faster = std::max(faster, 1000 * (step - smoother.hold()) / smoother.hold());
+            before = step;
+        }
+        std::printf("largest %lld farthest %lld end %lld step %lld hold %lld faster %lld\n", static_cast<long long>(largest),
+                    static_cast<long long>(farthest), static_cast<long long>(wall - game), static_cast<long long>(before),
+                    static_cast<long long>(smoother.hold()), static_cast<long long>(faster));
+    } else {
+        return 2;
+    }
+}

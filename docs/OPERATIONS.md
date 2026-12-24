@@ -608,6 +608,29 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 `python scripts/check_frame_time.py` check the handling of the two levers. The
 240 Hz grid becomes a default only after the visual check of the owner.
 
+### One physics step per frame of any length
+
+Without `MS_PHYSICS_HZ` the game makes one Havok step per frame, and the step has
+the length of the frame before. Some code of the game assumes that a frame is
+1/30 s, or that two frames in a row have the same length. Four switches correct
+that code. Each is off by default (`0` or unset), takes `0` or `1`, and has no
+effect on the physics rate:
+
+| Switch | What it does |
+|---|---|
+| `MS_STEP_SMOOTH=1` | T1 gets an even step: the mean frame time plus 5 % of the distance to the wall clock, at most 15 % of the mean. The game keeps the time of the wall clock. `MS_FIXED_STEP` and `MS_DYNAMIC_FPS=1` have priority. |
+| `MS_RIDER_NEXT_STEP=1` | `Character::ApplyRagdoll` `0x237FC4` gives the rider's body the velocity that reaches the seat in the *next* Havok step, which is the step that applies it. The game uses the step of this frame. It needs a step that is known before the frame: `MS_STEP_SMOOTH=1`, `MS_FIXED_STEP` or `MS_DYNAMIC_FPS=1`. |
+| `MS_RIDER_FALL_TIME=1` | `RagDollController::ShouldRagdollDie` `0x240584` compares the velocity of the rider with the velocity 1/30 s before. The game compares with the call before and multiplies by the constant 30, which is right only at 30 frames per second. |
+| `MS_BIKE_FILTER_TIME=1` | Two filters of a bike keep the speed of the console: the steer (`Steering::setBikeSteering` `0x653AA8`, 0.9 / 0.1 per half step) and the weight shift of the rider (`Weightshift::CalculateNewCMPos` `0x656C00`, 0.8 / 0.2 per half step). The game has no time in them, so at 175 frames per second they run almost six times faster. |
+
+`MS_RIDER_FALL_LOG=1` prints one `[fall]` line per rider and second, and one per
+fall: `change` is the velocity change per second of the fall test, `most` the
+largest since the line before, `limit` the limit of the game and `away` the
+distance of the pelvis from the seat in metres (the limit is 1.06 m). With
+steps of 1/30 s the filters and the fall test give the bytes of the game.
+`python scripts/check_short_steps.py` checks the switches at five frame rates.
+The code is in `src/motorstorm/short_steps.cpp` and `src/motorstorm/step_smooth.h`.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
 with forced frame times at both baselines, the base arm, the T1 log, the

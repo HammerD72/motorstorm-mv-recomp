@@ -1,0 +1,160 @@
+"""Check src/motorstorm/short_steps.cpp and src/motorstorm/step_smooth.h.
+
+The rider and the filters of a bike must act the same per second at each frame
+rate: at 30, 60 and 175 frames per second and with uneven frames. With the
+switches off the wrappers must keep the arithmetic of the game. Mutants of both
+files must fail.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SWITCHES = ("MS_STEP_SMOOTH", "MS_RIDER_NEXT_STEP", "MS_RIDER_FALL_TIME", "MS_RIDER_FALL_LOG", "MS_BIKE_FILTER_TIME")
+CONTEXT = """#pragma once
+#include <cstdint>
+struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };
+std::uint8_t vm_read8(std::uint64_t address);
+std::uint32_t vm_read32(std::uint64_t address);
+void vm_write32(std::uint64_t address, std::uint32_t value);
+void vm_write64(std::uint64_t address, std::uint64_t value);
+"""
+# The rates of the two filters of the console: ln 0.9 and ln 0.8 per 1/60 s.
+STEER, PULL = -6.32163, -13.38861
+
+MUTANTS = {
+    "fall against the call before": ("short_steps.cpp", "now + seconds - consoleFrame", "now + 0 * seconds"),
+    "fall window of two frames": ("short_steps.cpp", "now + seconds - consoleFrame", "now + seconds - 2 * consoleFrame"),
+    "fall window without this step": ("short_steps.cpp", "now + seconds - consoleFrame", "now + 0 * seconds - consoleFrame"),
+    "fall keeps the window after a reset": ("short_steps.cpp", "|| !same(before, rider.velocity[rider.at(rider.count - 1)])", "|| (false && same(before, before))"),
+    "fall without a window for a reset": ("short_steps.cpp", "!rider.count || !same(", "!rider.count || same("),
+    "fall drops the start of the window": ("short_steps.cpp", "time[at(1)] <= now - consoleFrame", "time[at(1)] <= now"),
+    "steer without the time": ("short_steps.cpp", "writeFloat(steer, static_cast<float>(kept * before", "writeFloat(steer, static_cast<float>(part * before"),
+    "steer kept twice": ("short_steps.cpp", "/ (1.0 - part);", "/ part;"),
+    "pull without the time": ("short_steps.cpp", "const double wanted = kept * readFloat(pull + i)", "const double wanted = part * readFloat(pull + i)"),
+    "pull of one axis": ("short_steps.cpp", "i < 12; i += 4) {\n            const double wanted", "i < 4; i += 4) {\n            const double wanted"),
+    "half step of a frame": ("short_steps.cpp", "consoleHalfStep = consoleFrame / 2", "consoleHalfStep = consoleFrame"),
+    "console length changes bytes": ("short_steps.cpp", "std::fabs(seconds - consoleHalfStep) < 1e-5", "seconds < 0"),
+    "drive with the old step": ("short_steps.cpp", "ctx->fpr[1] = static_cast<float>(step);", "ctx->fpr[1] += 0 * step;"),
+    "drive in a pause": ("short_steps.cpp", "step > 0 && ctx->fpr[1] > 0", "step > 0"),
+    "drive without a known step": ("short_steps.cpp", "nextStep() && step > 0 &&", "nextStep() &&"),
+    "rate for each mode": ("short_steps.cpp", "|| chosen.mode != mode", ""),
+    "rate without the step": ("short_steps.cpp", "    vm_write64(mode, static_cast<std::uint64_t>(stepUs));\n", ""),
+    "rate forgets the next step": ("short_steps.cpp", "= std::min(static_cast<double>(stepUs) * 1e-6, havokClamp)", "+= 0 * havokClamp"),
+    "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
+    "step without the pull": ("step_smooth.h", "pull * (behindUs - meanUs)", "0 * (behindUs - meanUs)"),
+    "step without a limit": ("step_smooth.h", "constexpr double most = 0.15", "constexpr double most = 1e9"),
+    "step loses its time": ("step_smooth.h", "behindUs -= static_cast<double>(whole);", "behindUs = 0 * static_cast<double>(whole) + meanUs;"),
+}
+
+
+def close(value, wanted, part):
+    return abs(value - wanted) <= abs(wanted) * part
+
+
+def main():
+    out = ROOT / "build/self-tests/short-steps"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "ppu_recomp.h").write_text(CONTEXT, encoding="utf-8")
+    env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
+    if os.name == "nt":
+        from project import build_environment
+
+        env.update({key: value for key, value in build_environment().items() if key not in SWITCHES})
+    compiler = env.get("MV_CLANG") or env.get("CXX") or "c++"
+    msvc = Path(compiler).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
+    sources = {name: (ROOT / "src/motorstorm" / name).read_text(encoding="utf-8")
+               for name in ("short_steps.cpp", "step_smooth.h")}
+
+    def build(folder, files):
+        folder.mkdir(exist_ok=True)
+        for name, text in files.items():
+            (folder / name).write_text(text, encoding="utf-8")
+        exe = folder / ("run.exe" if os.name == "nt" else "run")
+        inputs = [str(folder / "short_steps.cpp"), str(ROOT / "scripts/fixtures/short_steps_fixture.cpp")]
+        if msvc:
+            command = [compiler, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS",
+                       f"/I{folder}", f"/I{out}", *inputs, f"/Fe:{exe}", f"/Fo{folder}{os.sep}"]
+        else:
+            command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(folder), "-I", str(out),
+                       *inputs, "-o", str(exe)]
+        built = subprocess.run(command, env=env, text=True, capture_output=True)
+        assert built.returncode == 0, built.stdout + built.stderr
+        return exe
+
+    def run(exe, *arguments, **switches):
+        done = subprocess.run([str(exe), *arguments], env=dict(env, **switches), text=True, capture_output=True)
+        return done.returncode, done.stdout, done.stderr
+
+    def values(text):
+        return {line.split()[0]: [float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", line)]
+                for line in text.splitlines() if not line.startswith("at")}
+
+    def problems(exe):
+        found = []
+
+        def expect(good, text):
+            if not good:
+                found.append(text)
+
+        for rate in ("30", "60", "175", "uneven", "20"):
+            code, text, _ = run(exe, "fall", rate, MS_RIDER_FALL_TIME="1")
+            fall = values(text)
+            expect(code == 0, "fall ends")
+            # Below 30 frames per second the test of the game stays: one frame.
+            push = 60.0 if rate == "20" else 40.0
+            expect(close(fall["push"][0], push, 0.01), f"push at {rate}: {fall['push'][0]}")
+            expect(close(fall["hit"][0], 90.0, 0.01), f"hit at {rate}: {fall['hit'][0]}")
+            expect(fall["reset"] == [0], f"reset at {rate}")
+            expect(fall["away"] == [0, 1] and fall["asleep"] == [0], f"other rules at {rate}")
+            code, text, _ = run(exe, "filter", rate, MS_BIKE_FILTER_TIME="1")
+            expect(code == 0, "filter ends")
+            for line in text.splitlines():
+                if line.startswith("at"):
+                    # The rate of a value that went past its end is not a number.
+                    steer, pull = [float(v) if re.fullmatch(r"-?\d+\.\d+", v) else 0.0 for v in line.split()[3::2]]
+                    expect(close(steer, STEER, 0.01) and close(pull, PULL, 0.03), f"filter at {rate}: {line}")
+        for rate in ("30", "175"):
+            on, off = (run(exe, "filter", rate, MS_BIKE_FILTER_TIME=switch)[1] for switch in "10")
+            expect((on == off) == (rate == "30"), f"bytes of the filters at {rate}")
+        code, text, _ = run(exe, "drive", MS_RIDER_NEXT_STEP="1")
+        expect(text.split()[1::2] == ["0.012500", "0.006250", "0.000000"], f"drive: {text}")
+        code, text, _ = run(exe, "rate")
+        expect(text.split() == ("step 4275 next 0.004275 step 12499 next 0.000000 step 12499 next 0.000000 "
+                                "step 67500 next 0.050847").split(), f"time rate: {text}")
+        code, text, _ = run(exe, "smooth")
+        largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
+        # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.
+        expect(largest < 1500 and farthest < 25000, f"even step: {text}")
+        # After a stall the game catches up at 1.15 times its speed.
+        expect(faster in (149, 150), f"catch up: {text}")
+        expect(abs(end) < 20000 and abs(step - 16667) < 100 and abs(hold - 16667) < 100, f"wall clock: {text}")
+        return found
+
+    exe = build(out / "base", sources)
+    found = problems(exe)
+    assert not found, "\n".join(found)
+    # Without the switches: the test of the game, which depends on the rate.
+    off = values(run(exe, "fall", "175")[1])
+    assert close(off["push"][0], 40.0 * 30 / 175, 0.01) and close(off["hit"][0], 90.0, 0.01), off
+    off = run(exe, "drive")[1].split()[1::2]
+    assert off == ["0.012500", "0.012500", "0.000000"], off
+    for name in SWITCHES[1:]:
+        assert run(exe, "fall", "30", **{name: "2"})[0] != 0 or name in ("MS_RIDER_NEXT_STEP", "MS_BIKE_FILTER_TIME"), name
+    code, text, log = run(exe, "fall", "60", MS_RIDER_FALL_LOG="1", MS_RIDER_FALL_TIME="1")
+    assert "[fall] rider=00000100 FALLS" in log and " rides calls=" in log, log[:400]
+
+    failed = []
+    for index, (name, (file, old, new)) in enumerate(MUTANTS.items()):
+        assert sources[file].count(old) == 1, f"mutant {name}: {sources[file].count(old)} places"
+        mutant = build(out / f"mutant{index}", dict(sources, **{file: sources[file].replace(old, new)}))
+        if not problems(mutant):
+            failed.append(name)
+    assert not failed, "These mutants pass: " + ", ".join(failed)
+    print(f"PASS short steps: 5 rates, {len(MUTANTS)} mutants")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
