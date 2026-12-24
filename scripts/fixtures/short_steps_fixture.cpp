@@ -556,8 +556,8 @@ int main(int argc, char** argv) {
             wall += us;
             game += step;
             if (i > 100 && i < 500) {
-                largest = std::max(largest, std::llabs(step - before));
-                farthest = std::max(farthest, std::llabs(wall - game));
+                largest = std::max<std::int64_t>(largest, std::llabs(step - before));
+                farthest = std::max<std::int64_t>(farthest, std::llabs(wall - game));
             }
             faster = std::max(faster, 1000 * (step - smoother.hold()) / smoother.hold());
             before = step;
