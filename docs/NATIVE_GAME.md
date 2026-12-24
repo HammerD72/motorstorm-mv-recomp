@@ -1195,9 +1195,9 @@ Five more rules of mode 3:
   the mean time from there to the end of `Render`, for each place after a tick. A
   pull of 5 percent per frame keeps the shown time behind the clock of the ticks
   by the mean time of a frame. The time rate has no part: slow motion makes a
-  tick shorter, not rarer. On a recorded race at 145 presents per second the place
-  of a picture in the shown time missed its present by 2.1 ms (rms) with the clock
-  of the ticks, and by 1.2 ms in a replay of this rule.
+  tick shorter, not rarer. In two races each at about 135 presents per second the
+  place of a picture in the shown time missed its present by 1.7 and 1.9 ms (rms)
+  with the rule before, and by 1.5 and 1.6 ms with this one.
 - A thrown rider. The sync puts the base of the rider on the bike, and the
   character update then moves it to the ragdoll. The pair of the base comes
   from after the character update.
