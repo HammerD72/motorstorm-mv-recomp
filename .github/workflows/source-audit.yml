@@ -229,6 +229,10 @@ jobs:
         run: python scripts/check_rsx_render_lookups.py
       - name: Full render-target pool keeps the targets of the running frame
         run: python scripts/check_rsx_rt_pool.py
+      - name: The 2026 Steam Controller as the pad of port 0
+        run: python scripts/check_pad_steam_controller.py
+      - name: XInput poll backs off disconnected ports
+        run: python scripts/check_pad_xinput_backoff.py
       - name: Per-draw vertex-program lookup memo
         run: python scripts/check_rsx_vp_get_memo.py
       - name: Fragment pipeline store index answers as the scan
@@ -467,6 +471,10 @@ jobs:
         run: python scripts/check_rsx_render_lookups.py
       - name: Full render-target pool keeps the targets of the running frame
         run: python scripts/check_rsx_rt_pool.py
+      - name: The 2026 Steam Controller as the pad of port 0
+        run: python scripts/check_pad_steam_controller.py
+      - name: XInput poll backs off disconnected ports
+        run: python scripts/check_pad_xinput_backoff.py
       - name: Per-draw vertex-program lookup memo
         run: python scripts/check_rsx_vp_get_memo.py
       - name: Fragment pipeline store index answers as the scan
