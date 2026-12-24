@@ -3269,6 +3269,20 @@ of the shadow samples. The other 118 compile to the same constants and lookups.
 itself, to another register, swizzled, predicated) with six inputs each on
 WARP/hardware. The control with the previous text fails 19 of the 24 checks.
 
+### Fragment color input clamp (sp00nznet/ps3recomp#303)
+
+Fragment reads of COL0 and COL1 clamp every component to 0..1 before swizzle,
+abs and negate, as on the RSX. The two input expressions are backported from
+sp00nznet/ps3recomp#303 by tekulvw (merge `4376df6e`). Vertex output registers,
+fog and texture coordinates stay unbounded.
+
+MotorStorm exports COL0.w = 2 for some props and foliage. Their fragment programs multiply
+the lit color by it, so a bridge deck was drawn at twice its brightness.
+
+`scripts/check_rsx_fp_color_clamp.py` runs 72 authored programs (COL0, COL1, FOG,
+TC0; MOV, MUL, MAD; three source modifiers; two swizzles) with four inputs each
+on WARP/hardware. The control without the clamp fails all 144 color checks.
+
 ### Complete render-batch timing (#255)
 
 Own-fork modular branch `codex/issue-255-render-accounting` and combined commit
