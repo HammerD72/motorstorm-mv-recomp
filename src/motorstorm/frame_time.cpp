@@ -13,6 +13,7 @@
 // passed since its start. MS_LOAD_HOLD_UNTIL=<tick> holds it until that plan
 // tick (load_hold.h).
 #include "ppu_recomp.h"
+#include "chosen_step.h"
 #include "physics_clock.h"
 #include "main_split.h"
 #include "update_per_tick.h"
@@ -920,10 +921,13 @@ void motorstorm_frame_time(ppu_context* context) {
                 vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
             vm_write64(mode + kTimeModeStep,
                        static_cast<std::uint64_t>(fixedStepUs(plan.frameUs, stepRate)));
+            // A change of the time rate in the frame keeps the time of the ticks.
+            chosen_step::current() = {mode, plan.frameUs};
         } else {
             forceMeasuredStep(mode);
         }
         game_original_application_processing(context);
+        chosen_step::current() = {};
         if (timed) {
             vm_write64(mode + kTimeModeStep, savedModeStep);
             // The mode keeps the measured step outside this call. A timer on
@@ -981,7 +985,9 @@ void motorstorm_frame_time(ppu_context* context) {
         vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
     vm_write64(mode + kTimeModeStep,
                static_cast<std::uint64_t>(fixedStepUs(steps * grid->stepUs, stepRate)));
+    chosen_step::current() = {mode, steps * grid->stepUs};
     game_original_application_processing(context);
+    chosen_step::current() = {};
     vm_write64(mode + kTimeModeStep, savedModeStep);
     // Frame pacing at the end of a 1-step frame. Account for the wall time
     // spent inside ApplicationProcessing so we wait only the remaining part

@@ -1,4 +1,5 @@
 #include "ppu_recomp.h"
+#include "chosen_step.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -181,6 +182,23 @@ void game_original_application_processing(ppu_context *) {
     // gives the measured time.
     const std::uint64_t vars = load<4>(globalVarsPointer);
     const std::uint64_t currentMode = vars ? load<4>(mainTimerMode) : 0;
+    // A step that the wrapper chose is known in the frame (chosen_step.cpp).
+    static const char *wrapped = std::getenv("MS_FRAME_TIME");
+    if (wrapped && !std::strcmp(wrapped, "0")) {
+        check(!chosen_step::current().mode, "no wrapper, no chosen step");
+    } else if (load<1>(mainTimerPaused)) {
+        // T1 stands: the grid path chooses no step in a pause.
+    } else if (currentMode && load<4>(currentMode + 0x1C) == 0) {
+        const auto &chosen = chosen_step::current();
+        const auto rateBits = static_cast<std::uint32_t>(load<4>(currentMode + 0x14));
+        float rate = 0.0f;
+        std::memcpy(&rate, &rateBits, sizeof(rate));
+        check(chosen.mode == currentMode && static_cast<std::int64_t>(rate * static_cast<float>(chosen.us)) ==
+                                                static_cast<std::int64_t>(load<8>(currentMode)),
+              "the frame holds its chosen step");
+    } else {
+        check(!chosen_step::current().mode, "a frame with the measured step has no chosen step");
+    }
     if (stepMainTimer && currentMode) {
         const std::uint64_t step = guestStep();
         store<8>(mainTimerStep, step);

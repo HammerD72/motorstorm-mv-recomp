@@ -3681,6 +3681,7 @@ def main():
         "t1-log-read-before-original": (
             "fake-clock",
             "    game_original_application_processing(context);\n"
+            "    chosen_step::current() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    // Frame pacing at the end of a 1-step frame. Account for the wall time\n"
             "    // spent inside ApplicationProcessing so we wait only the remaining part\n"
@@ -3700,6 +3701,7 @@ def main():
             "    if (log)\n"
             "        logMainTimer(steps, droppedUs);\n"
             "    game_original_application_processing(context);\n"
+            "    chosen_step::current() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    if (pacing) {\n"
             "        const auto workUs = std::max<std::int64_t>(\n"
@@ -4049,6 +4051,12 @@ def main():
         ),
         # An invalid MS_FIXED_STEP turns the fixed step off. With the preset
         # the measured step must stay: the explicit value keeps its priority.
+        "ticks-without-the-chosen-step": (
+            "fake-clock", "            chosen_step::current() = {mode, plan.frameUs};\n", ""),
+        "ticks-keep-the-chosen-step": (
+            "fake-clock",
+            "        chosen_step::current() = {};\n        if (timed) {\n",
+            "        if (timed) {\n"),
         "invalid-fixed-step-leaves-preset-grid": (
             "fake-clock",
             "                     mode);\n"

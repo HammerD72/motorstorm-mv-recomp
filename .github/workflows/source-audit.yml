@@ -28,6 +28,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Chosen step of T1 at a change of the time rate
+        run: python scripts/check_chosen_step.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Pinned guest time base (PS3_TIMEBASE_PIN)
@@ -554,6 +556,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Chosen step of T1 at a change of the time rate
+        run: python scripts/check_chosen_step.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Pinned guest time base (PS3_TIMEBASE_PIN)
