@@ -4587,6 +4587,14 @@ Four changes reduce CPU work on `frame_clock`:
   against the scalar reference across all 256 byte values, all 65,536 16-bit
   values, `f32` edge values, `cmp`, unaligned strides, 1..4 components,
   page-crossing MAIN IO, frequency dividers, and six source mutants.
+- **Streams with a frequency divider (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)**:
+  a divide stream decodes each element once and copies it to the vertices that
+  share it. A modulo stream takes the linear path when the tile holds no
+  restart, and counts up instead of dividing when it does. The staging tile
+  keeps the constant slots from one tile to the next. A range whose index
+  wraps keeps the old path. The values are the same: `test_frequency_runs` of
+  the check above compares each type with 14 dividers, 13 start vertices and
+  7 counts against the reference fetch, with 11 more mutants. No switch.
 - **`vp_record_cb` and FP snapshot reuse (`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`, `rsx_fp_decompiler.c`)**:
   Reads `c00` in `vp_record_cb` from `st->vertex_constants[0][0]` instead of
   write-combined upload memory and caches `VP_NOFIXPROJ`, `VP_FIXPROJ`, and
