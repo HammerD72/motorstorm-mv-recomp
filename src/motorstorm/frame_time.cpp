@@ -378,6 +378,7 @@ void seedRandomGenerator(ppu_context* context) {
 constexpr std::uint64_t kGlobalVarsPointerSlot = 0xE829CCu; // TOC 0xE8A6C0 - 0x7CF4
 constexpr std::uint32_t kMainTimer = 0x50u;
 constexpr std::uint32_t kTimerStep = 0x10u;
+constexpr std::uint32_t kTimerSum = 0x08u;
 constexpr std::uint32_t kTimerPaused = 0x1Cu;
 
 // One line for each second of the thread that calls the frame function: wall
@@ -859,6 +860,16 @@ void motorstorm_frame_time(ppu_context* context) {
         last = now;
         lastValid = true;
         game_original_application_processing(context);
+        // GameUnPause 0x38DFB8 runs inside the call, and Timer::Step at the end
+        // of the frame then gives T1 a measured step. The clock has no plan for
+        // it: the next frame would update the characters by that step while
+        // Havok runs no tick, and the rider jumps up from the seat. T1 gives
+        // the step back. The first planned frame starts the time.
+        if (wholeTicks && !vm_read8(globals + kMainTimer + kTimerPaused)) {
+            const auto timer = globals + kMainTimer;
+            vm_write64(timer + kTimerSum, vm_read64(timer + kTimerSum) - vm_read64(timer + kTimerStep));
+            vm_write64(timer + kTimerStep, 0);
+        }
         if (log)
             logMainTimer(0, 0);
         if (deathCamLogging())

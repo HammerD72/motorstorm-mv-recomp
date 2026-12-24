@@ -166,8 +166,13 @@ static std::uint64_t guestStep() {
     return load<1>(mainTimerPaused) ? 0
          : (load<4>(currentMode + 0x1C) ? t1StepUs : load<8>(currentMode));
 }
+// The next call ends the pause, as GameUnPause does inside the frame.
+static bool unpauseInCall = false;
 void game_original_application_processing(ppu_context *) {
     ++appCalls;
+    if (unpauseInCall)
+        store<1>(mainTimerPaused, 0);
+    unpauseInCall = false;
     if (appWorkUs > 0)
         fakeTime += std::chrono::microseconds(appWorkUs);
     // ApplicationProcessing 0x11274 to 0x112DC: g_pGlobalVars through its TOC
@@ -726,7 +731,16 @@ static void checkWholeTicks(RateMode rateMode) {
     callApplication();
     check(stepOf() == 0 && planTicks.back() == 0 && physics_clock::takePrevious().ticks == 0,
           "a paused frame plans no tick");
-    store<1>(mainTimerPaused, 0);
+    // The frame that ends the pause: the clock has no plan for its time, so T1
+    // steps 0 and its sum stays.
+    const std::uint64_t pausedSum = load<8>(mainTimerTotal);
+    unpauseInCall = true;
+    fakeTime += std::chrono::milliseconds(6);
+    callApplication();
+    check(!load<1>(mainTimerPaused) && stepOf() == 0 && load<8>(mainTimerTotal) == pausedSum,
+          "the frame of the unpause gives T1 no time without a tick");
+    check(physics_clock::takePrevious().ticks == 0 && load<4>(modeStepMode) != 0,
+          "the frame of the unpause plans no tick and keeps the measured mode");
     check(oneFrame(10000) == 0 && oneFrame(10000) == 0 && oneFrame(10000) == 0 &&
               oneFrame(10000) == 1,
           "pause clears the unfinished tick");
@@ -751,10 +765,13 @@ static void checkWholeTicks(RateMode rateMode) {
     std::set<std::uint64_t> expected = timeWords();
     expected.insert(modeStep);
     expected.insert(modeStepMode);
+    // The frame of the unpause gives the step of T1 back.
+    expected.insert(mainTimerStep);
+    expected.insert(mainTimerTotal);
     // MS_DEATH_CAM_SLOWMO=0: the wrapper also writes the time rate 1.0.
     if (rateMode == RateMode::Full)
         expected.insert(mode + 0x14);
-    check(written == expected, "whole ticks write the time words, the step of the mode and its step mode only");
+    check(written == expected, "whole ticks write the time words, the step of the mode, its step mode and the step of T1 at an unpause only");
 }
 
 // DT4 at run time. The wrapper sets the step mode of the time mode of T1 to 1

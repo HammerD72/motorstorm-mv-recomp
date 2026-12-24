@@ -4075,6 +4075,21 @@ def main():
             "fixedStepUs(plan.frameUs, stepRate)",
             "fixedStepUs(plan.frameUs + 1000, stepRate)",
         ),
+        "whole-ticks-unpause-keeps-step": (
+            "fake-clock",
+            "            vm_write64(timer + kTimerStep, 0);\n",
+            "",
+        ),
+        "whole-ticks-unpause-keeps-sum": (
+            "fake-clock",
+            "            vm_write64(timer + kTimerSum, vm_read64(timer + kTimerSum) - vm_read64(timer + kTimerStep));\n",
+            "",
+        ),
+        "whole-ticks-unpause-not-seen": (
+            "fake-clock",
+            "if (wholeTicks && !vm_read8(globals + kMainTimer + kTimerPaused)) {",
+            "if (false) {",
+        ),
         "whole-ticks-no-pause-reset": (
             "fake-clock",
             "        if (wholeTicks)\n            physics_clock::resetFrame();\n",
