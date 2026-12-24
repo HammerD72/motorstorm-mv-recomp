@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -23,10 +24,15 @@ void motorstorm_vehicle_phase7(ppu_context*);
 void motorstorm_ai_race_pre_update(ppu_context*);
 void motorstorm_ai_race_update(ppu_context*);
 void motorstorm_time_seconds(ppu_context*);
+void motorstorm_vehicle_camera(ppu_context*);
+void motorstorm_fixed_camera(ppu_context*);
 
 static std::uint8_t memory[0x6000];
 static std::uint64_t main_step = 0; // T1: the slot of g_pGlobalVars gives the address 0x10
 static unsigned stores = 0;
+
+// The numbers of the cameras in the data of the ELF.
+static std::map<std::uint32_t, std::uint32_t> numbers;
 
 std::uint8_t vm_read8(std::uint64_t address) { return memory[address]; }
 // The step of T1, or the step in the time mode at 0x1400.
@@ -34,12 +40,17 @@ static std::uint64_t mode_step = 0;
 std::uint64_t vm_read64(std::uint64_t address) { return address == 0x1400 ? mode_step : main_step; }
 std::uint32_t vm_read32(std::uint64_t address) {
     if (address == 0xE829CC) return 0x1F00;
+    if (address >= 0x10000000) return numbers.at(static_cast<std::uint32_t>(address));
     std::uint32_t value = 0;
     std::memcpy(&value, memory + address, sizeof(value));
     return value;
 }
 void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++stores;
+    if (address >= 0x10000000) {
+        numbers.at(static_cast<std::uint32_t>(address)) = value;
+        return;
+    }
     std::memcpy(memory + address, &value, sizeof(value));
 }
 
@@ -153,6 +164,39 @@ void game_original_ai_race_update(ppu_context* ctx) {
     ai_seconds += seconds_of(t1());
     ++ai_runs[1];
 }
+
+// The chase camera: the two springs of UpdateFinalChaseCamera on one axis, and the
+// numbers that count per call. `road` is the place of the vehicle.
+static double number(std::uint32_t address) {
+    float value = 0;
+    std::memcpy(&value, &numbers.at(address), sizeof(value));
+    return value;
+}
+struct Chase {
+    double road = 0, speed = 0;                 // the vehicle
+    double x = 0, v = 0, look = 0, x2 = 0, v2 = 0; // the springs and the look target
+    double distance = 0, filter = 1, crash = 1, crash2 = 1, bonnet = 1;
+    unsigned calls = 0;
+};
+static Chase chase;
+void game_original_vehicle_camera(ppu_context* ctx) {
+    const double dt = number(0x10007170);
+    chase.v += (900.0 * (chase.road - chase.x) + 80.0 * (chase.speed - chase.v)) * dt;
+    chase.x += chase.v * number(0x10007174);
+    const double moved = (chase.x - chase.look) * number(0x10007180);
+    chase.look = chase.x;
+    chase.v2 += (20.0 * (chase.look - chase.x2) + 8.0 * (moved - chase.v2)) * number(0x10007178);
+    chase.x2 += chase.v2 * number(0x1000717C);
+    chase.distance += number(0x100622D4) + number(0x100622D8);
+    chase.filter *= 1.0 - number(0x101398C0);
+    chase.bonnet *= 1.0 - number(0x10139898);
+    chase.crash *= 1.0 - number(0x100622DC);
+    chase.crash2 *= 1.0 - number(0x100622E0);
+    // The game activates a camera inside of an update.
+    if (++chase.calls == 5) motorstorm_fixed_camera(ctx);
+}
+static double fixed_step = 0;
+void game_original_fixed_camera(ppu_context*) { fixed_step = number(0x10007170); }
 
 // GameVehicleAction: the velocity of the body goes to the vehicle and back.
 constexpr std::uint32_t action = 0x2000, other = 0x2100, vehicle = 0x3000, body = 0x5000;
@@ -438,6 +482,40 @@ int main(int argc, char** argv) {
             motorstorm_ai_race_update(&ctx);
         }
         std::printf("pause %u %d\n", ai_runs[1] - before, ai_seconds < 0.08);
+    } else if (mode == "camera") {
+        slow = argc > 3 ? 0.25 : 1.0;
+        rider();
+        const std::map<std::uint32_t, float> start = {
+            {0x10007170, 1.0f / 60}, {0x10007174, 1.0f / 60}, {0x10007178, 1.0f / 60}, {0x1000717C, 1.0f / 60},
+            {0x10007180, 60.0f}, {0x10007184, 60.0f}, {0x10007188, 60.0f}, {0x1000718C, 60.0f},
+            {0x100622D4, 0.1f}, {0x100622D8, 1.0f}, {0x100622DC, 0.2f}, {0x100622E0, 0.1f}, {0x101398C0, 0.05f}, {0x10139898, 0.05f}};
+        for (const auto& [address, value] : start) std::memcpy(&numbers[address], &value, sizeof(value));
+        const auto first = numbers;
+        // The vehicle weaves by 1.5 m to each side.
+        const auto road = [](double t) { return 1.5 * std::sin(2.0 * t); };
+        double time = 0, next = 0.1;
+        for (unsigned i = 0; time < 4.0 - 1e-9; ++i) {
+            const double wall = std::min(frame(rate, i), 4.0 - time);
+            main_step = static_cast<std::uint64_t>(1e6 * slow * wall + 0.5);
+            if (main_step < 100) break;
+            const double before = chase.x2 - chase.road;
+            time += wall;
+            chase.speed = (road(time) - chase.road) / wall;
+            chase.road = road(time);
+            ppu_context ctx{};
+            motorstorm_vehicle_camera(&ctx);
+            for (; next <= time + 1e-9 && next < 3.95; next += 0.1) {
+                const double after = chase.x2 - chase.road;
+                std::printf("gap %.4f\n", before + (after - before) * (1.0 - (time - next) / wall));
+            }
+        }
+        std::printf("way %.3f\nfilters %.5f %.5f %.5f %.5f\nkept %d\nfixed %.6f\n", chase.distance, chase.filter * 100, chase.bonnet * 100,
+                    chase.crash * 1e12, chase.crash2 * 1e6, first == numbers, fixed_step);
+        // A pause runs with the numbers of the game.
+        main_step = 0;
+        ppu_context ctx{};
+        motorstorm_fixed_camera(&ctx);
+        std::printf("pause %.6f\n", fixed_step);
     } else if (mode == "shake") {
         slow = argc > 3 ? 0.25 : 1.0;
         constexpr std::uint32_t shake = 0x1500;

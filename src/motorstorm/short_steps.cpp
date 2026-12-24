@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <cstring>
 
 void game_original_rider_apply_ragdoll(ppu_context*);
@@ -21,6 +22,8 @@ void game_original_vehicle_phase7(ppu_context*);
 void game_original_ai_race_update(ppu_context*);
 void game_original_ai_race_pre_update(ppu_context*);
 void game_original_time_seconds(ppu_context*);
+void game_original_vehicle_camera(ppu_context*);
+void game_original_fixed_camera(ppu_context*);
 
 namespace {
 // MS_RIDER_NEXT_STEP=1: Character::ApplyRagdoll 0x237FC4 takes the step of the
@@ -108,6 +111,18 @@ bool gravityTime() {
 // since its last run.
 bool aiTick() {
     static const bool value = step_smooth::readCorrection("MS_AI_TICK");
+    return value;
+}
+
+// MS_CAMERA_FOLLOW_TIME=1: the camera of the race follows by the time of the
+// frame. CameraSystem::UpdateFinalChaseCamera 0x20AD84 moves two springs by
+// 1/60 s in each call and has no time input. The vehicle moves by the time of
+// the frame, so with uneven frames the distance to it jumps, and at 120 frames
+// per second the springs run four times too fast. The way in and out after a
+// collision of the camera, the filter of the speed and the way of the camera of
+// a crash (UpdateDeathSpinCamera 0x206580) are per call too.
+bool cameraFollowTime() {
+    static const bool value = step_smooth::readCorrection("MS_CAMERA_FOLLOW_TIME");
     return value;
 }
 
@@ -283,6 +298,46 @@ void runAi(ppu_context* ctx, void (*original)(ppu_context*)) {
     aiStepUs = aiClock.stepUs;
     original(ctx);
     aiStepUs = 0;
+}
+
+// The numbers of the cameras that count per call. The original functions run with
+// the numbers for the time of the frame. Only the cameras read them, but for the
+// 60 (VehicleComponent::CalcImp, on the same thread).
+struct CameraNumber {
+    std::uint32_t address;
+    enum { step, rate, part } kind; // a way, one over a way, a part of the distance
+};
+constexpr CameraNumber cameraNumbers[] = {
+    {0x10007170, CameraNumber::step}, {0x10007174, CameraNumber::step}, // 1/60 s of the springs
+    {0x10007178, CameraNumber::step}, {0x1000717C, CameraNumber::step},
+    {0x10007180, CameraNumber::rate}, {0x10007184, CameraNumber::rate}, // 60: a way in one call to a speed
+    {0x10007188, CameraNumber::rate}, {0x1000718C, CameraNumber::rate},
+    {0x100622D4, CameraNumber::step}, {0x100622D8, CameraNumber::step}, // camCollideSpeedOut, camCollideSpeedIn
+    {0x100622DC, CameraNumber::part}, {0x100622E0, CameraNumber::part}, // deathCamTargetLerp, deathCamPosLerp
+    {0x101398C0, CameraNumber::part}, {0x10139898, CameraNumber::part}, // the speed in g_FinalChaseCamSF, g_BonnetCamSF
+};
+
+void runCamera(ppu_context* ctx, void (*original)(ppu_context*)) {
+    static thread_local bool inside = false;
+    const double frames = cameraFollowTime() && !inside ? consoleFrames() : 1.0;
+    // A frame without time (a pause) runs as in the game.
+    if (frames == 1.0 || frames <= 0.0) {
+        original(ctx);
+        return;
+    }
+    std::uint32_t before[std::size(cameraNumbers)];
+    for (std::size_t i = 0; i < std::size(cameraNumbers); ++i) {
+        const auto& number = cameraNumbers[i];
+        before[i] = vm_read32(number.address);
+        const double value = readFloat(number.address);
+        writeFloat(number.address, static_cast<float>(number.kind == CameraNumber::step   ? value * frames
+                                                      : number.kind == CameraNumber::rate ? value / frames
+                                                                                          : 1.0 - std::pow(1.0 - value, frames)));
+    }
+    inside = true;
+    original(ctx);
+    inside = false;
+    for (std::size_t i = 0; i < std::size(cameraNumbers); ++i) vm_write32(cameraNumbers[i].address, before[i]);
 }
 
 // Character: the two filtered weights of the lean poses and the kind of its vehicle.
@@ -550,3 +605,8 @@ void motorstorm_time_seconds(ppu_context* ctx) {
     }
     game_original_time_seconds(ctx);
 }
+
+// CameraSystem: UpdateCameraVehicle 0x216F1C (the chase cameras and the camera of
+// a crash) and UpdateFixedCamera 0x20E808.
+void motorstorm_vehicle_camera(ppu_context* ctx) { runCamera(ctx, game_original_vehicle_camera); }
+void motorstorm_fixed_camera(ppu_context* ctx) { runCamera(ctx, game_original_fixed_camera); }

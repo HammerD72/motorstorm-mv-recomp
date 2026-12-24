@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SWITCHES = ("MS_STEP_SMOOTH", "MS_RIDER_NEXT_STEP", "MS_RIDER_FALL_TIME", "MS_RIDER_FALL_LOG", "MS_BIKE_FILTER_TIME",
             "MS_RIDER_LEAN_TIME", "MS_CAMERA_SHAKE_TIME", "MS_VEHICLE_GRAVITY_TIME",
-            "MS_AI_TICK", "MS_SHORT_STEPS")
+            "MS_AI_TICK", "MS_CAMERA_FOLLOW_TIME", "MS_SHORT_STEPS")
 CONTEXT = """#pragma once
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };
@@ -74,6 +74,16 @@ MUTANTS = {
     "AI rests in a pause": ("short_steps.cpp", "aiClock.rests = step && aiClock", "aiClock.rests = aiClock"),
     "AI time after the run": ("short_steps.cpp", "    original(ctx);\n    aiStepUs = 0;\n", "    original(ctx);\n"),
     "AI time of each clock": ("short_steps.cpp", "if (aiStepUs && static_cast<std::uint32_t>(ctx->gpr[3]) == mainStepAddress())", "if (aiStepUs)"),
+    "camera step per call": ("short_steps.cpp", "value * frames\n", "value * 1.0\n"),
+    "camera speed per call": ("short_steps.cpp", "? value / frames", "? value * 1.0"),
+    "camera filter per call": ("short_steps.cpp", "1.0 - std::pow(1.0 - value, frames)", "value"),
+    "camera numbers stay": ("short_steps.cpp", "vm_write32(cameraNumbers[i].address, before[i])", "if (i) vm_write32(cameraNumbers[i].address, before[i])"),
+    "camera numbers twice": ("short_steps.cpp", "cameraFollowTime() && !inside ?", "(static_cast<void>(inside), cameraFollowTime()) ?"),
+    "camera of a pause": ("short_steps.cpp", "frames == 1.0 || frames <= 0.0", "frames == 1.0"),
+    "camera of one mode": ("short_steps.cpp", "runCamera(ctx, game_original_vehicle_camera)", "game_original_vehicle_camera(ctx)"),
+    "camera without the way in": ("short_steps.cpp", ", {0x100622D8, CameraNumber::step}", ""),
+    "camera without the crash": ("short_steps.cpp", ", {0x100622E0, CameraNumber::part}", ""),
+    "camera without the bonnet": ("short_steps.cpp", ", {0x10139898, CameraNumber::part}", ""),
     "set without its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) || true ? name : "MS_SHORT_STEPS"'),
     "set over its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) && !std::getenv("MS_SHORT_STEPS") ? name : "MS_SHORT_STEPS"'),
     "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
@@ -220,10 +230,30 @@ def main():
         for rate in ("30", "20"):
             on, off = (run(exe, "ai", rate, MS_AI_TICK=switch)[1] for switch in "10")
             expect(on == off, f"AI at {rate}: {on} {off}")
+        # The cameras: the distance to the vehicle at the same times as at 30 frames
+        # per second, and what counts per call: 4 s are 120 calls of the console.
+        def camera(*arguments, **values):
+            seen = {}
+            for line in run(exe, "camera", *arguments, **values)[1].splitlines():
+                seen.setdefault(line.split()[0], []).append([float(v) for v in line.split()[1:]])
+            return seen
+        console = camera("30")
+        worst = lambda seen: max(abs(a[0] - b[0]) for a, b in zip(seen["gap"], console["gap"], strict=True))
+        for rate in ("60", "175", "uneven"):
+            for slow in ((), ("slow",)):
+                seen = camera(rate, *slow, MS_CAMERA_FOLLOW_TIME="1")
+                expect(worst(seen) < 0.25, f"camera at {rate} {slow}: {worst(seen):.3f} m")
+                expect(close(seen["way"][0][0], 132, 0.05), f"way of the camera at {rate} {slow}: {seen['way']}")
+                expect(all(close(a, b, 0.01 * b + 1e-4) for a, b in zip(seen["filters"][0], console["filters"][0])),
+                       f"filters of the camera at {rate} {slow}: {seen['filters']} {console['filters']}")
+                expect(seen["kept"] == [[1]] and seen["pause"] == [[0.016667]], f"numbers of the camera at {rate} {slow}")
+                expect(rate == "uneven" or abs(seen["fixed"][0][0] * int(rate) - 0.5) < 2e-3, f"fixed camera at {rate} {slow}: {seen['fixed']}")
+        expect(worst(camera("175")) > 0.6, f"camera without the switch: {worst(camera('175')):.3f} m")
+        expect(camera("30", MS_CAMERA_FOLLOW_TIME="1") == console, "camera at 30")
         # The switch of the set: each correction without a value of its own.
         for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
                            ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"), ("rest", "MS_VEHICLE_GRAVITY_TIME"),
-                           ("ai", "MS_AI_TICK")):
+                           ("ai", "MS_AI_TICK"), ("camera", "MS_CAMERA_FOLLOW_TIME")):
             alone, both, none, off = (run(exe, mode, "175", **values)[1] for values in (
                 {name: "1"}, {"MS_SHORT_STEPS": "1"}, {}, {"MS_SHORT_STEPS": "1", name: "0"}))
             expect(alone == both != none == off, f"MS_SHORT_STEPS and {name}")
