@@ -6847,3 +6847,40 @@ and F10 and runs its own message loop until the next key. The render thread
 owns the window, so no frame was drawn. The window procedures of
 `rsx_d3d12_backend.c` and `rsx_null_backend.c` now return 0 for
 `WM_SYSCOMMAND` / `SC_KEYMENU`. Alt+F4 is `SC_CLOSE` and still closes.
+
+
+## Batches in flight (#233)
+
+Game source commit: this branch. Not in the fork.
+
+With `RSX_DRAIN_OVERLAP=1` a batch is recorded while the last one runs, but
+its submission still waits for that one, because both use the same command
+allocator, descriptor windows and sampler tables. `RSX_BATCHES_IN_FLIGHT=2`
+or `3` (default 1, the old path) moves the wait to an older batch.
+
+`rsx_batch_ring.h` holds the rules and no D3D12: which batch has to be
+complete before the next submission, and which are complete. A depth of n
+needs n + 1 upload segments, because one more batch is recorded meanwhile.
+
+| Shared before | With the ring |
+|---|---|
+| Vertex and constant uploads in two halves | n + 1 segments; `rsx_upload_reserve` grows any number of them |
+| Command allocator of the swapchain buffer | One for each batch of the ring |
+| References of the recorded pipelines | One list for each batch, dropped when that batch is complete |
+| Descriptor windows (`RSX_SRV_REUSE`) | Only appended; a restart waits for every batch |
+| Sampler tables | Only appended; reclaimed behind a full wait when the base heap is full |
+| Texture slots | Not evicted while a batch uses them; a new upload waits while a copy still reads the staging buffer |
+| A depth surface that grows, the font atlas, the legacy vertex buffer | Rewritten behind a full wait |
+| Fence value | A new one for each batch. `wait_for_gpu` leaves a signalled value behind, so the old path signals a value that is complete already |
+
+`RSX_PHASE_STATS=1` waits for every batch, because it has one timestamp heap.
+CPU reads of surfaces wait as before. At shutdown the backend prints the
+number of batches, of waits and of full waits (`settles`).
+
+The idea to keep more batches in flight comes from the design notes of
+dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
+
+`scripts/check_rsx_batch_ring.py --mutants` runs the rules against a simulated
+GPU that completes batches at random times, grows upload buffers of 2 to 4
+segments, checks that each shared rewrite has its guard, and rejects 23 broken
+versions.
