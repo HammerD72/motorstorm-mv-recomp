@@ -6732,3 +6732,25 @@ Measured on the owner's host (i7-12700K + RTX 4070 SUPER), old and new path in
 one executable, no present limit, 16 v 16 races: the frame clock thread uses
 7.43 -> 7.10 ms CPU a frame (-0.33 ms, p = 0.0009, race HUD+60..90 s). The
 frame rate over HUD+0..90 s is +1.59 +/- 0.82 fps, p = 0.06.
+
+
+### A guest store lands the pending bytes of its render target first
+
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
+
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
+
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
