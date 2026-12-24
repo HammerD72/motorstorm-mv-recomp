@@ -115,7 +115,8 @@ TIME_MODE_VALUES = Contract(PRODUCTION.elf_sha256,
     'func_00672CC8', 'game_original_time_mode_values', 'motorstorm_time_mode_values')
 # Code that assumes the 1/30 s frame of the console (src/motorstorm/short_steps.cpp):
 # Character::UpdateSteerWeights 0x232BDC, Character::ApplyRagdoll 0x237FC4 and
-# RagDollController::ShouldRagdollDie 0x240584 in unit 001, CameraShake::Update 0x1DDF7C, Steering::setBikeSteering 0x653AA8 and
+# RagDollController::ShouldRagdollDie 0x240584 in unit 001, CameraShake::Update
+# 0x1DDF7C, Steering::setBikeSteering 0x653AA8 and
 # Weightshift::CalculateNewCMPos 0x656C00 in unit 003.
 RIDER_APPLY_RAGDOLL = Contract(PRODUCTION.elf_sha256,
     'dec07228dd1db8d44cd29972dcbf8e4f13014c43a254e52765be266b1b2cce3f',
