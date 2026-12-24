@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SWITCHES = ("MS_STEP_SMOOTH", "MS_RIDER_NEXT_STEP", "MS_RIDER_FALL_TIME", "MS_RIDER_FALL_LOG", "MS_BIKE_FILTER_TIME",
-            "MS_CAMERA_SHAKE_TIME")
+            "MS_RIDER_LEAN_TIME", "MS_CAMERA_SHAKE_TIME")
 CONTEXT = """#pragma once
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };
@@ -40,8 +40,13 @@ MUTANTS = {
     "steer kept twice": ("short_steps.cpp", "/ (1.0 - part);", "/ part;"),
     "pull without the time": ("short_steps.cpp", "const double wanted = kept * readFloat(pull + i)", "const double wanted = part * readFloat(pull + i)"),
     "pull of one axis": ("short_steps.cpp", "i < 12; i += 4) {\n            const double wanted", "i < 4; i += 4) {\n            const double wanted"),
-    "half step of a frame": ("short_steps.cpp", "consoleHalfStep = consoleFrame / 2", "consoleHalfStep = consoleFrame"),
-    "console length changes bytes": ("short_steps.cpp", "std::fabs(seconds - consoleHalfStep) < 1e-5", "seconds < 0"),
+    "half step of a frame": ("short_steps.cpp", "console = consoleFrameNow() / 2", "console = consoleFrameNow()"),
+    "console length changes bytes": ("short_steps.cpp", "std::fabs(seconds - console) < 1e-5", "seconds < 0"),
+    "lean per call": ("short_steps.cpp", "const double kept = std::pow(1.0 - part, frames);", "const double kept = std::pow(1.0 - part, frames > 0 ? 1.0 : 0.0);"),
+    "lean of one kind": ("short_steps.cpp", "== 1 ? 0.065 : 0.05", "== 9 ? 0.065 : 0.05"),
+    "lean without the second call": ("short_steps.cpp", "    *ctx = entry;\n    game_original_steer_weights(ctx);\n", "    *ctx = entry;\n"),
+    "lean without the entry registers": ("short_steps.cpp", "    *ctx = entry;\n", "    if (frames < 0) *ctx = entry;\n"),
+    "shake without the time rate": ("short_steps.cpp", "const double frames = step / consoleFrameNow();", "const double frames = step / consoleFrame;"),
     "drive with the old step": ("short_steps.cpp", "ctx->fpr[1] = static_cast<float>(step);", "ctx->fpr[1] += 0 * step;"),
     "drive in a pause": ("short_steps.cpp", "mode && ctx->fpr[1] > 0", "mode"),
     "drive with a step of 0": ("short_steps.cpp", "        if (step > 0) ctx", "        ctx"),
@@ -151,6 +156,19 @@ def main():
             expect(13 < shake["strength"][0] < 27 and shake["strength"][0] == shake["strength"][1],
                    f"shake strength at {rate}: {shake}")
             expect(shake["pause"] == [0] and shake["none"] == [0], f"shake at rest at {rate}: {shake}")
+            slow = values(run(exe, "shake", rate, "slow", MS_CAMERA_SHAKE_TIME="1")[1])
+            # The console shakes per frame in slow motion too.
+            expect(close(slow["phase"][0], 6.0, 0.001) and close(slow["daze"][0], 60 - 12 * 0.8, 0.001), f"slow shake at {rate}: {slow}")
+            text = run(exe, "lean", rate, MS_RIDER_LEAN_TIME="1")[1]
+            for line, part in zip(text.splitlines(), (0.065, 0.05, 0.05)):
+                kept = (1 - part) ** 12
+                wanted = [0.6 - kept, 0.8 * kept] * 2
+                expect(line.startswith("lean") and all(abs(float(v) - w) < 0.0005 for v, w in zip(line.split()[1:], wanted)),
+                       f"lean at {rate}: {line} wanted {wanted}")
+            expect(len(text.splitlines()) == 3, f"lean at {rate}: {text}")
+        for rate in ("30", "175"):
+            on, off = (run(exe, "lean", rate, "no pause", MS_RIDER_LEAN_TIME=switch)[1] for switch in "10")
+            expect((on == off) == (rate == "30"), f"bytes of the lean at {rate}")
         code, text, _ = run(exe, "smooth")
         largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
         # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.

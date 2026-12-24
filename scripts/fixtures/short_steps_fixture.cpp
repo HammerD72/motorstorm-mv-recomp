@@ -16,6 +16,7 @@ void motorstorm_rider_apply_ragdoll(ppu_context*);
 void motorstorm_rider_fall(ppu_context*);
 void motorstorm_bike_steering(ppu_context*);
 void motorstorm_weight_shift(ppu_context*);
+void motorstorm_steer_weights(ppu_context*);
 void motorstorm_camera_shake(ppu_context*);
 
 static std::uint8_t memory[0x2000];
@@ -87,6 +88,21 @@ void game_original_weight_shift(ppu_context* ctx) {
     const auto self = static_cast<std::uint32_t>(ctx->gpr[3]), state = static_cast<std::uint32_t>(ctx->gpr[4]);
     for (unsigned i = 0; i < 16; i += 4)
         put(self + 0x30 + i, 0.8f * get(self + 0x30 + i) + 0.2f * get(state + 0x120 + i));
+}
+
+// Character::UpdateSteerWeights: the animations at 0x700 get the result.
+static float wanted_lean[2] = {};
+void game_original_steer_weights(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    std::uint32_t kind = 0;
+    std::memcpy(&kind, memory + self + 0x368, sizeof(kind));
+    const float part = kind == 1 ? 0.065f : 0.05f;
+    for (unsigned i = 0; i < 2; ++i) {
+        const float old = get(self + 0x32C + 4 * i);
+        put(self + 0x32C + 4 * i, part * (wanted_lean[i] - old) + old);
+        put(0x700 + 4 * i, get(self + 0x32C + 4 * i));
+    }
+    ctx->gpr[3] = 0;
 }
 
 // CameraShake::Update without its cosines: the output is the strength.
@@ -245,19 +261,46 @@ int main(int argc, char** argv) {
         ctx.fpr[1] = 0;
         motorstorm_rider_apply_ragdoll(&ctx);
         std::printf("dt %.6f\n", ragdoll_dt);
+    } else if (mode == "lean") {
+        // Each kind of vehicle, and a frame of a pause.
+        for (const std::uint32_t kind : {1u, 0u, 2u}) {
+            rider();
+            word(controller + 0x368, kind);
+            put(controller + 0x32C, -0.4);
+            put(controller + 0x330, 0.8);
+            wanted_lean[0] = 0.6f;
+            wanted_lean[1] = 0.0f;
+            double time = 0;
+            for (unsigned i = 0; time < 0.4; ++i) {
+                main_step = static_cast<std::uint64_t>(1e6 * std::min(frame(rate, i), 0.4 - time) + 0.5);
+                if (main_step < 100) break;
+                time += static_cast<double>(main_step) * 1e-6;
+                ppu_context ctx{};
+                ctx.gpr[3] = controller;
+                motorstorm_steer_weights(&ctx);
+                if (i == 3 && argc < 4) {
+                    const float held = get(controller + 0x32C);
+                    main_step = 0;
+                    ctx.gpr[3] = controller;
+                    motorstorm_steer_weights(&ctx);
+                    if (std::fabs(get(controller + 0x32C) - held) > 1e-6) std::printf("moves in a pause\n");
+                }
+            }
+            std::printf("lean %.4f %.4f %.4f %.4f\n", get(controller + 0x32C), get(controller + 0x330), get(0x700), get(0x704));
+        }
     } else if (mode == "shake") {
+        slow = argc > 3 ? 0.25 : 1.0;
         constexpr std::uint32_t shake = 0x1500;
         rider();
-        word(0x1F00, 0x1E00);
         for (unsigned i = 0; i < 4; ++i) put(shake + 0x34 + 4 * i, 0.5 + i);
         put(shake + 0x48, 100.0);
         put(shake + 0x4C, 60.0);
         double time = 0;
         for (unsigned i = 0; time < 0.4; ++i) {
             // The steps of T1 are whole microseconds. The last one ends at 0.4 s.
-            main_step = static_cast<std::uint64_t>(1e6 * std::min(frame(rate, i), 0.4 - time) + 0.5);
+            main_step = static_cast<std::uint64_t>(1e6 * slow * std::min(frame(rate, i), 0.4 - time) + 0.5);
             if (!main_step) break;
-            time += static_cast<double>(main_step) * 1e-6;
+            time += static_cast<double>(main_step) * 1e-6 / slow;
             ppu_context ctx{};
             ctx.gpr[3] = shake;
             motorstorm_camera_shake(&ctx);

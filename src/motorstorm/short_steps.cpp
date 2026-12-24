@@ -14,6 +14,7 @@ void game_original_rider_apply_ragdoll(ppu_context*);
 void game_original_rider_fall(ppu_context*);
 void game_original_bike_steering(ppu_context*);
 void game_original_weight_shift(ppu_context*);
+void game_original_steer_weights(ppu_context*);
 void game_original_camera_shake(ppu_context*);
 
 namespace {
@@ -54,6 +55,17 @@ bool filterTime() {
     return value;
 }
 
+// MS_RIDER_LEAN_TIME=1: the rider leans at the speed of the console.
+// Character::UpdateSteerWeights 0x232BDC runs once per frame and moves the two
+// weights of the lean poses by 0.05 (0.065 on a vehicle with a steering wheel
+// or a bar) of the way to the wanted lean, with no time in it. The time constant
+// is 650 ms on the console and 111 ms at 175 frames per second. The body of the
+// rider has to follow the pose: it jolts to the side, and he falls off.
+bool leanTime() {
+    static const bool value = step_smooth::readSwitch("MS_RIDER_LEAN_TIME");
+    return value;
+}
+
 // MS_CAMERA_SHAKE_TIME=1: the shake of the camera keeps its speed.
 // CameraShake::Update 0x1DDF7C runs once per frame and has no time in it. Per
 // call it moves four phases by a fixed angle, takes 0.3 of the distance to the
@@ -72,7 +84,6 @@ bool fallLog() {
 }
 
 constexpr double consoleFrame = 1.0 / 30.0;
-constexpr double consoleHalfStep = consoleFrame / 2;
 constexpr std::uint32_t steerOffset = 0x14;     // Steering: the filtered steer
 constexpr std::uint32_t pullOffset = 0x30;      // Weightshift: the filtered force
 constexpr std::uint32_t forceOffset = 0x120;    // ChassisState: the mean force
@@ -180,14 +191,6 @@ struct Rider {
     }
 };
 
-// The part of the old value that a filter keeps in a half step of `seconds`,
-// when it keeps `part` in the half step of the console.
-double keptPart(double part, double seconds) { return std::pow(part, seconds / consoleHalfStep); }
-
-// A half step of the length of the console (30 frames per second, or a tick of
-// 1/30 s) keeps the bytes of the game.
-bool ownLength(double seconds) { return std::fabs(seconds - consoleHalfStep) < 1e-5; }
-
 // CameraShake: four phases, their steps, the strength, the wanted strength and the daze.
 constexpr std::uint32_t phaseOffset = 0x14, phaseStepOffset = 0x34, strengthOffset = 0x44, impactOffset = 0x48,
                         dazeOffset = 0x4C;
@@ -204,7 +207,27 @@ double consoleFrameNow() {
     return consoleFrame * (rate > 0.01 && rate < 1.0 ? rate : 1.0);
 }
 
+// The frames of the console in a half step of the vehicles. A half step of the
+// length of the console (30 frames per second, or a tick of 1/30 s) gives 1.
+double consoleHalfSteps(double seconds) {
+    const double console = consoleFrameNow() / 2;
+    return std::fabs(seconds - console) < 1e-5 ? 1.0 : seconds / console;
+}
+
 constexpr double havokClamp = 0.050847456;      // HavokUpdate cuts a longer step
+
+// The frames of the console in the last step of T1. A frame of the console and
+// a game without g_pGlobalVars give 1.
+double consoleFrames() {
+    const std::uint32_t globals = vm_read32(globalVarsSlot) ? vm_read32(vm_read32(globalVarsSlot)) : 0;
+    if (!globals) return 1.0;
+    const double step = std::clamp(static_cast<double>(vm_read64(globals + mainStepOffset)) * 1e-6, 0.0, havokClamp);
+    const double frames = step / consoleFrameNow();
+    return std::fabs(frames - 1.0) < 1e-3 ? 1.0 : frames;
+}
+
+// Character: the two filtered weights of the lean poses and the kind of its vehicle.
+constexpr std::uint32_t leanOffset = 0x32C, kindOffset = 0x368;
 
 constexpr unsigned maxRiders = 32;
 Rider& riderOf(std::uint32_t self) {
@@ -292,8 +315,8 @@ void motorstorm_rider_fall(ppu_context* ctx) {
 }
 
 void motorstorm_bike_steering(ppu_context* ctx) {
-    const double half = ctx->fpr[2];
-    if (!filterTime() || !(half > 0) || ownLength(half)) {
+    const double halves = filterTime() ? consoleHalfSteps(ctx->fpr[2]) : 1.0;
+    if (halves == 1.0 || !(halves > 0)) {
         game_original_bike_steering(ctx);
         return;
     }
@@ -302,17 +325,17 @@ void motorstorm_bike_steering(ppu_context* ctx) {
     game_original_bike_steering(ctx);
     constexpr double part = 0.9;
     const double wanted = (readFloat(steer) - part * before) / (1.0 - part);
-    const double kept = keptPart(part, half);
+    const double kept = std::pow(part, halves);
     writeFloat(steer, static_cast<float>(kept * before + (1.0 - kept) * wanted));
 }
 
 void motorstorm_weight_shift(ppu_context* ctx) {
-    const double half = ctx->fpr[1];
-    if (filterTime() && half > 0 && !ownLength(half)) {
+    const double halves = filterTime() ? consoleHalfSteps(ctx->fpr[1]) : 1.0;
+    if (halves != 1.0 && halves > 0) {
         // The function computes 0.8 x pull + 0.2 x force and then uses the
         // result. It gets the pull that makes this result the wanted one.
         constexpr double part = 0.8;
-        const double kept = keptPart(part, half);
+        const double kept = std::pow(part, halves);
         const std::uint32_t pull = static_cast<std::uint32_t>(ctx->gpr[3]) + pullOffset;
         const std::uint32_t force = static_cast<std::uint32_t>(ctx->gpr[4]) + forceOffset;
         for (std::uint32_t i = 0; i < 12; i += 4) {
@@ -323,17 +346,34 @@ void motorstorm_weight_shift(ppu_context* ctx) {
     game_original_weight_shift(ctx);
 }
 
-void motorstorm_camera_shake(ppu_context* ctx) {
-    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
-    const std::uint32_t globals = shakeTime() ? vm_read32(vm_read32(globalVarsSlot)) : 0;
-    if (!globals) {
-        game_original_camera_shake(ctx);
+void motorstorm_steer_weights(ppu_context* ctx) {
+    const double frames = leanTime() ? consoleFrames() : 1.0;
+    if (frames == 1.0) {
+        game_original_steer_weights(ctx);
         return;
     }
-    // The time of this call in frames of the console.
-    const double frames =
-        std::clamp(static_cast<double>(vm_read64(globals + mainStepOffset)) * 1e-6, 0.0, havokClamp) / consoleFrame;
-    if (std::fabs(frames - 1.0) < 1e-3) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    const double part = vm_read32(self + kindOffset) == 1 ? 0.065 : 0.05;
+    const double kept = std::pow(1.0 - part, frames);
+    const ppu_context entry = *ctx;
+    const double before[2] = {readFloat(self + leanOffset), readFloat(self + leanOffset + 4)};
+    game_original_steer_weights(ctx);
+    // The first call shows the lean that the game wants. The function gives its
+    // result to the animations, so it runs again with the weights that make this
+    // result the wanted one.
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        const double lean = before[i] + (readFloat(self + leanOffset + 4 * i) - before[i]) / part;
+        const double wanted = lean + (before[i] - lean) * kept;
+        writeFloat(self + leanOffset + 4 * i, static_cast<float>((wanted - part * lean) / (1.0 - part)));
+    }
+    *ctx = entry;
+    game_original_steer_weights(ctx);
+}
+
+void motorstorm_camera_shake(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    const double frames = shakeTime() ? consoleFrames() : 1.0;
+    if (frames == 1.0) {
         game_original_camera_shake(ctx);
         return;
     }
