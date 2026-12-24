@@ -83,6 +83,9 @@ float base_x;               // the base of the rider after its update
 float offset;               // the respawn moves the bike by this much
 std::int64_t now_us, start_us;
 std::int64_t tick_work = 0;  // the wall time of a tick, before the evaluate of its frame
+std::int64_t render_work[3] = {};  // of Render: in the frame of a tick, the frame after it, and the others
+int since_tick = 0;         // frames
+double time_rate = 1.0;
 bool paused;                // the game updates the camera only
 bool turning;               // the bike turns 0.3 rad in each tick
 
@@ -299,6 +302,7 @@ void render(int index, const physics_clock::FramePlan& plan, std::int64_t wall) 
     ppu_context ctx{};
     ctx.gpr[2] = toc;
     const bool between = update_per_tick::between_ticks();
+    const std::int64_t blend = now_us;
     rendering = true;
     motorstorm_pose_render(&ctx);
     rendering = false;
@@ -310,16 +314,17 @@ void render(int index, const physics_clock::FramePlan& plan, std::int64_t wall) 
     }
     if (audio_calls != (between ? 0u : 1u))
         std::fprintf(stderr, "FIXTURE %u audio updates in frame %d\n", audio_calls, index);
-    std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d u=%lld w=%lld\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
+    std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d u=%lld w=%lld z=%lld\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
                 physics_clock::clock().phase / 1000000.0, index, static_cast<long long>(wall),
-                static_cast<long long>(now_us));
+                static_cast<long long>(blend), static_cast<long long>(now_us));
 }
 
 // A plan without a tick: the lifted update runs the camera and no other system.
 void frame(std::int64_t wall, int index) {
-    const physics_clock::FramePlan plan = physics_clock::planFrame(wall, 1.0);
+    const physics_clock::FramePlan plan = physics_clock::planFrame(wall, time_rate);
     now_us = start_us += wall;
     const physics_clock::FramePlan previous = physics_clock::takePrevious();
+    since_tick = previous.ticks ? 0 : since_tick + 1;
     update_per_tick::set_between(!paused && !previous.ticks);
     if (paused || !previous.ticks) {
         ppu_context ctx{};
@@ -473,6 +478,7 @@ void game_original_pose_prepare_characters(ppu_context*) {
 }
 
 void game_original_pose_render(ppu_context* ctx) {
+    now_us += render_work[since_tick < 2 ? since_tick : 2];
     std::uint32_t flags = get32(camera_system + 0x9E8);
     if (flags & 1u) put32(camera_system + 0x9E8, flags | 2u);
     const float view = get(camera() + 0x40), fov = get(camera());
@@ -547,8 +553,13 @@ int main(int argc, char** argv) {
         } else if (scenario == "paced") {
             // As in the game: a frame with a tick takes twice the time, and the
             // tick is in its first half. The clock gets that time one frame later.
+            // The Render after a tick takes longer. The middle runs in slow motion.
             tick_work = 6000;
-            for (int last = 0; index < 160; ++index) {
+            render_work[0] = 3000;
+            render_work[1] = 5000;
+            render_work[2] = 2000;
+            for (int last = 0; index < 240; ++index) {
+                time_rate = index >= 100 && index < 160 ? 0.3 : 1.0;
                 const int now = tick;
                 frame(now != last ? 12000 : 6000, index);
                 last = now;

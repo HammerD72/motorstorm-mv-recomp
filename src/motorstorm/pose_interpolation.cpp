@@ -468,11 +468,17 @@ struct State {
     // Mode 3. True while each Render since the last sync showed the pairs.
     bool held_pairs = false;
     // Mode 3. The shown time: `shown` - 1 is its distance to the newest tick, in
-    // ticks. `shown_lag` is the mean time of a frame, `shown_us` the wall time of
-    // the last step. `shown_ready` ends with the frame, and `shown_runs` with a
-    // Render that did not move the shown time.
+    // ticks. `shown_lag` is the mean time of a frame, `shown_us` the wall time that
+    // the last step went to. `shown_ready` ends with the frame, and `shown_runs`
+    // with a Render that did not move the shown time.
     double shown = 0, shown_lag = 0;
     std::int64_t shown_us = 0;
+    // The mean time from the first blend of a frame to the end of its Render, for
+    // each place after a tick. `shown_at` is the first blend of this frame.
+    static constexpr unsigned shown_places = 8;
+    double shown_gap[shown_places] = {};
+    unsigned shown_place = 0;
+    std::int64_t shown_at = 0;
     bool shown_ready = false, shown_runs = false;
     std::uint64_t presents = 0;
     std::unique_ptr<Presentation> presentation;
@@ -729,12 +735,19 @@ bool far_step(const State& s, const Matrix& p0, const Matrix& p1) {
 // the vehicle, the rider and the camera run too fast in one present and too slow
 // in the next.
 //
-// The shown time moves on by the wall time since the frame before. A slow pull
-// keeps it at one place behind the clock of the ticks: by the mean time of a
-// frame. A tick that the clock just reached runs in the next frame, so with this
-// lag the shown time stays in the last tick. A gap (the first frame, a pause, a
-// Render without an update) or a distance above one tick sets it anew.
-constexpr double shown_pull = 0.05;
+// The presents follow the end of Render, so the shown time moves on by the time
+// between the ends of two Renders. The first blend comes earlier, and not by the
+// same time in each frame: the frame of a tick blends before Render, a frame
+// between two ticks inside it, and the Render after a tick takes longer. Each
+// place after a tick has its own mean.
+//
+// A slow pull keeps the shown time at one place behind the clock of the ticks: by
+// the mean time of a frame. A tick that the clock just reached runs in the next
+// frame, so with this lag the shown time stays in the last tick. A gap (the first
+// frame, a pause, a Render without an update) or a distance above one tick sets
+// it anew. A slow time rate changes the length of a tick, not their number, so it
+// has no part here.
+constexpr double shown_pull = 0.05, shown_gap_pull = 0.1;
 void advance_shown(State& s) {
     if (!presenting() || s.shown_ready) return;
     s.shown_ready = true;
@@ -744,11 +757,12 @@ void advance_shown(State& s) {
     }
     constexpr double per_us = physics_clock::hz / 1000000.0;
     const physics_clock::Clock& clock = physics_clock::clock();
-    const std::int64_t now = steady_us();
+    s.shown_place = s.ticked ? 0 : std::min(s.shown_place + 1, State::shown_places - 1);
+    s.shown_at = steady_us();
+    const std::int64_t now = s.shown_at + static_cast<std::int64_t>(s.shown_gap[s.shown_place]);
     const double most = physics_clock::maxTicks;
-    // Ticks, as the clock counts them: a slow time rate has fewer in the same time.
     const double wall = static_cast<double>(s.shown_runs ? now - s.shown_us : clock.lastWallUs);
-    const double step = std::clamp(wall * per_us * clock.lastRate, 0.0, most);
+    const double step = std::clamp(wall * per_us, 0.0, most);
     s.shown_us = now;
     s.shown_lag += (s.shown_runs ? shown_pull : 1.0) * (step - s.shown_lag);
     const double wanted = clock.phase / 1000000.0 + clock.plan.ticks - s.shown_lag;
@@ -756,6 +770,14 @@ void advance_shown(State& s) {
     const double miss = wanted - next;
     s.shown = !s.shown_runs || std::fabs(miss) > 1.0 ? wanted : next + shown_pull * miss;
     s.shown_runs = true;
+}
+
+// The end of Render of a frame that moved the shown time.
+void learn_shown_gap(State& s) {
+    if (!s.shown_ready) return;
+    double& mean = s.shown_gap[s.shown_place];
+    const double gap = std::min(static_cast<double>(steady_us() - s.shown_at), 1000000.0 / physics_clock::hz);
+    mean += (mean > 0 ? shown_gap_pull : 1.0) * (gap - mean);
 }
 
 float weight(const State& s) {
@@ -1948,6 +1970,7 @@ void motorstorm_pose_render(ppu_context* ctx) {
     if (apply) begin_window(s, render_bit, !s.hierarchy_pending);
     game_original_pose_render(ctx);
     const TailCall tail = take_tail();
+    learn_shown_gap(s);
     if (logging()) log_rows(s, ctx);
     if (apply) end_window(s, false);
     if (s.hierarchy_pending) final_restore(s, ctx);

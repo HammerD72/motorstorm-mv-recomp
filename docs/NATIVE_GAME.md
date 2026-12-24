@@ -1186,15 +1186,18 @@ Five more rules of mode 3:
   the place of each flame on its vehicle and moves the flame with it.
 - The count of the ticks, and the weight of mode 2, come from the plan of the frame before
   (`physics_clock::Clock::before`), not from the plan of the last sync.
-- Pacing. The shown time has its own clock (`advance_shown`). A frame with a
-  tick takes longer than a frame between two ticks, and the clock of the ticks
-  gets the time of a frame one frame later: a shown time from that clock runs
-  too fast in one present and too slow in the next. The shown time moves on by
-  the wall time since the frame before, and a pull of 5 percent per frame keeps
-  it behind the clock of the ticks by the mean time of a frame. In a replay of
-  the frame times of three recorded races (about 150 presents per second) the
-  step of the shown time missed the time of its frame by 4.7 to 23 ms in the
-  worst tenth of the frames with the old rule, and by 0.2 ms with this one.
+- Pacing. The shown time has its own clock (`advance_shown`). The clock of the
+  ticks gets the time of a frame one frame later, and a frame with a tick takes
+  longer than a frame between two ticks: a shown time from that clock runs too
+  fast in one present and too slow in the next. The presents follow the end of
+  `Render`, so the shown time moves on by the time between the ends of two
+  Renders. At the first blend of a frame that end is not known: the clock adds
+  the mean time from there to the end of `Render`, for each place after a tick. A
+  pull of 5 percent per frame keeps the shown time behind the clock of the ticks
+  by the mean time of a frame. The time rate has no part: slow motion makes a
+  tick shorter, not rarer. On a recorded race at 145 presents per second the place
+  of a picture in the shown time missed its present by 2.1 ms (rms) with the clock
+  of the ticks, and by 1.2 ms in a replay of this rule.
 - A thrown rider. The sync puts the base of the rider on the bike, and the
   character update then moves it to the ragdoll. The pair of the base comes
   from after the character update.

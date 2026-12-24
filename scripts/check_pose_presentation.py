@@ -49,7 +49,7 @@ LAST_BODY = 13       # the tick that puts the part with a body back on the bike
 NUMBER = r"(-?[0-9.]+)"
 TICK = re.compile(rf"T k=(\d+) b={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER} g={NUMBER} h={NUMBER}")
 FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} q={NUMBER} n={NUMBER} x={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER} o={NUMBER},{NUMBER} e={NUMBER},{NUMBER} g={NUMBER},{NUMBER} h={NUMBER} "
-                   rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+) u=(\d+) w=(\d+)")
+                   rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+) u=(\d+) w=(\d+) z=(\d+)")
 
 
 def run(exe, environment, scenario, mode):
@@ -63,7 +63,7 @@ def run(exe, environment, scenario, mode):
     for match in TICK.finditer(done.stdout):
         ticks[int(match[1])] = dict(zip("brncvpgh", (float(match[i]) for i in range(2, 10))))
     frames = [dict(zip(("b", "wy", "wz", "l", "r", "q", "n", "x", "c", "v", "p", "oy", "oz", "e", "ey", "g", "gy", "h"), (float(m[i]) for i in range(1, 19))),
-                   s=m[19], k=int(m[20]), t=int(m[21]), a=float(m[22]), u=int(m[24]), w=int(m[25])) for m in FRAME.finditer(done.stdout)]
+                   s=m[19], k=int(m[20]), t=int(m[21]), a=float(m[22]), u=int(m[24]), w=int(m[25]), z=int(m[26])) for m in FRAME.finditer(done.stdout)]
     assert frames, done.stdout[-300:]
     return ticks, frames
 
@@ -73,6 +73,7 @@ def picture_problems(scenario, ticks, frames):
     problems = []
     before, span, start, lost = 0, 1, None, False
     shown, lag, at, runs, times = 0.0, 0.0, 0, False, []  # the clock of the shown time
+    place, gaps = 0, [0.0] * 8
     for index, frame in enumerate(frames):
         k = frame["k"]
         # The pair ends with a Render without an update or in a paused game. The
@@ -86,17 +87,23 @@ def picture_problems(scenario, ticks, frames):
         else:
             if k > before:
                 start, span = before, k - before
-            # The shown time moves on by the wall time since the frame before. 5
-            # percent of its distance to the clock of the ticks, less the mean
-            # time of a frame, comes on top.
-            step = min(8.0, (frame["w"] - at if runs else frame["u"]) * 30 / 1e6)
+            # The shown time moves on by the wall time between the ends of two
+            # Renders: the first blend and the mean time from there, for each
+            # place after a tick. 5 percent of its distance to the clock of the
+            # ticks, less the mean time of a frame, comes on top.
+            place = 0 if k > before else min(place + 1, 7)
+            end = frame["w"] + int(gaps[place])
+            step = min(8.0, (end - at if runs else frame["u"]) * 30 / 1e6)
+            at = end
+            if k:
+                gaps[place] += (0.1 if gaps[place] else 1.0) * (min(frame["z"] - frame["w"], 1e6 / 30) - gaps[place])
             lag += (0.05 if runs else 1.0) * (step - lag)
             wanted = frame["a"] + frame["t"] - lag
             after = shown + step - (span if k > before else 0)
             shown = after + 0.05 * (wanted - after) if runs and abs(wanted - after) <= 1.0 else wanted
             weight = min(1.0, max(0.0, (shown + span - 1.0) / span))
             first = k if start is None else start
-        runs, at, before = k > 0 and not lost, frame["w"], k
+        runs, before = k > 0 and not lost, k
         times.append(first + weight * (k - first))
         moved = scenario == "respawn" and first < EVENT <= k
         cut = scenario in ("cut", "swap") and first < EVENT <= k
@@ -134,10 +141,10 @@ def picture_problems(scenario, ticks, frames):
         elif max(abs(frame["wy"] - math.cos(angle)), abs(frame["wz"] - math.sin(angle))) > 4e-3:
             problems.append(f"frame {index}: the wheel turns to {frame['wy']}, {frame['wz']}")
     if scenario == "paced":
-        # Each shown step is the time of the frame that shows it (the wall time
-        # of the next plan).
-        errors = sorted(abs((times[i] - times[i - 1]) * 1e6 / 30 - frames[i + 1]["u"])
-                        for i in range(40, len(frames) - 1))
+        # Each shown step is the time from the end of the Render before to the end
+        # of the Render that shows it, in slow motion too.
+        errors = sorted(abs((times[i] - times[i - 1]) * 1e6 / 30 - (frames[i]["z"] - frames[i - 1]["z"]))
+                        for i in range(40, len(frames)))
         if errors[len(errors) * 9 // 10] > 300:
             problems.append(f"the shown time misses the frame time by {errors[len(errors) * 9 // 10]:.0f} us")
     return problems
@@ -190,6 +197,9 @@ MUTANTS = {
     "no lag": [("clock.plan.ticks - s.shown_lag;", "clock.plan.ticks - 0.0 * s.shown_lag;")],
     "shown time from the clock of the ticks": [("std::fabs(miss) > 1.0 ? wanted", "std::fabs(miss) > 0.0 ? wanted")],
     "shown time without the pull": [("next + shown_pull * miss;", "next + 0.0 * miss;")],
+    "shown time follows the slow motion": [("std::clamp(wall * per_us, 0.0, most)", "std::clamp(wall * per_us * clock.lastRate, 0.0, most)")],
+    "shown time from blend to blend": [("static_cast<std::int64_t>(s.shown_gap[s.shown_place]);", "static_cast<std::int64_t>(0.0 * s.shown_gap[s.shown_place]);")],
+    "one gap for all places": [("s.ticked ? 0 : std::min(s.shown_place + 1, State::shown_places - 1);", "0;")],
     "shown time counts no tick": [("(s.ticked ? s.span : 0u)", "(s.ticked ? 1u : 0u)")],
     "shown time through a pause": [("    s.shown_runs = s.shown_ready;\n", "")],
     "shown time once": [("    s.shown_ready = false;\n    give_tail", "    give_tail")],
@@ -227,8 +237,8 @@ MUTANTS = {
                                     "        if (s.ran_ticks) {\n            std::memcpy(t->p0")],
     "camera moves p0 in each pass": [("    if (s.tick) {\n        c.p0 = c.p1;", "    if (s.ran_ticks) {\n        c.p0 = c.p1;")],
     "bones move p0 without a tick": [("        if (s.ticked) {\n", "        if (s.presents) {\n")],
-    "audio inside the hook": [("    const TailCall tail = take_tail();\n    if (logging())",
-                               "    const TailCall tail = nullptr;\n    if (logging())")],
+    "audio inside the hook": [("    const TailCall tail = take_tail();\n    learn_shown_gap(s);",
+                               "    const TailCall tail = nullptr;\n    learn_shown_gap(s);")],
     "audio between the ticks": [("    give_tail(tail, between);\n", "    give_tail(tail, false);\n")],
     "no audio": [("    give_tail(tail, between);\n", "    (void)tail;\n")],
     "ticked stays": [("    s.ticked = false;\n", "")],
