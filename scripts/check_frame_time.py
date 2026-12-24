@@ -4083,7 +4083,7 @@ def main():
         "whole-ticks-unpause-keeps-sum": (
             "fake-clock",
             "            vm_write64(timer + kTimerSum, vm_read64(timer + kTimerSum) - vm_read64(timer + kTimerStep));\n",
-            "",
+            "            vm_write64(timer + kTimerSum, vm_read64(timer + kTimerSum));\n",
         ),
         "whole-ticks-unpause-not-seen": (
             "fake-clock",
