@@ -147,7 +147,8 @@ std::int64_t motorstorm_pose_fixture_now_us();
 namespace {
 
 constexpr unsigned max_vehicles = 16;
-constexpr unsigned max_members = 64;      // nodes of one vehicle hierarchy
+constexpr unsigned max_members = 128;     // recorded nodes of one vehicle hierarchy
+constexpr unsigned max_member_node = 256; // the vehicles of the game have 101 to 253 nodes
 constexpr unsigned max_riders = 16;
 constexpr unsigned matrix_floats = 16;
 constexpr std::uint32_t matrix_bytes = matrix_floats * 4;
@@ -332,6 +333,9 @@ struct Member {
     unsigned kind = 0;    // the first setter that wrote the node
     unsigned last = 0;    // the last setter: a wheel that breaks off changes it
     std::uint32_t site = 0;  // the return address of the first setter (debug)
+    std::uint32_t parent = 0;   // the parent of the node when p1 was read
+    std::uint64_t placed = 0;   // the sync that last placed the node from its rigid body
+    bool body = false;          // only the rigid bodies write this node
     bool has_p1 = false;  // p1 holds the pose of the last tick
     bool has_p0 = false;  // p0 holds the pose of the tick before
     Matrix p0{}, p1{};
@@ -344,6 +348,7 @@ struct Vehicle {
     Matrix transform_p0{}, transform_p1{};
     float position_p0[4]{}, position_p1[4]{};
     unsigned members = 0, dropped = 0;
+    std::uint8_t slot[max_member_node]{};  // node -> 1 + its index in `member`
     Member member[max_members];
 };
 
@@ -407,7 +412,7 @@ struct SavedVector {
 
 struct SavedFlag {
     std::uint32_t hierarchy;
-    std::uint8_t flag;
+    std::uint8_t flag, topology;
 };
 
 // The blocks of one window: the vehicles, the two matrices of each rider and the camera.
@@ -425,10 +430,18 @@ struct Scratch {
     void clear() { matrices = vectors = written = 0; }
 };
 
+// A hierarchy node of one window: its bytes before the window and the bytes that
+// the window shows.
+struct SavedNode {
+    std::uint32_t address;
+    std::uint8_t bytes[matrix_bytes], shown[matrix_bytes];
+};
+
 // Hierarchy bytes of one window.
 struct HierarchyScratch {
     unsigned matrices = 0, flags = 0, written = 0;
-    std::vector<SavedMatrix> matrix;  // sized at the first save
+    bool between = false;  // the window of a frame between two ticks
+    std::vector<SavedNode> matrix;  // sized at the first save
     SavedFlag flag[max_hierarchies];
 
     void clear() { matrices = flags = written = 0; }
@@ -461,6 +474,7 @@ struct State {
     unsigned evaluate_calls = 0;
     std::uint64_t evaluate_mark = 0;  // evaluate_done at the previous [pose-nodes] line
     std::uint32_t restore_us_last = 0, restore_us_max = 0;
+    unsigned nodes_kept = 0;  // nodes that the game wrote between its evaluate and the restore
     // The guest values that the guards of the last vehicle sync read (debug).
     std::uint64_t debug_calls = 0;
     unsigned debug_reason = 0, debug_index = 0, debug_setters = 0, debug_mismatch = 0;
@@ -567,10 +581,15 @@ bool save_vector(Scratch& w, std::uint32_t address) {
 bool save_hierarchy_matrix(HierarchyScratch& h, std::uint32_t address) {
     if (h.matrices == max_hierarchy_matrices) return false;
     if (h.matrix.empty()) h.matrix.resize(max_hierarchy_matrices);
-    SavedMatrix& saved = h.matrix[h.matrices++];
+    SavedNode& saved = h.matrix[h.matrices++];
     saved.address = address;
     copy_from_guest(saved.bytes, address, matrix_bytes);
     return true;
+}
+
+// The bytes that the window wrote, for the final restore.
+void keep_shown(HierarchyScratch& h) {
+    for (unsigned i = 0; i < h.matrices; ++i) copy_from_guest(h.matrix[i].shown, h.matrix[i].address, matrix_bytes);
 }
 
 void save_hierarchy_flag(HierarchyScratch& h, std::uint32_t hierarchy) {
@@ -580,6 +599,7 @@ void save_hierarchy_flag(HierarchyScratch& h, std::uint32_t hierarchy) {
     SavedFlag& saved = h.flag[h.flags++];
     saved.hierarchy = hierarchy;
     saved.flag = vm_read8(hierarchy + hierarchy_flag);
+    saved.topology = vm_read8(hierarchy + hierarchy_topology);
 }
 
 // Writes lerp(p0, live, weight) to a block of floats. A non-finite value in
@@ -797,6 +817,21 @@ void capture_member(Member& m, bool tick) {
     m.has_p1 = true;
 }
 
+// Mode 3: a part that no rigid body placed in this sync is on its vehicle again.
+// It has a fixed local matrix and needs no pair.
+void drop_attached_parts(const State& s, Vehicle& v) {
+    unsigned kept = 0;
+    for (unsigned k = 0; k < v.members; ++k) {
+        const std::uint32_t node = v.member[k].node;
+        const bool stays = !v.member[k].body || v.member[k].placed == s.syncs;
+        v.slot[node] = stays ? static_cast<std::uint8_t>(kept + 1) : 0;
+        if (!stays) continue;
+        if (kept != k) v.member[kept] = v.member[k];
+        ++kept;
+    }
+    v.members = kept;
+}
+
 void capture_rider(Rider& r, bool tick) {
     if (tick) {
         r.base_p0 = r.base_p1;
@@ -825,10 +860,10 @@ void log_facts(State& s, const ppu_context* ctx) {
     ++s.fact_syncs;
     std::fprintf(stderr,
         "[pose-facts] sync=%llu rule=%u active=%u ticks=%u span=%u vehicles=%u riders=%u "
-        "vehicle_dropped=%u rider_dropped=%u evaluate_calls=%u restore_us_last=%u restore_us_max=%u\n",
+        "vehicle_dropped=%u rider_dropped=%u evaluate_calls=%u restore_us_last=%u restore_us_max=%u nodes_kept=%u\n",
         static_cast<unsigned long long>(s.syncs), s.rule_active ? 1u : 0u, s.frame_active ? 1u : 0u,
         s.frame_ticks, s.span, s.vehicles, s.riders, s.vehicle_dropped, s.rider_dropped,
-        s.evaluate_calls, s.restore_us_last, s.restore_us_max);
+        s.evaluate_calls, s.restore_us_last, s.restore_us_max, s.nodes_kept);
     for (unsigned i = 0; i < s.vehicles; ++i) {
         const Vehicle& v = s.vehicle[i];
         if (!v.seen) continue;
@@ -848,6 +883,8 @@ void log_facts(State& s, const ppu_context* ctx) {
     }
 }
 
+void follow_parents(const State& s, Vehicle& v);
+
 // End of the pose sync. A frame with a tick moves p1 to p0, then p1 takes the
 // pose of the tick. The vehicles and the riders that the sync did not visit
 // are dropped.
@@ -859,7 +896,9 @@ void end_sync(State& s, const ppu_context* ctx) {
         Vehicle& v = s.vehicle[i];
         if (!v.seen) continue;
         capture_vehicle(v, tick);
+        if (presenting()) drop_attached_parts(s, v);
         for (unsigned k = 0; k < v.members; ++k) capture_member(v.member[k], tick);
+        if (presenting()) follow_parents(s, v);
     }
     // Mode 3 takes the base after the character update: capture_trees.
     if (!presenting())
@@ -891,20 +930,19 @@ void end_sync(State& s, const ppu_context* ctx) {
 // A record hook adds a node of the armed vehicle hierarchy.
 void record(State& s, Vehicle& v, std::uint32_t hierarchy, std::uint32_t node, unsigned kind) {
     if (hierarchy != v.hierarchy) return;
-    for (unsigned k = 0; k < v.members; ++k) {
-        Member& m = v.member[k];
-        if (m.hierarchy == hierarchy && m.node == node) {
-            if (!m.kind) m.kind = kind;
-            m.last = kind;
-            return;
-        }
+    if (node < max_member_node && v.slot[node]) {
+        Member& m = v.member[v.slot[node] - 1];
+        if (!m.kind) m.kind = kind;
+        m.last = kind;
+        m.body = false;
+        return;
     }
     const std::uint32_t resource = vm_read32(hierarchy + hierarchy_resource);
     if (!resource || node >= vm_read32(resource + resource_node_count)) {
         if (!resource) ++s.debug_no_resource; else ++s.debug_bad_node;
         return;
     }
-    if (v.members == max_members) {
+    if (v.members == max_members || node >= max_member_node) {
         ++v.dropped;
         return;
     }
@@ -914,6 +952,34 @@ void record(State& s, Vehicle& v, std::uint32_t hierarchy, std::uint32_t node, u
     m.kind = kind;
     m.last = kind;
     m.site = s.debug_site;
+    v.slot[node] = static_cast<std::uint8_t>(v.members);
+}
+
+// Mode 3: SceneObjectList::RigidBodyTransformsSet 0x006BFB38 gives each part of
+// a vehicle with a free rigid body the place of that body, before the sync of
+// the vehicle. The part is relative to its vehicle, as the parts that the sync
+// itself writes: without a pair it follows the blend of the vehicle, and a part
+// that lies still jumps by the step of the vehicle in each present. The hook of
+// SetLocalToWorld calls this before the write. A new part takes its place on
+// the vehicle, which it had until now, as the pose of the tick before.
+void record_body(State& s, std::uint32_t hierarchy, std::uint32_t node) {
+    Vehicle* v = nullptr;
+    for (unsigned i = 0; i < s.vehicles && !v; ++i)
+        if (s.vehicle[i].hierarchy == hierarchy) v = &s.vehicle[i];
+    if (!v || node >= max_member_node) return;
+    if (!v->slot[node]) {
+        record(s, *v, hierarchy, node, kind_world);
+        if (!v->slot[node]) return;
+        Member& m = v->member[v->slot[node] - 1];
+        const std::uint32_t parents = vm_read32(hierarchy + hierarchy_parent);
+        m.parent = parents ? vm_read32(parents + node * 4) : node;
+        m.body = true;
+        read_floats(member_address(m), matrix_floats, m.p1.v);
+        m.has_p1 = m.parent != node;
+    }
+    Member& m = v->member[v->slot[node] - 1];
+    m.last = kind_world;
+    m.placed = s.syncs;
 }
 
 // The record of the vehicle of one pose sync component, or a new record.
@@ -1083,9 +1149,7 @@ void invert(const Matrix& m, Matrix& out) {
 }
 
 const Member* member_of(const Vehicle& v, std::uint32_t node) {
-    for (unsigned k = 0; k < v.members; ++k)
-        if (v.member[k].hierarchy == v.hierarchy && v.member[k].node == node) return &v.member[k];
-    return nullptr;
+    return node < max_member_node && v.slot[node] ? &v.member[v.slot[node] - 1] : nullptr;
 }
 
 // The world matrix of a node: its local matrix times those of its parents.
@@ -1123,7 +1187,41 @@ bool rigid(const Matrix& m) {
     return std::fabs(length[0] - 1.0f) < 1e-2f && std::fabs(length[1] - 1.0f) < 1e-2f && std::fabs(length[2] - 1.0f) < 1e-2f;
 }
 
-// Mode 3: the loose parts of a wreck. The sync writes such a part with
+// Mode 3, after the capture: a part that broke off since the tick before is its
+// own root (Hierarchy::Disconnect 0x0085BC4C), and one that went back on has its
+// parent again. Its p1 is relative to the new parent and its p0 to the old one,
+// so a blend of the two is no place at all. Here p0 becomes the same place in
+// the world relative to the new parent. The nodes go up from the root. A step
+// that is no drive has no pair.
+void follow_parents(const State& s, Vehicle& v) {
+    const std::uint32_t parents = vm_read32(v.hierarchy + hierarchy_parent);
+    if (!parents) return;
+    for (std::uint32_t node = 0; node < max_member_node; ++node) {
+        if (!v.slot[node]) continue;
+        Member& m = v.member[v.slot[node] - 1];
+        const std::uint32_t was = m.parent, parent = vm_read32(parents + node * 4);
+        m.parent = parent;
+        if (!m.has_p0 || was == parent) continue;
+        Matrix place = m.p0, base, back;
+        bool found = was == node;
+        if (!found && world_of(v, was, 0, base)) {
+            multiply(m.p0, base, place);
+            found = true;
+        }
+        if (found && parent != node) {
+            found = world_of(v, parent, 0, base) && rigid(base);
+            if (found) {
+                const Matrix world = place;
+                invert(base, back);
+                multiply(world, back, place);
+            }
+        }
+        m.has_p0 = found && finite_all(place.v, matrix_floats) && !far_step(s, place, m.p1);
+        if (m.has_p0) m.p0 = place;
+    }
+}
+
+// Mode 3: the loose parts of a wreck. The game writes such a part with
 // SetLocalToWorld, relative to its vehicle. The vehicle drives away and turns,
 // so the local matrix of a part that lies still changes with each tick. The
 // blend of that matrix and the blend of the vehicle are two paths, and their
@@ -1134,16 +1232,9 @@ bool rigid(const Matrix& m) {
 // saved bytes.
 constexpr float part_moved = 1e-3f;
 void blend_free_parts(const State& s, const Vehicle& v, unsigned saved, float a) {
-    std::uint32_t done = 0;  // the nodes below this one have their matrix
-    for (;;) {
-        const Member* part = nullptr;
-        for (unsigned k = 0; k < saved; ++k) {
-            const Member& m = v.member[k];
-            if (m.hierarchy != v.hierarchy || m.node < done || m.last != kind_world || !m.has_p0) continue;
-            if (!part || m.node < part->node) part = &m;
-        }
-        if (!part) return;
-        done = part->node + 1;
+    for (std::uint32_t node = 0; node < max_member_node; ++node) {
+        const Member* const part = member_of(v, node);
+        if (!part || v.slot[node] > saved || part->last != kind_world || !part->has_p0) continue;
         bool moved = false;
         for (unsigned i = 0; i < matrix_floats && !moved; ++i) moved = std::fabs(part->p1.v[i] - part->p0.v[i]) > part_moved;
         const std::uint32_t parents = vm_read32(v.hierarchy + hierarchy_parent);
@@ -1392,8 +1483,30 @@ void evaluate_hierarchies(State& s, ppu_context* ctx, const HierarchyScratch& h)
 void final_restore(State& s, ppu_context* ctx) {
     const std::int64_t start = steady_us();
     HierarchyScratch& h = *s.keep;
-    for (unsigned i = 0; i < h.matrices; ++i) copy_to_guest(h.matrix[i].address, h.matrix[i].bytes, matrix_bytes);
+    for (unsigned i = 0; i < h.matrices; ++i) {
+        // The game runs between its evaluate and the Render: a respawn there puts
+        // each loose part back on its vehicle (VehicleComponent::ResetDamage
+        // 0x0032C5F8), once. A node that no longer holds the shown bytes keeps
+        // the new ones.
+        const SavedNode& node = h.matrix[i];
+        std::uint8_t now[matrix_bytes];
+        copy_from_guest(now, node.address, matrix_bytes);
+        if (!std::memcmp(now, node.shown, matrix_bytes)) copy_to_guest(node.address, node.bytes, matrix_bytes);
+        else ++s.nodes_kept;
+    }
+    // A hierarchy that the game made dirty after its last evaluate stays dirty.
+    // The evaluate of the game cleared the flags that its window saved. A frame
+    // between two ticks has no such evaluate.
+    for (unsigned i = 0; i < h.flags; ++i) {
+        SavedFlag& f = h.flag[i];
+        f.flag = vm_read8(f.hierarchy + hierarchy_flag) | (h.between ? f.flag : 0);
+        f.topology = vm_read8(f.hierarchy + hierarchy_topology) | (h.between ? f.topology : 0);
+    }
     evaluate_hierarchies(s, ctx, h);
+    for (unsigned i = 0; i < h.flags; ++i) {
+        if (h.flag[i].flag) vm_write8(h.flag[i].hierarchy + hierarchy_flag, h.flag[i].flag);
+        if (h.flag[i].topology) vm_write8(h.flag[i].hierarchy + hierarchy_topology, h.flag[i].topology);
+    }
     h.clear();
     s.hierarchy_pending = false;
     s.restore_us_last = static_cast<std::uint32_t>(std::max<std::int64_t>(0, steady_us() - start));
@@ -1406,6 +1519,8 @@ void final_restore(State& s, ppu_context* ctx) {
 void evaluate_between(State& s, ppu_context* ctx) {
     begin_window(s, evaluate_bit, true);
     place_flames(s, *s.live);
+    keep_shown(*s.live);
+    s.live->between = true;
     std::swap(s.live, s.keep);
     s.hierarchy_pending = true;
     end_window(s, true);
@@ -1605,6 +1720,8 @@ void run_window(ppu_context* ctx, unsigned bit, bool keep_hierarchy, void (*orig
     // first: this window blends again from the true pose.
     if (s.hierarchy_pending) final_restore(s, ctx);
     begin_window(s, bit, true);
+    if (keep_hierarchy) keep_shown(*s.live);
+    s.live->between = false;
     original(ctx);
     if (keep_hierarchy) {
         // The bytes of this window stay interpolated until the final restore.
@@ -1683,6 +1800,7 @@ void motorstorm_pose_set_local_to_world(ppu_context* ctx) {
     if (debugging()) debug_setter(state(), v, static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]));
     if (v) state().debug_site = static_cast<std::uint32_t>(ctx->lr);
     if (v) record(state(), *v, static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]), kind_world);
+    else if (presenting()) record_body(state(), static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]));
     game_original_pose_set_local_to_world(ctx);
 }
 

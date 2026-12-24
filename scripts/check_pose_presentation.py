@@ -17,7 +17,10 @@ switch off, in mode 2 and in mode 3 and tests:
    evaluate of the game: at 175 presents per second four of five frames.
 3. The picture of mode 2 fails test 2: the camera and the bones step by ticks.
 The loose part of a wreck, 20 m beside a bike that turns, keeps its own
-   path in the world. So does a part that is its own root since it broke off.
+   path in the world. So does a part that is its own root since it broke off, and
+   a part that the game places from its rigid body before the sync of the vehicle.
+   A hub that breaks off and goes back on moves from the one place to the other.
+   A reset between the evaluate and the Render puts a part back on the bike.
 4. A thrown rider: the character update moves the base of the rider away from the
    bike. A cut, another camera and a respawn show the new pose at once. A Render
    without the game update and a paused game show the live pose.
@@ -42,9 +45,10 @@ VARIABLE = "MS_POSE_INTERPOLATION"
 SCENARIOS = ("fast", "sixty", "deck", "threes", "uneven", "cut", "swap", "respawn", "again", "pause", "paced", "thrown", "wreck")
 EVENT = 9            # the tick of the cut, of the other camera and of the respawn
 TURN = 2.2           # rad per tick of the wheel
+LAST_BODY = 13       # the tick that puts the part with a body back on the bike
 NUMBER = r"(-?[0-9.]+)"
-TICK = re.compile(rf"T k=(\d+) b={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER}")
-FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} q={NUMBER} n={NUMBER} x={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER} o={NUMBER},{NUMBER} e={NUMBER},{NUMBER} "
+TICK = re.compile(rf"T k=(\d+) b={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER} g={NUMBER} h={NUMBER}")
+FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} q={NUMBER} n={NUMBER} x={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER} o={NUMBER},{NUMBER} e={NUMBER},{NUMBER} g={NUMBER},{NUMBER} h={NUMBER} "
                    rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+) u=(\d+)")
 
 
@@ -55,11 +59,11 @@ def run(exe, environment, scenario, mode):
     # The character tick module reports its mode at the exit.
     noise = [line for line in done.stderr.splitlines() if not line.startswith("[chartick] ")]
     assert done.returncode == 0 and not noise, f"{scenario} {mode}: {done.returncode} {done.stderr[-300:]}"
-    ticks = {0: dict(b=0.0, r=0.0, n=0.0, c=-5.0, v=1.0, p=10.0)}
+    ticks = {0: dict(b=0.0, r=0.0, n=0.0, c=-5.0, v=1.0, p=10.0, g=5.0, h=0.7)}
     for match in TICK.finditer(done.stdout):
-        ticks[int(match[1])] = dict(zip("brncvp", (float(match[i]) for i in range(2, 8))))
-    frames = [dict(zip(("b", "wy", "wz", "l", "r", "q", "n", "x", "c", "v", "p", "oy", "oz", "e", "ey"), (float(m[i]) for i in range(1, 16))),
-                   s=m[16], k=int(m[17]), t=int(m[18]), a=float(m[19]), u=int(m[21])) for m in FRAME.finditer(done.stdout)]
+        ticks[int(match[1])] = dict(zip("brncvpgh", (float(match[i]) for i in range(2, 10))))
+    frames = [dict(zip(("b", "wy", "wz", "l", "r", "q", "n", "x", "c", "v", "p", "oy", "oz", "e", "ey", "g", "gy", "h"), (float(m[i]) for i in range(1, 19))),
+                   s=m[19], k=int(m[20]), t=int(m[21]), a=float(m[22]), u=int(m[24])) for m in FRAME.finditer(done.stdout)]
     assert frames, done.stdout[-300:]
     return ticks, frames
 
@@ -97,7 +101,14 @@ def picture_problems(scenario, ticks, frames):
             problems.append(f"frame {index}: the part of the wreck is at {frame['oy']}, {frame['oz']}")
         if k and max(abs(frame["e"] - frame["p"]), abs(frame["ey"] - 20.0)) > 2e-3:
             problems.append(f"frame {index}: the part that broke off is at {frame['e']}, {frame['ey']}")
-        for name in "brncvp":
+        if k and scenario != "wreck" and abs(frame["gy"] - 30.0) > 2e-3:
+            problems.append(f"frame {index}: the part with a body is at height {frame['gy']}")
+        for name in "brncvpgh":
+            if name == "g" and scenario == "wreck" and first < LAST_BODY <= k:
+                # The part goes back on the bike, and follows it at once.
+                if abs(frame["g"] - frame["b"] - 1.5) > 2e-3:
+                    problems.append(f"frame {index}: the part on the bike is at {frame['g']}, the bike at {frame['b']}")
+                continue
             w = 1.0 if (moved and name != "n") or (cut and name in "cv") else weight
             wanted = ticks[first][name] + w * (ticks[k][name] - ticks[first][name])
             if abs(frame[name] - wanted) > 2e-3:
@@ -153,7 +164,17 @@ MUTANTS = {
     "no loose parts": [("            if (presenting()) blend_free_parts(s, v, saved, a);\n", "            (void)blend_free_parts;\n")],
     "part relative to the live vehicle": [("!world_of(v, parent, pose_shown, base)", "!world_of(v, parent, 1, base)")],
     "part at its last tick": [("        if (far_step(s, from, to)) shown = to;", "        if (s.syncs) shown = to;")],
-    "part keeps its first setter": [("m.last != kind_world || !m.has_p0", "m.last == kind_world || !m.has_p0")],
+    "part keeps its first setter": [("part->last != kind_world || !part->has_p0", "part->last == kind_world || !part->has_p0")],
+    "part of a rigid body without a pair": [("    else if (presenting()) record_body(", "    else if (!tracking()) record_body(")],
+    "new part without its old place": [("        m.has_p1 = m.parent != node;", "        m.has_p1 = false;")],
+    "part on its vehicle keeps its pair": [("        if (presenting()) drop_attached_parts(s, v);\n", "        (void)drop_attached_parts;\n")],
+    "restore over a reset": [("        if (!std::memcmp(now, node.shown, matrix_bytes)) copy", "        copy"), ("        else ++s.nodes_kept;\n", "")],
+    "restore nothing between the ticks": [("    place_flames(s, *s.live);\n    keep_shown(*s.live);\n", "    place_flames(s, *s.live);\n")],
+    "dirty tree is clean after the restore": [("        if (h.flag[i].flag) vm_write8", "        if (h.flag[i].flag == 2) vm_write8")],
+    "tree is clean after a frame between the ticks": [("hierarchy_flag) | (h.between ? f.flag : 0)", "hierarchy_flag) | (h.between ? 0 : 0)")],
+    "blend across two parents": [("        if (presenting()) follow_parents(s, v);\n", "        (void)follow_parents;\n")],
+    "old place without the old parent": [("            multiply(m.p0, base, place);", "            place = m.p0;")],
+    "old place without the new parent": [("                multiply(world, back, place);", "                place = world;")],
     "part without its parents": [("        if (parent == node) return finite_all(out.v, matrix_floats);", "        if (parent == node || !depth) return finite_all(out.v, matrix_floats);")],
     "flame not restored": [("            save_hierarchy_flag(h, flame.hierarchy);\n", "")],
     "no blend between the ticks": [("    if (presenting() && between && s.held_pairs && !s.frame_active) {",

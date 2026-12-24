@@ -20,6 +20,7 @@
 #include "physics_clock.h"
 #include "update_per_tick.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -46,7 +47,7 @@ constexpr std::uint32_t origin = 0x100000;
 constexpr std::size_t extent = 0x40000;
 constexpr std::uint32_t component = origin + 0x1000, vehicle = origin + 0x1300, scene = origin + 0x1400;
 constexpr std::uint32_t tree = scene + 0xC, resource = origin + 0x1580;
-constexpr std::uint32_t local = origin + 0x2000, world = origin + 0x2100;
+constexpr std::uint32_t local = origin + 0x2400, world = origin + 0x2600;
 constexpr std::uint32_t toc = origin + 0x30000 + 0x3320;
 constexpr std::uint32_t owner = origin + 0x3080, table = origin + 0x6000, object = origin + 0x6200;
 constexpr std::uint32_t evaluate_mode = origin + 0x3100;
@@ -68,13 +69,16 @@ constexpr std::uint32_t parents = origin + 0x2200;
 // Node 3 is a part that broke off: its own parent, with node 0 as its old root
 // in the table of the roots.
 constexpr std::uint32_t roots = origin + 0x2220;
-constexpr std::uint32_t nodes = 4, rider_nodes = 2, bone_count = 2;
+// Node 4 is a loose part that the game places from its rigid body, before the
+// sync of the vehicle. Node 5 is a hub: on the bike, broken off, on the bike.
+constexpr std::uint32_t nodes = 6, rider_nodes = 2, bone_count = 2;
 
 std::uint8_t memory[extent];
 int tick;
 float lean, camera_x;       // the state of the rider and of the spring
 bool stepped;               // the running update holds a tick
 int cut_at = -1, swap_at = -1, respawn_at = -1, throw_at = -1;
+int break_at = -1, mend_at = -1, stop_at = -1;  // of the hub, and of the body of node 4
 float base_x;               // the base of the rider after its update
 float offset;               // the respawn moves the bike by this much
 std::int64_t now_us;
@@ -122,6 +126,17 @@ float bike() { return static_cast<float>(tick) + 0.01f * static_cast<float>(tick
 float wheel() { return 2.2f * static_cast<float>(tick); }  // more than a quarter turn in one tick
 // The part rolls 0.1 m in each tick, 20 m beside the bike.
 float part() { return 10.0f + 0.1f * static_cast<float>(tick); }
+// The body of node 4 lies still for 3 ticks and then falls 0.4 m in each tick.
+bool body_free() { return stop_at < 0 || tick < stop_at; }
+float body() { return 5.0f + 0.4f * static_cast<float>(std::max(0, tick - 3)); }
+float body_x() { return body_free() ? body() : bike() + 1.5f; }
+// The hub is 0.7 m before the bike. It breaks off and rolls 0.1 m in each tick.
+bool hub_free() { return break_at >= 0 && tick >= break_at && tick < mend_at; }
+float hub() {
+    if (!hub_free()) return bike() + 0.7f;
+    const float last = static_cast<float>(break_at - 1);
+    return last + 0.01f * last * last + 0.7f + 0.1f * static_cast<float>(tick - break_at + 1);
+}
 float bike_turn() { return turning ? 0.3f * static_cast<float>(tick) : 0.0f; }
 std::uint32_t camera() { return get32(camera_cell); }
 
@@ -141,7 +156,8 @@ std::uint64_t digest() {
         for (std::uint32_t i = 0; i < bytes; ++i) hash = (hash ^ *host(begin + i)) * 1099511628211ull;
     };
     add(local, nodes * 64);
-    add(world, nodes * 64);
+    // The world matrices of a dirty tree are out of date: the next evaluate makes them.
+    if (!*host(tree + 0x1C)) add(world, nodes * 64);
     add(tree, 0x20);
     add(transform, 64);
     add(position, 16);
@@ -172,6 +188,7 @@ void setup() {
     put32(tree + 0x18, parents);
     put32(tree + 0x14, roots);
     put32(parents + 12, 3);
+    put_matrix(local + 256, 5.0f, 30.0f);
     put32(resource + 0x20, nodes);
     put32(toc - 0x1888, owner);
     put32(owner, table);
@@ -225,7 +242,8 @@ void havok() {
 // of the PPU takes it from the table, and the topology flag makes the table.
 void evaluate_tree(std::uint32_t h, std::uint32_t count, bool ppu = false) {
     if (*host(h + 0x1D)) {
-        if (ppu && h == tree) put32(roots + 12, 3);
+        if (ppu && h == tree)
+            for (std::uint32_t node = 0; node < count; ++node) put32(roots + node * 4, get32(parents + node * 4));
         *host(h + 0x1C) = 1;
         *host(h + 0x1D) = 0;
     }
@@ -233,9 +251,15 @@ void evaluate_tree(std::uint32_t h, std::uint32_t count, bool ppu = false) {
     const std::uint32_t from = get32(h + 0xC), to = get32(h + 0x10);
     for (std::uint32_t node = 0; node < count; ++node)
         for (unsigned i = 0; i < 64; ++i) *host(to + node * 64 + i) = *host(from + node * 64 + i);
-    if (h == tree) put_product(world + 128, local + 128, world);
-    if (h == tree && ppu)
-        for (unsigned i = 0x30; i < 0x3C; ++i) *host(world + 192 + i) = *host(local + get32(roots + 12) * 64 + i);
+    if (h == tree) {
+        put_product(world + 128, local + 128, world);
+        put_product(world + 256, local + 256, world);
+        if (get32(parents + 20) != 5) put_product(world + 320, local + 320, world);
+        for (std::uint32_t node = 3; ppu && node < 6; node += 2)
+            if (get32(parents + node * 4) == node)
+                for (unsigned i = 0x30; i < 0x3C; ++i)
+                    *host(world + node * 64 + i) = *host(local + get32(roots + node * 4) * 64 + i);
+    }
     *host(h + 0x1C) = 0;
 }
 
@@ -253,9 +277,15 @@ void update() {
     motorstorm_pose_character_update(&ctx);
     motorstorm_pose_camera_update(&ctx);
     motorstorm_pose_evaluate(&ctx);
+    // VehicleComponent::ResetDamage between the evaluate and the Render: the part
+    // is on the bike again. Nothing writes this place a second time.
+    if (stepped && tick + 1 == stop_at) {
+        put_matrix(local + 256, 1.5f, 0.0f);
+        *host(tree + 0x1C) = 1;
+    }
     if (stepped)
-        std::printf("T k=%d b=%.6f r=%.6f n=%.6f c=%.6f v=%.6f p=%.6f\n", tick, bike(), get(rider + 0x40),
-                    lean - get(rider + 0x40), camera_x, get(camera()), part());
+        std::printf("T k=%d b=%.6f r=%.6f n=%.6f c=%.6f v=%.6f p=%.6f g=%.6f h=%.6f\n", tick, bike(), get(rider + 0x40),
+                    lean - get(rider + 0x40), camera_x, get(camera()), part(), body_x(), hub());
     stepped = false;
 }
 
@@ -341,6 +371,18 @@ void game_original_pose_vehicle_sync(ppu_context* ctx) {
     ctx->gpr[4] = 2;
     ctx->gpr[5] = source;
     motorstorm_pose_set_local_to_world(ctx);
+    // The hub: SetLocalToParent on the bike. Hierarchy::Disconnect makes it its
+    // own root, and SetLocalToWorld gives it its place in the world.
+    if (get32(parents + 20) != (hub_free() ? 5u : 0u)) {
+        put32(parents + 20, hub_free() ? 5 : 0);
+        *host(tree + 0x1D) = 1;
+    }
+    put_matrix(source + 0x140, hub_free() ? hub() : 0.7f, 0.0f);
+    ctx->gpr[3] = tree;
+    ctx->gpr[4] = 5;
+    ctx->gpr[5] = source + 0x140;
+    if (hub_free()) motorstorm_pose_set_local_to_world(ctx);
+    else motorstorm_pose_set_local_to_parent(ctx);
     // The part that broke off: its place in the world.
     ctx->gpr[3] = tree;
     ctx->gpr[4] = 3;
@@ -355,7 +397,22 @@ void game_original_pose_rider_sync(ppu_context* ctx) {
     put_matrix(self + 0x2D0, bike(), 2.0f);
 }
 
+// SceneObjectList::RigidBodyTransformsSet: SetLocalToWorld of each free body.
+void place_bodies(ppu_context* ctx) {
+    put_matrix(local, bike(), 0.0f, bike_turn());
+    if (!body_free()) return;
+    put_matrix(source + 0x1C0, body(), 30.0f, 0.5f);
+    put_matrix(source + 0x200, 0.0f, 0.0f, -bike_turn());
+    put(source + 0x200 + 0x30, -bike());
+    put_product(source + 0x180, source + 0x1C0, source + 0x200);
+    ctx->gpr[3] = tree;
+    ctx->gpr[4] = 4;
+    ctx->gpr[5] = source + 0x180;
+    motorstorm_pose_set_local_to_world(ctx);
+}
+
 void game_original_pose_sync(ppu_context* ctx) {
+    place_bodies(ctx);
     ctx->gpr[3] = component;
     motorstorm_pose_vehicle_sync(ctx);
     ctx->gpr[3] = rider;
@@ -419,10 +476,11 @@ void game_original_pose_render(ppu_context* ctx) {
     ctx->gpr[3] = characters;
     motorstorm_pose_prepare_characters(ctx);
     const float y = get(world + 64 + 0x14), z = get(world + 64 + 0x18);
-    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f p=%.6f o=%.6f,%.6f e=%.6f,%.6f", get(world + 0x30), y, z,
+    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f p=%.6f o=%.6f,%.6f e=%.6f,%.6f g=%.6f,%.6f h=%.6f", get(world + 0x30), y, z,
                 std::sqrt(y * y + z * z), get(rider_world + 0x30), get(rider + 0x40), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov,
                 get(world + 128 + 0x30), get(world + 128 + 0x34), get(world + 128 + 0x38),
-                get(world + 192 + 0x30), get(world + 192 + 0x34));
+                get(world + 192 + 0x30), get(world + 192 + 0x34), get(world + 256 + 0x30), get(world + 256 + 0x34),
+                get(world + 320 + 0x30));
     ctx->gpr[3] = render_object;
     g_trampoline_fn = reinterpret_cast<void (*)(void*)>(func_00271168);
 }
@@ -469,6 +527,9 @@ int main(int argc, char** argv) {
             run(10, 58000, 57000);
         } else if (scenario == "wreck") {
             turning = true;
+            break_at = 6;
+            mend_at = 9;
+            stop_at = 13;
             run(90, 5714, 5715);
             run(10, 58000, 57000);
         } else if (scenario == "again") {

@@ -834,8 +834,8 @@ MODULE_MUTANTS = {
     "hierarchy-restore-skipped": [("            copy_to_guest(h.matrix[i].address, h.matrix[i].bytes, "
                                    "matrix_bytes);", "            break;")],
     "final-restore-writes-no-matrix": [
-        ("    for (unsigned i = 0; i < h.matrices; ++i) copy_to_guest(h.matrix[i].address, "
-         "h.matrix[i].bytes, matrix_bytes);", "")],
+        ("        if (!std::memcmp(now, node.shown, matrix_bytes)) copy_to_guest(node.address, "
+         "node.bytes, matrix_bytes);\n        else ++s.nodes_kept;", "")],
     "final-restore-sets-no-flag": [
         ("    for (unsigned i = 0; i < h.flags; ++i) vm_write8(h.flag[i].hierarchy + hierarchy_flag, 1);",
          "")],
