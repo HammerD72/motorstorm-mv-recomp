@@ -176,6 +176,7 @@ constexpr std::uint32_t hierarchy_resource = 0x4;
 constexpr std::uint32_t hierarchy_world = 0x10;
 constexpr std::uint32_t hierarchy_parent = 0x18;
 constexpr std::uint32_t hierarchy_flag = 0x1C;
+constexpr std::uint32_t hierarchy_topology = 0x1D;
 constexpr std::uint32_t resource_node_count = 0x20;
 // GameVehicleSystem::GetState 0x0064DFDC returns an address. It loads no word:
 // state = (uint32)(this + ID * 0x58 - 0x52C257A0) with this = *(*(TOC -
@@ -1362,8 +1363,17 @@ void drain(ppu_context* ctx) {
 
 // The lifted evaluate of each hierarchy of the scratch: the world matrices from
 // the local matrices that the hierarchy holds now. It clears the flag.
+//
+// Hierarchy::Evaluate 0x0085BEE0 adds the translation of the root of a node, and
+// takes the root from a table. Hierarchy::Disconnect 0x0085BC4C makes a part
+// that breaks off its own root and sets the topology flag. The evaluate of the
+// game on the SPUs places the part and clears the flag, but the table keeps the
+// old root. Without a new table this evaluate puts each loose part of a wreck
+// at the place of its vehicle. With the topology flag set it makes the table
+// first, from the parents.
 void evaluate_hierarchies(State& s, ppu_context* ctx, const HierarchyScratch& h) {
     for (unsigned i = 0; i < h.flags; ++i) vm_write8(h.flag[i].hierarchy + hierarchy_flag, 1);
+    for (unsigned i = 0; i < h.flags; ++i) vm_write8(h.flag[i].hierarchy + hierarchy_topology, 1);
     const std::uint64_t r3 = ctx->gpr[3], lr = ctx->lr;
     for (unsigned i = 0; i < h.flags; ++i) {
         ctx->gpr[3] = h.flag[i].hierarchy;

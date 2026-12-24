@@ -65,7 +65,10 @@ constexpr std::uint32_t flame_object = origin + 0xB400, flame_tree = flame_objec
 constexpr std::uint32_t flame_nodes = origin + 0xB4C0, flame_local = origin + 0xB500, flame_world = origin + 0xB600;
 // Node 2 is a loose part of a wreck. It is relative to node 0, the bike.
 constexpr std::uint32_t parents = origin + 0x2200;
-constexpr std::uint32_t nodes = 3, rider_nodes = 2, bone_count = 2;
+// Node 3 is a part that broke off: its own parent, with node 0 as its old root
+// in the table of the roots.
+constexpr std::uint32_t roots = origin + 0x2220;
+constexpr std::uint32_t nodes = 4, rider_nodes = 2, bone_count = 2;
 
 std::uint8_t memory[extent];
 int tick;
@@ -167,6 +170,8 @@ void setup() {
     put32(tree + 0xC, local);
     put32(tree + 0x10, world);
     put32(tree + 0x18, parents);
+    put32(tree + 0x14, roots);
+    put32(parents + 12, 3);
     put32(resource + 0x20, nodes);
     put32(toc - 0x1888, owner);
     put32(owner, table);
@@ -216,12 +221,21 @@ void havok() {
     stepped = true;
 }
 
-void evaluate_tree(std::uint32_t h, std::uint32_t count) {
+// The evaluate on the SPUs takes the root of a node from the parents. The one
+// of the PPU takes it from the table, and the topology flag makes the table.
+void evaluate_tree(std::uint32_t h, std::uint32_t count, bool ppu = false) {
+    if (*host(h + 0x1D)) {
+        if (ppu && h == tree) put32(roots + 12, 3);
+        *host(h + 0x1C) = 1;
+        *host(h + 0x1D) = 0;
+    }
     if (!*host(h + 0x1C)) return;
     const std::uint32_t from = get32(h + 0xC), to = get32(h + 0x10);
     for (std::uint32_t node = 0; node < count; ++node)
         for (unsigned i = 0; i < 64; ++i) *host(to + node * 64 + i) = *host(from + node * 64 + i);
     if (h == tree) put_product(world + 128, local + 128, world);
+    if (h == tree && ppu)
+        for (unsigned i = 0x30; i < 0x3C; ++i) *host(world + 192 + i) = *host(local + get32(roots + 12) * 64 + i);
     *host(h + 0x1C) = 0;
 }
 
@@ -327,6 +341,11 @@ void game_original_pose_vehicle_sync(ppu_context* ctx) {
     ctx->gpr[4] = 2;
     ctx->gpr[5] = source;
     motorstorm_pose_set_local_to_world(ctx);
+    // The part that broke off: its place in the world.
+    ctx->gpr[3] = tree;
+    ctx->gpr[4] = 3;
+    ctx->gpr[5] = source + 0x40;
+    motorstorm_pose_set_local_to_world(ctx);
 }
 
 // Character::UpdatePosition writes the base in place.
@@ -400,9 +419,10 @@ void game_original_pose_render(ppu_context* ctx) {
     ctx->gpr[3] = characters;
     motorstorm_pose_prepare_characters(ctx);
     const float y = get(world + 64 + 0x14), z = get(world + 64 + 0x18);
-    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f p=%.6f o=%.6f,%.6f", get(world + 0x30), y, z,
+    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f p=%.6f o=%.6f,%.6f e=%.6f,%.6f", get(world + 0x30), y, z,
                 std::sqrt(y * y + z * z), get(rider_world + 0x30), get(rider + 0x40), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov,
-                get(world + 128 + 0x30), get(world + 128 + 0x34), get(world + 128 + 0x38));
+                get(world + 128 + 0x30), get(world + 128 + 0x34), get(world + 128 + 0x38),
+                get(world + 192 + 0x30), get(world + 192 + 0x34));
     ctx->gpr[3] = render_object;
     g_trampoline_fn = reinterpret_cast<void (*)(void*)>(func_00271168);
 }
@@ -421,7 +441,7 @@ void func_0085BEE0(ppu_context* ctx) {
         std::fprintf(stderr, "FIXTURE evaluate of %08x\n", h);
         std::abort();
     }
-    evaluate_tree(h, h == flame_tree ? 1 : h == tree ? nodes : rider_nodes);
+    evaluate_tree(h, h == flame_tree ? 1 : h == tree ? nodes : rider_nodes, true);
 }
 
 int main(int argc, char** argv) {
