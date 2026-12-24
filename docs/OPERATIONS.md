@@ -621,9 +621,11 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 
 Without `MS_PHYSICS_HZ` the game makes one Havok step per frame, and the step has
 the length of the frame before. Some code of the game assumes that a frame is
-1/30 s, or that two frames in a row have the same length. Seven switches correct
-that code. Each is off by default (`0` or unset), takes `0` or `1`, and has no
-effect on the physics rate:
+1/30 s, or that two frames in a row have the same length. Eight switches correct
+that code. **`MS_SHORT_STEPS=1` turns on the whole set**, with
+`MS_VEHICLE_SUBSTEPS=all`; a switch with a value of its own keeps that value. Each
+switch is off by default (`0` or unset), takes `0` or `1`, and has no effect on
+the physics rate:
 
 | Switch | What it does |
 |---|---|
@@ -634,6 +636,7 @@ effect on the physics rate:
 | `MS_BIKE_FILTER_TIME=1` | Two filters of a bike keep the speed of the console: the steer (`Steering::setBikeSteering` `0x653AA8`, 0.9 / 0.1 per half step) and the weight shift of the rider (`Weightshift::CalculateNewCMPos` `0x656C00`, 0.8 / 0.2 per half step). The game has no time in them, so at 175 frames per second they run almost six times faster. |
 | `MS_CAMERA_SHAKE_TIME=1` | `CameraShake::Update` `0x1DDF7C` moves its phases, its strength and its decay by the step of T1. The game moves them by a fixed amount per frame. |
 | `MS_VEHICLE_GRAVITY_TIME=1` | The wheels see the vertical speed of the console (`GameVehicleAction::applyActionPhase3` `0x65495C` and `applyActionPhase7` `0x656ACC`). Havok adds the gravity of the whole step after the vehicle code, so inside a step a vehicle at rest seems to move up, and its dampers pull it down: 0.16 m/s at 30 frames per second and almost nothing at 175, where a parked bike stands 4.6 cm higher. Use it with `MS_VEHICLE_SUBSTEPS=all`. |
+| `MS_AI_TICK=1` | The AI drivers think once per 1/30 s of the race, as on the console: `AIRACEMANAGER::PreUpdate` `0x157C8C` and `Update` `0x15CDDC` rest in the frames between. Each vehicle keeps its inputs, and `Time::GetSeconds` `0x67173C` gives the AI the time since its last run. Much of that code has no time in it: at 175 frames per second the drivers steer with a sixth of the damping (`FuzzyDriver_GetAction` `0x72A20`) and dodge six times faster (`DRIVER::GetAvoidanceForces` `0x8265C`). |
 
 `MS_VEHICLE_SUBSTEPS=all` (above) belongs to this set: it gives the vehicles the
 forces of the console at each frame rate.

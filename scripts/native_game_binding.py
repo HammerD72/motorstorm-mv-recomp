@@ -136,6 +136,17 @@ STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
 CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
     '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
     'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
+# AIRACEMANAGER::PreUpdate 0x157C8C and Update 0x15CDDC in unit 000: the AI drivers.
+AI_RACE_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '44cb7fee692f962a5001e834adf413525ec566a6d50701b3c9519344a2b1f7d9',
+    'func_00157C8C', 'game_original_ai_race_pre_update', 'motorstorm_ai_race_pre_update')
+AI_RACE_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '60e1e82514713696256e45769f0e74009a01ed3ac9bf9de37a25ba010f88e501',
+    'func_0015CDDC', 'game_original_ai_race_update', 'motorstorm_ai_race_update')
+# evo::kernel::Time::GetSeconds 0x67173C in unit 003.
+TIME_SECONDS = Contract(PRODUCTION.elf_sha256,
+    '96fec0bd7545fdb138f2dc5b10e49a36fba2bfb3a145ea98e1a223e041013564',
+    'func_0067173C', 'game_original_time_seconds', 'motorstorm_time_seconds')
 # GameVehicleAction::applyActionPhase3 0x65495C and applyActionPhase7 0x656ACC in unit 003.
 VEHICLE_PHASE3 = Contract(PRODUCTION.elf_sha256,
     '40933b4ad6ad7fc0b49fdccdfb03a9f6b346e184c748f3875c58b3b25412d169',
@@ -144,7 +155,7 @@ VEHICLE_PHASE7 = Contract(PRODUCTION.elf_sha256,
     '1078745bb42af2ab889ab8f23c373978f0b4fa81d30ff13044549c6717f94ab3',
     'func_00656ACC', 'game_original_vehicle_phase7', 'motorstorm_vehicle_phase7')
 SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT, STEER_WEIGHTS, CAMERA_SHAKE,
-               VEHICLE_PHASE3, VEHICLE_PHASE7)
+               VEHICLE_PHASE3, VEHICLE_PHASE7, AI_RACE_PRE_UPDATE, AI_RACE_UPDATE, TIME_SECONDS)
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',

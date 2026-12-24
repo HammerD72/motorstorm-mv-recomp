@@ -18,6 +18,9 @@ void game_original_steer_weights(ppu_context*);
 void game_original_camera_shake(ppu_context*);
 void game_original_vehicle_phase3(ppu_context*);
 void game_original_vehicle_phase7(ppu_context*);
+void game_original_ai_race_update(ppu_context*);
+void game_original_ai_race_pre_update(ppu_context*);
+void game_original_time_seconds(ppu_context*);
 
 namespace {
 // MS_RIDER_NEXT_STEP=1: Character::ApplyRagdoll 0x237FC4 takes the step of the
@@ -26,7 +29,7 @@ namespace {
 // the velocity that reaches it in dt. The next Havok step applies that velocity
 // for its own time, so dt has to be that time.
 bool nextStep() {
-    static const bool value = step_smooth::readSwitch("MS_RIDER_NEXT_STEP");
+    static const bool value = step_smooth::readCorrection("MS_RIDER_NEXT_STEP");
     return value;
 }
 
@@ -38,7 +41,7 @@ bool nextStep() {
 // per second at the 30 frames per second of the console. The 30 is a constant
 // (900 under the root, 0x24060C); the function does not read its dt.
 bool fallTime() {
-    static const bool value = step_smooth::readSwitch("MS_RIDER_FALL_TIME");
+    static const bool value = step_smooth::readCorrection("MS_RIDER_FALL_TIME");
     return value;
 }
 
@@ -53,7 +56,7 @@ bool fallTime() {
 // - Weightshift::CalculateNewCMPos 0x656C00: pull = 0.8 x pull + 0.2 x force
 //   (0x656C30). 75 ms on the console, 13 ms at 175 frames per second.
 bool filterTime() {
-    static const bool value = step_smooth::readSwitch("MS_BIKE_FILTER_TIME");
+    static const bool value = step_smooth::readCorrection("MS_BIKE_FILTER_TIME");
     return value;
 }
 
@@ -64,7 +67,7 @@ bool filterTime() {
 // is 650 ms on the console and 111 ms at 175 frames per second. The body of the
 // rider has to follow the pose: it jolts to the side, and he falls off.
 bool leanTime() {
-    static const bool value = step_smooth::readSwitch("MS_RIDER_LEAN_TIME");
+    static const bool value = step_smooth::readCorrection("MS_RIDER_LEAN_TIME");
     return value;
 }
 
@@ -74,7 +77,7 @@ bool leanTime() {
 // wanted strength and lets the impact and the daze of a crash decay. At 175
 // frames per second the camera shakes six times faster than on the console.
 bool shakeTime() {
-    static const bool value = step_smooth::readSwitch("MS_CAMERA_SHAKE_TIME");
+    static const bool value = step_smooth::readCorrection("MS_CAMERA_SHAKE_TIME");
     return value;
 }
 
@@ -88,7 +91,23 @@ bool shakeTime() {
 // missing speed on top, and the velocity that it gives back loses it again. The
 // slow motion of a crash keeps the value, so the vehicles keep their height.
 bool gravityTime() {
-    static const bool value = step_smooth::readSwitch("MS_VEHICLE_GRAVITY_TIME");
+    static const bool value = step_smooth::readCorrection("MS_VEHICLE_GRAVITY_TIME");
+    return value;
+}
+
+// MS_AI_TICK=1: the AI drivers think once per frame of the console.
+// AIRACEMANAGER::PreUpdate 0x157C8C and Update 0x15CDDC run once per frame, and
+// much of their code has no time in it: the damping of the steering
+// (FuzzyDriver_GetAction 0x72A20) uses the change of the error since the last
+// frame, the avoidance adds its force to the distance to the line in each frame
+// (DRIVER::GetAvoidanceForces 0x8265C), and the way back to the line is 0.994
+// per frame. At 175 frames per second the drivers steer with a sixth of the
+// damping and dodge six times faster. With the switch the two functions run
+// once per 1/30 s of the race. Between two runs each vehicle keeps its inputs
+// (VehicleComponent +0x40C), and Time::GetSeconds 0x67173C gives the AI the time
+// since its last run.
+bool aiTick() {
+    static const bool value = step_smooth::readCorrection("MS_AI_TICK");
     return value;
 }
 
@@ -240,6 +259,30 @@ double consoleFrames() {
     const double step = std::clamp(static_cast<double>(vm_read64(globals + mainStepOffset)) * 1e-6, 0.0, havokClamp);
     const double frames = step / consoleFrameNow();
     return std::fabs(frames - 1.0) < 1e-3 ? 1.0 : frames;
+}
+
+// The AI drivers. PreUpdate runs on the thread of the AI or on the main thread,
+// and Update later in the same frame on the main thread. The semaphores of the
+// game order them.
+struct AiClock {
+    double owed = 0;              // frames of the console since the last run
+    std::uint64_t elapsedUs = 0;  // T1 of these frames
+    std::uint64_t stepUs = 0;     // the time of this run
+    bool rests = false;           // this frame has no run
+};
+AiClock aiClock;
+// The time that GetSeconds gives this thread for T1. 0: no AI code runs in it.
+thread_local std::uint64_t aiStepUs = 0;
+
+std::uint32_t mainStepAddress() {
+    const std::uint32_t globals = vm_read32(globalVarsSlot) ? vm_read32(vm_read32(globalVarsSlot)) : 0;
+    return globals ? globals + mainStepOffset : 0;
+}
+
+void runAi(ppu_context* ctx, void (*original)(ppu_context*)) {
+    aiStepUs = aiClock.stepUs;
+    original(ctx);
+    aiStepUs = 0;
 }
 
 // Character: the two filtered weights of the lean poses and the kind of its vehicle.
@@ -471,4 +514,39 @@ void motorstorm_vehicle_phase7(ppu_context* ctx) {
         }
     }
     game_original_vehicle_phase7(ctx);
+}
+
+void motorstorm_ai_race_pre_update(ppu_context* ctx) {
+    if (!aiTick()) {
+        game_original_ai_race_pre_update(ctx);
+        return;
+    }
+    const std::uint32_t address = mainStepAddress();
+    const std::uint64_t step = address ? vm_read64(address) : 0;
+    aiClock.owed += consoleFrames();
+    aiClock.elapsedUs += step;
+    // A frame without time (a pause) and a frame of the console run as in the game.
+    aiClock.rests = step && aiClock.owed < 1.0 - 1e-6;
+    if (aiClock.rests) return;
+    aiClock.owed = std::clamp(step ? aiClock.owed - 1.0 : 0.0, 0.0, 1.0);
+    aiClock.stepUs = aiClock.elapsedUs;
+    aiClock.elapsedUs = 0;
+    runAi(ctx, game_original_ai_race_pre_update);
+}
+
+void motorstorm_ai_race_update(ppu_context* ctx) {
+    if (!aiTick()) {
+        game_original_ai_race_update(ctx);
+        return;
+    }
+    if (!aiClock.rests) runAi(ctx, game_original_ai_race_update);
+}
+
+// Time::GetSeconds 0x67173C: microseconds to seconds, in the steps of the game.
+void motorstorm_time_seconds(ppu_context* ctx) {
+    if (aiStepUs && static_cast<std::uint32_t>(ctx->gpr[3]) == mainStepAddress()) {
+        ctx->fpr[1] = static_cast<float>(aiStepUs) * 1e-6f;
+        return;
+    }
+    game_original_time_seconds(ctx);
 }

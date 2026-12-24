@@ -20,6 +20,9 @@ void motorstorm_steer_weights(ppu_context*);
 void motorstorm_camera_shake(ppu_context*);
 void motorstorm_vehicle_phase3(ppu_context*);
 void motorstorm_vehicle_phase7(ppu_context*);
+void motorstorm_ai_race_pre_update(ppu_context*);
+void motorstorm_ai_race_update(ppu_context*);
+void motorstorm_time_seconds(ppu_context*);
 
 static std::uint8_t memory[0x6000];
 static std::uint64_t main_step = 0; // T1: the slot of g_pGlobalVars gives the address 0x10
@@ -117,6 +120,38 @@ void game_original_camera_shake(ppu_context* ctx) {
     for (unsigned i = 0; i < 16; i += 4) put(self + 0x14 + i, get(self + 0x14 + i) + get(self + 0x34 + i));
     put(self + 0x48, get(self + 0x48) * 0.85f);
     put(self + 0x4C, std::max(0.0f, get(self + 0x4C) - 0.8f));
+}
+
+// Time::GetSeconds. T1 has the address t1, and 0x80 is another time.
+static std::uint32_t t1() { return vm_read32(0x1F00) + 0x60; }
+void game_original_time_seconds(ppu_context* ctx) {
+    ctx->fpr[1] = ctx->gpr[3] == t1() ? static_cast<float>(main_step) * 1e-6f : 7.0f;
+}
+static double seconds_of(std::uint32_t address) {
+    ppu_context ctx{};
+    ctx.gpr[3] = address;
+    motorstorm_time_seconds(&ctx);
+    return ctx.fpr[1];
+}
+
+// One AI driver: +0x70 the distance to the line, +0x74 the steering that the
+// vehicle keeps, +0x78 the distance of the last run. The damping uses the change
+// since the last run, as in the game.
+static double ai_seconds = 0;
+static unsigned ai_runs[2] = {};
+static bool ai_other = true;
+void game_original_ai_race_pre_update(ppu_context*) {
+    ai_seconds += seconds_of(t1());
+    ai_other = ai_other && seconds_of(0x80) == 7.0;
+    ++ai_runs[0];
+}
+void game_original_ai_race_update(ppu_context* ctx) {
+    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
+    const double error = get(self + 0x70);
+    put(self + 0x74, 4.0 * error + 72.0 * (error - get(self + 0x78)));
+    put(self + 0x78, error);
+    ai_seconds += seconds_of(t1());
+    ++ai_runs[1];
 }
 
 // GameVehicleAction: the velocity of the body goes to the vehicle and back.
@@ -366,6 +401,43 @@ int main(int argc, char** argv) {
         ctx.fpr[1] = 0;
         motorstorm_vehicle_phase3(&ctx);
         std::printf("pause %.4f\nphases %u\n", get(vehicle + 0x1384), phases % 2);
+    } else if (mode == "ai") {
+        slow = argc > 3 ? 0.25 : 1.0;
+        rider();
+        put(target + 0x70, 1.0);
+        put(target + 0x74, 0.0);
+        put(target + 0x78, 1.0);
+        double time = 0, speed = 0, swing = 0, race = 0;
+        bool outside = true;
+        for (unsigned i = 0; time < 6.0; ++i) {
+            const double wall = frame(rate, i);
+            main_step = static_cast<std::uint64_t>(1e6 * slow * wall + 0.5);
+            // The vehicle keeps the last steering. The time of the test is the wall time.
+            speed -= get(target + 0x74) * wall;
+            put(target + 0x70, get(target + 0x70) + speed * wall);
+            time += wall;
+            race += static_cast<double>(main_step) * 1e-6;
+            if (time > 2.0) swing = std::max(swing, std::fabs(static_cast<double>(get(target + 0x70))));
+            ppu_context ctx{};
+            ctx.gpr[3] = target;
+            motorstorm_ai_race_pre_update(&ctx);
+            outside = outside && std::fabs(seconds_of(t1()) - static_cast<double>(main_step) * 1e-6) < 1e-7;
+            ctx.gpr[3] = target;
+            motorstorm_ai_race_update(&ctx);
+        }
+        std::printf("swing %.4f\nlag %.4f\nruns %u %u\nother %d\n", swing, race - ai_seconds / 2, ai_runs[0], ai_runs[1],
+                    ai_other && outside);
+        // A pause: the AI runs in each frame, without time.
+        const unsigned before = ai_runs[1];
+        main_step = 0;
+        ai_seconds = 0;
+        for (unsigned i = 0; i < 5; ++i) {
+            ppu_context ctx{};
+            ctx.gpr[3] = target;
+            motorstorm_ai_race_pre_update(&ctx);
+            motorstorm_ai_race_update(&ctx);
+        }
+        std::printf("pause %u %d\n", ai_runs[1] - before, ai_seconds < 0.08);
     } else if (mode == "shake") {
         slow = argc > 3 ? 0.25 : 1.0;
         constexpr std::uint32_t shake = 0x1500;

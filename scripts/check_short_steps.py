@@ -13,7 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SWITCHES = ("MS_STEP_SMOOTH", "MS_RIDER_NEXT_STEP", "MS_RIDER_FALL_TIME", "MS_RIDER_FALL_LOG", "MS_BIKE_FILTER_TIME",
-            "MS_RIDER_LEAN_TIME", "MS_CAMERA_SHAKE_TIME", "MS_VEHICLE_GRAVITY_TIME")
+            "MS_RIDER_LEAN_TIME", "MS_CAMERA_SHAKE_TIME", "MS_VEHICLE_GRAVITY_TIME",
+            "MS_AI_TICK", "MS_SHORT_STEPS")
 CONTEXT = """#pragma once
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };
@@ -65,6 +66,16 @@ MUTANTS = {
     "gravity taken twice": ("short_steps.cpp", "            missing.speed = 0;\n", ""),
     "gravity of another vehicle": ("short_steps.cpp", "if (entry.action == action) return entry;", "if (entry.action || action) return entry;"),
     "gravity of a long step": ("short_steps.cpp", "step < consoleFrame - 2e-5 ?", "step < 1.0 ?"),
+    "AI in each frame": ("short_steps.cpp", "aiClock.rests = step && aiClock.owed < 1.0 - 1e-6", "aiClock.rests = step && aiClock.owed < 0.0"),
+    "AI without the rest": ("short_steps.cpp", "step ? aiClock.owed - 1.0 : 0.0", "step ? 0.0 : 0.0"),
+    "AI with the time of a frame": ("short_steps.cpp", "aiClock.stepUs = aiClock.elapsedUs", "aiClock.stepUs = step"),
+    "AI in race time": ("short_steps.cpp", "aiClock.owed += consoleFrames()", "aiClock.owed += static_cast<double>(step) * 30e-6"),
+    "AI rests in one half": ("short_steps.cpp", "if (!aiClock.rests) runAi(ctx, game_original_ai_race_update)", "runAi(ctx, game_original_ai_race_update)"),
+    "AI rests in a pause": ("short_steps.cpp", "aiClock.rests = step && aiClock", "aiClock.rests = aiClock"),
+    "AI time after the run": ("short_steps.cpp", "    original(ctx);\n    aiStepUs = 0;\n", "    original(ctx);\n"),
+    "AI time of each clock": ("short_steps.cpp", "if (aiStepUs && static_cast<std::uint32_t>(ctx->gpr[3]) == mainStepAddress())", "if (aiStepUs)"),
+    "set without its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) || true ? name : "MS_SHORT_STEPS"'),
+    "set over its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) && !std::getenv("MS_SHORT_STEPS") ? name : "MS_SHORT_STEPS"'),
     "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
     "step without the pull": ("step_smooth.h", "pull * (behindUs - meanUs)", "0 * (behindUs - meanUs)"),
     "step without a limit": ("step_smooth.h", "constexpr double most = 0.15", "constexpr double most = 1e9"),
@@ -195,6 +206,27 @@ def main():
         for rate in ("30", "20", "175"):
             on, off = (run(exe, "rest", rate, MS_VEHICLE_GRAVITY_TIME=switch)[1].split("alone")[0] for switch in "10")
             expect((on == off) == (rate != "175"), f"bytes of the vehicles at {rate}")
+        # The AI drivers: 6 s are 180 frames of the console, in slow motion too.
+        # The steering settles as at 30 frames per second.
+        for rate in ("30", "60", "175", "uneven", "20"):
+            for slow in ((), ("slow",)):
+                text = run(exe, "ai", rate, *slow, MS_AI_TICK="1")[1]
+                ai = {line.split()[0]: [float(v) for v in line.split()[1:]] for line in text.splitlines()}
+                expect(ai["runs"][0] == ai["runs"][1] and abs(ai["runs"][0] - (120 if rate == "20" else 180)) <= 1,
+                       f"AI runs at {rate} {slow}: {text}")
+                expect(ai["swing"][0] < 0.12 or rate == "20", f"AI steering at {rate} {slow}: {text}")
+                expect(-1e-6 < ai["lag"][0] < 0.04 and ai["other"] == [1] and ai["pause"] == [5, 1], f"AI time at {rate} {slow}: {text}")
+        expect(float(run(exe, "ai", "175")[1].split()[1]) > 0.3, "the model of the AI swings without the switch")
+        for rate in ("30", "20"):
+            on, off = (run(exe, "ai", rate, MS_AI_TICK=switch)[1] for switch in "10")
+            expect(on == off, f"AI at {rate}: {on} {off}")
+        # The switch of the set: each correction without a value of its own.
+        for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
+                           ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"), ("rest", "MS_VEHICLE_GRAVITY_TIME"),
+                           ("ai", "MS_AI_TICK")):
+            alone, both, none, off = (run(exe, mode, "175", **values)[1] for values in (
+                {name: "1"}, {"MS_SHORT_STEPS": "1"}, {}, {"MS_SHORT_STEPS": "1", name: "0"}))
+            expect(alone == both != none == off, f"MS_SHORT_STEPS and {name}")
         code, text, _ = run(exe, "smooth")
         largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
         # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.

@@ -100,13 +100,16 @@ const FixedGrid* fixedGrid() {
 // MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps of each half
 // step to the count of the console, for a step of T1 from 14 to 28 ms. The
 // value all does so for each step up to the cap of the game. The default (unset
-// or 0) writes no word. When unset and MS_DYNAMIC_FPS=1, enables the mode 8.
+// or 0) writes no word. When unset, MS_SHORT_STEPS=1 selects all, and else
+// MS_DYNAMIC_FPS=1 the mode 8.
 enum class Substeps { off, window, all };
 Substeps vehicleSubstepMode() {
     static const Substeps value = [] {
         const char* mode = std::getenv("MS_VEHICLE_SUBSTEPS");
         if (!mode)
-            return dynamicFps() ? Substeps::window : Substeps::off;
+            return step_smooth::readSwitch("MS_SHORT_STEPS") ? Substeps::all
+                   : dynamicFps()                            ? Substeps::window
+                                                             : Substeps::off;
         if (!std::strcmp(mode, "0"))
             return Substeps::off;
         if (!std::strcmp(mode, "8"))

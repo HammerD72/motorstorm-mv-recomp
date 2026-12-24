@@ -30,8 +30,12 @@ inline bool readSwitch(const char* name) {
     return mode && !std::strcmp(mode, "1");
 }
 
+// MS_SHORT_STEPS=1 turns on each correction for one physics step per frame that
+// has no value of its own (docs/OPERATIONS.md).
+inline bool readCorrection(const char* name) { return readSwitch(std::getenv(name) ? name : "MS_SHORT_STEPS"); }
+
 inline bool enabled() {
-    static const bool value = readSwitch("MS_STEP_SMOOTH");
+    static const bool value = readCorrection("MS_STEP_SMOOTH");
     return value;
 }
 

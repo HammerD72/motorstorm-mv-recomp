@@ -3116,6 +3116,7 @@ def main():
     on.pop("MS_FIXED_STEP", None)
     on.pop("MS_VEHICLE_SUBSTEPS", None)
     on.pop("MS_DYNAMIC_FPS", None)
+    on.pop("MS_SHORT_STEPS", None)
     on.pop("MS_VEHICLE_SUBSTEP_UNCAP", None)
     # The death cam switch and log of frame_time.cpp have their own check.
     for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
@@ -3156,6 +3157,10 @@ def main():
                 ("t1-pace-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
                 ("substeps", dict(on, MS_VEHICLE_SUBSTEPS="8")),
                 ("substeps-all", dict(on, MS_VEHICLE_SUBSTEPS="all")),
+                ("substeps-all", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0")),
+                ("substeps", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0", MS_VEHICLE_SUBSTEPS="8")),
+                ("substeps-off", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0", MS_VEHICLE_SUBSTEPS="0")),
+                ("smooth", dict(on, MS_SHORT_STEPS="1", MS_VEHICLE_SUBSTEPS="0")),
                 ("substeps-off", on),
                 ("substeps-log", dict(on, MS_VEHICLE_SUBSTEPS="8", MS_FRAME_TIME_LOG="1")),
                 ("substep-uncap", dict(on, MS_VEHICLE_SUBSTEP_UNCAP="1")),
@@ -3635,6 +3640,11 @@ def main():
             "all ? 2.0f * kSubstepCap : 0.028f;",
             "all ? 60.0f * kSubstepCap : 0.028f;",
         ),
+        "short-steps-without-substeps": (
+            "fake-clock",
+            'step_smooth::readSwitch("MS_SHORT_STEPS") ?',
+            'step_smooth::readSwitch("MS_STEP_SMOOTH") ?',
+        ),
         "substep-all-is-the-window": (
             "fake-clock",
             "vehicleSubstepMode() == Substeps::all;",
@@ -3677,8 +3687,8 @@ def main():
         ),
         "dynamic-fps-forgets-substep-word": (
             "fake-clock",
-            "return dynamicFps() ? Substeps::window : Substeps::off;",
-            "return Substeps::off;",
+            ": dynamicFps()                            ? Substeps::window",
+            ": dynamicFps()                            ? Substeps::off",
         ),
         "dynamic-fps-forgets-cap-word": (
             "fake-clock",
