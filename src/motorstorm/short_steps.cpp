@@ -27,8 +27,8 @@ bool nextStep() {
     return value;
 }
 
-// MS_RIDER_FALL_TIME=1: the fall test compares the mean velocities of two
-// periods of 1/30 s, as the console does with its frames.
+// MS_RIDER_FALL_TIME=1: the fall test compares the mean velocities of the chest
+// in two periods of 1/30 s, as the console does with its frames.
 // RagDollController::ShouldRagdollDie 0x240584 lets the rider fall when
 // |velocity - velocity at the call before| x 30 is above a limit: the change
 // per second at the 30 frames per second of the console. The 30 is a constant
@@ -108,38 +108,48 @@ float distance(const Vector& a, const Vector& b) {
 
 bool same(const Vector& a, const Vector& b) { return !std::memcmp(&a, &b, sizeof(a)); }
 
-// The way of one rider over the last two frames of the console. The velocity of
-// a body of the rider is a command: its distance to the seat divided by the step.
-// At short steps one value holds much noise, and the sum of the way does not.
+// The way of the chest of one rider over the last two frames of the console. The
+// velocity that the game reads is a command: the distance to the seat divided by
+// the step. At a step of 5 ms a distance of 5 cm gives 10 m/s, at 33 ms 1.5 m/s,
+// and the joints of the body do not let it move that far. The way is what the
+// chest did.
 struct Rider {
     static constexpr unsigned size = 256;
     std::uint32_t self = 0;
     unsigned count = 0, first = 0;
     double time[size] = {}, way[size][3] = {};
+    double step = 0; // the step of the call before
     Vector start, last;
 
     unsigned at(unsigned i) const { return (first + i) % size; }
 
-    void begin(const Vector& value) {
+    void begin(const Vector& velocity, const Vector& place) {
         count = 1;
         first = 0;
         time[0] = 0;
-        way[0][0] = way[0][1] = way[0][2] = 0;
-        start = last = value;
+        way[0][0] = place.x;
+        way[0][1] = place.y;
+        way[0][2] = place.z;
+        start = velocity;
     }
 
-    void add(double seconds, const Vector& value) {
+    // The game put the rider at another place: no body moves at 300 m/s.
+    bool jumped(const Vector& place) const {
+        const double* from = way[at(count - 1)];
+        return std::hypot(place.x - from[0], place.y - from[1], place.z - from[2]) > 1.0 + 300.0 * step;
+    }
+
+    void add(double seconds, const Vector& place) {
         if (count == size) {
             first = at(1);
             --count;
         }
         const unsigned from = at(count - 1), to = at(count);
         time[to] = time[from] + seconds;
-        way[to][0] = way[from][0] + seconds * value.x;
-        way[to][1] = way[from][1] + seconds * value.y;
-        way[to][2] = way[from][2] + seconds * value.z;
+        way[to][0] = place.x;
+        way[to][1] = place.y;
+        way[to][2] = place.z;
         ++count;
-        last = value;
         // One sample at or before the start of the window stays.
         while (count > 2 && time[at(1)] <= time[to] - 2 * consoleFrame) {
             first = at(1);
@@ -250,8 +260,11 @@ void motorstorm_rider_fall(ppu_context* ctx) {
         // The game sets the velocity of the call before after a reset and at the
         // start of a ride: the window starts there again.
         const Vector before = readVector(self + beforeOffset);
-        if (!rider.count || !same(before, rider.last)) rider.begin(before);
-        rider.add(dt, velocity);
+        const Vector place = readVector(vm_read32(bodies + 4) + placeOffset);
+        if (!rider.count || !same(before, rider.last) || rider.jumped(place)) rider.begin(before, place);
+        else rider.add(rider.step, place);
+        rider.step = dt;
+        rider.last = velocity;
         // A frame of 1/30 s or longer keeps the test of the game.
         if (dt < consoleFrame - 1e-5) {
             writeFloat(self + beforeOffset, velocity.x - rider.change(0));

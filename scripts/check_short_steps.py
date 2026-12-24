@@ -31,6 +31,7 @@ MUTANTS = {
     "fall window of one call": ("short_steps.cpp", "velocity.x - rider.change(0)", "rider.start.x + 0 * rider.change(0)"),
     "fall window of two frames": ("short_steps.cpp", "wayAt(now - 2 * consoleFrame, axis)) / consoleFrame", "wayAt(now - 3 * consoleFrame, axis)) / consoleFrame"),
     "fall keeps the window after a reset": ("short_steps.cpp", "|| !same(before, rider.last)", "|| (false && same(before, before))"),
+    "fall keeps the window after a jump": ("short_steps.cpp", " || rider.jumped(place)", ""),
     "fall without a window for a reset": ("short_steps.cpp", "!rider.count || !same(", "!rider.count || same("),
     "fall drops the start of the window": ("short_steps.cpp", "time[at(1)] <= time[to] - 2 * consoleFrame", "time[at(1)] <= time[to] - consoleFrame"),
     "fall changes a long frame": ("short_steps.cpp", "        if (dt < consoleFrame - 1e-5) {", "        if (dt < 1) {"),
@@ -120,6 +121,10 @@ def main():
             # The noise of short steps: the test of the game reads 180 from it.
             noise = {"30": 180.0, "20": 180.0, "60": 45.0, "175": 20.0, "uneven": 75.0}[rate]
             expect(fall["noise"][0] <= noise * 1.01, f"noise at {rate}: {fall['noise'][0]}")
+            if rate in ("60", "175"):
+                # The test of the game reads 75 from this command at 175 FPS.
+                expect(fall["command"][0] < 20, f"command at {rate}: {fall['command'][0]}")
+            expect(fall["steady"][0] < 0.1, f"steady ride at {rate}: {fall['steady'][0]}")
             expect(fall["reset"] == [0], f"reset at {rate}")
             expect(fall["away"] == [0, 1] and fall["asleep"] == [0], f"other rules at {rate}")
             code, text, _ = run(exe, "filter", rate, MS_BIKE_FILTER_TIME="1")

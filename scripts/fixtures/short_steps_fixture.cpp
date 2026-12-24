@@ -115,6 +115,7 @@ static void rider() {
     word(bodies + 4, chest);
 }
 
+static double hold = 1; // the part of the velocity that the joints let through
 static bool fall(double dt, double speed, double limit, double away = 0) {
     put(chest + 0x180, speed);
     put(chest + 0x184, 2 * speed);
@@ -125,6 +126,9 @@ static bool fall(double dt, double speed, double limit, double away = 0) {
     ctx.fpr[1] = dt;
     ctx.fpr[2] = limit;
     motorstorm_rider_fall(&ctx);
+    // The Havok step moves the chest.
+    put(chest + 0xE0, get(chest + 0xE0) + dt * speed * hold);
+    put(chest + 0xE4, get(chest + 0xE4) + dt * 2 * speed * hold);
     return ctx.gpr[3] != 0;
 }
 
@@ -171,6 +175,14 @@ int main(int argc, char** argv) {
                         up = !up;
                         return t > 0 ? (up ? 3.0 : -3.0) : 0.0;
                     }) / root);
+        // A ride that starts at 50 m/s.
+        std::printf("steady %.3f\n", limit_of(rate, [](double) { return 50.0; }) / root);
+        // A command that the body does not follow: 4 cm from the seat, back and
+        // forth in 0.1 s.
+        hold = 0.05;
+        const double step = frame(rate, 0);
+        std::printf("command %.3f\n", limit_of(rate, [step](double t) { return 0.04 / step * std::sin(62.8 * t); }) / root);
+        hold = 1;
         // A reset by the game: the velocity of the call before gets a new value.
         rider();
         for (unsigned i = 0; i < 40; ++i) fall(frame(rate, i), 5.0, 1e9);
