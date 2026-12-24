@@ -1220,8 +1220,10 @@ span and vertex spans have not been written since it was converted is drawn
 from the stored conversion instead of converting it again. Stored output
 lives in two upload-heap arenas. They start at 256 MiB each. When a conversion
 finds no room, the next arena gets twice the size, up to 1024 MiB, as long as
-Windows leaves the process 1 GiB of memory of that kind to spare (a
-`[VCACHE] arena grown to` line on stderr gives the size and the time it took).
+Windows leaves the process 1 GiB of memory of that kind to spare. A thread
+allocates it, because 1 GiB takes about 70 ms, and until it is there such
+conversions go to the ring. A `[VCACHE] arena grown to` line on stderr gives the
+size.
 `RSX_VC_CACHE_MB` sets one fixed size for both (16 to 1024) instead.
 `verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
 and compared, and a difference is counted as `BAD=` in the stats line.

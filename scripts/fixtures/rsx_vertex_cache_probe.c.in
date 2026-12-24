@@ -130,7 +130,8 @@ static u32 vc_test_other(void);
 static void wait_for_gpu_required(void) { (void)vc_test_other(); }
 
 @VC_DECLS@
-static void vc_arena_grow(vc_arena* a, u32 bytes) { (void)a; (void)bytes; abort(); }   /* arenas of a fixed size */
+static int vc_arena_ready(u32 bytes) { (void)bytes; abort(); }   /* arenas of a fixed size */
+static void vc_arena_grow(vc_arena* a) { (void)a; abort(); }
 @VC_FRAME@
 @VC_RING@
 @VC_UPLOAD@

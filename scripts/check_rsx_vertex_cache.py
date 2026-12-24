@@ -35,6 +35,7 @@ MUTANTS = [
     ('growth-of-fixed-arenas', 's_vc_over && s_vca_max > s_vca_bytes', 's_vc_over'),
     ('growth-by-nothing', 'grow ? s_vca_bytes * 2u : s_vca_bytes', 's_vca_bytes'),
     ('room-of-the-old-arena', '        s_vca_bytes = s_vca[s_vca_active].bytes;\n', ''),
+    ('growth-without-asking', '(!larger || vc_arena_ready(want))', '1'),
     ('growth-asked-twice', '        s_vc_over = 0;\n', ''),
     ('verify-into-ring', 's_vc_io.dst = scratch; s_vc_io.room = vneed;', ''),
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),

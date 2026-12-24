@@ -117,11 +117,14 @@ static u32 vc_test_other(void);
 static void wait_for_gpu_required(void) { ++s_waits; s_other_top_at_wait = vc_test_other(); }
 
 @VC_DECLS@
-/* The allocator of the arenas: what it was asked for, and its answer. */
-static unsigned s_grown; static u32 s_grow_bytes; static int s_grow_fails;
-static void vc_arena_grow(vc_arena* a, u32 bytes)
+/* The allocator of the arenas: what it was asked for, whether it is done, and
+ * its answer. */
+static unsigned s_grown, s_asked; static u32 s_grow_bytes; static int s_grow_fails, s_grow_works;
+static int vc_arena_ready(u32 bytes) { ++s_asked; s_grow_bytes = bytes; return !s_grow_works; }
+static void vc_arena_grow(vc_arena* a)
 {
-    ++s_grown; s_grow_bytes = bytes;
+    const u32 bytes = s_grow_bytes;
+    ++s_grown;
     if (s_grow_fails) { s_vca_max = 0; return; }
     free(a->mem); a->mem = (u8*)malloc(bytes); a->bytes = bytes;
 }
@@ -289,7 +292,7 @@ int main(void)
     s_vc_over = 0; n = call(0, 0, 6, &rec0, &buf0);
     CHECK(buf0 == 1);
     vc_frame();
-    CHECK(s_grown == 0 && s_waits == 3 && s_vca_active == 0);   /* room: no growth */
+    CHECK(!s_asked && s_grown == 0 && s_waits == 3 && s_vca_active == 0);   /* room: no growth */
     const u32 top0 = s_vca[0].top;
     s_vca[0].top = s_vca_bytes - 64;
     state.vertex_data4f[1][3] = 3.25f;
@@ -297,7 +300,13 @@ int main(void)
     CHECK(buf == 0 && s_vc_over);
     s_d3d.draw_count = 1; vc_frame();
     CHECK(s_grown == 0 && s_waits == 3 && s_vca_active == 0);
-    s_d3d.draw_count = 0; vc_frame();
+    /* Until the memory is there nothing changes: no drain, no switch, and the
+     * full arena sends its conversions to the ring. */
+    s_grow_works = 1; s_d3d.draw_count = 0; vc_frame(); vc_frame();
+    CHECK(s_asked && s_grown == 0 && s_waits == 3 && s_vca_active == 0 && s_vc_over && s_vca_bytes == small);
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(buf == 0);
+    s_grow_works = 0; vc_frame();
     CHECK(s_grown == 1 && s_grow_bytes == 2 * small && s_waits == 4 && s_vca_active == 1 && !s_vc_over);
     CHECK(s_vca_bytes == 2 * small && s_vca[1].bytes == 2 * small && s_vca[0].bytes == small && s_vca[0].mem == kept);
     n = call(0, 0, 6, &rec, &buf);

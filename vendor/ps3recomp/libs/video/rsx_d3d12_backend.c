@@ -12249,35 +12249,59 @@ static int vc_budget_allows(u64 more, int heap)
             heap == 2 ? DXGI_MEMORY_SEGMENT_GROUP_LOCAL : DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &m))) return 0;
     return m.CurrentUsage + more + VC_GROW_SPARE <= m.Budget;
 }
-/* Gives an arena that no record and no submitted batch reads `bytes` of memory
- * of the same kind. On failure it keeps its memory, and the arenas stop
- * growing. The caller resets the arena, so its old content may go. */
-static void vc_arena_grow(vc_arena* a, u32 bytes)
+/* The next memory of an arena. A thread of its own makes it: 1 GiB takes about
+ * 70 ms. */
+enum { VC_NEXT_NONE, VC_NEXT_WORK, VC_NEXT_DONE };
+static struct { volatile LONG state; u32 bytes; int got; rsx_upload_buffer b; } s_vca_next;
+static DWORD WINAPI vc_next_main(LPVOID unused)
 {
-    LARGE_INTEGER f, t0, t1;
-    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
-    rsx_upload_buffer b = {0};
+    (void)unused;
+    s_vca_next.got = vc_arena_allocate(s_vca_next.bytes, &s_vca_next.b);
+    InterlockedExchange(&s_vca_next.state, VC_NEXT_DONE);
+    return 0;
+}
+/* 1 when vc_arena_grow has an answer: the memory, or that there is none. The
+ * first call asks for `bytes`. Until the answer the arenas stay as they are,
+ * and a conversion without room goes to the ring. */
+static int vc_arena_ready(u32 bytes)
+{
+    const LONG state = InterlockedCompareExchange(&s_vca_next.state, VC_NEXT_NONE, VC_NEXT_NONE);
+    if (state != VC_NEXT_NONE) return state == VC_NEXT_DONE;
+    memset(&s_vca_next.b, 0, sizeof s_vca_next.b);
+    s_vca_next.bytes = bytes; s_vca_next.got = 0;
     if (!vc_budget_allows(bytes, s_vca_heap)) {
-        fprintf(stderr, "[VCACHE] arena stays at %u MiB: no memory to spare for %u MiB\n", a->bytes >> 20, bytes >> 20);
-        s_vca_max = 0;
-        return;
+        fprintf(stderr, "[VCACHE] no memory to spare for %u MiB\n", bytes >> 20);
+        s_vca_next.state = VC_NEXT_DONE;
+        return 1;
     }
-    const int got = vc_arena_allocate(bytes, &b);
-    ID3D12Resource* res = (ID3D12Resource*)b.resource;
+    s_vca_next.state = VC_NEXT_WORK;
+    const HANDLE thread = CreateThread(NULL, 0, vc_next_main, NULL, 0, NULL);
+    if (!thread) { vc_next_main(NULL); return 1; }
+    CloseHandle(thread);
+    return 0;
+}
+/* Gives an arena that no record and no submitted batch reads the memory of
+ * vc_arena_ready, of the same kind. Without that memory it keeps its own, and
+ * the arenas stop growing. The caller resets the arena, so its old content may
+ * go. */
+static void vc_arena_grow(vc_arena* a)
+{
+    ID3D12Resource* res = (ID3D12Resource*)s_vca_next.b.resource;
+    const u32 bytes = s_vca_next.bytes;
+    const int got = s_vca_next.got;
+    s_vca_next.state = VC_NEXT_NONE;
     if (got != s_vca_heap) {
         if (got) res->lpVtbl->Release(res);
-        fprintf(stderr, "[VCACHE] arena stays at %u MiB: %u MiB failed\n", a->bytes >> 20, bytes >> 20);
+        fprintf(stderr, "[VCACHE] arena stays at %u MiB: no %u MiB\n", a->bytes >> 20, bytes >> 20);
         s_vca_max = 0;
         return;
     }
     a->res->lpVtbl->Release(a->res);
     a->res = res;
-    a->mem = (u8*)b.memory;
+    a->mem = (u8*)s_vca_next.b.memory;
     a->gpu = res->lpVtbl->GetGPUVirtualAddress(res);
     a->bytes = bytes;
-    QueryPerformanceCounter(&t1);
-    fprintf(stderr, "[VCACHE] arena grown to %u MiB in %.1f ms\n", bytes >> 20,
-            (double)(t1.QuadPart - t0.QuadPart) * 1e3 / (double)f.QuadPart);
+    fprintf(stderr, "[VCACHE] arena grown to %u MiB\n", bytes >> 20);
 }
 static int vc_enabled(void)
 {
@@ -12325,14 +12349,16 @@ static void vc_frame(void)
      * that found no room in an arena that may still grow does not wait: the
      * next arena gets twice the size. */
     const int grow = s_vc_over && s_vca_max > s_vca_bytes;
-    if ((grow || (a->top > s_vca_bytes / 4 * 3 && s_vc_frame - s_vc_last_switch >= VC_SWITCH_GAP)) && s_d3d.draw_count == 0) {
+    /* Never a smaller arena than the full one, while they may grow. */
+    const u32 want = grow ? s_vca_bytes * 2u : s_vca_bytes;
+    const int larger = s_vca_max && s_vca[s_vca_active ^ 1].bytes < want;
+    if ((grow || (a->top > s_vca_bytes / 4 * 3 && s_vc_frame - s_vc_last_switch >= VC_SWITCH_GAP)) &&
+        (!larger || vc_arena_ready(want)) && s_d3d.draw_count == 0) {
         /* Every record that could read the other arena has been submitted. */
         wait_for_gpu_required();
         s_vc_last_switch = s_vc_frame;
         s_vca_active ^= 1;
-        /* Never a smaller arena than the full one, while they may grow. */
-        const u32 want = grow ? s_vca_bytes * 2u : s_vca_bytes;
-        if (s_vca_max && s_vca[s_vca_active].bytes < want) vc_arena_grow(&s_vca[s_vca_active], want);
+        if (larger) vc_arena_grow(&s_vca[s_vca_active]);
         s_vca_bytes = s_vca[s_vca_active].bytes;
         s_vc_over = 0;
         s_vca[s_vca_active].top = 0;
