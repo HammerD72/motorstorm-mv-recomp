@@ -49,7 +49,7 @@ LAST_BODY = 13       # the tick that puts the part with a body back on the bike
 NUMBER = r"(-?[0-9.]+)"
 TICK = re.compile(rf"T k=(\d+) b={NUMBER} r={NUMBER} n={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER} g={NUMBER} h={NUMBER}")
 FRAME = re.compile(rf"F b={NUMBER} w={NUMBER},{NUMBER} l={NUMBER} r={NUMBER} q={NUMBER} n={NUMBER} x={NUMBER} c={NUMBER} v={NUMBER} p={NUMBER} o={NUMBER},{NUMBER} e={NUMBER},{NUMBER} g={NUMBER},{NUMBER} h={NUMBER} "
-                   rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+) u=(\d+)")
+                   rf"S=([0-9a-f]+) k=(\d+) t=(\d+) a={NUMBER} i=(\d+) u=(\d+) w=(\d+)")
 
 
 def run(exe, environment, scenario, mode):
@@ -63,7 +63,7 @@ def run(exe, environment, scenario, mode):
     for match in TICK.finditer(done.stdout):
         ticks[int(match[1])] = dict(zip("brncvpgh", (float(match[i]) for i in range(2, 10))))
     frames = [dict(zip(("b", "wy", "wz", "l", "r", "q", "n", "x", "c", "v", "p", "oy", "oz", "e", "ey", "g", "gy", "h"), (float(m[i]) for i in range(1, 19))),
-                   s=m[19], k=int(m[20]), t=int(m[21]), a=float(m[22]), u=int(m[24])) for m in FRAME.finditer(done.stdout)]
+                   s=m[19], k=int(m[20]), t=int(m[21]), a=float(m[22]), u=int(m[24]), w=int(m[25])) for m in FRAME.finditer(done.stdout)]
     assert frames, done.stdout[-300:]
     return ticks, frames
 
@@ -72,13 +72,9 @@ def picture_problems(scenario, ticks, frames):
     """The frames whose shown values are not one time of the simulation."""
     problems = []
     before, span, start, lost = 0, 1, None, False
-    lag, times = 0.0, []
+    shown, lag, at, runs, times = 0.0, 0.0, 0, False, []  # the clock of the shown time
     for index, frame in enumerate(frames):
         k = frame["k"]
-        # The wall time of a frame reaches the clock with the plan of the next
-        # frame. The lag is the mean time of the frames that ran a tick.
-        if index > 1 and frames[index - 2]["t"]:
-            lag += (0.15 if lag else 1.0) * (frame["u"] - lag)
         # The pair ends with a Render without an update or in a paused game. The
         # next tick makes a new one.
         lost = (lost and k == before) or (scenario == "again" and index in (12, 13)) or \
@@ -90,10 +86,17 @@ def picture_problems(scenario, ticks, frames):
         else:
             if k > before:
                 start, span = before, k - before
-            alpha = frame["a"] + frame["t"] - lag * 30 / 1e6
-            weight = min(1.0, max(0.0, (alpha + span - 1.0) / span))
+            # The shown time moves on by the wall time since the frame before. 5
+            # percent of its distance to the clock of the ticks, less the mean
+            # time of a frame, comes on top.
+            step = min(8.0, (frame["w"] - at if runs else frame["u"]) * 30 / 1e6)
+            lag += (0.05 if runs else 1.0) * (step - lag)
+            wanted = frame["a"] + frame["t"] - lag
+            after = shown + step - (span if k > before else 0)
+            shown = after + 0.05 * (wanted - after) if runs and abs(wanted - after) <= 1.0 else wanted
+            weight = min(1.0, max(0.0, (shown + span - 1.0) / span))
             first = k if start is None else start
-        before = k
+        runs, at, before = k > 0 and not lost, frame["w"], k
         times.append(first + weight * (k - first))
         moved = scenario == "respawn" and first < EVENT <= k
         cut = scenario in ("cut", "swap") and first < EVENT <= k
@@ -135,8 +138,8 @@ def picture_problems(scenario, ticks, frames):
         # of the next plan).
         errors = sorted(abs((times[i] - times[i - 1]) * 1e6 / 30 - frames[i + 1]["u"])
                         for i in range(40, len(frames) - 1))
-        if errors[len(errors) // 2] > 1500:
-            problems.append(f"the shown time misses the frame time by {errors[len(errors) // 2]:.0f} us")
+        if errors[len(errors) * 9 // 10] > 300:
+            problems.append(f"the shown time misses the frame time by {errors[len(errors) * 9 // 10]:.0f} us")
     return problems
 
 
@@ -183,8 +186,13 @@ MUTANTS = {
     "pair without an update": [("presenting() && between && s.held_pairs", "presenting() && (between || s.presents) && s.held_pairs")],
     "pair never ends": [("    s.held_pairs = apply;\n", "    s.held_pairs = s.held_pairs || apply;\n")],
     "camera steps between the ticks": [("    if (update_per_tick::between_ticks()) return;\n", "")],
-    "phase of the frame before": [("presenting() ? presentation_alpha() : phase", "s.presents + 1 ? phase : presentation_alpha() + phase")],
-    "no lag": [("clock.plan.ticks - clock.tickFrameUs * ", "clock.plan.ticks - 0.0 * clock.tickFrameUs * ")],
+    "phase of the frame before": [("presenting() ? s.shown : phase", "s.presents + 1 ? phase : s.shown + phase")],
+    "no lag": [("clock.plan.ticks - s.shown_lag;", "clock.plan.ticks - 0.0 * s.shown_lag;")],
+    "shown time from the clock of the ticks": [("std::fabs(miss) > 1.0 ? wanted", "std::fabs(miss) > 0.0 ? wanted")],
+    "shown time without the pull": [("next + shown_pull * miss;", "next + 0.0 * miss;")],
+    "shown time counts no tick": [("(s.ticked ? s.span : 0u)", "(s.ticked ? 1u : 0u)")],
+    "shown time through a pause": [("    s.shown_runs = s.shown_ready;\n", "")],
+    "shown time once": [("    s.shown_ready = false;\n    give_tail", "    give_tail")],
     "ticks of the last sync": [("physics_clock::clock().before.ticks : 0;", "s.span : 0;")],
     "character update in a window": [("    if (presenting()) {\n        // Mode 3: the update reads the true pose.\n"
                                       "        game_original_pose_character_update(ctx);",

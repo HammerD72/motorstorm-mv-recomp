@@ -81,7 +81,8 @@ int cut_at = -1, swap_at = -1, respawn_at = -1, throw_at = -1;
 int break_at = -1, mend_at = -1, stop_at = -1;  // of the hub, and of the body of node 4
 float base_x;               // the base of the rider after its update
 float offset;               // the respawn moves the bike by this much
-std::int64_t now_us;
+std::int64_t now_us, start_us;
+std::int64_t tick_work = 0;  // the wall time of a tick, before the evaluate of its frame
 bool paused;                // the game updates the camera only
 bool turning;               // the bike turns 0.3 rad in each tick
 
@@ -236,6 +237,7 @@ void havok() {
     put_matrix(transform, bike(), 0.0f);
     put(position, bike());
     stepped = true;
+    now_us += tick_work;
 }
 
 // The evaluate on the SPUs takes the root of a node from the parents. The one
@@ -308,14 +310,15 @@ void render(int index, const physics_clock::FramePlan& plan, std::int64_t wall) 
     }
     if (audio_calls != (between ? 0u : 1u))
         std::fprintf(stderr, "FIXTURE %u audio updates in frame %d\n", audio_calls, index);
-    std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d u=%lld\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
-                physics_clock::clock().phase / 1000000.0, index, static_cast<long long>(wall));
+    std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d u=%lld w=%lld\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
+                physics_clock::clock().phase / 1000000.0, index, static_cast<long long>(wall),
+                static_cast<long long>(now_us));
 }
 
 // A plan without a tick: the lifted update runs the camera and no other system.
 void frame(std::int64_t wall, int index) {
     const physics_clock::FramePlan plan = physics_clock::planFrame(wall, 1.0);
-    now_us += wall;
+    now_us = start_us += wall;
     const physics_clock::FramePlan previous = physics_clock::takePrevious();
     update_per_tick::set_between(!paused && !previous.ticks);
     if (paused || !previous.ticks) {
@@ -537,12 +540,14 @@ int main(int argc, char** argv) {
             run(12, 16667, 16666);
             for (int i = 0; i < 2; ++i, ++index) {
                 const physics_clock::FramePlan plan = physics_clock::planFrame(16667, 1.0);
-                now_us += 16667;
+                now_us = start_us += 16667;
                 render(index, plan, 16667);
             }
             run(12, 16667, 16666);
         } else if (scenario == "paced") {
-            // As in the game: the frame after a tick takes twice the time.
+            // As in the game: a frame with a tick takes twice the time, and the
+            // tick is in its first half. The clock gets that time one frame later.
+            tick_work = 6000;
             for (int last = 0; index < 160; ++index) {
                 const int now = tick;
                 frame(now != last ? 12000 : 6000, index);

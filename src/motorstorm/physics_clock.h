@@ -85,7 +85,6 @@ struct Clock {
     std::int64_t lastWallUs = 0; // wall time of the last plan
     double lastRate = 0;         // time rate of the last plan
     unsigned patternIndex = 0;   // next entry of MS_TICK_PATTERN
-    double tickFrameUs = 0;      // mean wall time of the frames that ran a tick
 };
 
 // One clock for each thread. The function is inline: both wrappers of one
@@ -179,15 +178,7 @@ inline std::int64_t patternFrameUs(unsigned ticks) { return static_cast<std::int
 // an entry never takes the plan of its own frame, and the plan keeps its
 // ticks for the next frame. Every plan ends here: the plan of the wall time
 // and a plan of the list.
-//
-// `wallUs` is the time of the frame before. That frame ran the ticks of
-// `before`. tickFrameUs is the mean over the last such frames (about seven), up
-// to the cap of a plan.
 inline void keepPlan(Clock& c, const FramePlan& plan, std::int64_t wallUs, double rate) {
-    if (c.before.ticks) {
-        const double wall = std::min(static_cast<double>(std::max<std::int64_t>(0, wallUs)), maxTicks * 1000000.0 / hz);
-        c.tickFrameUs += (c.tickFrameUs > 0 ? 0.15 : 1.0) * (wall - c.tickFrameUs);
-    }
     c.before = c.plan;
     c.previous = c.plan;
     c.plan = plan;

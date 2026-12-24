@@ -467,6 +467,13 @@ struct State {
     bool tick = false, ticked = false;
     // Mode 3. True while each Render since the last sync showed the pairs.
     bool held_pairs = false;
+    // Mode 3. The shown time: `shown` - 1 is its distance to the newest tick, in
+    // ticks. `shown_lag` is the mean time of a frame, `shown_us` the wall time of
+    // the last step. `shown_ready` ends with the frame, and `shown_runs` with a
+    // Render that did not move the shown time.
+    double shown = 0, shown_lag = 0;
+    std::int64_t shown_us = 0;
+    bool shown_ready = false, shown_runs = false;
     std::uint64_t presents = 0;
     std::unique_ptr<Presentation> presentation;
     unsigned window_bits = 0, last_written = 0;
@@ -713,21 +720,47 @@ bool far_step(const State& s, const Matrix& p0, const Matrix& p1) {
 // of the frame. Mode 2 takes it from the plan whose ticks the Havok entry of
 // the frame ran: the plan of the frame before, with or without a sync there.
 //
-// Mode 3 takes alpha from the plan of this frame, less a lag. The time of a
-// frame reaches the clock one frame later, and a frame with a tick takes longer
-// than a frame between two ticks. With the plan of the frame before, the long
-// step of the clock then falls on a short frame. The lag is the mean time of
-// the frames with a tick: the shown time moves on by the time of the frame that
-// shows it, and it stays in the last tick.
-double presentation_alpha() {
+// Mode 3 has its own clock for the shown time: advance_shown.
+
+// Mode 3: the shown time of this frame, once per frame, before its first blend.
+// The clock of the ticks takes the time of a frame one frame later, and the
+// frames have different times: one with a tick takes longer than one between two
+// ticks. A shown time from that clock moves on by the time of another frame, so
+// the vehicle, the rider and the camera run too fast in one present and too slow
+// in the next.
+//
+// The shown time moves on by the wall time since the frame before. A slow pull
+// keeps it at one place behind the clock of the ticks: by the mean time of a
+// frame. A tick that the clock just reached runs in the next frame, so with this
+// lag the shown time stays in the last tick. A gap (the first frame, a pause, a
+// Render without an update) or a distance above one tick sets it anew.
+constexpr double shown_pull = 0.05;
+void advance_shown(State& s) {
+    if (!presenting() || s.shown_ready) return;
+    s.shown_ready = true;
+    if (physics_clock::tickPattern()) {
+        s.shown = 0.0;
+        return;
+    }
+    constexpr double per_us = physics_clock::hz / 1000000.0;
     const physics_clock::Clock& clock = physics_clock::clock();
-    if (physics_clock::tickPattern()) return 0.0;
-    return clock.phase / 1000000.0 + clock.plan.ticks - clock.tickFrameUs * physics_clock::hz / 1000000.0;
+    const std::int64_t now = steady_us();
+    const double most = physics_clock::maxTicks;
+    // Ticks, as the clock counts them: a slow time rate has fewer in the same time.
+    const double wall = static_cast<double>(s.shown_runs ? now - s.shown_us : clock.lastWallUs);
+    const double step = std::clamp(wall * per_us * clock.lastRate, 0.0, most);
+    s.shown_us = now;
+    s.shown_lag += (s.shown_runs ? shown_pull : 1.0) * (step - s.shown_lag);
+    const double wanted = clock.phase / 1000000.0 + clock.plan.ticks - s.shown_lag;
+    const double next = s.shown + step - (s.ticked ? s.span : 0u);
+    const double miss = wanted - next;
+    s.shown = !s.shown_runs || std::fabs(miss) > 1.0 ? wanted : next + shown_pull * miss;
+    s.shown_runs = true;
 }
 
 float weight(const State& s) {
     const double phase = every_present() ? physics_clock::clock().before.phase : physics_clock::clock().phase;
-    const double alpha = presenting() ? presentation_alpha() : phase / 1000000.0;
+    const double alpha = presenting() ? s.shown : phase / 1000000.0;
     const double span = s.span > 0 ? s.span : 1.0;
     const double a = (alpha + span - 1.0) / span;
     return static_cast<float>(std::clamp(a, 0.0, 1.0));
@@ -1517,6 +1550,7 @@ void final_restore(State& s, ppu_context* ctx) {
 // run, so the hierarchies take the pose of this present here. The final restore
 // ends the window, as it ends the window of the game.
 void evaluate_between(State& s, ppu_context* ctx) {
+    advance_shown(s);
     begin_window(s, evaluate_bit, true);
     place_flames(s, *s.live);
     keep_shown(*s.live);
@@ -1719,6 +1753,7 @@ void run_window(ppu_context* ctx, unsigned bit, bool keep_hierarchy, void (*orig
     // The hierarchy bytes of an evaluate window that no Render ended go back
     // first: this window blends again from the true pose.
     if (s.hierarchy_pending) final_restore(s, ctx);
+    advance_shown(s);
     begin_window(s, bit, true);
     if (keep_hierarchy) keep_shown(*s.live);
     s.live->between = false;
@@ -1921,5 +1956,7 @@ void motorstorm_pose_render(ppu_context* ctx) {
     s.held_pairs = apply;
     s.frame_active = false;
     s.ticked = false;
+    s.shown_runs = s.shown_ready;
+    s.shown_ready = false;
     give_tail(tail, between);
 }

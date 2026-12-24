@@ -1186,12 +1186,15 @@ Five more rules of mode 3:
   the place of each flame on its vehicle and moves the flame with it.
 - The count of the ticks, and the weight of mode 2, come from the plan of the frame before
   (`physics_clock::Clock::before`), not from the plan of the last sync.
-- Pacing. A frame with a tick takes longer than a frame between two ticks, and
-  the clock gets the time of a frame one frame later. The weight of mode 3 takes
-  the plan of this frame less the mean time of the frames with a tick
-  (`Clock::tickFrameUs`), so a long frame shows a long step. On a recorded race
-  at 140 presents per second the median error of a step was 1.0 ms, and 2.0 ms
-  with the plan of the frame before.
+- Pacing. The shown time has its own clock (`advance_shown`). A frame with a
+  tick takes longer than a frame between two ticks, and the clock of the ticks
+  gets the time of a frame one frame later: a shown time from that clock runs
+  too fast in one present and too slow in the next. The shown time moves on by
+  the wall time since the frame before, and a pull of 5 percent per frame keeps
+  it behind the clock of the ticks by the mean time of a frame. In a replay of
+  the frame times of three recorded races (about 150 presents per second) the
+  step of the shown time missed the time of its frame by 4.7 to 23 ms in the
+  worst tenth of the frames with the old rule, and by 0.2 ms with this one.
 - A thrown rider. The sync puts the base of the rider on the bike, and the
   character update then moves it to the ragdoll. The pair of the base comes
   from after the character update.
