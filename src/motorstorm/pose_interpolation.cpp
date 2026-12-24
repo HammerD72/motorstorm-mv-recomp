@@ -27,6 +27,9 @@
 //   the bone matrices that CharacterSystem::PrepareForRender makes for the draw,
 //   the matrix and the field of view of the current camera.
 // The exhaust flames keep their place on the blended vehicle.
+// The loose parts of a wreck stay nodes of the hierarchy of their vehicle, also
+// after the respawn, tens of metres away. Mode 3 blends their place in the
+// world, not their place relative to the vehicle: blend_free_parts.
 // A cut (CameraSystem::HasCut), a new camera and a step of more than
 // far_per_tick show the live pose. Mode 3 turns the axes of a matrix and does
 // not blend them: a wheel turns by more than a quarter turn in one tick, and
@@ -171,6 +174,7 @@ constexpr std::uint32_t scene_hierarchy = 0xC;       // its Hierarchy is embedde
 constexpr std::uint32_t hierarchy_local = 0xC;
 constexpr std::uint32_t hierarchy_resource = 0x4;
 constexpr std::uint32_t hierarchy_world = 0x10;
+constexpr std::uint32_t hierarchy_parent = 0x18;
 constexpr std::uint32_t hierarchy_flag = 0x1C;
 constexpr std::uint32_t resource_node_count = 0x20;
 // GameVehicleSystem::GetState 0x0064DFDC returns an address. It loads no word:
@@ -325,6 +329,7 @@ struct Member {
     std::uint32_t hierarchy = 0;
     std::uint32_t node = 0;
     unsigned kind = 0;    // the first setter that wrote the node
+    unsigned last = 0;    // the last setter: a wheel that breaks off changes it
     std::uint32_t site = 0;  // the return address of the first setter (debug)
     bool has_p1 = false;  // p1 holds the pose of the last tick
     bool has_p0 = false;  // p0 holds the pose of the tick before
@@ -889,6 +894,7 @@ void record(State& s, Vehicle& v, std::uint32_t hierarchy, std::uint32_t node, u
         Member& m = v.member[k];
         if (m.hierarchy == hierarchy && m.node == node) {
             if (!m.kind) m.kind = kind;
+            m.last = kind;
             return;
         }
     }
@@ -905,6 +911,7 @@ void record(State& s, Vehicle& v, std::uint32_t hierarchy, std::uint32_t node, u
     m.hierarchy = hierarchy;
     m.node = node;
     m.kind = kind;
+    m.last = kind;
     m.site = s.debug_site;
 }
 
@@ -1074,6 +1081,84 @@ void invert(const Matrix& m, Matrix& out) {
     out.v[15] = 1.0f;
 }
 
+const Member* member_of(const Vehicle& v, std::uint32_t node) {
+    for (unsigned k = 0; k < v.members; ++k)
+        if (v.member[k].hierarchy == v.hierarchy && v.member[k].node == node) return &v.member[k];
+    return nullptr;
+}
+
+// The world matrix of a node: its local matrix times those of its parents.
+// `pose` 0 takes p0 of the members, 1 takes p1, and 2 the matrices that the
+// hierarchy holds now. False when a member has no such pose.
+constexpr unsigned pose_shown = 2;
+bool world_of(const Vehicle& v, std::uint32_t node, unsigned pose, Matrix& out) {
+    const std::uint32_t local = vm_read32(v.hierarchy + hierarchy_local);
+    const std::uint32_t parents = vm_read32(v.hierarchy + hierarchy_parent);
+    if (!parents) return false;
+    for (unsigned depth = 0; depth < max_tree_nodes; ++depth) {
+        const Member* m = pose == pose_shown ? nullptr : member_of(v, node);
+        Matrix own, sum;
+        if (m && !(pose ? m->has_p1 : m->has_p0)) return false;
+        if (m) own = pose ? m->p1 : m->p0;
+        else read_floats(local + node * matrix_bytes, matrix_floats, own.v);
+        if (depth) {
+            multiply(out, own, sum);
+            out = sum;
+        } else {
+            out = own;
+        }
+        const std::uint32_t parent = vm_read32(parents + node * 4);
+        if (parent == node) return finite_all(out.v, matrix_floats);
+        node = parent;
+    }
+    return false;
+}
+
+// True when the axes have the length 1 and stand at right angles: invert works.
+bool rigid(const Matrix& m) {
+    float length[3], q[4];
+    bool mirrored = false;
+    if (!turn_of(m.v, length, q, mirrored)) return false;
+    return std::fabs(length[0] - 1.0f) < 1e-2f && std::fabs(length[1] - 1.0f) < 1e-2f && std::fabs(length[2] - 1.0f) < 1e-2f;
+}
+
+// Mode 3: the loose parts of a wreck. The sync writes such a part with
+// SetLocalToWorld, relative to its vehicle. The vehicle drives away and turns,
+// so the local matrix of a part that lies still changes with each tick. The
+// blend of that matrix and the blend of the vehicle are two paths, and their
+// product leaves the place of the part: the more, the farther the vehicle is.
+// Here the part takes the blend of its two places in the world, relative to
+// the vehicle that this present shows. The nodes go up from the root: a parent
+// has its matrix before its children. `saved` is the count of the members with
+// saved bytes.
+constexpr float part_moved = 1e-3f;
+void blend_free_parts(const State& s, const Vehicle& v, unsigned saved, float a) {
+    std::uint32_t done = 0;  // the nodes below this one have their matrix
+    for (;;) {
+        const Member* part = nullptr;
+        for (unsigned k = 0; k < saved; ++k) {
+            const Member& m = v.member[k];
+            if (m.hierarchy != v.hierarchy || m.node < done || m.last != kind_world || !m.has_p0) continue;
+            if (!part || m.node < part->node) part = &m;
+        }
+        if (!part) return;
+        done = part->node + 1;
+        bool moved = false;
+        for (unsigned i = 0; i < matrix_floats && !moved; ++i) moved = std::fabs(part->p1.v[i] - part->p0.v[i]) > part_moved;
+        const std::uint32_t parents = vm_read32(v.hierarchy + hierarchy_parent);
+        const std::uint32_t parent = parents ? vm_read32(parents + part->node * 4) : part->node;
+        Matrix from, to, shown, base, back, own;
+        if (!moved || parent == part->node || !world_of(v, part->node, 0, from) || !world_of(v, part->node, 1, to) ||
+            !world_of(v, parent, pose_shown, base) || !rigid(base))
+            continue;
+        if (far_step(s, from, to)) shown = to;
+        else between(from.v, to.v, a, shown.v);
+        invert(base, back);
+        multiply(shown, back, own);
+        if (finite_all(own.v, matrix_floats)) write_floats(member_address(*part), matrix_floats, own.v);
+    }
+}
+
 // Mode 3, after the evaluate of the game: the place of each flame on the
 // vehicle that this evaluate showed. The hierarchies still hold that pose.
 void capture_flames(State& s, const ppu_context* ctx) {
@@ -1236,13 +1321,15 @@ void begin_window(State& s, unsigned bit, bool hierarchy) {
         for (unsigned i = 0; i < s.vehicles; ++i) {
             const Vehicle& v = s.vehicle[i];
             if (v.has_p0 && far_step(s, v.transform_p0, v.transform_p1)) continue;
-            for (unsigned k = 0; k < v.members; ++k) {
-                const Member& m = v.member[k];
+            unsigned saved = 0;
+            for (; saved < v.members; ++saved) {
+                const Member& m = v.member[saved];
                 const std::uint32_t address = member_address(m);
                 if (!save_hierarchy_matrix(h, address)) break;
                 save_hierarchy_flag(h, m.hierarchy);
                 if (m.has_p0) h.written += blend_pose(address, m.p0.v, a);
             }
+            if (presenting()) blend_free_parts(s, v, saved, a);
         }
         if (presenting()) blend_trees(s, h, a);
         written += h.written;

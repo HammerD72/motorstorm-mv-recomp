@@ -63,7 +63,9 @@ constexpr std::uint32_t source = origin + 0xB000;
 constexpr std::uint32_t flames_cell = origin + 0xB100, flames = origin + 0xB110, flame = origin + 0xB200 + 0xA0;
 constexpr std::uint32_t flame_object = origin + 0xB400, flame_tree = flame_object + 0xC, flame_model = origin + 0xB480;
 constexpr std::uint32_t flame_nodes = origin + 0xB4C0, flame_local = origin + 0xB500, flame_world = origin + 0xB600;
-constexpr std::uint32_t nodes = 2, rider_nodes = 2, bone_count = 2;
+// Node 2 is a loose part of a wreck. It is relative to node 0, the bike.
+constexpr std::uint32_t parents = origin + 0x2200;
+constexpr std::uint32_t nodes = 3, rider_nodes = 2, bone_count = 2;
 
 std::uint8_t memory[extent];
 int tick;
@@ -74,6 +76,7 @@ float base_x;               // the base of the rider after its update
 float offset;               // the respawn moves the bike by this much
 std::int64_t now_us;
 bool paused;                // the game updates the camera only
+bool turning;               // the bike turns 0.3 rad in each tick
 
 std::uint8_t* host(std::uint32_t address) {
     if (address < origin || address - origin >= extent) {
@@ -114,7 +117,20 @@ void put_matrix(std::uint32_t address, float x, float y, float angle = 0.0f) {
 // The bike speeds up: 1 m in the first tick and 0.02 m more in each tick.
 float bike() { return static_cast<float>(tick) + 0.01f * static_cast<float>(tick * tick) + offset; }
 float wheel() { return 2.2f * static_cast<float>(tick); }  // more than a quarter turn in one tick
+// The part rolls 0.1 m in each tick, 20 m beside the bike.
+float part() { return 10.0f + 0.1f * static_cast<float>(tick); }
+float bike_turn() { return turning ? 0.3f * static_cast<float>(tick) : 0.0f; }
 std::uint32_t camera() { return get32(camera_cell); }
+
+// to = a * b, with rows as vectors.
+void put_product(std::uint32_t to, std::uint32_t a, std::uint32_t b) {
+    float sum[16] = {};
+    for (unsigned row = 0; row < 4; ++row)
+        for (unsigned column = 0; column < 4; ++column)
+            for (unsigned k = 0; k < 4; ++k)
+                sum[row * 4 + column] += get(a + (row * 4 + k) * 4) * get(b + (k * 4 + column) * 4);
+    for (unsigned i = 0; i < 16; ++i) put(to + i * 4, sum[i]);
+}
 
 std::uint64_t digest() {
     std::uint64_t hash = 1469598103934665603ull;
@@ -150,6 +166,7 @@ void setup() {
     put32(tree + 8, nodes);
     put32(tree + 0xC, local);
     put32(tree + 0x10, world);
+    put32(tree + 0x18, parents);
     put32(resource + 0x20, nodes);
     put32(toc - 0x1888, owner);
     put32(owner, table);
@@ -204,6 +221,7 @@ void evaluate_tree(std::uint32_t h, std::uint32_t count) {
     const std::uint32_t from = get32(h + 0xC), to = get32(h + 0x10);
     for (std::uint32_t node = 0; node < count; ++node)
         for (unsigned i = 0; i < 64; ++i) *host(to + node * 64 + i) = *host(from + node * 64 + i);
+    if (h == tree) put_product(world + 128, local + 128, world);
     *host(h + 0x1C) = 0;
 }
 
@@ -222,8 +240,8 @@ void update() {
     motorstorm_pose_camera_update(&ctx);
     motorstorm_pose_evaluate(&ctx);
     if (stepped)
-        std::printf("T k=%d b=%.6f r=%.6f n=%.6f c=%.6f v=%.6f\n", tick, bike(), get(rider + 0x40),
-                    lean - get(rider + 0x40), camera_x, get(camera()));
+        std::printf("T k=%d b=%.6f r=%.6f n=%.6f c=%.6f v=%.6f p=%.6f\n", tick, bike(), get(rider + 0x40),
+                    lean - get(rider + 0x40), camera_x, get(camera()), part());
     stepped = false;
 }
 
@@ -293,13 +311,22 @@ void game_original_pose_set_local_to_world(ppu_context* ctx) { set_local(ctx); }
 
 // The node of the component by a plain copy, the wheel by its setter.
 void game_original_pose_vehicle_sync(ppu_context* ctx) {
-    put_matrix(local, bike(), 0.0f);
+    put_matrix(local, bike(), 0.0f, bike_turn());
     *host(tree + 0x1C) = 1;
     put_matrix(source, 0.0f, 0.3f, wheel());
     ctx->gpr[3] = tree;
     ctx->gpr[4] = 1;
     ctx->gpr[5] = source;
     motorstorm_pose_set_local_to_parent(ctx);
+    // SetLocalToWorld of the part: its world matrix times the inverse of the bike.
+    put_matrix(source + 0x40, part(), 20.0f, 0.5f);
+    put_matrix(source + 0xC0, 0.0f, 0.0f, -bike_turn());
+    put(source + 0xC0 + 0x30, -bike());
+    put_product(source, source + 0x40, source + 0xC0);
+    ctx->gpr[3] = tree;
+    ctx->gpr[4] = 2;
+    ctx->gpr[5] = source;
+    motorstorm_pose_set_local_to_world(ctx);
 }
 
 // Character::UpdatePosition writes the base in place.
@@ -373,8 +400,9 @@ void game_original_pose_render(ppu_context* ctx) {
     ctx->gpr[3] = characters;
     motorstorm_pose_prepare_characters(ctx);
     const float y = get(world + 64 + 0x14), z = get(world + 64 + 0x18);
-    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f", get(world + 0x30), y, z,
-                std::sqrt(y * y + z * z), get(rider_world + 0x30), get(rider + 0x40), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov);
+    std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f p=%.6f o=%.6f,%.6f", get(world + 0x30), y, z,
+                std::sqrt(y * y + z * z), get(rider_world + 0x30), get(rider + 0x40), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov,
+                get(world + 128 + 0x30), get(world + 128 + 0x34), get(world + 128 + 0x38));
     ctx->gpr[3] = render_object;
     g_trampoline_fn = reinterpret_cast<void (*)(void*)>(func_00271168);
 }
@@ -393,7 +421,7 @@ void func_0085BEE0(ppu_context* ctx) {
         std::fprintf(stderr, "FIXTURE evaluate of %08x\n", h);
         std::abort();
     }
-    evaluate_tree(h, h == flame_tree ? 1 : 2);
+    evaluate_tree(h, h == flame_tree ? 1 : h == tree ? nodes : rider_nodes);
 }
 
 int main(int argc, char** argv) {
@@ -417,6 +445,10 @@ int main(int argc, char** argv) {
                 frame(wall, index++);
         } else if (scenario == "cut" || scenario == "swap" || scenario == "respawn" || scenario == "thrown") {
             (scenario == "cut" ? cut_at : scenario == "swap" ? swap_at : scenario == "thrown" ? throw_at : respawn_at) = 9;
+            run(90, 5714, 5715);
+            run(10, 58000, 57000);
+        } else if (scenario == "wreck") {
+            turning = true;
             run(90, 5714, 5715);
             run(10, 58000, 57000);
         } else if (scenario == "again") {
