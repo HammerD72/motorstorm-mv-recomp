@@ -83,9 +83,9 @@ def main():
     assert binding.VIDEO_PACE.elf_sha256 == binding.PRODUCTION.elf_sha256
     assert f"void {binding.VIDEO_PACE.native}(ppu_context* context)" in text
     assert f"void {binding.VIDEO_PACE.original}(ppu_context*);" in text
-    assert "selected.extend((FRAME_COUNTDOWN, FRAME_TIME, VIDEO_PACE))" in script
+    assert "        selected.append(VIDEO_PACE)\n" in script
     assert "VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME" in script
-    assert '"${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp" "${MOTORSTORM_NATIVE_SOURCE_DIR}/video_pace.cpp")' in cmake
+    assert 'list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/video_pace.cpp")' in cmake
     print(f"PASS: video pace, {len(MUTANTS)} mutants rejected")
 
 

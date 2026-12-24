@@ -561,7 +561,8 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, VIDEO_PACE))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
+        selected.append(VIDEO_PACE)
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:
