@@ -2300,8 +2300,26 @@ call of `ConstructManager::Update` (return address 0x004E795C), so the wrapper
 runs for the `MotorStorm` construct only.
 
 What stays per frame: the render record (`MotorStormRender::Render`
-0x00284564), the flip, the audio and the five ticker words (the wall time of
-the frame). The pad gives one sample per frame.
+0x00284564), the flip and the five ticker words (the wall time of the frame).
+The pad gives one sample per frame.
+
+The audio runs on the frames with a tick only. `MotorStormRender::audioUpdate`
+0x00271168 takes its dt from the step of T1, which is 0 on a frame between two
+ticks. `AudioSystem::Render` then gives 0 to `Listener::SetFrameTime`
+0x005D0860, which divides by it for the doppler of the sounds: the effects
+crackled, and the music, a stream, did not. The lifted Render reaches
+`audioUpdate` with a tail call, so the hook of Render drops it there. In the
+modes of `MS_POSE_INTERPOLATION` the hook also takes this tail call before its
+final restore and gives it back at its end. The restore calls lifted code and
+ran the audio update early, with another r3 than the render object.
+
+A button press is a flag of one frame: `ClientHandler::updateInput` 0x00456DA4
+writes `GlobalVars + 0x1EC` (reset to the track, read by `DRIVER::Update`) and
+`GlobalVars + 0x1F4` (the button that ends the view of a crash, read by
+`GagActionDeathCam::Update`). Both readers run once per tick, so most presses
+were lost at a high frame rate. A press on a frame between two ticks now waits
+for the next tick, and one tick sees it. A pause and the end of the race drop
+it. `presses` in the `[update]` line counts the presses that waited.
 
 The switch needs `MS_FRAME_TICKS=1` with `MS_PHYSICS_HZ=30`. It does not run
 together with `MS_CHARACTER_PER_TICK=1`, `MS_CHARACTER_SYNC_PER_TICK=1` or the
@@ -2311,7 +2329,7 @@ the game, and `character_tick::tick` does not run. The countdown timer of
 
 `MS_UPDATE_LOG=1` (environment only) prints one line per second of host time,
 after the loop and after the plain body:
-`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid= loops= fallback= paused= rate= prev_ticks= pass= flow_state= argfix=`.
+`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid= loops= fallback= paused= rate= prev_ticks= pass= flow_state= argfix= presses=`.
 `passes` counts the calls of the lifted body through the wrapper, `ticks` the
 ticks of the plans that the Havok entries ran, `havok` the calls of
 `HavokSystem::Update` 0x004F05D0, `sync` the calls of

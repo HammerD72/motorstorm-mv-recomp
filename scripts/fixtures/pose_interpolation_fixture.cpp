@@ -525,6 +525,9 @@ void game_original_pose_render(ppu_context*) {
 // CharacterSystem::PrepareForRender: mode 3 only, see check_pose_presentation.py.
 void game_original_pose_prepare_characters(ppu_context*) {}
 
+// MotorStormRender::audioUpdate: see check_pose_presentation.py.
+void func_00271168(ppu_context*) {}
+
 // evo::sceneresources::Hierarchy::Evaluate 0x0085BEE0: r3 = the hierarchy.
 void func_0085BEE0(ppu_context* ctx) {
     if (ctx->gpr[3] != hierarchy) {

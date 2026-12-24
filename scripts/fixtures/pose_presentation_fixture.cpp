@@ -11,6 +11,10 @@
 // with the shown values: b bike, w0..w2 the first axis of the wheel and l its
 // length, r the scene root of the rider, q its base in the Render, n the first bone of the rider relative
 // to its base, x the exhaust flame, c the camera, v the field of view, S the hash after the frame.
+//
+// The lifted Render leaves the audio update as a tail call with the render
+// object in r3; the caller of the hook runs it. A frame with a tick runs it
+// once, after the hook and on the true pose. A frame between two ticks runs none.
 #include "ppu_recomp.h"
 
 #include "physics_clock.h"
@@ -24,6 +28,7 @@
 #include <exception>
 #include <string>
 
+void func_00271168(ppu_context*);
 void motorstorm_pose_sync(ppu_context*);
 void motorstorm_pose_vehicle_sync(ppu_context*);
 void motorstorm_pose_rider_sync(ppu_context*);
@@ -222,10 +227,25 @@ void update() {
     stepped = false;
 }
 
+constexpr std::uint32_t render_object = 0x7700u;
+bool rendering = false;
+unsigned audio_calls = 0;
+
 void render(int index, const physics_clock::FramePlan& plan, std::int64_t wall) {
     ppu_context ctx{};
     ctx.gpr[2] = toc;
+    const bool between = update_per_tick::between_ticks();
+    rendering = true;
     motorstorm_pose_render(&ctx);
+    rendering = false;
+    audio_calls = 0;
+    if (g_trampoline_fn) {
+        void (*next)(void*) = g_trampoline_fn;
+        g_trampoline_fn = nullptr;
+        next(&ctx);
+    }
+    if (audio_calls != (between ? 0u : 1u))
+        std::fprintf(stderr, "FIXTURE %u audio updates in frame %d\n", audio_calls, index);
     std::printf(" S=%016llx k=%d t=%u a=%.6f i=%d u=%lld\n", static_cast<unsigned long long>(digest()), tick, plan.ticks,
                 physics_clock::clock().phase / 1000000.0, index, static_cast<long long>(wall));
 }
@@ -355,6 +375,16 @@ void game_original_pose_render(ppu_context* ctx) {
     const float y = get(world + 64 + 0x14), z = get(world + 64 + 0x18);
     std::printf("F b=%.6f w=%.6f,%.6f l=%.6f r=%.6f q=%.6f n=%.6f x=%.6f c=%.6f v=%.6f", get(world + 0x30), y, z,
                 std::sqrt(y * y + z * z), get(rider_world + 0x30), get(rider + 0x40), get(bones + 64 + 0x30), get(flame_world + 0x30), view, fov);
+    ctx->gpr[3] = render_object;
+    g_trampoline_fn = reinterpret_cast<void (*)(void*)>(func_00271168);
+}
+
+// MotorStormRender::audioUpdate.
+void func_00271168(ppu_context* ctx) {
+    ++audio_calls;
+    if (rendering) std::fprintf(stderr, "FIXTURE the audio update ran inside the hook\n");
+    if (ctx->gpr[3] != render_object)
+        std::fprintf(stderr, "FIXTURE audio update of %08x\n", static_cast<unsigned>(ctx->gpr[3]));
 }
 
 void func_0085BEE0(ppu_context* ctx) {

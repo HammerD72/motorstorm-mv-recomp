@@ -751,7 +751,7 @@ def failing_cases(exe, environment):
 
 MODULE_MUTANTS = {
     # Run 982: a Render without a sync must show the live bytes and blend nothing.
-    "frame-active-survives-render": [("    s.frame_active = false;\n    s.ticked = false;\n}\n", "    s.ticked = false;\n}\n")],
+    "frame-active-survives-render": [("    s.frame_active = false;\n    s.ticked = false;\n    give_tail(tail, between);\n}\n", "    s.ticked = false;\n    give_tail(tail, between);\n}\n")],
     # The node of the component holds the pose in a race.
     "component-node-not-recorded": [
         ("        if (v) record(*s, *v, v->hierarchy, vm_read32(v->component + component_node), kind_component);\n",

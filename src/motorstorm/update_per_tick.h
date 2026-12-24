@@ -30,7 +30,15 @@
 // tests are in src/motorstorm/update_per_tick.cpp.
 //
 // What stays per frame: the camera of a paused game, the frame words, the pad,
-// the render record, the present and the audio.
+// the render record and the present.
+//
+// The pad update writes a press as a flag of one frame. A press on a frame
+// between two ticks waits for the next tick (press_hold and press_give).
+//
+// The audio (MotorStormRender::audioUpdate 0x00271168) does not run on a frame
+// between two ticks. Its dt is the step of T1, which is 0 there, and
+// Listener::SetFrameTime 0x005D0860 divides by it for the doppler of each
+// sound. The hook of MotorStormRender::Render drops it (pose_interpolation.cpp).
 //
 // The header holds the state that the host files read: the pass of the
 // wrapper on the calling thread, and the counters of MS_UPDATE_LOG. It also
@@ -44,7 +52,7 @@
 // cam, flow and publish count the calls of a system in the second; loop and
 // fallback count the frames of the loop and the frames with the plain body.
 // argfix counts the passes whose r3 was not the construct before the wrapper
-// set it. The contract "once per tick" holds for a system when its field
+// set it, and presses the button presses that waited for a tick. The contract "once per tick" holds for a system when its field
 // equals `ticks` in each line of the race.
 
 #pragma once
@@ -68,6 +76,7 @@ enum Field : unsigned {
     flow,       // calls of GAMEFLOWMANAGER::onMsgUpdate 0x00390BD4
     publish,    // publications of the present plan
     argfix,     // passes that did not start with the construct in r3
+    presses,    // button presses of a frame between two ticks, given to a tick
 
     loop,       // frames of the loop of the wrapper
     fallback,   // frames with the plain body while the switch is on

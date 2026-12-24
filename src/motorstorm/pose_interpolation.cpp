@@ -133,6 +133,7 @@ void game_original_pose_render(ppu_context*);
 void game_original_pose_prepare_characters(ppu_context*);
 // evo::sceneresources::Hierarchy::Evaluate 0x0085BEE0 (unit 004).
 void func_0085BEE0(ppu_context* ctx);
+void func_00271168(ppu_context* ctx);
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 
 #ifdef MOTORSTORM_POSE_FIXTURE
@@ -1652,6 +1653,27 @@ void motorstorm_pose_prepare_characters(ppu_context* ctx) {
     if (presenting() && system) blend_bones(state(), system);
 }
 
+// The lifted Render ends with a tail call of MotorStormRender::audioUpdate
+// 0x00271168: it leaves the function in g_trampoline_fn, and the caller of the
+// hook runs it. The final restore calls lifted code and drains the trampoline,
+// so it ran the audio update too early, with another r3 than the render
+// object. The hook takes the call here and gives it back at its end: the audio
+// then reads the true pose of the tick.
+using TailCall = void (*)(void*);
+
+TailCall take_tail() {
+    const TailCall tail = g_trampoline_fn;
+    g_trampoline_fn = nullptr;
+    return tail;
+}
+
+// A frame between two ticks drops the audio update: its dt is 0 there, and the
+// audio system divides by it (update_per_tick.h).
+void give_tail(TailCall tail, bool between) {
+    const bool audio = tail == reinterpret_cast<TailCall>(func_00271168);
+    if (!between || !audio) g_trampoline_fn = tail;
+}
+
 // MotorStormRender::Render 0x00284564. The last consumer of the frame. Its
 // end ends the frame of the pairs.
 void motorstorm_pose_render(ppu_context* ctx) {
@@ -1660,6 +1682,7 @@ void motorstorm_pose_render(ppu_context* ctx) {
     const MainSplitScope main_split_section(MS_SPLIT_RENDER);
     if (!tracking()) {
         game_original_pose_render(ctx);
+        give_tail(take_tail(), update_per_tick::between_ticks());
         return;
     }
     State& s = state();
@@ -1674,6 +1697,7 @@ void motorstorm_pose_render(ppu_context* ctx) {
     ++s.presents;
     if (apply) begin_window(s, render_bit, !s.hierarchy_pending);
     game_original_pose_render(ctx);
+    const TailCall tail = take_tail();
     if (logging()) log_rows(s, ctx);
     if (apply) end_window(s, false);
     if (s.hierarchy_pending) final_restore(s, ctx);
@@ -1682,4 +1706,5 @@ void motorstorm_pose_render(ppu_context* ctx) {
     s.held_pairs = apply;
     s.frame_active = false;
     s.ticked = false;
+    give_tail(tail, between);
 }
