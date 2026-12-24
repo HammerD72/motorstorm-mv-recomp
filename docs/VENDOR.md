@@ -6808,3 +6808,25 @@ TRIANGLES continuation.
 `scripts/check_rsx_strip_native.py` draws a scene of strips, a fan and a list
 headless with the switch off and on, with and without the vertex cache, and
 compares the pixels. It rejects 5 mutants.
+
+
+### Display draws and free memory no longer stop the guest after a race (#575)
+
+Game source commit: this branch. After a race the vehicle selection screen ran
+at 50 to 65 fps instead of 175, and the menu video was slow. Two causes, both
+in `rsx_cpu_surface.inc`:
+
+- A recorded draw to a display buffer has no row count, and 0 rows meant "can
+  be anywhere". Each frame ends with such draws, so every guest access of
+  marked memory waited for the renderer. `cpu_surface_recorded_height` now
+  takes the rows from the surface clip, in samples. An unknown layout stays
+  unknown. A store whose check met a change of the surface table checks again,
+  up to 8 times, before it waits.
+- An access of memory that is still marked, but that no surface uses, took the
+  queue each time. Each client thread now keeps the last range that the table
+  proved free, one for loads and one for stores, with the version of the table.
+  A change of the table or a recorded draw ends the range.
+
+No switch. The checks are `check_cpu_surface_display_rows.py` and
+`check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
+the vehicle selection screen after a race runs at 175 fps.

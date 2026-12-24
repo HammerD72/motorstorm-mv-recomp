@@ -180,6 +180,41 @@ static int cpu_surface_stale_listed(u32 off) {
     for(unsigned i=0;i<s_cpu_surface_stale_count;i++)if(s_cpu_surface_stale[i]==off)return 1;
     return 0;
 }
+/* What a client thread found at its last scan: the guest bytes [begin, end)
+ * around the access meet no surface and no recorded target (view NULL), or
+ * they belong to one surface only (view). The answer holds while the version
+ * is the same: the renderer adds 1 after each change of the range of a view
+ * and after each new recorded target. A page keeps its mark after its surface
+ * retires, so without this memory each access of reused memory scans every
+ * view, and each load of it waits for the renderer. */
+typedef struct CpuSurfaceNear { u64 version,begin,end; CpuSurfaceView *view; } CpuSurfaceNear;
+static _Atomic u64 s_cpu_surface_extent_version=1;
+static _Thread_local CpuSurfaceNear s_cpu_surface_near[2];   /* loads, stores */
+static void cpu_surface_extent_changed(void) {
+    cpu_surface_view_store(&s_cpu_surface_extent_version,cpu_surface_view_load(&s_cpu_surface_extent_version)+1);
+}
+static int cpu_surface_near_scan(CpuSurfaceNear *near_,u32 address,u32 bytes);
+/* Client thread. 1: the guest bytes are current now, no request is needed. */
+static int cpu_surface_near_current(int write,u32 address,u32 bytes) {
+    const CpuSurfaceNear *n=&s_cpu_surface_near[write];
+    if(address<n->begin || (u64)address+bytes>n->end || n->version!=cpu_surface_view_load(&s_cpu_surface_extent_version))return 0;
+    if(!n->view)return 1;
+    u64 sequence=cpu_surface_view_load(&n->view->sequence);
+    if((sequence&1) || !cpu_surface_view_load(&n->view->ready) || cpu_surface_view_load(&n->view->sequence)!=sequence)return 0;
+    if(!write && !cpu_surface_view_load(&n->view->noted))cpu_surface_view_store(&n->view->noted,1);
+    return n->version==cpu_surface_view_load(&s_cpu_surface_extent_version);
+}
+/* Client thread. Scans the views and the recorded targets, then answers as
+ * cpu_surface_near_current. The renderer can change them during a scan, so a
+ * scan that met a change starts again a few times. */
+#define CPU_SURFACE_NEAR_SCANS 8
+static int cpu_surface_near_find(int write,u32 address,u32 bytes) {
+    for(int i=0;i<CPU_SURFACE_NEAR_SCANS;i++) {
+        int found=cpu_surface_near_scan(&s_cpu_surface_near[write],address,bytes);
+        if(found>=0)return found && cpu_surface_near_current(write,address,bytes);
+    }
+    return 0;
+}
 static int cpu_surface_fast_request(u32 address,u32 bytes,u32 client_thread) {
     if(!s_cpu_surface_fast)return 0;
     if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return 1;
@@ -221,20 +256,35 @@ static int cpu_surface_fast_request(u32 address,u32 bytes,u32 client_thread) {
  * CPU buffer of the deformation holds has its bytes in guest memory and no
  * view. The scan has the rules of cpu_surface_fast_request; it counts no read
  * and asks for no prefetch. */
-static int cpu_surface_write_clear(u32 address,u32 bytes) {
+static int cpu_surface_write_scan(u32 address,u32 bytes) {
     u64 revision=cpu_surface_view_load(&s_cpu_surface_view_state);
-    if(revision&(CPU_SURFACE_VIEW_UPDATING|CPU_SURFACE_VIEW_INCOMPLETE))return 0;
+    if(revision&CPU_SURFACE_VIEW_INCOMPLETE)return 0;
+    if(revision&CPU_SURFACE_VIEW_UPDATING)return -1;
     if(revision&CPU_SURFACE_VIEW_RECORDED){
         u64 recorded=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
-        if((recorded&1) || cpu_surface_pending_overlaps(address,bytes) || cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=recorded)return 0;
+        if(recorded&1)return -1;
+        int overlaps=cpu_surface_pending_overlaps(address,bytes);
+        if(cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=recorded)return -1;
+        if(overlaps)return 0;
     }
     u64 views=cpu_surface_view_load(&s_cpu_surface_views);
     const CpuSurfaceView *v=(const CpuSurfaceView *)(uintptr_t)(views&CPU_SURFACE_VIEW_ADDRESS);
     for(u64 i=views>>CPU_SURFACE_VIEW_COUNT;i;i--,v++) {
         int state=cpu_surface_view_probe(v,address,bytes);
+        if(state==CPU_SURFACE_VIEW_CHANGING)return -1;
         if(state!=CPU_SURFACE_VIEW_CLEAR && state!=CPU_SURFACE_VIEW_READY)return 0;
     }
-    return cpu_surface_view_load(&s_cpu_surface_view_state)==revision;
+    return cpu_surface_view_load(&s_cpu_surface_view_state)==revision?1:-1;
+}
+/* The renderer changes the views many times in a frame. A scan that met such a
+ * change (-1) has no answer: scan again a few times before the store waits. */
+#define CPU_SURFACE_WRITE_SCANS 8
+static int cpu_surface_write_clear(u32 address,u32 bytes) {
+    for(int i=0;i<CPU_SURFACE_WRITE_SCANS;i++) {
+        int clear=cpu_surface_write_scan(address,bytes);
+        if(clear>=0)return clear;
+    }
+    return 0;
 }
 static _Atomic u64 s_cpu_surface_stale_served;
 /* Client thread. Returns 1 when it served the read from the last completed
@@ -444,6 +494,7 @@ static void cpu_surface_view_update(OffRT *r) {
     if(!v){
         /* An untracked slot can overlap a tracked slot. Do not serve either. */
         cpu_surface_view_store(&s_cpu_surface_view_state,state|CPU_SURFACE_VIEW_INCOMPLETE);
+        cpu_surface_extent_changed();
         return;
     }
     int live=r->res && r->cpu_address && !(s_cpu_surface_deform.owned&&s_cpu_surface_deform.owned(r->off));
@@ -451,10 +502,12 @@ static void cpu_surface_view_update(OffRT *r) {
     u64 ready=!r->cpu_pitch || !r->gpu_generation || r->cpu_generation==r->gpu_generation;
     u64 held=live && r->cpu_generation!=0,stale=live && cpu_surface_stale_listed(r->off);
     u64 sequence=cpu_surface_view_load(&v->sequence);
+    int moved=cpu_surface_view_load(&v->begin)!=begin || cpu_surface_view_load(&v->end)!=end;
     cpu_surface_view_store(&v->sequence,sequence+1);
     cpu_surface_view_store(&v->begin,begin);cpu_surface_view_store(&v->end,end);cpu_surface_view_store(&v->ready,ready);
     cpu_surface_view_store(&v->held,held);cpu_surface_view_store(&v->stale,stale);
     cpu_surface_view_store(&v->sequence,sequence+2);
+    if(moved)cpu_surface_extent_changed();
     cpu_surface_view_store(&s_cpu_surface_view_state,state+CPU_SURFACE_VIEW_REVISION);
 }
 /* Renderer thread. r left its slot. No client may serve the old range, and a
@@ -1133,10 +1186,16 @@ static void cpu_surface_request(u32 address,u32 bytes,void *opaque) {
         if(write)cpu_surface_write(address,bytes);else cpu_surface_read(address,bytes);s_cpu_surface_profile_active=previous;
         direct.profile.finished=direct.profile.returned=cpu_surface_tick();cpu_surface_profile_emit(&direct);return;
     }
-    if(write){if(cpu_surface_write_clear(address,bytes))return;}
-    else {
-    if(cpu_surface_fast_request(address,bytes,client_thread))return;
-    if(cpu_surface_stale_request(address,bytes,client_thread))return;
+    int near_on=(write?s_cpu_surface_write_sync:s_cpu_surface_fast) && !s_cpu_surface_profile;   /* the profile counts each access */
+    if(near_on && cpu_surface_near_current(write,address,bytes))return;
+    if(write) {
+        if(near_on && cpu_surface_near_find(1,address,bytes))return;
+        if(cpu_surface_write_clear(address,bytes))return;
+    } else {
+        if(cpu_surface_fast_request(address,bytes,client_thread))return;
+        if(cpu_surface_stale_request(address,bytes,client_thread))return;
+        /* The scans above answer only for a load that meets a surface. */
+        if(near_on && cpu_surface_near_find(0,address,bytes))return;
     }
     CpuSurfaceRequest request={0};request.address=address;request.bytes=bytes;request.client_thread=client_thread;request.write=write;request.status=-1;request.queued_ms=GetTickCount64();request.profile.queued=cpu_surface_tick();
     request.done=CreateEventA(NULL,FALSE,FALSE,NULL);
@@ -1340,15 +1399,16 @@ static int s_cpu_surface_prompt;
 static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     if(!address || address==0xffffffffu || !pitch)return;
     cpu_surface_view_recorded(1);
-    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}   /* unknown extent: serve nothing early */
+    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}   /* unknown extent: serve nothing early */
     u64 begin=address,end=begin+(u64)pitch*height;
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
     for(u64 i=0;i<count;i++)
         if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end))return;
-    if(count==CPU_SURFACE_PENDING_MAX){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}
+    if(count==CPU_SURFACE_PENDING_MAX){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}
     cpu_surface_view_store(&s_cpu_surface_pending[count].begin,begin);
     cpu_surface_view_store(&s_cpu_surface_pending[count].end,end);
     cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);
+    cpu_surface_extent_changed();
 }
 /* Renderer thread. Each recorded draw or clear registers its targets here. */
 static void cpu_surface_pending_add(u32 address,u32 pitch,u32 height) {
@@ -1364,6 +1424,49 @@ static int cpu_surface_pending_overlaps(u32 address,u32 bytes) {
     for(u64 i=0;i<count;i++)
         if((u64)address<cpu_surface_view_load(&s_cpu_surface_pending[i].end) && (u64)address+bytes>cpu_surface_view_load(&s_cpu_surface_pending[i].begin))return 1;
     return 0;
+}
+/* One step of the scan of cpu_surface_near_find: narrows the free or owned
+ * bytes around [address, address+bytes) by the range [begin, end). Returns 1
+ * when the range meets the access. */
+static int cpu_surface_near_narrow(CpuSurfaceNear *n,u32 address,u32 bytes,u64 begin,u64 end) {
+    if(begin>=end)return 0;
+    if((u64)address<end && (u64)address+bytes>begin)return 1;
+    if(end<=address){if(end>n->begin)n->begin=end;}
+    else if(begin<n->end)n->end=begin;
+    return 0;
+}
+/* 1: *out holds the answer. 0: the access needs the full path: it meets two
+ * surfaces or a recorded target, or a range is unknown.
+ * -1: the renderer changed something during the scan. */
+static int cpu_surface_near_scan(CpuSurfaceNear *out,u32 address,u32 bytes) {
+    CpuSurfaceNear n={cpu_surface_view_load(&s_cpu_surface_extent_version),0,UINT64_C(0x100000000),NULL};
+    u64 first=0,last=0;
+    u64 state=cpu_surface_view_load(&s_cpu_surface_view_state);
+    if(state&CPU_SURFACE_VIEW_INCOMPLETE)return 0;
+    if(state&CPU_SURFACE_VIEW_UPDATING)return -1;
+    u64 views=cpu_surface_view_load(&s_cpu_surface_views);
+    CpuSurfaceView *v=(CpuSurfaceView *)(uintptr_t)(views&CPU_SURFACE_VIEW_ADDRESS);
+    for(u64 i=views>>CPU_SURFACE_VIEW_COUNT;i;i--,v++) {
+        u64 sequence=cpu_surface_view_load(&v->sequence);
+        if(sequence&1)return -1;
+        u64 begin=cpu_surface_view_load(&v->begin),end=cpu_surface_view_load(&v->end);
+        if(cpu_surface_view_load(&v->sequence)!=sequence)return -1;
+        if(!cpu_surface_near_narrow(&n,address,bytes,begin,end))continue;
+        if(n.view)return 0;
+        n.view=v;first=begin;last=end;
+    }
+    u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+    if(pending&1)return -1;
+    int unknown=cpu_surface_view_load(&s_cpu_surface_pending_overflow)!=0,meets=0;
+    u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
+    if(count>CPU_SURFACE_PENDING_MAX)return -1;
+    for(u64 i=0;i<count;i++)
+        meets|=cpu_surface_near_narrow(&n,address,bytes,cpu_surface_view_load(&s_cpu_surface_pending[i].begin),cpu_surface_view_load(&s_cpu_surface_pending[i].end));
+    if(cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=pending)return -1;
+    if(cpu_surface_view_load(&s_cpu_surface_extent_version)!=n.version)return -1;
+    if(unknown || meets)return 0;
+    if(n.view){if(first>n.begin)n.begin=first;if(last<n.end)n.end=last;}
+    *out=n;return 1;
 }
 /* Client thread. 1 when the renderer holds nothing for the bytes of the
  * ranges: no recorded draw targets a range, and the one surface that meets a
@@ -1538,6 +1641,16 @@ static void cpu_surface_shutdown(void) {
     if(s_cpu_surface_fence)s_cpu_surface_fence->lpVtbl->Release(s_cpu_surface_fence);
     if(s_cpu_surface_event)CloseHandle(s_cpu_surface_event);
 }
+/* The rows of guest memory that a recorded draw can change. A draw to a
+ * display buffer has no off-screen target and so no rt_h: its rows are those
+ * of the surface clip, in samples. 0 stays "unknown": then every client waits
+ * for the batch. Each frame ends with display draws, so without this rule
+ * every client waited whenever the renderer recorded the end of a frame. */
+static u32 cpu_surface_recorded_height(const D3D12DrawRecord *draw,const rsx_state *st) {
+    if(draw->rt_h || draw->rt_off || !st || !st->surface_clip_w || !st->surface_clip_h)return draw->rt_h;
+    u32 width=st->surface_clip_x+st->surface_clip_w,height=st->surface_clip_y+st->surface_clip_h;
+    return rsx_surface_sample_extent(st->surface_format,width,height,&width,&height)?height:0;
+}
 static void cpu_surface_capture(D3D12DrawRecord *draw) {
     const rsx_state *st=s_d3d.current_rsx_state;
     for(unsigned i=0;i<4;i++) {
@@ -1555,7 +1668,8 @@ static void cpu_surface_capture(D3D12DrawRecord *draw) {
     }
     /* Every recorded draw/clear passes here; its targets are pending until
      * the batch is submitted. Then serve the reads none of them touch. */
-    for(unsigned i=0;i<4;i++)cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],draw->rt_h);
+    u32 rows=cpu_surface_recorded_height(draw,st);
+    for(unsigned i=0;i<4;i++)cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],rows);
     /* RSX_SERVICE_AT_BOUNDARY=1: the drain boundary and the pump serve the queue. */
     if(s_rsx_flip_service_boundary.on)s_rsx_flip_service_boundary.ran++;else cpu_surface_service_ready();
 }
