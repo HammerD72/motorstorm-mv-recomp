@@ -6830,3 +6830,12 @@ in `rsx_cpu_surface.inc`:
 No switch. The checks are `check_cpu_surface_display_rows.py` and
 `check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
 the vehicle selection screen after a race runs at 175 fps.
+
+
+### The menu key no longer stops the game window
+
+Game source commit: this branch. `DefWindowProc` opens the window menu for ALT
+and F10 and runs its own message loop until the next key. The render thread
+owns the window, so no frame was drawn. The window procedures of
+`rsx_d3d12_backend.c` and `rsx_null_backend.c` now return 0 for
+`WM_SYSCOMMAND` / `SC_KEYMENU`. Alt+F4 is `SC_CLOSE` and still closes.
