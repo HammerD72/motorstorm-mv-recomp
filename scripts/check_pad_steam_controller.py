@@ -234,10 +234,10 @@ def main():
             exe = td / "live.exe"
             files = [str(td / "live.c"), str(INPUT / "pad_steam_controller.c")]
             if Path(compiler).name.lower().startswith("clang-cl"):
-                command = [compiler, "/nologo", "/O2", "/W4", "/WX", "/I" + str(INPUT), *files, "/Fo" + str(td) + os.sep,
+                command = [compiler, "/nologo", "/O2", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(INPUT), *files, "/Fo" + str(td) + os.sep,
                            "/Fe" + str(exe), "hid.lib", "setupapi.lib", "user32.lib"]
             else:
-                command = [compiler, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unknown-pragmas", "-I" + str(INPUT), *files,
+                command = [compiler, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unknown-pragmas", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(INPUT), *files,
                            "-o", str(exe), "-lhid", "-lsetupapi", "-luser32"]
             built = subprocess.run(command, capture_output=True, text=True, cwd=td)
             if built.returncode:
