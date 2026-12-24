@@ -6754,3 +6754,19 @@ video, which ended in the crash of the second race (#551).
 
 Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
 pointer, and the refresh of the host texture after a guest store.
+
+
+### Long non-indexed strips draw as strips
+
+Game source commit: this branch. `rsx_d3d12_backend.c` gains
+`RSX_STRIP_NATIVE=1` (off by default). A non-indexed TRIANGLE_STRIP of
+`RSX_STRIP_NATIVE_MIN` (8) or more vertices keeps its vertices: the record has
+the strip topology and `count` vertices in place of `(count - 2) * 3`. The
+vertex cache stores such a strip as its own kind. The replay sets the topology
+when it changes between records. A D3D12 strip gives each triangle the same
+vertices in the same order as the expanded list. A strip record never joins a
+TRIANGLES continuation.
+
+`scripts/check_rsx_strip_native.py` draws a scene of strips, a fan and a list
+headless with the switch off and on, with and without the vertex cache, and
+compares the pixels. It rejects 5 mutants.
