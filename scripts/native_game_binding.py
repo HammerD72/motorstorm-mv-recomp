@@ -119,6 +119,61 @@ FRAME_TIME = Contract(PRODUCTION.elf_sha256,
 VIDEO_PACE = Contract(PRODUCTION.elf_sha256,
     '49d30b4ae342460005d0deba03809b3d1001205b38712776adc4dd2ad48f1416',
     'func_002644D0', 'game_original_video_render', 'motorstorm_video_pace')
+# TimeMode::updateValues 0x672CC8 in unit 003 (src/motorstorm/chosen_step.cpp).
+TIME_MODE_VALUES = Contract(PRODUCTION.elf_sha256,
+    'd1bb45036d059d2426220bd95944590579ac962b52a277c95ecaf25fde45a007',
+    'func_00672CC8', 'game_original_time_mode_values', 'motorstorm_time_mode_values')
+# Code that assumes the 1/30 s frame of the console (src/motorstorm/short_steps.cpp):
+# Character::UpdateSteerWeights 0x232BDC, Character::ApplyRagdoll 0x237FC4 and
+# RagDollController::ShouldRagdollDie 0x240584 in unit 001, CameraShake::Update
+# 0x1DDF7C, Steering::setBikeSteering 0x653AA8 and
+# Weightshift::CalculateNewCMPos 0x656C00 in unit 003.
+RIDER_APPLY_RAGDOLL = Contract(PRODUCTION.elf_sha256,
+    'dec07228dd1db8d44cd29972dcbf8e4f13014c43a254e52765be266b1b2cce3f',
+    'func_00237FC4', 'game_original_rider_apply_ragdoll', 'motorstorm_rider_apply_ragdoll')
+RIDER_FALL = Contract(PRODUCTION.elf_sha256,
+    '552163e94f6712f415e332aa8d78d2777de9a3489d99e66620f8d5d6132b3511',
+    'func_00240584', 'game_original_rider_fall', 'motorstorm_rider_fall')
+BIKE_STEERING = Contract(PRODUCTION.elf_sha256,
+    '3839ed74b4d21bbe57052cec0fd55082f657b0b51c6955eaf9af01cc2923a617',
+    'func_00653AA8', 'game_original_bike_steering', 'motorstorm_bike_steering')
+WEIGHT_SHIFT = Contract(PRODUCTION.elf_sha256,
+    'c59aef73f17127ce2cb8713944ac3940ee757672dfb62c6ca7399cc672467e6c',
+    'func_00656C00', 'game_original_weight_shift', 'motorstorm_weight_shift')
+STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
+    'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
+    'func_00232BDC', 'game_original_steer_weights', 'motorstorm_steer_weights')
+CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
+    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
+    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
+# AIRACEMANAGER::PreUpdate 0x157C8C and Update 0x15CDDC in unit 000: the AI drivers.
+AI_RACE_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '44cb7fee692f962a5001e834adf413525ec566a6d50701b3c9519344a2b1f7d9',
+    'func_00157C8C', 'game_original_ai_race_pre_update', 'motorstorm_ai_race_pre_update')
+AI_RACE_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '60e1e82514713696256e45769f0e74009a01ed3ac9bf9de37a25ba010f88e501',
+    'func_0015CDDC', 'game_original_ai_race_update', 'motorstorm_ai_race_update')
+# evo::kernel::Time::GetSeconds 0x67173C in unit 003.
+TIME_SECONDS = Contract(PRODUCTION.elf_sha256,
+    '96fec0bd7545fdb138f2dc5b10e49a36fba2bfb3a145ea98e1a223e041013564',
+    'func_0067173C', 'game_original_time_seconds', 'motorstorm_time_seconds')
+# CameraSystem::UpdateCameraVehicle 0x216F1C and UpdateFixedCamera 0x20E808 in unit 000.
+VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
+    '43165da9c04798857b26a3e8b52dc6249413f9437651a2a64730662cbd8afa2a',
+    'func_00216F1C', 'game_original_vehicle_camera', 'motorstorm_vehicle_camera')
+FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
+    '6455eea2787647c39c62e67af330ff92443fd83b7cfdd00f55fa18ee9a177681',
+    'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# GameVehicleAction::applyActionPhase3 0x65495C and applyActionPhase7 0x656ACC in unit 003.
+VEHICLE_PHASE3 = Contract(PRODUCTION.elf_sha256,
+    '40933b4ad6ad7fc0b49fdccdfb03a9f6b346e184c748f3875c58b3b25412d169',
+    'func_0065495C', 'game_original_vehicle_phase3', 'motorstorm_vehicle_phase3')
+VEHICLE_PHASE7 = Contract(PRODUCTION.elf_sha256,
+    '1078745bb42af2ab889ab8f23c373978f0b4fa81d30ff13044549c6717f94ab3',
+    'func_00656ACC', 'game_original_vehicle_phase7', 'motorstorm_vehicle_phase7')
+SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT, STEER_WEIGHTS, CAMERA_SHAKE,
+               VEHICLE_PHASE3, VEHICLE_PHASE7, AI_RACE_PRE_UPDATE, AI_RACE_UPDATE, TIME_SECONDS,
+               VEHICLE_CAMERA, FIXED_CAMERA)
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -376,7 +431,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, TIME_MODE_VALUES, *SHORT_STEPS, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -568,6 +623,7 @@ def main():
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, FRAME_SUBMIT))
+        selected.extend((TIME_MODE_VALUES, *SHORT_STEPS))
         selected.append(VIDEO_PACE)
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
