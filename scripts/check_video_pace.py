@@ -42,10 +42,10 @@ def main():
     msvc = Path(compiler).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
 
     def build(name, source):
-        exe = out / (name + (".exe" if os.name == "nt" else ""))
-        files = [str(source), str(ROOT / "scripts/fixtures/video_pace_fixture.cpp")]
         work = out / name
         work.mkdir(exist_ok=True)
+        exe = work / ("check.exe" if os.name == "nt" else "check")
+        files = [str(source), str(ROOT / "scripts/fixtures/video_pace_fixture.cpp")]
         if msvc:
             command = [compiler, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS",
                        "/DMOTORSTORM_VIDEO_PACE_FIXTURE", f"/I{out}", *files, f"/Fe:{exe}", f"/Fo{work}{os.sep}"]
