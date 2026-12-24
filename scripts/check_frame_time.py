@@ -3352,7 +3352,7 @@ def main():
         "t1-log-read-before-original": (
             "fake-clock",
             "    game_original_application_processing(context);\n"
-            "    step_smooth::chosenStep() = {};\n"
+            "    chosen_step::current() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    // Frame pacing at the end of a 1-step frame. Account for the wall time\n"
             "    // spent inside ApplicationProcessing so we wait only the remaining part\n"
@@ -3372,7 +3372,7 @@ def main():
             "    if (log)\n"
             "        logMainTimer(steps, droppedUs);\n"
             "    game_original_application_processing(context);\n"
-            "    step_smooth::chosenStep() = {};\n"
+            "    chosen_step::current() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    if (pacing) {\n"
             "        const auto workUs = std::max<std::int64_t>(\n"
@@ -3718,7 +3718,7 @@ def main():
                              "const bool smooth = step_smooth::enabled();"),
         "smooth-steps-in-a-pause": ("fake-clock", "paused ? smoother.hold() : smoother.next(frameUs)",
                                     "smoother.next(frameUs)"),
-        "smooth-keeps-the-chosen-step": ("fake-clock", "            step_smooth::chosenStep() = {};\n", ""),
+        "smooth-keeps-the-chosen-step": ("fake-clock", "            chosen_step::current() = {};\n", ""),
         "smooth-keeps-the-step-mode": (
             "fake-clock",
             "            vm_write64(mode + kTimeModeStep, savedModeStep);\n            forceMeasuredStep(mode);\n",

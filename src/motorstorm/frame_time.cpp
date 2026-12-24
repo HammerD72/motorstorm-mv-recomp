@@ -3,6 +3,7 @@
 // DT6 scales the UI step by the fixed step of the time mode of the main timer.
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
+#include "chosen_step.h"
 #include "step_smooth.h"
 #include <algorithm>
 #include <chrono>
@@ -432,14 +433,6 @@ std::int64_t fixedStepUs(std::int64_t frameUs, float rate) {
     return static_cast<std::int64_t>(rate * static_cast<float>(frameUs));
 }
 
-// The step that the next HavokUpdate takes, for the rider (short_steps.cpp).
-void setNextStep(std::int64_t t1Us) {
-    float clamp = 0.0f;
-    std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
-    step_smooth::nextStepSeconds() =
-        std::min(static_cast<double>(t1Us) * 1e-6, static_cast<double>(clamp));
-}
-
 // DT4 at run time, before the original steps T1 at 0x112DC: one store when the
 // step mode of the mode is not 1. The fixed step count (TimeMode + 0x18) keeps
 // its value.
@@ -606,8 +599,6 @@ void motorstorm_frame_time(ppu_context* context) {
         return;
     }
     writeSubstepCap();
-    // The paths below set it when they choose the step of T1 before the frame.
-    step_smooth::nextStepSeconds() = 0;
     // One step for each call of the frame function on this thread. The first call
     // of a thread has no earlier time, so it stores no ticker word. The host
     // clock is used because SetGamePause 0x38DD88 pauses the game timer T1: a
@@ -665,12 +656,10 @@ void motorstorm_frame_time(ppu_context* context) {
             const auto savedModeStep = vm_read64(mode + kTimeModeStep);
             if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
                 vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
-            const auto t1Us = fixedStepUs(stepUs, stepRate);
-            vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(t1Us));
-            setNextStep(t1Us);
-            step_smooth::chosenStep() = {mode, stepUs};
+            vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(fixedStepUs(stepUs, stepRate)));
+            chosen_step::current() = {mode, stepUs};
             game_original_application_processing(context);
-            step_smooth::chosenStep() = {};
+            chosen_step::current() = {};
             vm_write64(mode + kTimeModeStep, savedModeStep);
             forceMeasuredStep(mode);
         }
@@ -735,12 +724,11 @@ void motorstorm_frame_time(ppu_context* context) {
     const auto savedModeStep = vm_read64(mode + kTimeModeStep);
     if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
         vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
-    const auto t1Us = fixedStepUs(steps * grid->stepUs, stepRate);
-    vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(t1Us));
-    setNextStep(t1Us);
-    step_smooth::chosenStep() = {mode, steps * grid->stepUs};
+    vm_write64(mode + kTimeModeStep,
+               static_cast<std::uint64_t>(fixedStepUs(steps * grid->stepUs, stepRate)));
+    chosen_step::current() = {mode, steps * grid->stepUs};
     game_original_application_processing(context);
-    step_smooth::chosenStep() = {};
+    chosen_step::current() = {};
     vm_write64(mode + kTimeModeStep, savedModeStep);
     // Frame pacing at the end of a 1-step frame. Account for the wall time
     // spent inside ApplicationProcessing so we wait only the remaining part

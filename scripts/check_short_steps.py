@@ -21,20 +21,20 @@ std::uint8_t vm_read8(std::uint64_t address);
 std::uint32_t vm_read32(std::uint64_t address);
 std::uint64_t vm_read64(std::uint64_t address);
 void vm_write32(std::uint64_t address, std::uint32_t value);
-void vm_write64(std::uint64_t address, std::uint64_t value);
 """
 # The rates of the two filters of the console: ln 0.9 and ln 0.8 per 1/60 s.
 STEER, PULL = -6.32163, -13.38861
 
 MUTANTS = {
-    "fall against the call before": ("short_steps.cpp", "        if (dt < consoleFrame - 1e-5) {", "        if (dt < 0) {"),
-    "fall window of one call": ("short_steps.cpp", "velocity.x - rider.change(0)", "rider.start.x + 0 * rider.change(0)"),
-    "fall window of two frames": ("short_steps.cpp", "wayAt(now - 2 * consoleFrame, axis)) / consoleFrame", "wayAt(now - 3 * consoleFrame, axis)) / consoleFrame"),
+    "fall against the call before": ("short_steps.cpp", "dt < window - 1e-5", "dt < 0 * window"),
+    "fall window of one call": ("short_steps.cpp", "velocity.x - rider.change(window, 0)", "rider.start.x + 0 * rider.change(window, 0)"),
+    "fall window of two frames": ("short_steps.cpp", "wayAt(now - 2 * window, axis)) / window", "wayAt(now - 3 * window, axis)) / window"),
     "fall keeps the window after a reset": ("short_steps.cpp", "|| !same(before, rider.last)", "|| (false && same(before, before))"),
     "fall keeps the window after a jump": ("short_steps.cpp", " || rider.jumped(place)", ""),
     "fall without a window for a reset": ("short_steps.cpp", "!rider.count || !same(", "!rider.count || same("),
     "fall drops the start of the window": ("short_steps.cpp", "time[at(1)] <= time[to] - 2 * consoleFrame", "time[at(1)] <= time[to] - consoleFrame"),
-    "fall changes a long frame": ("short_steps.cpp", "        if (dt < consoleFrame - 1e-5) {", "        if (dt < 1) {"),
+    "fall changes a long frame": ("short_steps.cpp", "dt < window - 1e-5", "dt < 0 * window + 1"),
+    "fall without the time rate": ("short_steps.cpp", "consoleFrame * (rate > 0.01 && rate < 1.0 ? rate : 1.0)", "consoleFrame + 0 * rate"),
     "fall starts from rest": ("short_steps.cpp", "(when - time[at(0)]) * startAxis[axis]", "0 * startAxis[axis]"),
     "steer without the time": ("short_steps.cpp", "writeFloat(steer, static_cast<float>(kept * before", "writeFloat(steer, static_cast<float>(part * before"),
     "steer kept twice": ("short_steps.cpp", "/ (1.0 - part);", "/ part;"),
@@ -43,16 +43,14 @@ MUTANTS = {
     "half step of a frame": ("short_steps.cpp", "consoleHalfStep = consoleFrame / 2", "consoleHalfStep = consoleFrame"),
     "console length changes bytes": ("short_steps.cpp", "std::fabs(seconds - consoleHalfStep) < 1e-5", "seconds < 0"),
     "drive with the old step": ("short_steps.cpp", "ctx->fpr[1] = static_cast<float>(step);", "ctx->fpr[1] += 0 * step;"),
-    "drive in a pause": ("short_steps.cpp", "step > 0 && ctx->fpr[1] > 0", "step > 0"),
-    "drive without a known step": ("short_steps.cpp", "nextStep() && step > 0 &&", "nextStep() &&"),
+    "drive in a pause": ("short_steps.cpp", "mode && ctx->fpr[1] > 0", "mode"),
+    "drive with a step of 0": ("short_steps.cpp", "        if (step > 0) ctx", "        ctx"),
+    "drive with a long step": ("short_steps.cpp", "std::min(static_cast<double>(vm_read64(mode)) * 1e-6, havokClamp)", "static_cast<double>(vm_read64(mode)) * 1e-6"),
     "shake phase per call": ("short_steps.cpp", "phase[i] + frames * step", "phase[i] + step + 0 * frames"),
     "shake impact per call": ("short_steps.cpp", "std::pow(impactAfter / impact, frames)", "(impactAfter / impact)"),
     "shake daze per call": ("short_steps.cpp", "daze - frames * (daze - dazeAfter)", "dazeAfter"),
     "shake strength per call": ("short_steps.cpp", "(strength - impact) * std::pow(part, frames)", "(strength - impact) * part"),
     "shake phase without a vehicle": ("short_steps.cpp", "        if (readFloat(self + phaseOffset + 4 * i) == phase[i]) continue;\n", ""),
-    "rate for each mode": ("short_steps.cpp", "|| chosen.mode != mode", ""),
-    "rate without the step": ("short_steps.cpp", "    vm_write64(mode, static_cast<std::uint64_t>(stepUs));\n", ""),
-    "rate forgets the next step": ("short_steps.cpp", "= std::min(static_cast<double>(stepUs) * 1e-6, havokClamp)", "+= 0 * havokClamp"),
     "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
     "step without the pull": ("step_smooth.h", "pull * (behindUs - meanUs)", "0 * (behindUs - meanUs)"),
     "step without a limit": ("step_smooth.h", "constexpr double most = 0.15", "constexpr double most = 1e9"),
@@ -86,9 +84,10 @@ def main():
         inputs = [str(folder / "short_steps.cpp"), str(ROOT / "scripts/fixtures/short_steps_fixture.cpp")]
         if msvc:
             command = [compiler, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS",
-                       f"/I{folder}", f"/I{out}", *inputs, f"/Fe:{exe}", f"/Fo{folder}{os.sep}"]
+                       f"/I{folder}", f"/I{out}", f"/I{ROOT / 'src/motorstorm'}", *inputs, f"/Fe:{exe}", f"/Fo{folder}{os.sep}"]
         else:
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(folder), "-I", str(out),
+                       "-I", str(ROOT / "src/motorstorm"),
                        *inputs, "-o", str(exe)]
         built = subprocess.run(command, env=env, text=True, capture_output=True)
         assert built.returncode == 0, built.stdout + built.stderr
@@ -118,6 +117,9 @@ def main():
             expect(close(fall["push"][0], push, 0.07 if rate == "uneven" else 0.01), f"push at {rate}: {fall['push'][0]}")
             # Uneven frames of up to 18 ms can miss a part of the largest change.
             expect(close(fall["hit"][0], 90.0, 0.15 if rate == "uneven" else 0.04), f"hit at {rate}: {fall['hit'][0]}")
+            # In slow motion a frame of the console is 8.3 ms: a quarter of the hit.
+            expect(rate == "20" or close(fall["slow"][0], 22.5, 0.15 if rate == "uneven" else 0.04),
+                   f"slow hit at {rate}: {fall['slow'][0]}")
             # The noise of short steps: the test of the game reads 180 from it.
             noise = {"30": 180.0, "20": 180.0, "60": 45.0, "175": 20.0, "uneven": 75.0}[rate]
             expect(fall["noise"][0] <= noise * 1.01, f"noise at {rate}: {fall['noise'][0]}")
@@ -138,7 +140,7 @@ def main():
             on, off = (run(exe, "filter", rate, MS_BIKE_FILTER_TIME=switch)[1] for switch in "10")
             expect((on == off) == (rate == "30"), f"bytes of the filters at {rate}")
         code, text, _ = run(exe, "drive", MS_RIDER_NEXT_STEP="1")
-        expect(text.split()[1::2] == ["0.012500", "0.006250", "0.000000"], f"drive: {text}")
+        expect(text.split()[1::2] == ["0.012500", "0.012500", "0.006250", "0.050847", "0.000000"], f"drive: {text}")
         # 0.4 s are 12 frames of the console.
         for rate in ("30", "60", "175", "uneven", "20"):
             shake = values(run(exe, "shake", rate, MS_CAMERA_SHAKE_TIME="1")[1])
@@ -149,9 +151,6 @@ def main():
             expect(13 < shake["strength"][0] < 27 and shake["strength"][0] == shake["strength"][1],
                    f"shake strength at {rate}: {shake}")
             expect(shake["pause"] == [0] and shake["none"] == [0], f"shake at rest at {rate}: {shake}")
-        code, text, _ = run(exe, "rate")
-        expect(text.split() == ("step 4275 next 0.004275 step 12499 next 0.000000 step 12499 next 0.000000 "
-                                "step 67500 next 0.050847").split(), f"time rate: {text}")
         code, text, _ = run(exe, "smooth")
         largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
         # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.
@@ -168,7 +167,7 @@ def main():
     off = values(run(exe, "fall", "175")[1])
     assert close(off["push"][0], 40.0 * 30 / 175, 0.01) and close(off["hit"][0], 90.0, 0.01), off
     off = run(exe, "drive")[1].split()[1::2]
-    assert off == ["0.012500", "0.012500", "0.000000"], off
+    assert off == ["0.012500"] * 4 + ["0.000000"], off
     for name in SWITCHES[1:]:
         assert run(exe, "fall", "30", **{name: "2"})[0] != 0 or name not in ("MS_RIDER_FALL_TIME", "MS_RIDER_FALL_LOG"), name
     code, text, log = run(exe, "fall", "60", MS_RIDER_FALL_LOG="1", MS_RIDER_FALL_TIME="1")

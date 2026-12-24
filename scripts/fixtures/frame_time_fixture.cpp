@@ -1,4 +1,5 @@
 #include "ppu_recomp.h"
+#include "chosen_step.h"
 #include "step_smooth.h"
 #include <algorithm>
 #include <chrono>
@@ -126,13 +127,11 @@ void game_original_game_flow_update(ppu_context *) {
         guestStartUs = load<8>(timerTotal);
 }
 static std::int64_t appWorkUs = 0;
-// What the frame gives to short_steps.cpp.
-static double nextSeen = 0;
-static step_smooth::ChosenStep chosenSeen;
+// The chosen step in the frame.
+static chosen_step::Step chosenSeen;
 void game_original_application_processing(ppu_context *) {
     ++appCalls;
-    nextSeen = step_smooth::nextStepSeconds();
-    chosenSeen = step_smooth::chosenStep();
+    chosenSeen = chosen_step::current();
     if (appWorkUs > 0)
         fakeTime += std::chrono::microseconds(appWorkUs);
     // ApplicationProcessing 0x11274 to 0x112DC: g_pGlobalVars through its TOC
@@ -789,7 +788,7 @@ static void checkSmooth() {
     resetFrame(16667);
     stepMainTimer = true;
     callApplication();
-    check(load<4>(modeStepMode) == 1 && nextSeen == 0 && !chosenSeen.mode, "smooth: the first call has no step");
+    check(load<4>(modeStepMode) == 1 && !chosenSeen.mode, "smooth: the first call has no step");
     step_smooth::Smoother model;
     static const std::int64_t frames[] = {5700, 9100, 4800, 16000, 5700, 6100, 90000, 5700, 5700};
     std::int64_t wall = 0, before = static_cast<std::int64_t>(load<8>(mainTimerTotal)), step = 0;
@@ -800,9 +799,8 @@ static void checkSmooth() {
         step = model.next(us);
         callApplication();
         check(load<8>(mainTimerStep) == static_cast<std::uint64_t>(step), "smooth: T1 takes the even step");
-        check(nextSeen == static_cast<double>(step) * 1e-6, "smooth: the next step is known in the frame");
         check(chosenSeen.mode == mode && chosenSeen.us == step, "smooth: the frame holds its step");
-        check(!step_smooth::chosenStep().mode, "smooth: the step ends with the frame");
+        check(!chosen_step::current().mode, "smooth: the step ends with the frame");
         check(decode(secondWords[0]) == secondsWord(static_cast<std::uint64_t>(step)) && oneSecondWord(),
               "smooth: the 1/30 s words hold the even step");
         check(load<8>(modeStep) == 16667 && load<4>(modeStepMode) == 1, "smooth: the mode of the game is back");
@@ -815,8 +813,7 @@ static void checkSmooth() {
     fakeTime += std::chrono::microseconds(5700);
     step = model.next(5700);
     callApplication();
-    check(load<8>(mainTimerStep) == static_cast<std::uint64_t>(step / 2) && chosenSeen.us == step &&
-              nextSeen == static_cast<double>(step / 2) * 1e-6,
+    check(load<8>(mainTimerStep) == static_cast<std::uint64_t>(step / 2) && chosenSeen.us == step,
           "smooth: T1 steps by half at the time rate 0.5");
     store<4>(mode + 0x14, 0x3F800000u);
     // A pause of 3 s: T1 stands, and the first step after it has the usual length.

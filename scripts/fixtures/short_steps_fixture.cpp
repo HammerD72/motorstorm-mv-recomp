@@ -1,8 +1,10 @@
 // Fixture of scripts/check_short_steps.py: src/motorstorm/short_steps.cpp and the
 // even step of src/motorstorm/step_smooth.h on a small guest memory.
 #include "ppu_recomp.h"
+#include "chosen_step.h"
 #include "step_smooth.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -14,7 +16,6 @@ void motorstorm_rider_apply_ragdoll(ppu_context*);
 void motorstorm_rider_fall(ppu_context*);
 void motorstorm_bike_steering(ppu_context*);
 void motorstorm_weight_shift(ppu_context*);
-void motorstorm_time_mode_values(ppu_context*);
 void motorstorm_camera_shake(ppu_context*);
 
 static std::uint8_t memory[0x2000];
@@ -22,7 +23,9 @@ static std::uint64_t main_step = 0; // T1: the slot of g_pGlobalVars gives the a
 static unsigned stores = 0;
 
 std::uint8_t vm_read8(std::uint64_t address) { return memory[address]; }
-std::uint64_t vm_read64(std::uint64_t) { return main_step; }
+// The step of T1, or the step in the time mode at 0x1400.
+static std::uint64_t mode_step = 0;
+std::uint64_t vm_read64(std::uint64_t address) { return address == 0x1400 ? mode_step : main_step; }
 std::uint32_t vm_read32(std::uint64_t address) {
     if (address == 0xE829CC) return 0x1F00;
     std::uint32_t value = 0;
@@ -33,8 +36,6 @@ void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++stores;
     std::memcpy(memory + address, &value, sizeof(value));
 }
-
-void vm_write64(std::uint64_t address, std::uint64_t value) { std::memcpy(memory + address, &value, sizeof(value)); }
 
 static float get(std::uint64_t address) {
     float value = 0;
@@ -88,12 +89,6 @@ void game_original_weight_shift(ppu_context* ctx) {
         put(self + 0x30 + i, 0.8f * get(self + 0x30 + i) + 0.2f * get(state + 0x120 + i));
 }
 
-void game_original_time_mode_values(ppu_context* ctx) {
-    const auto mode = static_cast<std::uint32_t>(ctx->gpr[3]);
-    vm_write64(mode, static_cast<std::uint64_t>(get(mode + 0x14) * 16666.0f));
-    ctx->gpr[3] = 0x77;  // the game leaves another value there
-}
-
 // CameraShake::Update without its cosines: the output is the strength.
 static bool shake_vehicle = true;
 void game_original_camera_shake(ppu_context* ctx) {
@@ -106,8 +101,12 @@ void game_original_camera_shake(ppu_context* ctx) {
     put(self + 0x4C, std::max(0.0f, get(self + 0x4C) - 0.8f));
 }
 
+static double slow = 1; // the time rate of T1
 static void rider() {
     std::memset(memory, 0, sizeof(memory));
+    word(0x1F00, 0x1E00);
+    word(0x1E68, 0x1D00);
+    put(0x1D14, slow);
     memory[controller + 0x8D] = 1;
     word(controller + 0x14, ragdoll);
     word(ragdoll + 8, bodies);
@@ -153,7 +152,7 @@ template <class Speed> static double limit_of(const std::string& rate, Speed spe
         double time = 0;
         bool fell = false;
         for (unsigned i = 0; time < 2.0 && !fell; ++i) {
-            const double dt = frame(rate, i);
+            const double dt = frame(rate, i) * slow;
             time += dt;
             fell = fall(dt, speed(time), limit);
         }
@@ -189,6 +188,11 @@ int main(int argc, char** argv) {
         put(controller + 0x70, 50.0);
         put(controller + 0x74, 100.0);
         std::printf("reset %d\n", fall(frame(rate, 0), 50.0, 10.0) ? 1 : 0);
+        // Slow motion: a hit of 3 m/s that takes 1/30 s of the race. The frames of
+        // the console hold a quarter of their time.
+        slow = 0.25;
+        std::printf("slow %.3f\n", limit_of(rate, [](double t) { return 90.0 * std::clamp(t - 1.0, 0.0, 1.0 / 30.0); }) / root);
+        slow = 1;
         // The distance to the seat, and the flag that switches the test off.
         std::printf("away %d %d\n", fall(frame(rate, 0), 50.0, 1e9, 1.0) ? 1 : 0, fall(frame(rate, 0), 50.0, 1e9, 1.1) ? 1 : 0);
         memory[controller + 0x8D] = 0;
@@ -229,8 +233,11 @@ int main(int argc, char** argv) {
         std::printf("stores %u\n", stores);
     } else if (mode == "drive") {
         ppu_context ctx{};
-        for (const double next : {0.0, 0.00625}) {
-            step_smooth::nextStepSeconds() = next;
+        // No chosen step, a step of 0, a step, a long step.
+        const std::uint64_t steps[] = {6250, 0, 6250, 90000};
+        for (unsigned i = 0; i < 4; ++i) {
+            chosen_step::current() = {i ? 0x1400u : 0u, 1};
+            mode_step = steps[i];
             ctx.fpr[1] = 0.0125;
             motorstorm_rider_apply_ragdoll(&ctx);
             std::printf("dt %.6f\n", ragdoll_dt);
@@ -268,20 +275,6 @@ int main(int argc, char** argv) {
         main_step = 5700;
         motorstorm_camera_shake(&ctx);
         std::printf("none %d\n", std::memcmp(kept.data() + 0x14, memory + shake + 0x14, 0x10) ? 1 : 0);
-    } else if (mode == "rate") {
-        // A frame of 5.7 ms that changes the time rate, another time mode, no
-        // chosen step, a long frame.
-        constexpr std::uint32_t timeMode = 0x1400;
-        const step_smooth::ChosenStep steps[] = {{timeMode, 5700}, {timeMode + 0x50, 5700}, {}, {timeMode, 90000}};
-        put(timeMode + 0x14, 0.75);
-        for (const auto& step : steps) {
-            step_smooth::nextStepSeconds() = 0;
-            step_smooth::chosenStep() = step;
-            ppu_context ctx{};
-            ctx.gpr[3] = timeMode;
-            motorstorm_time_mode_values(&ctx);
-            std::printf("step %u next %.6f\n", vm_read32(timeMode), step_smooth::nextStepSeconds());
-        }
     } else if (mode == "smooth") {
         // Uneven frames, three stalls of 40 ms, another rate, a pause.
         step_smooth::Smoother smoother;

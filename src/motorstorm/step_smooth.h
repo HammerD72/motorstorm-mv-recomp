@@ -62,22 +62,4 @@ struct Smoother {
     // pause has the length of the last one before it.
     std::int64_t hold() const { return static_cast<std::int64_t>(meanUs + 0.5); }
 };
-
-// The step that T1 gets at the end of this frame, in seconds, as HavokUpdate
-// reads it in the next frame. 0: not known (the measured step).
-inline double& nextStepSeconds() {
-    static thread_local double value = 0;
-    return value;
-}
-
-// The step that frame_time.cpp chose for this frame, without the time rate, while
-// the frame runs. mode 0: the measured step.
-struct ChosenStep {
-    std::uint32_t mode = 0;
-    std::int64_t us = 0;
-};
-inline ChosenStep& chosenStep() {
-    static thread_local ChosenStep value;
-    return value;
-}
 } // namespace step_smooth

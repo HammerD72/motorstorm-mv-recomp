@@ -2,6 +2,7 @@
 // step per frame of any length: the rider, the steering and the weight shift of
 // a bike. Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
+#include "chosen_step.h"
 #include "step_smooth.h"
 #include <algorithm>
 #include <cmath>
@@ -13,7 +14,6 @@ void game_original_rider_apply_ragdoll(ppu_context*);
 void game_original_rider_fall(ppu_context*);
 void game_original_bike_steering(ppu_context*);
 void game_original_weight_shift(ppu_context*);
-void game_original_time_mode_values(ppu_context*);
 void game_original_camera_shake(ppu_context*);
 
 namespace {
@@ -28,7 +28,8 @@ bool nextStep() {
 }
 
 // MS_RIDER_FALL_TIME=1: the fall test compares the mean velocities of the chest
-// in two periods of 1/30 s, as the console does with its frames.
+// in two periods of 1/30 s, as the console does with its frames. In slow motion
+// a frame of the console holds less time of the race, and so do the two periods.
 // RagDollController::ShouldRagdollDie 0x240584 lets the rider fall when
 // |velocity - velocity at the call before| x 30 is above a limit: the change
 // per second at the 30 frames per second of the console. The 30 is a constant
@@ -171,11 +172,11 @@ struct Rider {
         return way[at(count - 1)][axis];
     }
 
-    // The mean velocity of the last 1/30 s minus that of the 1/30 s before.
-    float change(unsigned axis) const {
+    // The mean velocity of the last `window` seconds minus that of the same time before.
+    float change(double window, unsigned axis) const {
         const double now = time[at(count - 1)];
-        const double middle = wayAt(now - consoleFrame, axis);
-        return static_cast<float>((wayAt(now, axis) - 2 * middle + wayAt(now - 2 * consoleFrame, axis)) / consoleFrame);
+        const double middle = wayAt(now - window, axis);
+        return static_cast<float>((wayAt(now, axis) - 2 * middle + wayAt(now - 2 * window, axis)) / window);
     }
 };
 
@@ -192,8 +193,17 @@ constexpr std::uint32_t phaseOffset = 0x14, phaseStepOffset = 0x34, strengthOffs
                         dazeOffset = 0x4C;
 // The step of T1 (GlobalVars + 0x50 + 0x10), in microseconds, through the TOC slot of g_pGlobalVars.
 constexpr std::uint32_t globalVarsSlot = 0xE829CC, mainStepOffset = 0x60;
+// The time mode of T1 (Timer + 0x18) and its time rate: below 1 in the slow motion of a crash.
+constexpr std::uint32_t mainModeOffset = 0x68, rateOffset = 0x14;
 
-constexpr std::uint32_t rateOffset = 0x14;      // TimeMode: the time rate
+// The time of the race in one frame of the console.
+double consoleFrameNow() {
+    const std::uint32_t globals = vm_read32(globalVarsSlot) ? vm_read32(vm_read32(globalVarsSlot)) : 0;
+    const std::uint32_t mode = globals ? vm_read32(globals + mainModeOffset) : 0;
+    const double rate = mode ? readFloat(mode + rateOffset) : 1.0;
+    return consoleFrame * (rate > 0.01 && rate < 1.0 ? rate : 1.0);
+}
+
 constexpr double havokClamp = 0.050847456;      // HavokUpdate cuts a longer step
 
 constexpr unsigned maxRiders = 32;
@@ -237,9 +247,13 @@ void logFall(std::uint32_t self, double dt, float limit, float change, float awa
 } // namespace
 
 void motorstorm_rider_apply_ragdoll(ppu_context* ctx) {
-    const double step = step_smooth::nextStepSeconds();
-    // A frame without a step (a pause) keeps its dt of 0.
-    if (nextStep() && step > 0 && ctx->fpr[1] > 0) ctx->fpr[1] = static_cast<float>(step);
+    // The time mode holds the step that T1 gets at the end of this frame, with the
+    // time rate. The measured step is not known yet, and a frame without a step
+    // (a pause) keeps its dt of 0.
+    if (const std::uint32_t mode = nextStep() ? chosen_step::current().mode : 0; mode && ctx->fpr[1] > 0) {
+        const double step = std::min(static_cast<double>(vm_read64(mode)) * 1e-6, havokClamp);
+        if (step > 0) ctx->fpr[1] = static_cast<float>(step);
+    }
     game_original_rider_apply_ragdoll(ctx);
 }
 
@@ -265,11 +279,11 @@ void motorstorm_rider_fall(ppu_context* ctx) {
         else rider.add(rider.step, place);
         rider.step = dt;
         rider.last = velocity;
-        // A frame of 1/30 s or longer keeps the test of the game.
-        if (dt < consoleFrame - 1e-5) {
-            writeFloat(self + beforeOffset, velocity.x - rider.change(0));
-            writeFloat(self + beforeOffset + 4, velocity.y - rider.change(1));
-            writeFloat(self + beforeOffset + 8, velocity.z - rider.change(2));
+        // A frame of the console or a longer one keeps the test of the game.
+        if (const double window = consoleFrameNow(); dt < window - 1e-5) {
+            writeFloat(self + beforeOffset, velocity.x - rider.change(window, 0));
+            writeFloat(self + beforeOffset + 4, velocity.y - rider.change(window, 1));
+            writeFloat(self + beforeOffset + 8, velocity.z - rider.change(window, 2));
         }
     }
     const float change = 30.0f * distance(velocity, readVector(self + beforeOffset));
@@ -307,21 +321,6 @@ void motorstorm_weight_shift(ppu_context* ctx) {
         }
     }
     game_original_weight_shift(ctx);
-}
-
-// TimeMode::updateValues 0x672CC8 runs at each change of the time rate and writes
-// rate x 1/60 s to the fixed step (TimeMode + 0x00). frame_time.cpp keeps the step
-// that it chose for this frame there, and Timer::Step reads it at the end of the
-// frame. The slow motion of the death cam changes the rate in each frame of its
-// first 0.5 s: at 175 frames per second the game ran three times too fast there.
-void motorstorm_time_mode_values(ppu_context* ctx) {
-    const auto mode = static_cast<std::uint32_t>(ctx->gpr[3]);
-    game_original_time_mode_values(ctx);
-    const step_smooth::ChosenStep& chosen = step_smooth::chosenStep();
-    if (!chosen.mode || chosen.mode != mode) return;
-    const auto stepUs = static_cast<std::int64_t>(readFloat(mode + rateOffset) * static_cast<float>(chosen.us));
-    vm_write64(mode, static_cast<std::uint64_t>(stepUs));
-    step_smooth::nextStepSeconds() = std::min(static_cast<double>(stepUs) * 1e-6, havokClamp);
 }
 
 void motorstorm_camera_shake(ppu_context* ctx) {
