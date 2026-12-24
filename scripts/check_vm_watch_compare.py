@@ -103,9 +103,15 @@ int main(void)
     }
 #ifdef KEEP_TEST
     CHECK(compared() == 1);
+    const uint64_t other = vm_watch(a + 0xB00u, 0x80);
+    CHECK(vm_clean_since(a + 0xB00u, 0x80, other));
+    put(a + 0xB10u, (uint8_t)(vm_base[a + 0xB10u] ^ 1));
     nap(CMP_KEEP_MS + 150u);
     CHECK(!vm_clean_since(lo, len, e));               /* back to the watch */
     e = vm_watch(lo, len);
+    /* Another reader's bytes changed during the comparison. The new
+     * protection of the page must not hide that. */
+    CHECK(vm_clean_since(lo, len, e) && !vm_clean_since(a + 0xB00u, 0x80, other));
     f = faults(); put(hot, 9); CHECK(faults() == f + 1 && !vm_clean_since(lo, len, e));
     e = frames(lo, len, hot, 40);
     CHECK(compared() == 2 && vm_clean_since(lo, len, e));
@@ -251,6 +257,8 @@ MUTANTS = {
     'a preserving watch leaves the page compared': (
         'if (LOAD8(&s_state[p]) & COMPARED) cmp_retire(p);\n', ''),
     'a compared page is not watched again': ('(WATCHED | COMPARED))) return 0;', 'WATCHED)) return 0;'),
+    'writes during the comparison are forgotten at its end': (
+        'if (s_cmp_at[p]) __atomic_store_n(&s_epoch[p], BUMP(), __ATOMIC_RELEASE);', ''),
     'the time in the comparison has no end': ('now_ms() - s_cmp_born[slot] > CMP_KEEP_MS', '0'),
 }
 
