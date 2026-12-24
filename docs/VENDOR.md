@@ -6884,3 +6884,23 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 23 broken
 versions.
+
+
+## Render-target pool: replace the oldest target, not the first free one
+
+`libs/video/rsx_d3d12_backend.c`. The pool of offscreen targets keeps the
+targets of earlier races. When it was full, `off_rt_get` replaced the first
+target that the batch did not use. A frame is several batches, so that target
+was often one of the next batch. Its picture was lost, and it was made again
+several times a frame, a 4096x4096 target included (issue #551).
+
+Change: `off_rt_batch_begin` stamps each target with the last batch that used
+it. A full pool replaces the target with the oldest stamp. When that is less
+than 512 batches ago, the pool grows. `[RTPOOL]` lines in the log give each
+growth and the replacements 1, 2, 4, 8 and so on.
+
+Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
+
+`scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
+and frames of four batches: 40 targets are made once. The old rule makes 40 in
+every frame. It rejects ten mutants.
