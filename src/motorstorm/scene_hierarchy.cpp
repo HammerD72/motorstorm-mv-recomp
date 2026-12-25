@@ -14,6 +14,7 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <tmmintrin.h>
 #endif
@@ -36,14 +37,16 @@ using motorstorm::game::Matrix4;
 using motorstorm::game::Float4;
 struct State {
     bool enabled=true;
+    bool shadow=false;   // run the original and compare its worlds with the native ones
     bool host_supported=motorstorm::game::supports_native_world_transforms();
     std::atomic<unsigned long long> native_calls{0},native_nodes{0},native_ns{0},original_cpu{0},fallbacks{0};
     State() {
         select_word_functions(host_supported);
         if(const char* mode=std::getenv("MS_NATIVE_HIERARCHY")) {
-            if(std::strcmp(mode,"0") && std::strcmp(mode,"1"))
-                throw std::invalid_argument("MS_NATIVE_HIERARCHY must be 0 or 1");
-            enabled=std::strcmp(mode,"1")==0;
+            shadow=std::strcmp(mode,"shadow")==0;
+            if(std::strcmp(mode,"0") && std::strcmp(mode,"1") && !shadow)
+                throw std::invalid_argument("MS_NATIVE_HIERARCHY must be 0, 1 or shadow");
+            enabled=std::strcmp(mode,"0")!=0;
         }
         std::fprintf(stderr,"[native-world] enabled=%u host_avx2_fma=%u\n",unsigned(enabled),unsigned(host_supported));
     }
@@ -183,7 +186,7 @@ template<class T> Array<T> copy_array(Scratch& scratch,const Array<T>& source) {
 struct Snapshot {
     std::uint32_t object=0,hierarchy=0,count=0;
     std::uint32_t local_ea=0,world_ea=0,parent_ea=0,root_ea=0,translation_ea=0;
-    bool dirty=false,topology=false,expected_dirty=false,expected_topology=false;
+    bool dirty=false,topology=false,expected_dirty=false,expected_topology=false,stale_roots=false;
     Array<Matrix4> local,before_world,expected_world;
     Array<std::uint32_t> parent,before_root,expected_root;
     Array<Float4> before_translation;
@@ -206,7 +209,7 @@ Snapshot capture(Scratch& scratch,std::uint32_t object) {
     motorstorm::game::WorldTransforms view{s.count,s.local.data(),s.expected_world.data(),s.parent.data(),
         s.expected_root.data(),s.dirty,s.topology};
     motorstorm::game::evaluate_world_transforms(view);
-    s.expected_dirty=view.transforms_dirty;s.expected_topology=view.topology_dirty;
+    s.stale_roots=view.stale_roots;s.expected_dirty=view.transforms_dirty;s.expected_topology=view.topology_dirty;
     return s;
 }
 template<class T> std::size_t different_words(const Array<T>& a,const Array<T>& b) {
@@ -228,7 +231,7 @@ template<class T> void native_commit_array(std::uint32_t address,const Array<T>&
     static_assert(sizeof(T)%4==0);
     copy_words(reinterpret_cast<const unsigned char*>(values.data()),vm_base+address,values.size()*sizeof(T));
 }
-struct NativeWork {unsigned dirty=0;unsigned long long nodes=0;};
+struct NativeWork {unsigned dirty=0;unsigned long long nodes=0;std::vector<Snapshot> pending;};
 struct Guard{std::uint32_t object;unsigned char active,dirty,topology;};
 struct Span{std::uint64_t first,last;bool write;};
 // The working memory of native_scene. native_scene does not call guest code,
@@ -240,7 +243,7 @@ struct Workspace {
     std::vector<Span> spans;
     std::vector<std::uint64_t> order;
 };
-NativeWork native_scene(std::uint32_t list) {
+NativeWork native_scene(std::uint32_t list,bool commit) {
     range(list,112);
     const auto first=vm_read32(list+20),end=vm_read32(list+92),table=vm_read32(list+96);
     if(first>=end)return {};
@@ -301,15 +304,38 @@ NativeWork native_scene(std::uint32_t list) {
            guest_array_differs(h.before_root,h.root_ea)||
            guest_array_differs(h.before_translation,h.translation_ea))
             throw std::runtime_error("Native scene data ownership changed");
-        if(different_words(h.before_root,h.expected_root))
+        if(!h.stale_roots && different_words(h.before_root,h.expected_root))
             throw std::logic_error("Native clean topology changed roots");
     }
+    if(!commit) {work.pending=std::move(pending);return work;}
     for(const auto& h:pending) {
         native_commit_array(h.world_ea,h.expected_world);
         vm_base[h.hierarchy+28]=0;vm_base[h.hierarchy+29]=0;
     }
     std::atomic_thread_fence(std::memory_order_release);
     return work;
+}
+// MS_NATIVE_HIERARCHY=shadow: the original has run. Its worlds and flags must be the native ones.
+void compare_with_original(const NativeWork& work) {
+    static unsigned long long hierarchies=0,stale=0,different=0,moved=0;
+    for(const auto& h:work.pending) {
+        ++hierarchies;stale+=h.stale_roots;
+        std::size_t words=0,first=0;
+        for(std::size_t i=0;i<h.count*sizeof(Matrix4)/4;++i) {
+            std::uint32_t host;std::memcpy(&host,reinterpret_cast<const unsigned char*>(h.expected_world.data())+4*i,4);
+            if(vm_read32(h.world_ea+4*std::uint32_t(i))!=host && !words++)first=i;
+        }
+        const bool flags=vm_read8(h.hierarchy+28)!=h.expected_dirty||vm_read8(h.hierarchy+29)!=h.expected_topology;
+        // Another thread can write a pose between the native read and the job.
+        if((words||flags) && guest_array_differs(h.local,h.local_ea)) {++moved;continue;}
+        if((words||flags) && (++different<=32 || different%256==0)) {
+            std::uint32_t host=0;if(words)std::memcpy(&host,reinterpret_cast<const unsigned char*>(h.expected_world.data())+4*first,4);
+            std::fprintf(stderr,"[native-world] SHADOW difference=%llu hierarchy=%08X nodes=%u stale_roots=%u words=%zu first=%zu native=%08X original=%08X flags=%u\n",
+                different,h.hierarchy,h.count,unsigned(h.stale_roots),words,first,host,words?vm_read32(h.world_ea+4*std::uint32_t(first)):0u,unsigned(flags));
+        }
+        if(hierarchies%4096==0)
+            std::fprintf(stderr,"[native-world] SHADOW hierarchies=%llu stale_roots=%llu different=%llu inputs_moved=%llu\n",hierarchies,stale,different,moved);
+    }
 }
 }
 
@@ -332,7 +358,12 @@ void motorstorm_scene_evaluate(ppu_context* ctx) {
         if(runtime.enabled && runtime.host_supported) {
             if(vm_read8(vm_read32(ctx->gpr[2]+0x4A40))) {
                 const auto begin=std::chrono::steady_clock::now();
-                const auto work=native_scene(static_cast<std::uint32_t>(ctx->gpr[3]));
+                const auto work=native_scene(static_cast<std::uint32_t>(ctx->gpr[3]),!runtime.shadow);
+                if(runtime.shadow) {
+                    game_original_scene_list_evaluate(ctx);
+                    compare_with_original(work);
+                    return;
+                }
                 const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin).count();
                 const auto calls=++runtime.native_calls;
                 runtime.native_nodes+=work.nodes;runtime.native_ns+=ns;
@@ -345,9 +376,12 @@ void motorstorm_scene_evaluate(ppu_context* ctx) {
             ++runtime.original_cpu;
         }
     } catch(const std::exception& error) {
-        if(runtime_state)++runtime_state->fallbacks;
-        std::fprintf(stderr,"[native-world] ORIGINAL fallback list=%08X: %s\n",static_cast<unsigned>(ctx->gpr[3]),error.what());
-        std::fflush(stderr);
+        // The first 16 and then each 256th: a list can fall back in each frame.
+        const auto fallbacks=runtime_state?++runtime_state->fallbacks:1;
+        if(fallbacks<=16 || fallbacks%256==0) {
+            std::fprintf(stderr,"[native-world] ORIGINAL fallback=%llu list=%08X: %s\n",fallbacks,static_cast<unsigned>(ctx->gpr[3]),error.what());
+            std::fflush(stderr);
+        }
     }
     // All fallible preparation precedes commits; the retained original owns
     // unsupported work, including its jobs and completion synchronization.
