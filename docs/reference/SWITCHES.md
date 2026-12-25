@@ -584,14 +584,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1442 |  |  |
 | `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1362 |  |  |
 | `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1419 |  |  |
-| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:950 |  |  |
-| `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:704 |  |  |
-| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:776 |  | `docs/NATIVE_GAME.md` |
+| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:956 |  |  |
+| `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:705 |  |  |
+| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:781 |  | `docs/NATIVE_GAME.md` |
 | `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c:155 |  |  |
-| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:726 |  |  |
+| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:727 |  |  |
 | `PAD_STEAM_CONTROLLER` | env | vendor/ps3recomp/libs/input/pad_steam_controller.c:214 |  | `docs/VENDOR.md` |
-| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:835 |  |  |
-| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:850 |  |  |
+| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:841 |  |  |
+| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:856 |  |  |
 | `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:717 |  | `docs/OPERATIONS.md` |
 | `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3058 |  |  |
 | `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:129 |  |  |
@@ -1168,7 +1168,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:380 |  |  |
 | `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:462 |  |  |
 | `YDKJ_HLE_DRAW` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:455 |  |  |
-| `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:634 |  |  |
+| `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:635 |  |  |
 | `YDKJ_INSTDUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:928 |  |  |
 | `YDKJ_KEEPGROUP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1275 |  |  |
 | `YDKJ_MEMFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2934 |  |  |
@@ -1180,8 +1180,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_NO_CRI_R4` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4140 |  |  |
 | `YDKJ_NO_PORTROUTE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:43 |  | `docs/VENDOR.md` |
 | `YDKJ_NO_REENTRY_ISO` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:499 |  |  |
-| `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:635 |  |  |
-| `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:636 |  |  |
+| `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:636 |  |  |
+| `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:637 |  |  |
 | `YDKJ_POLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4185 |  |  |
 | `YDKJ_Q23STACK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:41 |  | `docs/VENDOR.md` |
 | `YDKJ_RDY_D2` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:49 |  | `docs/VENDOR.md` |
