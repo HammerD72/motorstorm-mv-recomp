@@ -41,6 +41,31 @@ minimum FPS. The prior R48 owner runs motivate this port; the new public source
 candidate still requires owner acceptance. Readable-span caching and unrelated
 renderer fixes are outside this change.
 
+## Programs compiled while the title loads
+
+RSX_SHADER_PREPARE=1 compiles fragment programs before their first draw. It is
+off by default, it needs the disk cache, and each build with the native frame
+time has it. No launcher flag sets it.
+
+The game reads all shaders of a track, a vehicle or a menu while it loads them
+(Shader::Variant::Program::Read, 0x7A8B58). The hook in
+src/motorstorm/fragment_prepare.cpp takes the microcode, the shader-control word
+and the cube and volume units from each loaded Cg program and passes them to
+rsx_shader_prepare_fragment(). Low-priority workers (the count of
+rsx_fxc_default_threads) translate and compile each different program once and
+store the bytecode in the disk cache. The workers never touch the bytecode
+cache of the renderer, a PSO or the device. At the first draw the renderer finds
+an ordinary, fully checked disk entry. If a worker is compiling that same text
+at that moment, the renderer waits for it instead of compiling it again.
+
+The HLSL text also depends on draw state that the loader does not know: the
+alpha test, texel-space coordinates, render-target aliases and native depth
+textures. Such a variant compiles at its first draw, as before.
+
+RSX_SHADER_CACHE_STATS=1 writes a [SHADERPREP] line for each program that still
+compiles at a draw, with its time and the draw state. A line with the totals
+appears each time the queue is empty.
+
 ## Compile-only workers and prefetch
 
 RSX_FXC_THREADS defaults to min(8, logical processors minus one), matching R48.
