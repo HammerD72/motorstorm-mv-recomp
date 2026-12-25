@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1111 switch names in 4 tables.
-409 rows have a complete mention. 702 rows have none.
+Scan result: 1112 switch names in 4 tables.
+410 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -530,6 +530,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:81 |  | `docs/OPERATIONS.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:39 |  | `docs/BUILDING.md` |
 | `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:150 |  | `docs/OPERATIONS.md` |
+| `MS_HAVOK_LARGE_FIRST` | env | src/motorstorm/havok_queue.cpp:18 |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
