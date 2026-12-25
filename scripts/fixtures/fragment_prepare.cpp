@@ -10,7 +10,8 @@ extern "C" { std::uint8_t* vm_base = memory.data(); }
 
 static const std::uint32_t kProgram = 0x100, kBlob = 0x1000;
 static std::vector<std::uint8_t> loaded;
-static int originals, calls;
+static int originals, calls, vertices;
+static std::uint32_t seen_slot;
 struct rsx_shader_prepare_depth { std::uint32_t unit, width, height, resource_width, resource_height; };
 static std::uint32_t seen_offset, seen_bytes, seen_ctrl, seen_cube;
 static rsx_shader_prepare_depth seen_depth;
@@ -34,6 +35,11 @@ extern "C" int rsx_shader_prepare_fragment(const void* ucode, std::uint32_t byte
     seen_bytes = bytes; seen_ctrl = ctrl; seen_cube = cube;
     return 1;
 }
+extern "C" int rsx_shader_prepare_vertex(const void* ucode, std::uint32_t bytes, std::uint32_t slot) {
+    ++vertices; seen_bytes = bytes; seen_slot = slot;
+    seen_offset = std::uint32_t(static_cast<const std::uint8_t*>(ucode) - memory.data() - kBlob);
+    return 1;
+}
 struct Sampler { std::uint32_t name, unit; };
 static const std::uint32_t kConstants = 2;
 static std::vector<std::uint8_t> blob(std::uint32_t kind, const std::vector<Sampler>& samplers, std::uint32_t ctrl) {
@@ -46,8 +52,17 @@ static std::vector<std::uint8_t> blob(std::uint32_t kind, const std::vector<Samp
     put32(&b[gpu], size); put32(&b[gpu + 4], 0xFFFE); put32(&b[gpu + 8], ctrl); put32(&b[gpu + 16], 0x20);
     return b;
 }
+// Vertex program: `count` instructions for store slot `slot`, after one literal constant.
+static std::vector<std::uint8_t> vertex_blob(std::uint32_t count, std::uint32_t slot) {
+    const std::uint32_t gpu = 0x20, ucode = 0x30;
+    std::vector<std::uint8_t> b(gpu + ucode + 16 * count);
+    put32(&b[0], 0x53484F08); put32(&b[4], 0); put32(&b[8], 0x20001); put32(&b[0x10], 0x00180020); put32(&b[0x14], 0x00200020);
+    put16(&b[gpu], count); put16(&b[gpu + 2], slot); put32(&b[gpu + 4], 1); put32(&b[gpu + 8], 0x4000);
+    put16(&b[gpu + 16], ucode + 16 * count); put16(&b[gpu + 18], ucode);
+    return b;
+}
 static bool load(const std::vector<std::uint8_t>& data) {
-    loaded = data; calls = 0; originals = 0;
+    loaded = data; calls = 0; vertices = 0; originals = 0;
     ppu_context context{}; context.gpr[3] = kProgram;
     motorstorm_program_read(&context);
     return originals == 1 && context.gpr[3] == 0xDEAD;
@@ -62,6 +77,7 @@ int main(int argc, char** argv) {
                                 {kOcclusion, 5}, {kShadow, 13}, {kDiffuse, 100}}, 0x03008440u);
     if (argc > 1 && !std::strcmp(argv[1], "off")) {
         CHECK(load(plain) && calls == 0);
+        CHECK(load(vertex_blob(5, 0)) && vertices == 0);
         std::puts("fragment prepare: passed"); return 0;
     }
     CHECK(load(plain) && calls == 1);
@@ -75,13 +91,18 @@ int main(int argc, char** argv) {
         CHECK(seen_depth.width == 0);
     CHECK(load(blob(1, {{kBase, 0}}, 0x0200040Eu)) && calls == 1 && seen_ctrl == 0x0200040Eu && seen_cube == 0 && seen_depth.width == 0);
     CHECK(load(blob(1, {}, 0x02000400u)) && calls == 1 && seen_cube == 0);
-    CHECK(load(blob(0, {}, 0x02000400u)) && calls == 0);   // a vertex program
+    CHECK(load(blob(2, {}, 0x02000400u)) && calls == 0 && vertices == 0);   // no such kind
+    CHECK(load(vertex_blob(5, 7)) && calls == 0 && vertices == 1 && seen_offset == 0x50 && seen_bytes == 80 && seen_slot == 7);
+    CHECK(load(vertex_blob(0, 0)) && vertices == 0);
+    auto odd = vertex_blob(5, 0); put16(&odd[0x20], 4); CHECK(load(odd) && vertices == 0);        // the two lengths differ
+    odd = vertex_blob(5, 0); odd.resize(odd.size() - 1); CHECK(load(odd) && vertices == 0);        // cut short
     auto bad = plain; bad[3] = 7; CHECK(load(bad) && calls == 0);
     // A field that points outside the blob gives no call.
     for (std::uint32_t at : {0x0Eu, 0x14u, 0x16u}) { bad = plain; put16(&bad[at], 0xFFF0); CHECK(load(bad) && calls == 0); }
     const std::uint32_t gpu = 0x18 + 24 + 8 * 9;
     for (std::uint32_t at : {gpu, gpu + 16})
         for (std::uint32_t value : {0x7FFFFFF0u, 0xFFFFFFF0u}) { bad = plain; put32(&bad[at], value); CHECK(load(bad) && calls == 0); }
+    CHECK(vertices == 0);
     bad = plain; put32(&bad[gpu], 0); CHECK(load(bad) && calls == 0);
     auto cut = plain; cut.resize(cut.size() - 1); CHECK(load(cut) && calls == 0);
     cut.resize(0x17); CHECK(load(cut) && calls == 0);

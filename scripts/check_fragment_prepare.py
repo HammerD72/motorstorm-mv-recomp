@@ -1,4 +1,4 @@
-"""Check the hook that hands loaded fragment programs to the renderer (RSX_SHADER_PREPARE)
+"""Check the hook that hands loaded fragment and vertex programs to the renderer (RSX_SHADER_PREPARE)
 
 Authored program blobs go through src/motorstorm/fragment_prepare.cpp, with the switch off and
 on. Each mutant changes one line of the hook, and the check must fail with it. The background
@@ -22,15 +22,20 @@ SWITCH = "RSX_SHADER_PREPARE"
 DEPTH = "RSX_DEPTH_TEXTURE"
 MUTANTS = (
     ("    game_original_program_read(context);\n", ""),
-    ("be32(blob) != kMagic || ", ""),
-    (" || be32(blob + 4) != kFragment", ""),
+    (" || be32(blob) != kMagic", ""),
+    ("    if (kind != kFragment) return;\n", ""),
+    ("if (kind == kVertex) return", "if (kind == 9) return"),
+    ("!bytes || end", "end"),
+    ("end > size || ", ""),
+    (" || ucode + bytes != end", ""),
+    ("bytes, slot);", "bytes, 0);"),
     ("cube |= 1u << unit;", "cube |= 2u << unit;"),
     ("cube |= 1u << (16 + unit);", "cube |= 1u << unit;"),
     ("if (unit >= 16) continue;", "if (unit > 200) continue;"),
     ("shadow = {unit, ", "shadow = {unit + 1, "),
     ("shadow.width ? &shadow : nullptr", "nullptr"),
     ("kShadowSurface, kShadowSurface}", "kShadowSize, kShadowSize}"),
-    ("samplers > (size - list) / 8 || ", ""),
+    ("list > size || samplers > (size - list) / 8", "list > size"),
     ("bytes > size - gpu - ucode || ", ""),
     (" || bytes < 16", ""),
     ("blob + gpu + ucode, bytes,", "blob + ucode, bytes,"),

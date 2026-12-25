@@ -59,6 +59,9 @@ static HRESULT shader_compile_vs(const char* source,ID3DBlob** blob,ID3DBlob** e
 {
     rsx_shader_key key={source,strlen(source),"guest_vp2","main","vs_5_0",0,0};
     *blob=NULL;*error=NULL;*disk_source=NULL;
+#ifdef RSX_SHADER_PREPARE_BACKEND_H
+    shader_prepare_wait(&key);
+#endif
     if(shader_disk_load(&key,blob)){
         if(key.bytes+1<=RSX_VS_DISK_SOURCE_MAX-s_vs_disk_source_bytes){
             *disk_source=(char*)malloc(key.bytes+1);

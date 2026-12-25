@@ -1,6 +1,6 @@
-/* Fragment programs that the title loads can be compiled before their first
- * draw. The title-side hook calls rsx_shader_prepare_fragment() with the raw
- * microcode; low-priority workers translate it, compile it and store the
+/* Fragment and vertex programs that the title loads can be compiled before their first
+ * draw. The title-side hook calls rsx_shader_prepare_fragment() or
+ * rsx_shader_prepare_vertex() with the raw microcode; low-priority workers translate it, compile it and store the
  * bytecode in the checked disk cache. The renderer still owns the bytecode
  * cache, every PSO and every device object: it finds the result as an ordinary
  * disk hit. The caller names the cube and 3D units and, if the program reads a
@@ -12,6 +12,7 @@
 #define RSX_SHADER_PREPARE_BACKEND_H
 #include "rsx_shader_disk_backend.h"
 #include "rsx_fp_decompiler.h"
+#include "rsx_vp_decompiler.h"
 #include "rsx_fxc_pool.h"
 #define RSX_SHADER_PREPARE_THREADS_MAX 16
 #define RSX_SHADER_PREPARE_UCODE 16384u        /* the decompiler limit of the renderer */
@@ -22,6 +23,7 @@
 typedef struct {u32 unit,width,height,resource_width,resource_height;} rsx_shader_prepare_depth;
 typedef struct shader_prepare_job {
     struct shader_prepare_job* next;u32 ctrl,cube_mask,bytes;
+    u32 vertex,slot; /* a vertex program and the store slot it is linked for */
     rsx_shader_prepare_depth depth;unsigned char ucode[1];
 } shader_prepare_job;
 static struct {
@@ -52,23 +54,48 @@ static int shader_prepare_remember(uint64_t id)
 static uint64_t shader_prepare_id(uint64_t structural,u32 ctrl,u32 cube_mask,int depth)
 { return structural^(depth?0x165667B19E3779F9ull:0u)^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)^((uint64_t)cube_mask*0xC2B2AE3D27D4EB4Full); }
 
-static void shader_prepare_compile(unsigned slot,const shader_prepare_job* job,char* hlsl,
-                                   rsx_fp_constant_block* block)
+static int vp_compact_on(void);
+/* The HLSL text of a vertex program, for the renderer and the workers.
+ * Branch targets are absolute store slots; `slot` is where the program starts.
+ * *input_mask gets the inputs that the text declares. Returns the number of
+ * instructions, or <= 0. */
+static int vp_renderer_text(const u8* ucode,u32 bytes,u32 slot,char* hlsl,u32 capacity,u32* input_mask)
 {
-    u32 constants=0;unsigned* result=&s_shader_prepare.failed;
+    rsx_vp_set_branch_base(slot);
+    *input_mask=0xFFFFu;
+    /* Declare only the inputs the program reads when that set is exact; the
+     * input layout and the uploads carry the same slots (vp_layout_begin). */
+    rsx_vp_input_analysis an;
+    if(vp_compact_on() && rsx_vp_analyze_inputs(ucode,bytes,&an)>0 && an.exact)*input_mask=an.input_mask&0xFFFFu;
+    return *input_mask==0xFFFFu ? rsx_vp_decompile(ucode,bytes,hlsl,capacity)
+                                : rsx_vp_decompile_compact_ex(ucode,bytes,0u,*input_mask,hlsl,capacity);
+}
+static int shader_prepare_fragment_text(const shader_prepare_job* job,char* hlsl,rsx_fp_constant_block* block)
+{
+    u32 constants=0;
     rsx_depth_sample_view view[16];memset(view,0,sizeof(view));
     if(job->depth.width){
         rsx_depth_sample_view* v=&view[job->depth.unit];v->enabled=v->compare=1;
         v->width=job->depth.width;v->height=job->depth.height;
         v->resource_width=job->depth.resource_width;v->resource_height=job->depth.resource_height;
     }
-    int n=job->depth.width
+    return job->depth.width
         ? rsx_fp_decompile_buffered_native_depth(job->ucode,job->bytes,job->ctrl,job->cube_mask,view,
                                                  hlsl,RSX_SHADER_PREPARE_HLSL,&constants,block)
         : rsx_fp_decompile_buffered_ex(job->ucode,job->bytes,job->ctrl,job->cube_mask,
                                        hlsl,RSX_SHADER_PREPARE_HLSL,&constants,block);
+}
+
+static void shader_prepare_compile(unsigned slot,const shader_prepare_job* job,char* hlsl,
+                                   rsx_fp_constant_block* block)
+{
+    unsigned* result=&s_shader_prepare.failed;u32 inputs;
+    int n=job->vertex ? vp_renderer_text(job->ucode,job->bytes,job->slot,hlsl,RSX_SHADER_PREPARE_HLSL,&inputs)
+                      : shader_prepare_fragment_text(job,hlsl,block);
     if(n>0){
-        rsx_shader_key key={hlsl,strlen(hlsl),"guest_fp","main","ps_5_0",0,0};
+        /* The names and targets of fp_compile_cached and shader_compile_vs. */
+        rsx_shader_key key={hlsl,strlen(hlsl),job->vertex?"guest_vp2":"guest_fp","main",
+                            job->vertex?"vs_5_0":"ps_5_0",0,0};
         uint64_t hash=shader_prepare_nonzero(rsx_shader_key_hash(&key));
         void* bytes=NULL;size_t count=0;
         EnterCriticalSection(&s_shader_prepare.lock);
@@ -121,7 +148,7 @@ static BOOL CALLBACK shader_prepare_initialize(PINIT_ONCE once,PVOID arg,PVOID* 
     (void)once;(void)arg;(void)result;
     const char* mode=getenv("RSX_SHADER_PREPARE");
     if(!mode || strcmp(mode,"1"))return TRUE;
-    shader_disk_ready();
+    shader_disk_ready();vp_compact_on();
     if(!s_shader_disk.enabled){fprintf(stderr,"[SHADERPREP] off: no disk cache\n");return TRUE;}
     SYSTEM_INFO info;GetSystemInfo(&info);
     unsigned count=rsx_fxc_default_threads(info.dwNumberOfProcessors);
@@ -138,6 +165,19 @@ static BOOL CALLBACK shader_prepare_initialize(PINIT_ONCE once,PVOID arg,PVOID* 
 static int shader_prepare_on(void)
 { InitOnceExecuteOnce(&s_shader_prepare_once,shader_prepare_initialize,NULL,NULL);return s_shader_prepare.count!=0; }
 
+/* Takes the job: queues it, or frees it if the program was seen before. */
+static int shader_prepare_queue(shader_prepare_job* job,uint64_t id)
+{
+    EnterCriticalSection(&s_shader_prepare.lock);
+    int fresh=!s_shader_prepare.stopping && shader_prepare_remember(id);
+    if(fresh){
+        if(s_shader_prepare.tail)s_shader_prepare.tail->next=job;else s_shader_prepare.head=job;
+        s_shader_prepare.tail=job;s_shader_prepare.queued++;WakeConditionVariable(&s_shader_prepare.work);
+    }
+    LeaveCriticalSection(&s_shader_prepare.lock);
+    if(!fresh)free(job);
+    return fresh;
+}
 /* Any thread. The bytes are copied before the call returns. */
 int rsx_shader_prepare_fragment(const void* ucode,u32 max_bytes,u32 ctrl,u32 cube_mask,
                                 const rsx_shader_prepare_depth* depth)
@@ -151,18 +191,28 @@ int rsx_shader_prepare_fragment(const void* ucode,u32 max_bytes,u32 ctrl,u32 cub
     cube_mask&=units|units<<16;
     if(depth && (!depth->width || !((units>>depth->unit)&1u)))depth=NULL;
     shader_prepare_job* job=(shader_prepare_job*)malloc(sizeof(*job)+bytes);if(!job)return 0;
-    memset(&job->depth,0,sizeof(job->depth));if(depth)job->depth=*depth;
-    job->next=NULL;job->ctrl=ctrl;job->cube_mask=cube_mask;job->bytes=bytes;memcpy(job->ucode,ucode,bytes);
-    EnterCriticalSection(&s_shader_prepare.lock);
-    int fresh=!s_shader_prepare.stopping &&
-              shader_prepare_remember(shader_prepare_id(structural,ctrl,cube_mask,depth!=NULL));
-    if(fresh){
-        if(s_shader_prepare.tail)s_shader_prepare.tail->next=job;else s_shader_prepare.head=job;
-        s_shader_prepare.tail=job;s_shader_prepare.queued++;WakeConditionVariable(&s_shader_prepare.work);
+    memset(job,0,sizeof(*job));if(depth)job->depth=*depth;
+    job->ctrl=ctrl;job->cube_mask=cube_mask;job->bytes=bytes;memcpy(job->ucode,ucode,bytes);
+    return shader_prepare_queue(job,shader_prepare_id(structural,ctrl,cube_mask,depth!=NULL));
+}
+/* Any thread. Guest (big-endian) words; slot = the store slot the program is
+ * linked for. The program ends where the renderer ends it. */
+int rsx_shader_prepare_vertex(const void* ucode,u32 max_bytes,u32 slot)
+{
+    if(!ucode || max_bytes<16u || slot>=512u || !shader_prepare_on())return 0;
+    if(max_bytes>(512u-slot)*16u)max_bytes=(512u-slot)*16u;
+    max_bytes&=~15u;
+    shader_prepare_job* job=(shader_prepare_job*)malloc(sizeof(*job)+max_bytes);if(!job)return 0;
+    memset(job,0,sizeof(*job));job->vertex=1;job->slot=slot;
+    const u8* in=(const u8*)ucode;
+    for(u32 i=0;i<max_bytes;i+=4){ /* the renderer's store holds little-endian words */
+        job->ucode[i]=in[i+3];job->ucode[i+1]=in[i+2];job->ucode[i+2]=in[i+1];job->ucode[i+3]=in[i];
     }
-    LeaveCriticalSection(&s_shader_prepare.lock);
-    if(!fresh)free(job);
-    return fresh;
+    job->bytes=rsx_vp_program_extent_instrs(job->ucode,max_bytes,slot)*16u;
+    if(!job->bytes || !(job->ucode[job->bytes-4u]&1u)){free(job);return 0;} /* no end instruction */
+    uint64_t id=14695981039346656037ull^((uint64_t)slot<<32);
+    for(u32 i=0;i<job->bytes;i++){id^=job->ucode[i];id*=1099511628211ull;}
+    return shader_prepare_queue(job,id);
 }
 /* Renderer: a worker may be compiling this very text. Waiting for it ends no
  * later than a second compile would; the caller then reads the disk cache. */

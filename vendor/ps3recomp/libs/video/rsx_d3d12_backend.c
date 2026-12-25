@@ -3018,13 +3018,15 @@ static int vp_compact_on(void)
 {
     static int on = -1;
     if (on < 0) {
+        int value;
         static const char* const full_only[] = {
             "VP_BYPASS", "VP_TESTTRI", "RSX_DBG_VTX", "RSX_DBG_SCALE",
             "RSX_DBG_TRACK", "VTX_DUMP", "IDX_DBG", "VTX_POS" };
         const char* e = getenv("RSX_VP_COMPACT");
-        on = e && e[0] == '1' && !e[1];
+        value = e && e[0] == '1' && !e[1];
         for (size_t i = 0; i < sizeof full_only / sizeof full_only[0]; i++)
-            if (getenv(full_only[i])) on = 0;
+            if (getenv(full_only[i])) value = 0;
+        on = value;   /* once: another thread may read it */
     }
     return on;
 }
@@ -3113,18 +3115,10 @@ static int vp_get_vs(const rsx_state* st)
 
     static char hlsl[262144];
     /* Branch targets are absolute VP slots; the decompiler decodes them
-     * relative to the base it was last given. A program starting at a
-     * nonzero slot otherwise gets targets aimed at the wrong blocks. */
-    rsx_vp_set_branch_base(vstart / 16u);
-    /* Declare only the inputs the program reads when that set is exact; the
-     * input layout and the uploads carry the same slots (vp_layout_begin). */
-    u32 input_mask = 0xFFFFu;
-    { rsx_vp_input_analysis an;
-      if (vp_compact_on() && rsx_vp_analyze_inputs(vuc, vlen, &an) > 0 && an.exact)
-          input_mask = an.input_mask & 0xFFFFu; }
-    int ni = input_mask == 0xFFFFu
-        ? rsx_vp_decompile(vuc, vlen, hlsl, sizeof hlsl)
-        : rsx_vp_decompile_compact_ex(vuc, vlen, 0u, input_mask, hlsl, sizeof hlsl);
+     * relative to the slot it is given. A program starting at a nonzero
+     * slot otherwise gets targets aimed at the wrong blocks. */
+    u32 input_mask;
+    int ni = vp_renderer_text(vuc, vlen, vstart / 16u, hlsl, sizeof hlsl, &input_mask);
     if (ni <= 0) return -1;
     if (rsx_env_once("VP_DUMP")) { static int _d=0; if (_d++ < 4) {
         FILE* f = fopen("vp2_dump.hlsl", _d==1 ? "w" : "a");
@@ -3180,7 +3174,11 @@ static int vp_get_vs(const rsx_state* st)
     }
     ID3DBlob* vb = NULL; ID3DBlob* e = NULL;
     char* disk_source=NULL;
+    const unsigned disk_before = shader_disk_hits; const double fxc_started = perf_now();
     HRESULT hr = shader_compile_vs(hlsl,&vb,&e,&disk_source);
+    if (shader_cache_stats() && shader_disk_hits == disk_before)
+        fprintf(stderr, "[SHADERPREP] compiled at a draw: vertex program hash=0x%08X ms=%.1f bytes=%u\n",
+                hash, (perf_now() - fxc_started) * 1000.0, vlen);
     if (e) e->lpVtbl->Release(e);
     if (FAILED(hr) || !vb) {
         static int _e=0; if (_e++<4) printf("[VP] per-draw VS compile FAIL (hash=0x%08X)\n", hash);

@@ -53,8 +53,8 @@ stay valid but unused.
 
 ## Programs compiled while the title loads
 
-RSX_SHADER_PREPARE=1 compiles fragment programs before their first draw. It is
-off by default, it needs the disk cache, and each build with the native frame
+RSX_SHADER_PREPARE=1 compiles fragment and vertex programs before their first
+draw. It is off by default, it needs the disk cache, and each build with the native frame
 time has it. No launcher flag sets it.
 
 The game reads all shaders of a track, a vehicle or a menu while it loads them
@@ -70,7 +70,12 @@ cache of the renderer, a PSO or the device. At the first draw the renderer finds
 an ordinary, fully checked disk entry. If a worker is compiling that same text
 at that moment, the renderer waits for it instead of compiling it again.
 
-The HLSL text also depends on draw state that the loader does not know: the
+A vertex program goes to rsx_shader_prepare_vertex() with the store slot it is
+linked for. Its text depends on nothing else, so each loaded one is found. The
+renderer and the workers make the text with one function (vp_renderer_text), and
+the decompiler keeps its working state per thread.
+
+The HLSL text of a fragment program also depends on draw state that the loader does not know: the
 alpha test, texel-space coordinates, render-target aliases and depth textures
 other than the shadow map. Such a variant compiles at its first draw, as before.
 

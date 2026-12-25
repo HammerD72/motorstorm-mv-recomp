@@ -59,7 +59,7 @@ def main():
  (mutant/'rsx_shader_disk_cache.h').write_text(h.replace(needle,'0'),encoding='utf-8')
  broken=build(fixtures/'rsx_shader_disk_cache.c','broken-integrity',['d3dcompiler','bcrypt'],first=[mutant]);cache=out/'integrity-cache';cache.mkdir();run([broken,cache],1)
  # Loaded programs compiled in the background, then read by the renderer as disk hits.
- def prepare(name,first=()):return build(fixtures/'shader_prepare.c',name,['d3dcompiler','bcrypt'],first=first,sources=[video/'rsx_fp_decompiler.c'])
+ def prepare(name,first=()):return build(fixtures/'shader_prepare.c',name,['d3dcompiler','bcrypt'],first=first,sources=[video/'rsx_fp_decompiler.c',video/'rsx_vp_decompiler.c'])
  exe=prepare('prepare')
  for mode in ('on','off','no-disk'):run([exe,out/('prepare-cache-'+mode),mode])
  h=(video/'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
@@ -72,7 +72,13 @@ def main():
   ('(depth?0x165667B19E3779F9ull:0u)','0u'),
    ('^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)',''),
    ('int fresh=!s_shader_prepare.stopping &&','int fresh='),
-   ('if(*slot==id)return 0;','if(*slot==id)return 1;'))):
+   ('if(*slot==id)return 0;','if(*slot==id)return 1;'),
+   ('job->ucode[i]=in[i+3];','job->ucode[i]=in[i];'),
+   ('job->vertex=1;job->slot=slot;','job->vertex=1;'),
+   ('job->vertex?"guest_vp2":"guest_fp"','"guest_fp"'),
+   ('*16u;\n    if(!job->bytes || !(job->ucode[job->bytes-4u]&1u))','*16u;\n    if(!job->bytes)'),
+   ('job->bytes=rsx_vp_program_extent_instrs(job->ucode,max_bytes,slot)*16u;','job->bytes=max_bytes;'),
+   ('    rsx_vp_set_branch_base(slot);\n',''))):
   assert h.count(needle)==1,needle
   mutant=out/f'mutant-prepare{number}';mutant.mkdir();(mutant/'rsx_shader_prepare_backend.h').write_text(h.replace(needle,broken_text),encoding='utf-8')
   run([prepare(f'broken-prepare{number}',[mutant]),out/f'prepare-cache-mutant{number}','on'],1)
