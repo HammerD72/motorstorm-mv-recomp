@@ -30,6 +30,8 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: Loaded fragment programs handed to the renderer
         run: python scripts/check_fragment_prepare.py
+      - name: Fragment programs keyed by the textures they sample
+        run: python scripts/check_rsx_fp_unit_inputs.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
@@ -506,6 +508,8 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: Loaded fragment programs handed to the renderer
         run: python scripts/check_fragment_prepare.py
+      - name: Fragment programs keyed by the textures they sample
+        run: python scripts/check_rsx_fp_unit_inputs.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
