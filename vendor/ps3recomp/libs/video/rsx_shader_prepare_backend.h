@@ -3,8 +3,10 @@
  * microcode; low-priority workers translate it, compile it and store the
  * bytecode in the checked disk cache. The renderer still owns the bytecode
  * cache, every PSO and every device object: it finds the result as an ordinary
- * disk hit. A program whose draw state gives another HLSL text (alpha test,
- * texel-space coordinates, aliases) compiles as before.
+ * disk hit. The caller names the cube and 3D units and, if the program reads a
+ * shadow map, the depth view that the renderer will use. A program whose draw
+ * state gives another HLSL text (alpha test, texel-space coordinates, aliases,
+ * another depth view) compiles as before.
  * RSX_SHADER_PREPARE=1 enables it; it needs the disk cache. */
 #ifndef RSX_SHADER_PREPARE_BACKEND_H
 #define RSX_SHADER_PREPARE_BACKEND_H
@@ -16,8 +18,11 @@
 #define RSX_SHADER_PREPARE_SEEN 8192u          /* power of two */
 #define RSX_SHADER_PREPARE_HLSL (256u*1024u)
 #define RSX_SHADER_PREPARE_WAIT_MS 2000u
+/* A depth texture read with a comparison sampler. width 0 = none. */
+typedef struct {u32 unit,width,height,resource_width,resource_height;} rsx_shader_prepare_depth;
 typedef struct shader_prepare_job {
-    struct shader_prepare_job* next;u32 ctrl,cube_mask,bytes;unsigned char ucode[1];
+    struct shader_prepare_job* next;u32 ctrl,cube_mask,bytes;
+    rsx_shader_prepare_depth depth;unsigned char ucode[1];
 } shader_prepare_job;
 static struct {
     CRITICAL_SECTION lock;CONDITION_VARIABLE work,done;
@@ -44,14 +49,23 @@ static int shader_prepare_remember(uint64_t id)
     }
     return 0;
 }
-static uint64_t shader_prepare_id(uint64_t structural,u32 ctrl,u32 cube_mask)
-{ return structural^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)^((uint64_t)cube_mask*0xC2B2AE3D27D4EB4Full); }
+static uint64_t shader_prepare_id(uint64_t structural,u32 ctrl,u32 cube_mask,int depth)
+{ return structural^(depth?0x165667B19E3779F9ull:0u)^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)^((uint64_t)cube_mask*0xC2B2AE3D27D4EB4Full); }
 
 static void shader_prepare_compile(unsigned slot,const shader_prepare_job* job,char* hlsl,
                                    rsx_fp_constant_block* block)
 {
     u32 constants=0;unsigned* result=&s_shader_prepare.failed;
-    int n=rsx_fp_decompile_buffered_ex(job->ucode,job->bytes,job->ctrl,job->cube_mask,
+    rsx_depth_sample_view view[16];memset(view,0,sizeof(view));
+    if(job->depth.width){
+        rsx_depth_sample_view* v=&view[job->depth.unit];v->enabled=v->compare=1;
+        v->width=job->depth.width;v->height=job->depth.height;
+        v->resource_width=job->depth.resource_width;v->resource_height=job->depth.resource_height;
+    }
+    int n=job->depth.width
+        ? rsx_fp_decompile_buffered_native_depth(job->ucode,job->bytes,job->ctrl,job->cube_mask,view,
+                                                 hlsl,RSX_SHADER_PREPARE_HLSL,&constants,block)
+        : rsx_fp_decompile_buffered_ex(job->ucode,job->bytes,job->ctrl,job->cube_mask,
                                        hlsl,RSX_SHADER_PREPARE_HLSL,&constants,block);
     if(n>0){
         rsx_shader_key key={hlsl,strlen(hlsl),"guest_fp","main","ps_5_0",0,0};
@@ -125,17 +139,23 @@ static int shader_prepare_on(void)
 { InitOnceExecuteOnce(&s_shader_prepare_once,shader_prepare_initialize,NULL,NULL);return s_shader_prepare.count!=0; }
 
 /* Any thread. The bytes are copied before the call returns. */
-int rsx_shader_prepare_fragment(const void* ucode,u32 max_bytes,u32 ctrl,u32 cube_mask)
+int rsx_shader_prepare_fragment(const void* ucode,u32 max_bytes,u32 ctrl,u32 cube_mask,
+                                const rsx_shader_prepare_depth* depth)
 {
-    if(!ucode || !max_bytes || !shader_prepare_on())return 0;
+    if(!ucode || !max_bytes || (depth && depth->unit>=16u) || !shader_prepare_on())return 0;
     if(max_bytes>RSX_SHADER_PREPARE_UCODE)max_bytes=RSX_SHADER_PREPARE_UCODE;
     u32 bytes=0;u64 structural=rsx_fp_structural_hash_sized((const u8*)ucode,max_bytes,0,&bytes);
     if(!structural || !bytes || bytes>max_bytes)return 0;
+    /* Like the renderer: a unit that the program does not sample is no input. */
+    const u32 units=rsx_fp_texture_units((const u8*)ucode,bytes);
+    cube_mask&=units|units<<16;
+    if(depth && (!depth->width || !((units>>depth->unit)&1u)))depth=NULL;
     shader_prepare_job* job=(shader_prepare_job*)malloc(sizeof(*job)+bytes);if(!job)return 0;
+    memset(&job->depth,0,sizeof(job->depth));if(depth)job->depth=*depth;
     job->next=NULL;job->ctrl=ctrl;job->cube_mask=cube_mask;job->bytes=bytes;memcpy(job->ucode,ucode,bytes);
     EnterCriticalSection(&s_shader_prepare.lock);
     int fresh=!s_shader_prepare.stopping &&
-              shader_prepare_remember(shader_prepare_id(structural,ctrl,cube_mask));
+              shader_prepare_remember(shader_prepare_id(structural,ctrl,cube_mask,depth!=NULL));
     if(fresh){
         if(s_shader_prepare.tail)s_shader_prepare.tail->next=job;else s_shader_prepare.head=job;
         s_shader_prepare.tail=job;s_shader_prepare.queued++;WakeConditionVariable(&s_shader_prepare.work);
@@ -161,10 +181,10 @@ static int shader_prepare_wait(const rsx_shader_key* key)
     return waited;
 }
 /* Diagnostics: was this program (with these inputs) handed over earlier? */
-static int shader_prepare_was_seen(uint64_t structural,u32 ctrl,u32 cube_mask)
+static int shader_prepare_was_seen(uint64_t structural,u32 ctrl,u32 cube_mask,int depth)
 {
     if(!s_shader_prepare.count)return 0;
-    uint64_t id=shader_prepare_nonzero(shader_prepare_id(structural,ctrl,cube_mask));int found=0;
+    uint64_t id=shader_prepare_nonzero(shader_prepare_id(structural,ctrl,cube_mask,depth));int found=0;
     EnterCriticalSection(&s_shader_prepare.lock);
     for(unsigned i=(unsigned)(id^(id>>32)),n=0;n<RSX_SHADER_PREPARE_SEEN;i++,n++){
         uint64_t v=s_shader_prepare.seen[i&(RSX_SHADER_PREPARE_SEEN-1u)];

@@ -3538,6 +3538,19 @@ static u32 dr_unnorm(const D3D12DrawRecord* dr, u32 dim[16][2])
         }
     return m;
 }
+/* Texture units that the program with this structural hash samples. The walk
+ * runs once per program; a slot that another program took is walked again. */
+static u32 vp_fp_units(u64 uhash, const u8* uc, u32 size)
+{
+    static struct { u64 hash; u32 units; } memo[2048];   /* render path is single-threaded */
+    const u32 slot = (u32)(uhash ^ (uhash >> 32)) & 2047u;
+    if (memo[slot].hash != uhash) {
+        memo[slot].units = rsx_fp_texture_units(uc, size);
+        memo[slot].hash = uhash;
+    }
+    return memo[slot].units;
+}
+
 static int off_rt_find(u32 off);   /* defined near the OffRT pool */
 /* The colour-target format a PSO for this draw must declare: the ACTUAL
  * resource the draw binds when it targets an offscreen surface (the pool may
@@ -3688,7 +3701,6 @@ static void guest_sampler_note_mask(u64 ucode_hash, u32 mask);
  * the startup pipeline (pass-through VS, w=0), so near mud patches never
  * rasterized and the depth pre-pass left stale colour ("mud slabs"). */
 #define VP_FP_UCODE_MAX 16384u
-_Static_assert(RSX_SHADER_PREPARE_UCODE==VP_FP_UCODE_MAX,"prepared programs use the renderer limit");
 typedef struct { u32 off; u32 size; u64 hash; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;
 static VPFP_snap s_fp_snap[VP_FPSNAP_MAX];   /* 8 MB */
 static u32 s_fp_snap_head;                   /* ring cursor */
@@ -3803,6 +3815,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
                                           u32 cmask, u32 cull, u64 bias_key, u32 cube_mask, u64 ds_key,
                                           u32 snap_idx, u16* out_fpc_n, const D3D12DrawRecord* dr)
 {
+    _Static_assert(RSX_SHADER_PREPARE_UCODE==VP_FP_UCODE_MAX,"prepared programs use the renderer limit");
     s_pso_sampler_mask = 0;
     s_pso_last_pso = NULL;
     s_pso_resolved = 0;
@@ -3815,7 +3828,6 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
             alias_mask |= 1u << u; alias_remap[u] = dr->tex[u].ctrl1;
         }
     }
-    u64 alias_key = rsx_texture_alias_key(alias_mask, alias_remap, 1u);
     const u64 native_depth_key = dr->depth_sample_mask ? rsx_depth_sample_key(dr->depth_view) : 0;
     if (nrt < 1) nrt = 1; if (nrt > 4) nrt = 4;
     if (rtfmt == 0) rtfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -3855,6 +3867,17 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     u64 uhash = snap ? snap->hash : rsx_fp_structural_hash_sized(uc, VP_FP_UCODE_MAX, 0, &usize);
     if (uhash == 0) { s_pso_resolved = 1; return NULL; }                    /* malformed ucode */
     s_perf_pso_hashbytes += (int)usize;
+    /* A texture that stays bound from an earlier draw is no input of a program
+     * that does not sample its unit. Left in, it gave the same program another
+     * HLSL text, a compile and a PSO for each such leftover. */
+    if (cube_mask | unnorm_mask | alias_mask) {
+        const u32 used = vp_fp_units(uhash, uc, usize);
+        cube_mask &= used | used << 16;
+        unnorm_mask &= used;
+        alias_mask &= used;
+        for (unsigned u = 0; u < 16; ++u) if (!(alias_mask & (1u << u))) alias_remap[u] = 0;
+    }
+    const u64 alias_key = rsx_texture_alias_key(alias_mask, alias_remap, 1u);
     int exp32 = (fp_ctrl & 0x40u) ? 1 : 0;
     /* Fold the unnormalized-scale state (mask + per-unit dims) into the key. */
     u32 unnorm_key = 0;
@@ -4123,7 +4146,8 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
         fprintf(stderr, "[SHADERPREP] compiled at a draw: fp=0x%08X ms=%.1f bytes=%u handed_over=%d any_cube=%d"
                 " ctrl=0x%X cube=0x%X alpha=%u unnorm=0x%X alias=0x%X native_depth=%d%c",
                 fp_addr, (perf_now() - fxc_started) * 1000.0, (unsigned)strlen(hlsl),
-                shader_prepare_was_seen(uhash, fp_ctrl, cube_mask), shader_prepare_was_seen(uhash, fp_ctrl, 0),
+                shader_prepare_was_seen(uhash, fp_ctrl, cube_mask, native_depth_key != 0),
+                shader_prepare_was_seen(uhash, fp_ctrl, 0, 0),
                 fp_ctrl, cube_mask, alpha_key, unnorm_mask, alias_mask, native_depth_key != 0, 10);
     if(shader_prefetch_active){
         if(pb)pb->lpVtbl->Release(pb);

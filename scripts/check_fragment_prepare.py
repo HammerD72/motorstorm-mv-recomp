@@ -19,18 +19,22 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/motorstorm/fragment_prepare.cpp"
 FIXTURES = ROOT / "scripts/fixtures"
 SWITCH = "RSX_SHADER_PREPARE"
+DEPTH = "RSX_DEPTH_TEXTURE"
 MUTANTS = (
     ("    game_original_program_read(context);\n", ""),
-    ("be32(blob) != kFragmentProfile", "be32(blob) == 0"),
+    ("be32(blob) != kMagic || ", ""),
+    (" || be32(blob + 4) != kFragment", ""),
     ("cube |= 1u << unit;", "cube |= 2u << unit;"),
     ("cube |= 1u << (16 + unit);", "cube |= 1u << unit;"),
     ("if (unit >= 16) continue;", "if (unit > 200) continue;"),
-    ("d[19] ? 0u : 0x40u", "d[19] ? 0x40u : 0u"),
-    ("d[20] ? 0x0Eu : 0u", "d[20] ? 0u : 0u"),
-    ("d[21] ? 0x80u : 0u", "d[21] ? 0u : 0u"),
-    ("ucode > size || bytes > size - ucode || ", "ucode > size || "),
-    (" || parameters > (size - array) / kParameterBytes", ""),
-    ("blob + ucode, bytes,", "blob, bytes,"),
+    ("shadow = {unit, ", "shadow = {unit + 1, "),
+    ("shadow.width ? &shadow : nullptr", "nullptr"),
+    ("kShadowSurface, kShadowSurface}", "kShadowSize, kShadowSize}"),
+    ("samplers > (size - list) / 8 || ", ""),
+    ("bytes > size - gpu - ucode || ", ""),
+    (" || bytes < 16", ""),
+    ("blob + gpu + ucode, bytes,", "blob + ucode, bytes,"),
+    ("be32(blob + gpu + 8)", "be32(blob + gpu + 4)"),
 )
 
 
@@ -56,7 +60,9 @@ def build(source, target):
 
 
 def passes(target, mode, value):
-    environment = {key: text for key, text in os.environ.items() if key != SWITCH}
+    environment = {key: text for key, text in os.environ.items() if key not in (SWITCH, DEPTH)}
+    if mode == "depth":
+        environment[DEPTH] = "1"
     if value is not None:
         environment[SWITCH] = value
     run = subprocess.run([str(target), mode], env=environment, capture_output=True, text=True, timeout=120)
@@ -70,11 +76,11 @@ def main():
         shutil.copyfile(FIXTURES / "fragment_prepare_api.h", folder / "ppu_recomp.h")
         target = folder / "fragment_prepare.exe"
         build(SOURCE, target)
-        for mode, value in (("off", None), ("off", "0"), ("on", "1")):
+        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("depth", "1")):
             good, output = passes(target, mode, value)
             if not good:
                 raise SystemExit(f"{SWITCH}={value}: failed\n{output}")
-            print(f"{SWITCH}={value}: passed")
+            print(f"{mode}, {SWITCH}={value}: passed")
         for number, (old, new) in enumerate(MUTANTS):
             if text.count(old) != 1:
                 raise SystemExit(f"mutant {number}: {old!r} occurs {text.count(old)} times")
@@ -82,7 +88,7 @@ def main():
             copy.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
             target = folder / f"mutant{number}.exe"
             build(copy, target)
-            if passes(target, "on", "1")[0]:
+            if passes(target, "depth", "1")[0]:
                 raise SystemExit(f"mutant {number} passed: {old!r}")
         print(f"{len(MUTANTS)} mutants fail")
     return 0

@@ -10,8 +10,9 @@
 
 void game_original_program_read(ppu_context*);
 extern "C" uint8_t* vm_base;
-extern "C" int rsx_shader_prepare_fragment(const void* ucode, std::uint32_t max_bytes,
-                                           std::uint32_t ctrl, std::uint32_t cube_mask);
+struct rsx_shader_prepare_depth { std::uint32_t unit, width, height, resource_width, resource_height; };
+extern "C" int rsx_shader_prepare_fragment(const void* ucode, std::uint32_t max_bytes, std::uint32_t ctrl,
+                                           std::uint32_t cube_mask, const rsx_shader_prepare_depth* depth);
 
 namespace {
 bool enabled() {
@@ -22,35 +23,66 @@ bool enabled() {
     return value;
 }
 
-std::uint32_t be32(const std::uint8_t* p) {
-    return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3];
+// The renderer reads shadow maps as depth textures only with RSX_DEPTH_TEXTURE=1.
+bool depth_textures() {
+    static const bool value = [] {
+        const char* mode = std::getenv("RSX_DEPTH_TEXTURE");
+        return mode && !std::strcmp(mode, "1");
+    }();
+    return value;
 }
 
-// The compiled program is a CgBinaryProgram: eight header words, then parameters
-// of 48 bytes, the FP description and the microcode. All offsets are from its start.
-constexpr std::uint32_t kFragmentProfile = 7004, kParameterBytes = 48;
-constexpr std::uint32_t kSampler3D = 1067, kSamplerCube = 1069, kTextureUnit0 = 2048;
+std::uint32_t be16(const std::uint8_t* p) { return std::uint32_t(p[0]) << 8 | p[1]; }
+std::uint32_t be32(const std::uint8_t* p) { return be16(p) << 16 | be16(p + 2); }
+
+// The title's own program format, "SHO" 8, all offsets from its start:
+//   +0x04 u32 kind, 1 = fragment program
+//   +0x0E u16 number of samplers
+//   +0x14 u16 offset of the samplers, 8 bytes each: u32 name hash, u16 0, u16 texture unit
+//   +0x16 u16 offset of the GPU part: u32 microcode bytes, u32 input mask, u32 shader control,
+//         u32 0, u32 offset of the microcode from the GPU part
+constexpr std::uint32_t kMagic = 0x53484F08, kFragment = 1, kHeaderBytes = 0x18, kGpuBytes = 0x14;
+
+// The name hash is the inverted CRC-32 of the sampler name. The format does not
+// say which samplers are cube or volume textures; in this title the name does.
+constexpr std::uint32_t kCubeNames[] = {
+    0x779FE08A,  // diffuseMap (light probe)
+    0xBDC2AFC4,  // specularMap (light probe)
+    0x0DEF1D51,  // mudDistributionMap
+};
+constexpr std::uint32_t kVolumeNames[] = {
+    0x9F7BF7D4,  // particleNormalMap3D
+    0x22AC0F24,  // particleDiffuseMap3D
+    0xC27673C0,  // ambOccVol
+};
+constexpr std::uint32_t kShadowName = 0x1F036CE0;  // shadMap
+// Every shadow pass draws 1024x1024 into a surface that the renderer keeps at 2048x2048.
+constexpr std::uint32_t kShadowSize = 1024, kShadowSurface = 2048;
+
+template <std::size_t N> bool among(const std::uint32_t (&names)[N], std::uint32_t name) {
+    for (std::uint32_t candidate : names)
+        if (candidate == name) return true;
+    return false;
+}
 
 void prepare(const std::uint8_t* blob, std::uint32_t size) {
-    if (size < 32 || be32(blob) != kFragmentProfile) return;
-    const std::uint32_t parameters = be32(blob + 12), array = be32(blob + 16), description = be32(blob + 20);
-    const std::uint32_t bytes = be32(blob + 24), ucode = be32(blob + 28);
-    if (ucode > size || bytes > size - ucode || bytes < 16 || description > size || size - description < 22) return;
-    if (array > size || parameters > (size - array) / kParameterBytes) return;
+    if (size < kHeaderBytes || be32(blob) != kMagic || be32(blob + 4) != kFragment) return;
+    const std::uint32_t samplers = be16(blob + 0x0E), list = be16(blob + 0x14), gpu = be16(blob + 0x16);
+    if (list > size || samplers > (size - list) / 8 || gpu > size || size - gpu < kGpuBytes) return;
+    const std::uint32_t bytes = be32(blob + gpu), ctrl = be32(blob + gpu + 8), ucode = be32(blob + gpu + 16);
+    if (ucode > size - gpu || bytes > size - gpu - ucode || bytes < 16) return;
     std::uint32_t cube = 0;
-    for (std::uint32_t i = 0; i < parameters; ++i) {
-        const std::uint8_t* p = blob + array + i * kParameterBytes;
-        const std::uint32_t type = be32(p), unit = be32(p + 4) - kTextureUnit0;
+    rsx_shader_prepare_depth shadow = {};
+    for (std::uint32_t i = 0; i < samplers; ++i) {
+        const std::uint8_t* sampler = blob + list + 8 * i;
+        const std::uint32_t name = be32(sampler), unit = be16(sampler + 6);
         if (unit >= 16) continue;
-        if (type == kSamplerCube) cube |= 1u << unit;
-        if (type == kSampler3D) cube |= 1u << (16 + unit);
+        if (among(kCubeNames, name)) cube |= 1u << unit;
+        if (among(kVolumeNames, name)) cube |= 1u << (16 + unit);
+        if (name == kShadowName && depth_textures())
+            shadow = {unit, kShadowSize, kShadowSize, kShadowSurface, kShadowSurface};
     }
-    // The shader-control word as cellGcmSetFragmentProgram builds it: registers,
-    // 32-bit exports, depth replace and pixel kill.
-    const std::uint8_t* d = blob + description;
-    const std::uint32_t ctrl = std::uint32_t(d[18]) << 24 | 0x400u | (d[19] ? 0u : 0x40u) |
-                               (d[20] ? 0x0Eu : 0u) | (d[21] ? 0x80u : 0u);
-    rsx_shader_prepare_fragment(blob + ucode, bytes, ctrl, cube);
+    rsx_shader_prepare_fragment(blob + gpu + ucode, bytes, ctrl, cube, shadow.width ? &shadow : nullptr);
 }
 }
 

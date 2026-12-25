@@ -42,6 +42,19 @@ static u32 program(unsigned instructions,int constant,int value)
 static char text[262144];static rsx_fp_constant_block block;
 static const char* renderer_text(void)
 { u32 n=0;CHECK(rsx_fp_decompile_buffered_ex(code,sizeof code,0x440u,0,text,sizeof text,&n,&block)>0);return text; }
+/* One texture read of `unit` with the first texture coordinates. */
+static u32 sampler(unsigned unit)
+{
+ memset(code,0,sizeof code);word(code,0x17000000u|(unit<<17)|(4u<<13)|0x1E01u);
+ word(code+4,1u|0x1C9DC000u);word(code+8,0);word(code+12,0);return 16;
+}
+static const rsx_shader_prepare_depth shadow={13,64,64,128,128};
+static const char* typed_text(u32 cube,const rsx_depth_sample_view* view)
+{
+ u32 n=0;int k=view?rsx_fp_decompile_buffered_native_depth(code,sizeof code,0x440u,cube,view,text,sizeof text,&n,&block)
+                   :rsx_fp_decompile_buffered_ex(code,sizeof code,0x440u,cube,text,sizeof text,&n,&block);
+ CHECK(k>0);CHECK(strstr(text,view?"SampleCmpLevelZero":"TextureCube"));return text;
+}
 static void drain(unsigned done)
 {
  for(int i=0;i<2000;i++){
@@ -73,32 +86,47 @@ int main(int argc,char** argv)
  entered=CreateEventA(NULL,FALSE,FALSE,NULL);release_worker=CreateEventA(NULL,FALSE,FALSE,NULL);
  u32 bytes=program(2,1,7);
  if(!on){
-  CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0));CHECK(!s_shader_prepare.count);
+  CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));CHECK(!s_shader_prepare.count);
   owner_gets(renderer_text(),1);CHECK(worker_compiles==0);shader_prepare_finish();
   printf("PASS shader prepare %s\n",argv[2]);return 0;
  }
  /* A handed-over program is an ordinary disk hit at its first draw. */
- CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0));
+ CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));
  /* The caller may change the bytes at once. Other constants are the same program. */
- bytes=program(2,1,9);CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0));
+ bytes=program(2,1,9);CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));
  drain(1);CHECK(worker_compiles==1 && s_shader_prepare.compiled==1);owner_gets(renderer_text(),0);
- CHECK(shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,0));
- CHECK(!shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,4));
+ CHECK(shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,0,0));
+ CHECK(!shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,4,0));
+ CHECK(!shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,0,1));
  /* Another shader control is another program. */
- CHECK(rsx_shader_prepare_fragment(code,bytes,0x400u,0));drain(2);CHECK(s_shader_prepare.compiled==2);
+ CHECK(rsx_shader_prepare_fragment(code,bytes,0x400u,0,NULL));drain(2);CHECK(s_shader_prepare.compiled==2);
  /* The renderer needs a program while a worker compiles it: one compile in all. */
- bytes=program(5,1,3);hold=1;CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0));
+ bytes=program(5,1,3);hold=1;CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));
  CHECK(WaitForSingleObject(entered,10000)==WAIT_OBJECT_0);
  HANDLE t=CreateThread(NULL,0,let_go,NULL,0,NULL);
  owner_gets(renderer_text(),0);CHECK(worker_compiles==3 && s_shader_prepare.waits==1);
  WaitForSingleObject(t,INFINITE);CloseHandle(t);hold=0;
+ /* Cube and depth marks count only for units that the program samples, as in the renderer. */
+ bytes=program(3,1,5);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0xC004u|1u<<17,&shadow));
+ drain(4);CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));owner_gets(renderer_text(),0);
+ bytes=sampler(2);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0xC004u,NULL));drain(5);
+ owner_gets(typed_text(4u,NULL),0);
+ bytes=sampler(13);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0xC004u,&shadow));drain(6);
+ {rsx_depth_sample_view view[16];memset(view,0,sizeof view);
+  view[13].enabled=view[13].compare=1;view[13].width=view[13].height=64;view[13].resource_width=view[13].resource_height=128;
+  owner_gets(typed_text(0,view),0);
+  /* What the text does not hold does not matter: comparison function and filter. */
+  view[13].func=3;view[13].linear=1;owner_gets(typed_text(0,view),0);
+  view[13].width=32;owner_gets(typed_text(0,view),1);}
+ CHECK(shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,0,1));
+ {rsx_shader_prepare_depth bad=shadow;bad.unit=16;CHECK(!rsx_shader_prepare_fragment(code,bytes,0x400u,0,&bad));}
  /* A program that never came through the loader compiles as before. */
  program(7,1,1);owner_gets(renderer_text(),1);
  /* Refusals: no bytes, no end instruction. */
- CHECK(!rsx_shader_prepare_fragment(NULL,16,0x440u,0));CHECK(!rsx_shader_prepare_fragment(code,0,0x440u,0));
- program(9,1,1);CHECK(!rsx_shader_prepare_fragment(code,32,0x440u,0));
- for(unsigned i=20;i<60;i++){bytes=program(i,1,1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0));}
+ CHECK(!rsx_shader_prepare_fragment(NULL,16,0x440u,0,NULL));CHECK(!rsx_shader_prepare_fragment(code,0,0x440u,0,NULL));
+ program(9,1,1);CHECK(!rsx_shader_prepare_fragment(code,32,0x440u,0,NULL));
+ for(unsigned i=20;i<60;i++){bytes=program(i,1,1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));}
  shader_prepare_finish();CHECK(!s_shader_prepare.head);
- CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0));
+ CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
  printf("PASS shader prepare on\n");return 0;
 }

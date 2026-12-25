@@ -1,4 +1,4 @@
-// Authored Cg program blobs for src/motorstorm/fragment_prepare.cpp. No game data.
+// Authored program blobs in the title's "SHO" layout for src/motorstorm/fragment_prepare.cpp. No game data.
 #include "ppu_recomp.h"
 #include <cstdio>
 #include <cstring>
@@ -11,11 +11,14 @@ extern "C" { std::uint8_t* vm_base = memory.data(); }
 static const std::uint32_t kProgram = 0x100, kBlob = 0x1000;
 static std::vector<std::uint8_t> loaded;
 static int originals, calls;
+struct rsx_shader_prepare_depth { std::uint32_t unit, width, height, resource_width, resource_height; };
 static std::uint32_t seen_offset, seen_bytes, seen_ctrl, seen_cube;
+static rsx_shader_prepare_depth seen_depth;
 
 static void put32(std::uint8_t* p, std::uint32_t v) {
     p[0] = std::uint8_t(v >> 24); p[1] = std::uint8_t(v >> 16); p[2] = std::uint8_t(v >> 8); p[3] = std::uint8_t(v);
 }
+static void put16(std::uint8_t* p, std::uint32_t v) { p[0] = std::uint8_t(v >> 8); p[1] = std::uint8_t(v); }
 // The game function reads the blob, stores its address and size, and may change r3.
 void game_original_program_read(ppu_context* context) {
     ++originals;
@@ -24,24 +27,23 @@ void game_original_program_read(ppu_context* context) {
     put32(memory.data() + kProgram + 8, std::uint32_t(loaded.size()));
     context->gpr[3] = 0xDEAD;
 }
-extern "C" int rsx_shader_prepare_fragment(const void* ucode, std::uint32_t bytes, std::uint32_t ctrl, std::uint32_t cube) {
-    ++calls;
+extern "C" int rsx_shader_prepare_fragment(const void* ucode, std::uint32_t bytes, std::uint32_t ctrl, std::uint32_t cube,
+                                           const rsx_shader_prepare_depth* depth) {
+    ++calls; seen_depth = depth ? *depth : rsx_shader_prepare_depth{};
     seen_offset = std::uint32_t(static_cast<const std::uint8_t*>(ucode) - memory.data() - kBlob);
     seen_bytes = bytes; seen_ctrl = ctrl; seen_cube = cube;
     return 1;
 }
-struct Sampler { std::uint32_t type, unit; };
-static std::vector<std::uint8_t> blob(std::uint32_t profile, const std::vector<Sampler>& samplers, std::uint8_t registers,
-                                      std::uint8_t h0, std::uint8_t depth, std::uint8_t kill) {
-    const std::uint32_t array = 32, count = std::uint32_t(samplers.size()), program = array + 48 * count, ucode = program + 32, size = 48;
-    std::vector<std::uint8_t> b(ucode + size);
-    const std::uint32_t words[8] = {profile, 6, std::uint32_t(b.size()), count, array, program, size, ucode};
-    for (int i = 0; i < 8; ++i) put32(&b[i * 4], words[i]);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        put32(&b[array + 48 * i], samplers[i].type);
-        put32(&b[array + 48 * i + 4], 2048 + samplers[i].unit);
-    }
-    b[program + 18] = registers; b[program + 19] = h0; b[program + 20] = depth; b[program + 21] = kill;
+struct Sampler { std::uint32_t name, unit; };
+static const std::uint32_t kConstants = 2;
+static std::vector<std::uint8_t> blob(std::uint32_t kind, const std::vector<Sampler>& samplers, std::uint32_t ctrl) {
+    const std::uint32_t count = std::uint32_t(samplers.size()), list = 0x18 + 12 * kConstants, gpu = list + 8 * count, size = 48;
+    std::vector<std::uint8_t> b(gpu + 0x20 + size);
+    put32(&b[0], 0x53484F08); put32(&b[4], kind); put32(&b[8], 0x20000);
+    put16(&b[0x0C], kConstants); put16(&b[0x0E], count);
+    put16(&b[0x10], 0x18); put16(&b[0x12], 0x18); put16(&b[0x14], list); put16(&b[0x16], gpu);
+    for (std::uint32_t i = 0; i < count; ++i) { put32(&b[list + 8 * i], samplers[i].name); put16(&b[list + 8 * i + 6], samplers[i].unit); }
+    put32(&b[gpu], size); put32(&b[gpu + 4], 0xFFFE); put32(&b[gpu + 8], ctrl); put32(&b[gpu + 16], 0x20);
     return b;
 }
 static bool load(const std::vector<std::uint8_t>& data) {
@@ -52,29 +54,37 @@ static bool load(const std::vector<std::uint8_t>& data) {
 }
 #define CHECK(x) do { if (!(x)) { std::printf("line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
+static const std::uint32_t kDiffuse = 0x779FE08A, kSpecular = 0xBDC2AFC4, kMud = 0x0DEF1D51, kNormal3D = 0x9F7BF7D4,
+                           kDiffuse3D = 0x22AC0F24, kOcclusion = 0xC27673C0, kShadow = 0x1F036CE0, kBase = 0x5B3909D5;
+
 int main(int argc, char** argv) {
-    const auto plain = blob(7004, {{1066, 0}, {1069, 2}, {1067, 1}, {1045, 5}, {1069, 100}}, 3, 0, 0, 0);
+    const auto plain = blob(1, {{kBase, 0}, {kDiffuse, 14}, {kSpecular, 15}, {kMud, 2}, {kNormal3D, 1}, {kDiffuse3D, 4},
+                                {kOcclusion, 5}, {kShadow, 13}, {kDiffuse, 100}}, 0x03008440u);
     if (argc > 1 && !std::strcmp(argv[1], "off")) {
         CHECK(load(plain) && calls == 0);
         std::puts("fragment prepare: passed"); return 0;
     }
     CHECK(load(plain) && calls == 1);
-    CHECK(seen_offset == 32 + 48 * 5 + 32 && seen_bytes == 48);
-    CHECK(seen_cube == ((1u << 2) | (1u << 17)));        // unit 100 and other types are ignored
-    CHECK(seen_ctrl == (0x03000000u | 0x440u));          // 32-bit exports
-    CHECK(load(blob(7004, {}, 2, 1, 0, 0)) && calls == 1 && seen_ctrl == 0x02000400u && seen_cube == 0);
-    CHECK(load(blob(7004, {}, 2, 1, 1, 0)) && seen_ctrl == 0x0200040Eu);
-    CHECK(load(blob(7004, {}, 2, 1, 0, 1)) && seen_ctrl == 0x02000480u);
-    CHECK(load(blob(7003, {}, 2, 0, 0, 0)) && calls == 0);   // a vertex program
+    CHECK(seen_offset == 0x18 + 24 + 8 * 9 + 0x20 && seen_bytes == 48);
+    CHECK(seen_cube == 0x0032C004u);                     // cube 2, 14, 15; volume 1, 4, 5; unit 100 is ignored
+    CHECK(seen_ctrl == 0x03008440u);
+    if (argc > 1 && !std::strcmp(argv[1], "depth"))
+        CHECK(seen_depth.unit == 13 && seen_depth.width == 1024 && seen_depth.height == 1024 &&
+              seen_depth.resource_width == 2048 && seen_depth.resource_height == 2048);
+    else
+        CHECK(seen_depth.width == 0);
+    CHECK(load(blob(1, {{kBase, 0}}, 0x0200040Eu)) && calls == 1 && seen_ctrl == 0x0200040Eu && seen_cube == 0 && seen_depth.width == 0);
+    CHECK(load(blob(1, {}, 0x02000400u)) && calls == 1 && seen_cube == 0);
+    CHECK(load(blob(0, {}, 0x02000400u)) && calls == 0);   // a vertex program
+    auto bad = plain; bad[3] = 7; CHECK(load(bad) && calls == 0);
     // A field that points outside the blob gives no call.
-    for (int word : {3, 4, 5, 6, 7}) {
-        auto bad = plain; put32(&bad[word * 4], 0x7FFFFFF0u);
-        CHECK(load(bad) && calls == 0);
-        put32(&bad[word * 4], 0xFFFFFFF0u);
-        CHECK(load(bad) && calls == 0);
-    }
+    for (std::uint32_t at : {0x0Eu, 0x14u, 0x16u}) { bad = plain; put16(&bad[at], 0xFFF0); CHECK(load(bad) && calls == 0); }
+    const std::uint32_t gpu = 0x18 + 24 + 8 * 9;
+    for (std::uint32_t at : {gpu, gpu + 16})
+        for (std::uint32_t value : {0x7FFFFFF0u, 0xFFFFFFF0u}) { bad = plain; put32(&bad[at], value); CHECK(load(bad) && calls == 0); }
+    bad = plain; put32(&bad[gpu], 0); CHECK(load(bad) && calls == 0);
     auto cut = plain; cut.resize(cut.size() - 1); CHECK(load(cut) && calls == 0);
-    cut.resize(31); CHECK(load(cut) && calls == 0);
+    cut.resize(0x17); CHECK(load(cut) && calls == 0);
     std::puts("fragment prepare: passed");
     return 0;
 }

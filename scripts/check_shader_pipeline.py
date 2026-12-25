@@ -65,7 +65,11 @@ def main():
  h=(video/'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
  for number,(needle,broken_text) in enumerate((
    ('s_shader_prepare.compiling[slot]=hash;','s_shader_prepare.compiling[slot]=0;'),
-   ('job->ctrl,job->cube_mask,\n','0u,job->cube_mask,\n'),
+   ('rsx_fp_decompile_buffered_ex(job->ucode,job->bytes,job->ctrl,','rsx_fp_decompile_buffered_ex(job->ucode,job->bytes,0u,'),
+  ('cube_mask&=units|units<<16;',''),
+  ('if(depth && (!depth->width || !((units>>depth->unit)&1u)))depth=NULL;',''),
+  ('v->resource_width=job->depth.resource_width;','v->resource_width=job->depth.width;'),
+  ('(depth?0x165667B19E3779F9ull:0u)','0u'),
    ('^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)',''),
    ('int fresh=!s_shader_prepare.stopping &&','int fresh='),
    ('if(*slot==id)return 0;','if(*slot==id)return 1;'))):
