@@ -9,6 +9,7 @@
 #ifndef RSX_SHADER_PREPARE_BACKEND_H
 #define RSX_SHADER_PREPARE_BACKEND_H
 #include "rsx_shader_disk_backend.h"
+#include "rsx_fp_decompiler.h"
 #include "rsx_fxc_pool.h"
 #define RSX_SHADER_PREPARE_THREADS_MAX 16
 #define RSX_SHADER_PREPARE_UCODE 16384u        /* the decompiler limit of the renderer */
