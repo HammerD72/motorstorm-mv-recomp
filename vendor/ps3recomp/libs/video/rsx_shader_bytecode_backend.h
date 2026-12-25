@@ -32,6 +32,9 @@ static HRESULT fp_compile_cached(u32 fp,const char* source,ID3DBlob** blob,ID3DB
         return E_PENDING;
     }
     s_fp_bytecode_misses++;HRESULT hr;
+#ifdef RSX_SHADER_PREPARE_BACKEND_H
+    shader_prepare_wait(&key);  /* then an ordinary disk hit */
+#endif
     if(shader_disk_load(&key,blob)){hr=S_OK;s_fp_disk_origin=1;}
     else if(shader_claim(&key,blob)){hr=S_OK;shader_disk_store(&key,*blob);}
     else{
