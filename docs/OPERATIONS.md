@@ -1888,7 +1888,9 @@ The batch build binds the lifted function `0x88F8` of SPU image 210. Mode 1
 prints `[native-visibility-batch] completed=N compared=0 fallbacks=0` at the
 first native run and then each 1024 runs. An unsupported state prints
 `[native-visibility-batch] ORIGINAL fallback=N reason=<reason>` (the first 8,
-then each 4096) and runs the original. Shadow mode aborts on
+then each 4096) and runs the original. Shadow mode prints
+`[native-visibility-batch] SHADOW compared=N` at the first comparison and then
+each 16384. Shadow mode aborts on
 `NATIVE_VISIBILITY_BATCH_SHADOW_MISMATCH`.
 In the same race run the batch completed 145,408 native runs with
 `fallbacks=4684` (reason `flushing batch`), so 96.9 % of its calls ran the
