@@ -44,7 +44,7 @@ std::uint32_t be32(const std::uint8_t* p) { return be16(p) << 16 | be16(p + 2); 
 //         u32 0, u32 offset of the microcode from the GPU part
 //         of a vertex program: u16 instructions, u16 first store slot, u32 registers, u32 input mask,
 //         u32 output mask, u16 end and u16 offset of the microcode from the GPU part
-constexpr std::uint32_t kMagic = 0x53484F08, kVertex = 0, kFragment = 1, kHeaderBytes = 0x18, kGpuBytes = 0x14;
+enum : std::uint32_t { kMagic = 0x53484F08, kVertex = 0, kFragment = 1, kHeaderBytes = 0x18, kGpuBytes = 0x14 };
 
 // The name hash is the inverted CRC-32 of the sampler name. The format does not
 // say which samplers are cube or volume textures; in this title the name does.

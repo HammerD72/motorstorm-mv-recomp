@@ -22,7 +22,7 @@ SWITCH = "RSX_SHADER_PREPARE"
 DEPTH = "RSX_DEPTH_TEXTURE"
 MUTANTS = (
     ("    game_original_program_read(context);\n", ""),
-    (" || be32(blob) != kMagic", ""),
+    (" || be32(blob) != kMagic", " || kMagic == 0"),
     ("    if (kind != kFragment) return;\n", ""),
     ("if (kind == kVertex) return", "if (kind == 9) return"),
     ("!bytes || end", "end"),
