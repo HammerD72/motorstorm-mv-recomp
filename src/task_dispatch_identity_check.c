@@ -42,6 +42,11 @@ uint64_t spu_workload_fingerprint(const void *data, size_t size) {
     g_ydkj_real_taskid = 7;
     return image[0];
 }
+
+/* The dispatcher reads task images through the memo wrapper; same interleaving. */
+uint64_t spu_workload_fingerprint_task(const void *data, size_t size) {
+    return spu_workload_fingerprint(data, size);
+}
 static unsigned long long loadtime_us(void) { return 0; }
 static int loadtime_on(void) { return 0; }
 static void loadtime_event(const char *a, const char *b) { (void)a; (void)b; }
