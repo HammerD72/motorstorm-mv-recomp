@@ -191,8 +191,7 @@ const char* admission(const spu_context* ctx, unsigned& count) {
         return "stack frame";
     count = spu_preferred_u32(&ctx->gpr[83]);
     if (!game_visibility_batch_code_matches(ctx)) return "code/data identity";
-    if (!motorstorm_us_visibility_nonflushing(ctx->ls, count)) return "flushing batch";
-    return nullptr;
+    return motorstorm_us_visibility_refusal(ctx->ls, count);
 }
 
 void original(spu_context* ctx, const char* reason) {
