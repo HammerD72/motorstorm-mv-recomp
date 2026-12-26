@@ -1736,6 +1736,14 @@ not work with `RSX_GPU_SCALE`; the runtime reports either case once and uses 1.
 Each step above 1 adds one more segment to the vertex and constant upload
 buffers. See [VENDOR.md](VENDOR.md), section "Batches in flight".
 
+`--rsx-switch RSX_REPLAY_THREAD=1` gives the renderer a helper thread. The
+helper turns a recorded batch into D3D12 commands while the render thread
+already records the next one. Unset or 0 keeps this work on the render thread.
+The switch needs `RSX_BATCHES_IN_FLIGHT=2` or `3`. It turns itself off with
+`RSX_GPU_SCALE`, with the per-draw statistics and with the capture switches,
+and the log says why (`[REPLAY] off: ...`). See [VENDOR.md](VENDOR.md),
+section "The replay helper".
+
 `--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
 (default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits
 through the capacity path. With the default, a race frame fills the batch two

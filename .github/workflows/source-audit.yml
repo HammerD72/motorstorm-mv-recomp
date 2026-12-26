@@ -99,6 +99,8 @@ jobs:
         run: python scripts/check_rsx_batch_ring.py --mutants
       - name: Vertex helper thread
         run: python scripts/check_rsx_vertex_worker.py
+      - name: Replay helper, pending list of two batches and its joins
+        run: python scripts/check_rsx_replay_thread.py --mutants
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -695,6 +697,8 @@ jobs:
         run: python scripts/check_rsx_batch_ring.py --mutants
       - name: Vertex helper thread
         run: python scripts/check_rsx_vertex_worker.py
+      - name: Replay helper, pending list of two batches and its joins
+        run: python scripts/check_rsx_replay_thread.py --mutants
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
