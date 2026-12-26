@@ -779,6 +779,18 @@ no copy of the surface and no wait for a recorded draw. The GPU keeps the
 paint draws. The native depth query of the game takes its four bytes
 through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 
+The deformation level 0 sits at a different offset on each track:
+`00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
+#02, "Judgement Day"). A fixed list leaves the buffer off on the other
+tracks, and the depth queries wait for GPU copies again. The word `auto`
+in `RSX_DEFORM_TARGETS` (alone, or next to offsets: `00A80500,auto`)
+lists the target of the loaded track. When a draw sets up its colour
+target, the backend lists the offset of the one target with the B8 layout,
+pitch 4096 and a 4096 x 4096 clip, before its first clear or paint. It
+prints `[DEFORM] auto: target <n> at offset <offset>`. The list holds
+`RSX_DEFORM_TARGETS_MAX` (4) offsets; a full list keeps them and prints
+one line. Without `auto` the list is as before.
+
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
 target as the texture and as the render target of the draw, so the GPU
@@ -3870,7 +3882,8 @@ combined `3df23866`. Its focused regression was published modular `d8dfc805`
 and cherry-picked into that combined commit.
 After the merge of `main` (commit `57eda4b`, "perf(ppu): vectorize lifted VMX
 float ops") the lifter emits `ppu_vx_madd` and `ppu_vx_nmsub` for these two
-opcodes. They use separate multiply and add. `check_ppu_vmx_float.py` covers
+opcodes. They used separate multiply and add; they are fused again since
+"PPU float results that match the console" below. `check_ppu_vmx_float.py` covers
 that emission. The lifter no longer includes `runtime/ppu/ppu_vmx.h`. The
 merge removed that header and `check_ppu_vmx_fused.py` from this repository,
 because no code used them. `check_deformation_projection.py` keeps the exact
@@ -4419,8 +4432,9 @@ arithmetic. It does not guarantee the same payload for two NaN operands.
 byte-swapped scalar lanes each. They now call `ppu_vx_add`, `ppu_vx_sub`,
 `ppu_vx_madd` and `ppu_vx_nmsub` from the source preamble. With SSE2 each one
 loads, byte-swaps, computes and stores the whole vector: the same
-single-precision operations in the same order (the product is still rounded
-before the add or subtract) under the same MXCSR. Without SSE2, or with
+single-precision operations in the same order under the same MXCSR
+(`vmaddfp` and `vnmsubfp`: fused since "PPU float results that match the
+console" below). Without SSE2, or with
 `PPU_VX_SCALAR`, the helpers are the old per-lane loops. A lift has to be
 regenerated to use them. `vrefp` and `vrsqrtefp` are unchanged.
 
@@ -4573,6 +4587,14 @@ Four changes reduce CPU work on `frame_clock`:
   against the scalar reference across all 256 byte values, all 65,536 16-bit
   values, `f32` edge values, `cmp`, unaligned strides, 1..4 components,
   page-crossing MAIN IO, frequency dividers, and six source mutants.
+- **Streams with a frequency divider (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)**:
+  a divide stream decodes each element once and copies it to the vertices that
+  share it. A modulo stream takes the linear path when the tile holds no
+  restart, and counts up instead of dividing when it does. The staging tile
+  keeps the constant slots from one tile to the next. A range whose index
+  wraps keeps the old path. The values are the same: `test_frequency_runs` of
+  the check above compares each type with 14 dividers, 13 start vertices and
+  7 counts against the reference fetch, with 11 more mutants. No switch.
 - **`vp_record_cb` and FP snapshot reuse (`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`, `rsx_fp_decompiler.c`)**:
   Reads `c00` in `vp_record_cb` from `st->vertex_constants[0][0]` instead of
   write-combined upload memory and caches `VP_NOFIXPROJ`, `VP_FIXPROJ`, and
@@ -6255,6 +6277,46 @@ use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
 
+## Cube textures rendered as six offscreen faces (#537)
+
+Reason: MotorStorm keeps the mud of each vehicle in a 32x32 A8R8G8B8 cube
+map. `VehicleMud` and `VehicleMudRenderable` draw the splats into it face by
+face, and the six faces lie one face size apart (0x1000 for 32x32 A8R8G8B8).
+The vehicle and rider fragment programs sample it on one unit as a cube. In
+the backend each face is an offscreen target. The texture bind matched face 0
+by offset (`off_rt_find`) and wrote a Texture2D view into a slot that the HLSL
+declares as TextureCube. That view is invalid and reads nothing, so the rider
+and the vehicle never got dirty.
+
+Change, with `RSX_RT_CUBE=1`:
+
+1. In the pre-pass, a unit with the cube bit (and `RSX_CUBE_TEX` on) whose
+   raw offset is an offscreen target looks up the other five faces at
+   `off + n * stride`. The stride is the face size of the target, rounded up
+   to 128 bytes. All six faces must be resident with one size and format.
+2. `rt_cube_get` keeps one 6-slice resource per base offset (at most 64) and
+   recreates it when the size or format changes. The unit binds a TextureCube
+   view of it.
+3. At draw time `rt_cube_refresh` copies each face whose `gpu_generation` or
+   resource changed since the last copy into its slice, then the cube goes to
+   the pixel shader state. A face that is a colour target of the draw keeps
+   its last copy.
+4. When a face is missing or the creation fails, the unit keeps the old
+   binding.
+
+Switch: `RSX_RT_CUBE` is off by default (`1` turns it on). The backend reads
+the switch once per process.
+
+Log lines on `stderr`, prefix `[RTCUBE]`:
+- `cube <offset> <width>x<height> dxgi=<n> stride=<n>`: a cube resource was
+  made. At most 4 lines.
+- `creation failed <offset> <width>x<height>`: at most 4 lines.
+- `copies=<n> cubes=<n>`: one line per power of two of the face copies.
+
+Measured facts: in one MotorStorm race (R406 base) 15 to 16 cubes and about
+16,000 face copies. About 10 s into the race the rider's jacket, the bike's
+boxes and the rear wheel are dusty. Without the switch they stay clean.
+
 ## SPURS kick event for the coordinator wait
 
 Game commit on `perf/spurs-kick-event`, based on `672c9c2d`. Fork commit
@@ -6566,3 +6628,88 @@ Measured result: measured together with PR #513 in chain `w6-sd` (base
 race scene 23.14 to 22.51 ms (-0.63 ms, t -0.54), ride without death cam 20.25
 to 19.71 ms (-0.54 ms, t -0.67); no regression. The microbenchmark gives host
 nanoseconds per call only.
+
+## cellVideoOutGetDeviceInfo SDK layout (#527)
+
+Fork branch `fix/video-device-info`, based on `combined` `a9585cf7` (fork commit
+[`af74a963`](https://github.com/robbe1912/ps3recomp/commit/af74a96344a556b01f21c5868dca6839a7b5fdef)).
+Vendor carry in `vendor/ps3recomp/libs/video/cellVideoOut.c` and
+`vendor/ps3recomp/libs/video/cellVideoOut.h`; the two vendored files are
+byte-equal to the fork blobs `69671e80` and `cf6f52fe`.
+
+Reason: `CellVideoOutDeviceInfo` omitted the 0x14-byte `CellVideoOutColorInfo`
+block between the header and the mode list, so `availableModes` sat at +0x0C
+instead of +0x20, and every `CellVideoOutDisplayMode` left `refreshRates`
+unwritten. A guest that reads the modes at the SDK offset saw shifted entries
+and no refresh-rate flags.
+
+1. Header `cellVideoOut.h`: add `CellVideoOutColorInfo`, put the `colorInfo`
+   field before `availableModes`, add the two
+   `CELL_VIDEO_OUT_REFRESH_RATE_*` flags, and pin the layout with 7
+   `_Static_assert` checks.
+2. Source `cellVideoOut.c`: store big-endian refresh rates for the 480p, 576p,
+   720p and 1080p modes with `ps3_bswap16`.
+
+Upstream `sp00nznet/ps3recomp` PR 876 is open.
+
+Checks:
+- `python scripts/check_video_out_device_info.py` (Windows `clang-cl`, Linux
+  Docker `mv-ci-linux:latest`): the production case reports `failures=0
+  modes=4`, and the 3 mutants fail as required (dropped colour-info block,
+  dropped refresh rates, host-order refresh rates).
+- `python scripts/check_docs.py` and `python scripts/check_repository.py`.
+
+Measured result: none. The change fixes the guest-visible struct layout only.
+
+### PPU float results that match the console
+
+Game source commit: this branch. The curated lifter's source preamble now
+rounds these PPU instructions as the console does. A lift has to be
+regenerated to use them.
+
+- `vmaddfp` and `vnmsubfp` are fused: one rounding of the exact `a*c+b`
+  (AltiVec Technology Programming Environments Manual, Rev. 3, Table 4-8 and
+  section 4.2.2.1). `vnmsubfp` is `-(a*c-b)`, so an exact zero is -0; a NaN
+  result is not negated. With FMA3 (`__FMA__`: `/arch:AVX2`, `-mfma`, as the
+  guest sources are built) `ppu_vx_madd` and `ppu_vx_nmsub` use
+  `_mm_fmadd_ps` and `_mm_fmsub_ps`; otherwise, and with `PPU_VX_SCALAR`,
+  per-lane `fmaf`. Before, the product was rounded first. In the current lift
+  that is 16,217 `vmaddfp` and 1,760 `vnmsubfp` sites. This also gives the
+  fused TransformPoint result that #302 records in the lifted code.
+- `fmadds`, `fmsubs`, `fnmadds` and `fnmsubs` round once to single
+  (`ppu_fmadds_core`). The double `fma` followed by a conversion rounded
+  twice. That differs only when the double result is exactly halfway between
+  two singles; then the sign of the exact remainder (an error-free sum of
+  `a*c = p + q`, `b` and `-r`) picks the side. sp00nznet#823 records the
+  console value: `1.5 x 20000.6f + FLT_MIN` is `46EA61CD`, not `46EA61CC`.
+  The fast path tests the 29 low mantissa bits of the double result.
+- `fsqrts` rounds once to single in the same way (the square-root
+  remainder is exact in one `fma`).
+- `fsqrt`, `fsqrts` and `frsqrte` of a negative number give the default
+  QNaN `7FF8000000000000`, not x86's `FFF8...` (sp00nznet#823).
+- `stfs`, `stfsu`, `stfsx` and `stfsux` store a bit copy of the double (Book I
+  4.6.3, `ppu_stfs_bits`): `FRS[0:1] || FRS[5:34]` above exponent 896 and for
+  zero, infinity and NaN (a signalling NaN stays signalling), the truncated
+  denormal from 874 to 896, and a signed zero below 874, as the console stores
+  it (sp00nznet#823: `3F80123456789ABC` stores `3C0091A2`, not `3C0091A3`).
+
+Not changed: `fres`, `frsqrte` and the VMX estimates are still exact rather
+than the console's table estimates; VSCR[NJ], FPSCR status bits and
+non-nearest rounding modes are not modelled.
+
+`scripts/check_ppu_fp_console.py` compiles the lifter's preamble and compares
+each helper with an exact `Fraction` oracle over 17,719 scalar and 4,000
+vector cases: results exactly halfway between two singles in the double, true
+ties, cancellation, exact zeros, subnormal and overflow edges, every `stfs`
+exponent band and the sp00nznet#823 hardware values. It builds with and without
+FMA3 and with `PPU_VX_SCALAR`, checks the emission of each instruction, and
+rejects ten mutants (the old double rounding, a wrong midpoint mask, a lost
+remainder sign, the old negative NaN, a twice-rounded `fsqrts`, a rounding
+`stfs`, a wrong denormal shift, a kept value below the denormal range, an
+unfused `vmaddfp` and a `vnmsubfp` without -0). `check_ppu_vmx_float.py`
+uses `fmaf` per lane as the reference for the two fused opcodes and adds FMA3
+builds and an unfused mutant.
+
+Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
+two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
+-0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.

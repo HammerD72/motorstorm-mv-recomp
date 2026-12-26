@@ -37,18 +37,18 @@ VENDOR = ROOT / "vendor/ps3recomp/include"
 # (symbol, original, native, sha256 of the lifted body)
 FUNCTIONS = (
     ("func_004F0BF0", "game_original_havok_update", "motorstorm_observe_havok_update",
-     "2806fc60f3259cf074c07e3594b86e7c7314aca0fe9d1eea14cad8a12269133f"),
+     "0568fc562eb761b591ad6dbd6a75bd6a495f8a8c3d0d7d4b71de4ebabd1ef2a5"),
     ("func_004F05D0", "game_original_havok_system_update", "motorstorm_observe_havok_system_update",
-     "e685eca04f973ceadc1ea44403e2aaa45d560ccc2319b091887a2c85a2aaca38"),
+     "65f37d10d31738e52984aab5e4108e9cc43ea04671acb670795f4e06b1419dab"),
     ("func_008A34BC", "game_original_action_pre_update", "motorstorm_observe_action_pre_update",
-     "bd1ba5adabd555690e007f543ea1cd8be17f9453d6209b7664a0fb382a4024f4"),
+     "2a3cad3dc9b47ffe723d6fa135f0f92b25a4f6af2a507c3360974a1afaa111d8"),
     ("func_008A3CEC", "game_original_action_post_post_update",
      "motorstorm_observe_action_post_post_update",
-     "4d4adb808d7a001c168528b10f1b95274df1c72025b64ee0dbc16e884b18b261"),
+     "f42db138711d9a27ff00d4218949ae9cb9fcfb9f1c6b613cb0c1f83d35d1bd27"),
     ("func_00655258", "game_original_apply_car_action", "motorstorm_observe_apply_car_action",
-     "6821016593f54f09ef57dfe4da0169da1d359fbd44453a97c663b01aa5f6a50a"),
+     "41f2f6cf9c93332e11fffb1f82b90524582ed27b32e93eb22175a0b23eb1f152"),
     ("func_00655B2C", "game_original_apply_bike_action", "motorstorm_observe_apply_bike_action",
-     "b8a763810be6b30ca011505f1eedd67e87bcc523b908a9db4e9db5fc2a0f504c"),
+     "8170e84c8028fc4ec03216e4595880dc9d5dc384048560caf36fa090eb875151"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"
@@ -173,6 +173,8 @@ HEADER = ("#pragma once\n#include <cstdint>\n"
 FIXTURE = r'''#include "ppu_recomp.h"
 #include <chrono>
 #include <cstdint>
+#include <cstring>
+
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -191,8 +193,9 @@ std::uint32_t action[16];
 int calls[6];
 // Reads through vm_read32.
 int reads;
-// The count that the stand-in of applyActionPreUpdate writes.
+// The count and unit that the stand-in of applyActionPreUpdate writes.
 std::uint32_t pending;
+std::uint32_t pendingUnit;
 // The clock of the fixture: 400 ms for each call.
 std::chrono::steady_clock::duration fixtureClock{};
 
@@ -227,6 +230,8 @@ void game_original_havok_update(ppu_context*) {
         context.gpr[3] = reinterpret_cast<std::uint64_t>(action);
         context.fpr[1] = current->dt[index];
         pending = static_cast<std::uint32_t>(current->count[index]);
+        const float unit = static_cast<float>(current->dt[index] / static_cast<double>(current->count[index]));
+        std::memcpy(&pendingUnit, &unit, sizeof(pendingUnit));
         motorstorm_observe_action_pre_update(&context);
     }
     for (int index = 0; index != current->velocities; index += 1) {
@@ -246,6 +251,7 @@ void game_original_havok_system_update(ppu_context*) { calls[1] += 1; }
 void game_original_action_pre_update(ppu_context* context) {
     calls[2] += 1;
     action[3] = pending;
+    action[4] = pendingUnit;
     context->gpr[3] = 0;
     context->fpr[1] = 0.0;
 }
@@ -255,12 +261,16 @@ void game_original_apply_bike_action(ppu_context*) { calls[5] += 1; }
 
 std::uint32_t vm_read32(std::uint64_t address) {
     const std::uint64_t base = reinterpret_cast<std::uint64_t>(action);
-    if (address != base + 0x0C) {
-        std::fprintf(stderr, "FIXTURE bad read %llx\n", static_cast<unsigned long long>(address));
-        std::abort();
+    if (address == base + 0x0C) {
+        reads += 1;
+        return action[3];
     }
-    reads += 1;
-    return action[3];
+    if (address == base + 0x10) {
+        reads += 1;
+        return action[4];
+    }
+    std::fprintf(stderr, "FIXTURE bad read %llx\n", static_cast<unsigned long long>(address));
+    std::abort();
 }
 
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
@@ -284,18 +294,18 @@ int main() {
     return 0;
 }
 '''
-# Calls of update, step, pre, velocity, car and bike; reads of the count word.
+# Calls of update, step, pre, velocity, car and bike; reads of count and unit words.
 CALLED = "calls=7/18/14/14/6/7 reads=0\n"
-OBSERVED = "calls=7/18/14/14/6/7 reads=14\n"
+OBSERVED = "calls=7/18/14/14/6/7 reads=28\n"
 # First line: frames 1 to 4 (A, B, C, D). Frame 1 starts the clock and its
 # counts stay in the line.
 LINE = ("[vstep] wall_us=1200000 frames=3 skip=1 substeps=1/1/0/1/0/0/0/1 pre=6 fixed=3 "
-        "n=0/0/0/0/1/2/0/3 vel=6 chassis=5 car=2 bike=3 chassis_max_frame=3 "
-        "pre_dt_ms=12.555/16.700\n")
+        "n=0/0/0/0/1/2/0/0/0/2/0/0/1/0 vel=6 chassis=5 car=2 bike=3 chassis_max_frame=3 "
+        "pre_dt_ms=12.555/16.700 unit_ms=1.759/2.032 tid=N\n")
 # Frames 5..7: A, A and B. The counters of the first line are reset.
 NEXT = ("[vstep] wall_us=1200000 frames=3 skip=0 substeps=0/2/0/1/0/0/0/0 pre=8 fixed=4 "
-        "n=0/0/0/0/2/2/0/4 vel=8 chassis=8 car=4 bike=4 chassis_max_frame=3 "
-        "pre_dt_ms=12.520/16.700\n")
+        "n=0/0/0/0/2/2/0/0/0/4/0/0/0/0 vel=8 chassis=8 car=4 bike=4 chassis_max_frame=3 "
+        "pre_dt_ms=12.520/16.700 unit_ms=1.863/2.032 tid=N\n")
 REJECTED = f"message={MESSAGE}\n"
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr)
@@ -313,19 +323,21 @@ HOOK_MUTANTS = {
     "line on stdout": [("std::fprintf(stderr,\n                 \"[vstep]",
                         "std::fprintf(stdout,\n                 \"[vstep]")],
     "steps not counted": [("if (logging()) ++frame.substeps;", "")],
-    "velocities not counted": [("if (logging()) ++counts.velocities;", "")],
+    "velocities not counted": [("if (logging()) counts.velocities.fetch_add(1, relaxed);", "")],
     "car calls off the chassis count": [("        ++frame.chassis;\n    }\n    game_original_apply_car_action",
                                         "    }\n    game_original_apply_car_action")],
     "frames not separated": [("frame = Frame{};", "")],
-    "counters not reset": [("counts = Counts{};", "")],
+    "counters not reset": [("    return counter.exchange(T(0), relaxed);",
+                            "    return counter.load(relaxed);")],
     "step without a step counted as frame": [("if (frame.substeps == 0)", "if (frame.chassis == 0)")],
-    "largest chassis count dropped": [("counts.chassis_max = frame.chassis;", "counts.chassis_max = 1;")],
+    "largest chassis count dropped": [("raiseMax(counts.chassis_max, frame.chassis);",
+                                       "counts.chassis_max.store(1, relaxed);")],
     "fixed limit moved": [("constexpr float fixed_limit = 0.01669449f;", "constexpr float fixed_limit = 0.0f;")],
-    "another word read": [("vm_read32(action + count_offset)", "vm_read32(action + count_offset + 4)")],
+    "another word read": [("vm_read32(action + count_offset)", "vm_read32(action + count_offset + 8)")],
     "action register read after the call": [("const std::uint64_t action = context->gpr[3];",
                                              "const std::uint64_t action = context->gpr[3] * 0;")],
-    "last bucket closed": [(": buckets - 1]", ": 0]")],
-    "mean over another count": [("counts.dt_sum / static_cast<double>(counts.pre)", "counts.dt_sum / 4.0")],
+    "last bucket closed": [(": size - 1]", ": 0]")],
+    "mean over another count": [("dtSum / static_cast<double>(pre)", "dtSum / 4.0")],
     "update observed when off": [(OFF_UPDATE, "")],
     "count read when off": [(OFF_PRE, "")],
 }
@@ -355,7 +367,8 @@ def compile_command(compiler, msvc, work, exe, include, sources, syntax_only):
 
 
 def failing_cases(exe, environment):
-    """Return the names of the cases that fail."""
+    """Return the names of the cases that fail. The identifier of the host
+    thread changes with each run: the comparison reads it as N."""
     failed = []
     for name, (value, out, err) in CASES.items():
         child = dict(environment)
@@ -363,7 +376,8 @@ def failing_cases(exe, environment):
         if value is not None:
             child[VARIABLE] = value
         run = subprocess.run([str(exe)], env=child, capture_output=True, text=True, timeout=30)
-        if (run.returncode, run.stdout, run.stderr) != (0, out, err):
+        error = re.sub(r" tid=\d+", " tid=N", run.stderr)
+        if (run.returncode, run.stdout, error) != (0, out, err):
             failed.append(name)
     return failed
 

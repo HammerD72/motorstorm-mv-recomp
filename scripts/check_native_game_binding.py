@@ -228,15 +228,19 @@ def main():
         option_start = whole_cmake.index('    set(binding_options)')
         option_end = whole_cmake.index('    execute_process(', option_start)
         option_block = whole_cmake[option_start:option_end]
-        for world, menu, register, expected in ((0, 1, 0, '--without-world-transforms;--menu-boot'),
-                                      (1, 1, 0, '--menu-boot'), (1, 0, 0, ''),
-                                      (1, 0, 1, '--register-promotion'),
-                                      (0, 1, 1, '--without-world-transforms;--menu-boot;--register-promotion')):
+        for world, menu, register, bind_auto, expected in (
+                (0, 1, 0, 0, '--without-world-transforms;--menu-boot'),
+                (1, 1, 0, 0, '--menu-boot'), (1, 0, 0, 0, ''),
+                (1, 0, 1, 0, '--register-promotion'),
+                (0, 1, 1, 0, '--without-world-transforms;--menu-boot;--register-promotion'),
+                (1, 0, 0, 1, '--native-bind-auto'),
+                (1, 0, 1, 1, '--register-promotion;--native-bind-auto')):
             option_script = base / 'menu-options.cmake'
             option_script.write_text(
                 f'set(PORT_NATIVE_WORLD_TRANSFORMS {world})\n'
                 f'set(PORT_NATIVE_MENU_BOOT {menu})\n'
-                f'set(PORT_REGISTER_PROMOTION {register})\n' + option_block
+                f'set(PORT_REGISTER_PROMOTION {register})\n'
+                f'set(PORT_NATIVE_BIND_AUTO {bind_auto})\n' + option_block
                 + f'if(NOT "${{binding_options}}" STREQUAL "{expected}")\n'
                 + ' message(FATAL_ERROR "Menu boot changed the world binding selection")\nendif()\n')
             options = subprocess.run(['cmake', '-P', str(option_script)], capture_output=True, text=True)
@@ -369,7 +373,47 @@ def main():
     assert prepared.call_args.kwargs['register_promotion'] is True
     assert prepared.call_args.kwargs['contracts'] == []
 
-    print('PASS native binding: exact identities, direct/table callers, unchanged originals, stable copy, duplicate/stale/junction rejection')
+    scan_equivalence()
+
+    print('PASS native binding: exact identities, direct/table callers, unchanged originals, stable copy, duplicate/stale/junction rejection, literal scans equal the regex scans')
+
+
+def scan_equivalence():
+    """The literal-search scans (#367) give the same matches as the full regex
+    scans they replace: word boundaries, every bytes \\s, `avoid`, longer
+    names, non-ASCII neighbours, several and nested candidates."""
+    import random
+    import re
+    import native_game_binding as binding
+
+    def regex_definitions(source, symbol, context):
+        pattern = (rb'\bvoid\s+(?P<symbol>' + re.escape(symbol.encode()) + rb')\s*\(\s*'
+                   + re.escape(context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{')
+        return [(m.start(), m.end(), m.start('symbol')) for m in re.finditer(pattern, source)]
+
+    def regex_word(source, word):
+        return bool(re.search(rb'\b' + word + rb'\b', source))
+
+    atoms = [b'void', b' ', b'\t', b'\r\n', b'\n', b'\x0b', b'\x0c', b'func_A', b'func_AB', b'xfunc_A',
+             b'(', b')', b'*', b'ctx', b'{', b'ppu_context', b'spu_context', b'avoid', b'_', b'1',
+             b'game_original_a', b'game_original_ab', b'\x80', b'\xe9', b'voidvoid', b'/*', b'*/']
+    fixed = [b'void func_A(ppu_context* ctx) {', b'avoid func_A(ppu_context* ctx) {',
+             b'void\x0bfunc_A(ppu_context*ctx){', b'void func_AB(ppu_context* ctx) {',
+             b'\xe9void func_A(ppu_context* ctx) {', b'_void func_A(ppu_context* ctx) {',
+             b'void  void func_A(ppu_context* ctx) { void func_A(ppu_context* ctx) {']
+    generator = random.Random(367)
+    cases = fixed + [b''.join(generator.choice(atoms) for _ in range(generator.randint(0, 24)))
+                     for _ in range(20000)]
+    for source in cases:
+        for symbol, context in (('func_A', 'ppu_context'), ('func_AB', 'spu_context')):
+            found = [(m.start(), m.end(), m.start('symbol'))
+                     for m in binding._definitions(source, symbol, context)]
+            assert found == regex_definitions(source, symbol, context), (source, symbol)
+        for word in (b'game_original_a', b'func_A', b'ctx'):
+            assert binding._has_word(source, word) == regex_word(source, word), (source, word)
+    assert len(binding._definitions(fixed[0], 'func_A', 'ppu_context')) == 1
+    assert not binding._definitions(fixed[1], 'func_A', 'ppu_context')
+    assert len(binding._definitions(fixed[6], 'func_A', 'ppu_context')) == 2
 
 
 if __name__ == '__main__':

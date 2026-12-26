@@ -185,7 +185,7 @@ The preset gives a value to an option only where the command line leaves that op
 default. An option that you pass keeps your value, also a value that equals the default. Without
 `--preset` the launcher changes nothing.
 
-The set has four groups. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
+The set has six option groups and the switch group `RSX`. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
 `--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
 and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
 `--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
@@ -202,6 +202,40 @@ default. `build_identity.json` holds `build_preset`.
 An option of the two groups stays off when the selected executable lacks its capability. The
 native depth query also stays off without the observer. `launch.json` holds `preset` and
 `preset_skipped`, the names of the options that stayed off.
+
+The set also holds the switch group `RSX` with the three RSX deform switches:
+`--rsx-switch RSX_DEFORM_TARGETS=00A80500`, `--rsx-switch RSX_DEFORM_BUFFER=1` and
+`--rsx-switch RSX_VP_COMPACT=1`. The preset appends these three switches to the switches of your
+command line. The switches of your command line stay first. When you pass a switch with the same
+key, your switch keeps its value and the preset appends no switch for that key. The key is the
+part before `=`. The launcher validates the appended switches with the same loop that validates
+the switches of your command line. A switch never stays off.
+
+Measured result (chain `w7pr`, 2026-12-13): the frame time is `dt_ms` of `frames.csv` over the
+last 1800 frames. Arm `pr0` is `--preset race` of the launcher before this change. It gives p50
+35.35 ms in 3 runs (standard deviation 1.33 ms). Arm `pr2` is the same set with the three
+switches. It gives p50 19.73 ms in 2 runs (standard deviation 0.62 ms). One run of arm `pr2` did
+not observe the menu replay target. The count does not include it. The p50 of arm `pr2` against
+arm `pr0` is -15.61 ms (Welch t -17.73). The exe is `f9b3fdaa8e2c` of build `w6-main`. The table
+of the four windows is in `docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset
+against the measured set".
+
+Three options of the full chain set are not in the preset: `--cpu-surface-stale 02A30480`,
+`--rsx-switch RSX_NO_BATCH_RETIRE=1` and `--spu-inplace-merge 1`. Chain `w7lo` (2026-12-13,
+exe `f9b3fdaa8e2c` of `build/w6-main`, commit `87823f20`, window last 1800 frames, `dt_ms` of
+`frames.csv`, valid runs only, perturbed runs excluded and replaced) tests removing each option
+from the full chain set: arm `lo1` (full set, 4 runs) gives p50 18.88 ms (sd 1.13, mean
+20.84 ms); arm `lo2` (without `--cpu-surface-stale 02A30480`, 3 runs) gives p50 19.22 ms
+(sd 0.32, p50 delta +0.34 ms, Welch t +0.58, mean 20.18 ms, mean delta -0.66 ms, t -2.80);
+arm `lo3` (without `--rsx-switch RSX_NO_BATCH_RETIRE=1`, 3 runs) gives p50 19.29 ms (sd 0.63,
+p50 delta +0.42 ms, Welch t +0.62, mean 20.32 ms, mean delta -0.52 ms, t -1.19); arm `lo4`
+(without `--spu-inplace-merge 1`, 2 valid runs) gives p50 19.08 ms (sd 0.54, p50 delta +0.21 ms,
+Welch t +0.31, mean 20.02 ms, mean delta -0.82 ms, t -1.21); arm `lo5` (without all three,
+3 runs) gives p50 18.93 ms (sd 0.41, p50 delta +0.05 ms, Welch t +0.08, mean 20.10 ms, mean
+delta -0.75 ms, t -2.15). The p50 deltas are inside the noise: +0.05 to +0.42 ms, Welch t
++0.08 to +0.62. The mean deltas favor the arm without the option: -0.52 to -0.82 ms, Welch t
+-1.19 to -2.80. The preset does not need the three options for the p50. The table is in
+`docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset against the measured set".
 
 The measurement of each group is in `docs/research/RIDE_FRAME_BUDGET.md`, section "Launcher
 options". The preset is not the default. `scripts/check_launch_preset.py` checks the wiring and
@@ -492,9 +526,14 @@ The A/B measurement is pending. This section states no gain. The lines
 measured countdown.
 
 `MS_FRAME_TIME_LOG=1` prints one line for each second on the thread of
-`ApplicationProcessing`: `[dt5] t1 wall_us=<W> t1_us=<S> frames=<N>`. `W` is the
-wall time of the second in microseconds. `S` is the sum of the steps of the main
-game timer T1 in the same time. `N` is the number of calls. The line gives the
+`ApplicationProcessing`:
+`[dt5] t1 wall_us=<W> t1_us=<S> frames=<N> steps=<K> dropped_us=<D> pace_us=<P> substep_k=<n> tid=<id>`.
+`W` is the wall time of the second in microseconds. `S` is the sum of the steps
+of the main game timer T1 in the same time. `N` is the number of calls. `K`,
+`D` and `P` belong to the fixed step. `n` is the multiplier of the vehicle
+sub-steps that the wrapper stores, or `-`. `id` is the last field: the
+identifier of the host thread. Windows gives the thread identifier of the
+system. The other systems give the hash of the thread. The line gives the
 rate of the game clock against the wall clock without the PPU write watch. The
 log also runs with `MS_FRAME_TIME=0`. It reads guest memory and writes none.
 
@@ -509,14 +548,15 @@ rate of T1. A stall above 4 steps drops the rest. A pause (`SetGamePause`
 0x38DD88, `Timer + 0x1C`) resets the accumulator. Frame pacing: a frame with
 one step waits at its end until the frame has lasted one step of wall time. A
 frame with two or more steps keeps a rest of less than half a step for the
-next frame and does not wait. The `[dt5] t1` log line appends
-`steps=<K> dropped_us=<D> pace_us=<P>`.
+next frame and does not wait. The `[dt5] t1` log line holds the count of the
+steps in `steps=<K>`, the dropped time in `dropped_us=<D>` and the wait time of
+the pacing in `pace_us=<P>`.
 
 `MS_FIXED_STEP` has these values:
 
 | Value | Grid | Step | Cap | Frame pacing |
 |---|---|---|---|---|
-| `0` or unset | None: the measured step | Measured frame time | None | No |
+| `0` or unset | None: the measured step. With `MS_DYNAMIC_FPS=1` and the value unset, the preset selects the 240 Hz grid. | Measured frame time | None | No |
 | `1` or `60` | 60 Hz | 16,667 us | 4 steps | Yes, on a 1-step frame |
 | `240` | 240 Hz | 4,167 us | 12 steps | No |
 
@@ -529,12 +569,13 @@ resets the accumulator. A switch becomes a default only after the visual check
 of the owner. `docs/research/FRAME_RATE.md` states the reason for the 240 Hz
 grid.
 
-`MS_VEHICLE_SUBSTEPS` sets the count of the vehicle sub-steps of the game to
-the count of the console. The default is off.
+The goal of `MS_VEHICLE_SUBSTEPS` is the count of the vehicle sub-steps of the
+console at each frame rate. The default is off. The mode is experimental (see
+`MS_DYNAMIC_FPS` below for the measured result).
 
 | Value | Result |
 |---|---|
-| `0` or unset | Off. The wrapper does not write the word. |
+| `0` or unset | Off. The wrapper does not write the word. With `MS_DYNAMIC_FPS=1` and the value unset, the preset turns mode `8` on. |
 | `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
 
 Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
@@ -545,15 +586,61 @@ launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
 `count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
 at the console step of 33.333 ms and 4 at a step of 16.667 ms. With the switch
 on and a step of T1 from 14 ms to 28 ms, the wrapper stores
-`7.5 / (0.5 x T1 step)`. The game then computes the count 8. Outside that
-window the wrapper stores the constant of the ELF (479.2). At a time rate
-below 1.0 (the death cam slow motion) the step of T1 is shorter than the
-frame time of the host.
+`7.5 / (0.5 x T1 step)`: the multiplier that gives the count 8 with that step.
+The count is 8 only when `applyActionPreUpdate` reads the step of T1 and the
+multiplier of the same frame. Outside that window the wrapper stores the
+constant of the ELF (479.2). At a time rate below 1.0 (the death cam slow
+motion) the step of T1 is shorter than the frame time of the host.
 
-With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line ends with `substep_k=<n>` when
-the wrapper stores the forced multiplier, for example `substep_k=900` at 60
-FPS. The line ends with `substep_k=-` when the switch is off or the wrapper
-stores the constant of the ELF.
+With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line holds `substep_k=<n>` when the
+wrapper stores the forced multiplier, for example `substep_k=900` at 60 FPS.
+The field is `substep_k=-` when the switch is off or the wrapper stores the
+constant of the ELF. The last field `tid=<id>` is the identifier of the host
+thread. It tells the line of the frame thread from the line of another thread.
+
+`MS_DYNAMIC_FPS` is a preset for dynamic-FPS vehicle sub-steps. The default is
+off (`0` or unset). With `MS_DYNAMIC_FPS=1` (launcher `--dynamic-fps 1`), the
+wrapper selects the 240 Hz grid (`MS_FIXED_STEP=240`), vehicle sub-step mode
+`8` (`MS_VEHICLE_SUBSTEPS=8`) and vehicle sub-step uncap
+(`MS_VEHICLE_SUBSTEP_UNCAP=1`). An explicit `MS_FIXED_STEP`,
+`MS_VEHICLE_SUBSTEPS` or `MS_VEHICLE_SUBSTEP_UNCAP` (including an explicit `0`
+on the launcher) keeps priority over the preset. The launcher has no flag for
+`MS_FIXED_STEP`. With `--dynamic-fps 1` it exits before the launch when the
+environment holds `MS_FIXED_STEP`. The message names the variable and the
+preset. Mode `8` is part of the preset and is experimental. On the 240 Hz grid,
+a frame of 4, 5 or 6 steps (16.668 ms, 20.835 ms and 25.002 ms) lies in the
+window of mode `8`. The measured step at the 60 FPS limit runs 5 to 8 iterations
+per half step, so the preset does not double the iteration count of the vehicle
+step. No run counts the calls of `Wheel::calculateForce`. The 240 Hz grid caps
+each frame at 12 steps (50.004 ms) and loses wall time under a sustained frame
+time above 50 ms. Another value stops the run with
+`MS_DYNAMIC_FPS must be 0 or 1`.
+
+Mode `8` is experimental: a run shows that the count is not fixed at 8 and that
+the frame time is higher. Runs `ph31` and `ph32` (preset, 60 FPS limit,
+2026-12-13) hold 34 to 56 FPS. In these runs 48.3 % and 51.7 % of the half steps
+with a step of T1 in the window run 8 iterations. The other half steps run 6 or
+10 iterations. The unit changes between 1.04 ms and 1.39 ms. The p50 of the last
+1800 frames of the preset arm is `+3.01 ms` and `+1.64 ms` higher than the p50
+of the measured arm at the same limit (two runs per arm). The wrapper writes the
+multiplier and the step of T1 of one frame together. `[INFERENCE]` The cause is
+that the thread of `HavokUpdate` is not the frame thread: `HavokUpdate` reads
+the step of T1 at its start and the multiplier later, so the two values come
+from two frames. The `tid` field of the `[dt5]` and `[vstep]` lines names the
+threads of a run. See `docs/research/FRAME_RATE.md`.
+
+`MS_VEHICLE_SUBSTEP_UNCAP` removes the 8-sub-step cap below 30 FPS. The default
+is off (`0` or unset, or `1` when `MS_DYNAMIC_FPS=1` and unset). With
+`MS_VEHICLE_SUBSTEP_UNCAP=1` (launcher `--vehicle-substep-uncap 1`), the
+wrapper stores `+inf` (`0x7F800000`) in GOT `0xE915B0` once on the first step
+of T1. The Havok clamp (`0.050847456 s`, bits `0x3D50456C`) stays unchanged and
+bounds the count at 13. Another value stops the run with
+`MS_VEHICLE_SUBSTEP_UNCAP must be 0 or 1`. `launch.json` records each exported
+switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
+`--dynamic-fps 1` (2026-12-13). The fixture modes `dynamic-fps`,
+`dynamic-fps-fixed-60`, `substeps-off` and `substep-uncap-off` of
+`python scripts/check_frame_time.py` check the handling of the two levers. The
+240 Hz grid becomes a default only after the visual check of the owner.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
@@ -561,10 +648,76 @@ with forced frame times at both baselines, the base arm, the T1 log, the
 fixed step with its frame pacing and the vehicle sub-step word with its log
 line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
-constants and proves that each of the eight words has its sites as the only
-instructions that reach it with the TOC as base register, and it proves that
-GOT `0xE915B8` lies in a section with `SHF_WRITE` and that the `lfs` at
-`0x8A36A4` is its only reader.
+constants and runs a bounded TOC-relative reader scan for the eight words, GOT
+`0xE915B8`, and GOT `0xE915B0`. The scan checks direct D/DS accesses through
+`r2`, rejects unmodeled `r2` reads and writes (allowing only verified `._start`
+`e_entry` descriptor initialization with no direct branch or fallthrough into it,
+verified linker TOC-switch stubs `std r2, 0x28(r1); addis; addi; b dst` outside
+all function spans and `.opd` entries whose only entries are caller-TOC-matched
+`bl` calls followed by `ld r2, 0x28(r1)` with no fallthrough except verified
+noreturn C++ unwind epilogues, ELFv1 ABI `ld r2, 0x28(r1)` restores that follow
+`bctrl`, a verified stub `bl`, or a `.sceStub.text` `bl` with no direct branch
+into the restore and no non-`r2` store to `[r1+0x28, r1+0x30)` in the function,
+the three save-slot rules of a per-function dataflow (each restore loads the
+TOC of the function entry: a `std r2, 0x28(r1)` of that TOC dominates the
+restore on every path and `r1` did not change since; each D/DS/`stmw` or X-form
+store through `r1` that can overlap `[r1+0x28, r1+0x30)` lies in a frame of the
+function where `r1` stays strictly below its entry value so the store ends at
+or below `entry+0x28`, except in the glues of the verified stubs and in
+`.sceStub.text`; each `bl` to a TOC-switch glue runs with `r1 <= entry-8`),
+ELFv1 indirect-call
+`lwz r2, 4(rX)` descriptor loads that reach `bctrl; ld r2, 0x28(r1)` (or
+`bctr` in `.sceStub.text`) without a branch or `r2` use in between, and `ld r2`
+in `.longjmp`/`._Unwind_*`), rejects falling instructions at the end of a
+`SHF_EXECINSTR` section, conflicting `.opd` descriptors, `.opd` entries inside
+`.sceStub.text`, `.opd` entries inside the TOC init of `._start`, unsized
+`.opd` entries whose TOC disagrees with or falls
+outside their owner region (while seeding valid unsized `.opd` entries into the
+save-slot dataflows), direct `r2` accesses or roots past the owner function
+extent, cross-TOC direct branches, and cross-TOC function fallthroughs outside
+verified stubs (the word before a function of the other TOC decides, in the
+sized span of the previous function or in the gap after it), and rejects paired
+or reserved forms and update forms on `r2`.
+For every function that creates a
+non-`r2` TOC-relative root (`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`),
+it runs a forward CFG dataflow pass across the whole function with no distance
+window, propagating arithmetic and update-form base updates and killing a
+register only on an unconditional GPR overwrite whose inputs hold no kept
+address. The gate fails for any target word (including `0xE915B8` and
+`0xE915B0`) if the pass reports an unfollowed use, an implicit string store
+(`stswi`/`stswx`) or `sc` escape, a store/call (including `r1`/`r13`)/return/
+tail-branch/`bctr`/fallthrough escape, an unmodeled `r2` write, value-set
+overflow, or budget exhaustion. It also verifies `SHF_WRITE` on `0xE915B8`,
+`0xE915B0`, and `0xE915B4`, and verifies that no function symbol and no direct
+branch enters the non-`SHF_EXECINSTR` sections inside executable `PT_LOAD`
+segments. Stated limits (not an unconditional sole-reader proof): pointers
+loaded from memory or built from absolute constants, indirect calls or branches
+into non-`SHF_EXECINSTR` sections or across unmodeled TOC values, C++ exception
+unwinder edges (`.gcc_except_table` landing pads and noreturn unwind calls
+`._Unwind_Resume`, `.__cxa_rethrow`, `.__cxa_call_unexpected`), runtime code
+patching, and opcode-4 vector instructions.
+Three limits belong to the save-slot rules. First, the dataflow does not
+resolve the targets of an indirect branch (`bctr`, `bclr`): for the restore
+rule and constant-index pass, a landing at an instruction that a direct path
+reaches is not modeled; for the store and call rules, each instruction behind
+the frame push takes the state of each indirect branch. Second, stores through
+`r1` outside `[r1+0x28, r1+0x30)` (including dynamic-index X-form stores in
+framed functions without `ld r2, 0x28(r1)`) are not bounded against the caller
+frame above. Third, a dynamic stack allocation with a 64-bit size keeps the
+unknown offset of `r1`: `stdux rS, r1, rX` with the size from a function
+argument or from the result of a call, then `mr r1, rX` from the saved frame
+pointer. This holds for 24 stores and calls in 6 functions:
+`EvoLabelTag::DrawText`, `SendDListRequest_`, `UpdateDList_`,
+`sendException`, `sendResult`, and `FlushField_`. `DYNAMIC_STACK_LIMIT` of the
+script lists the sites. The command fails when the sites of the ELF and the
+table differ. The command prints the count with `LIMIT:`.
+Two rules of the dataflow keep a constant index sound. Each branch with the
+link bit of the opcodes 16, 18 and 19 is a call: the dataflow makes the
+volatile registers unknown after it. A branch that decrements CTR makes the CTR
+constant unknown. These branches are the forms of opcode 16 and `bclr` or
+`bcctr` of opcode 19 with `BO` bit 2 clear. An `.opd` entry in the three words
+after the entry of `._start` gets the issue `.opd entry inside _start TOC
+init`. Self-tests hold each rule with a rejected word sequence.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets
@@ -665,27 +818,38 @@ process. An unset value or 0 prints nothing.
 The hook `src/motorstorm/vehicle_step_log.cpp` wraps six lifted functions:
 `HavokUpdate`, `HavokSystem::Update`, `applyActionPreUpdate`,
 `applyActionPostPostUpdate`, `applyCarAction` and `applyBikeAction`. It reads
-the float argument and one word of the action. It writes no guest memory. It
-prints one line to `native.err` for each second on the game thread:
+the float argument and two words of the action: the count at `+0x0C` and the
+unit at `+0x10`. It writes no guest memory. Its counters are safe for threads
+that call the wrapped functions at the same time. The hook prints one line to
+`native.err` for each second on each thread that calls `HavokUpdate`. A line
+holds the counts of all threads since the previous line of any thread:
 
-`[vstep] wall_us=<n> frames=<n> skip=<n> substeps=<a/b/c/d/e/f/g/h> pre=<n> fixed=<n> n=<a/b/c/d/e/f/g/h> vel=<n> chassis=<n> car=<n> bike=<n> chassis_max_frame=<n> pre_dt_ms=<mean>/<max>`
+`[vstep] wall_us=<n> frames=<n> skip=<n> substeps=<a/b/c/d/e/f/g/h> pre=<n> fixed=<n> n=<h0/h1/h2/h3/h4/h5/h6/h7/h8/h9/h10/h11/h12/h13> vel=<n> chassis=<n> car=<n> bike=<n> chassis_max_frame=<n> pre_dt_ms=<mean>/<max> unit_ms=<mean>/<max> tid=<id>`
 
 - `frames` is the count of `HavokUpdate` calls with one step or more. `skip`
   is the count of calls without a step.
 - `substeps` is the histogram of `HavokSystem::Update` calls per frame.
 - `pre` is the count of `applyActionPreUpdate` calls. `fixed` is the count of
   them with a half step above 16.694 ms.
-- `n` is the histogram of the iteration count of the PPU loop.
+- `n` is the histogram of the iteration count of the PPU loop. `h0` to `h13`
+  are its 14 buckets.
 - `vel` is the count of `applyActionPostPostUpdate` calls. `chassis` is the
   count of `applyCarAction` and `applyBikeAction` calls. `car` and `bike`
   are the two parts. `chassis_max_frame` is the largest count of one frame.
-- `pre_dt_ms` is the mean and the maximum half step in milliseconds.
-- Each histogram has 8 buckets. Buckets 0 to 6 hold exact counts. Bucket 7
-  holds 7 and more.
+- `pre_dt_ms` is the mean and the maximum half step in milliseconds. `unit_ms`
+  is the mean and the maximum sub-step unit in milliseconds.
+- `id` is the identifier of the host thread, as in the `[dt5]` line.
+- The `substeps` histogram has 8 buckets. Buckets 0 to 6 hold exact counts.
+  Bucket 7 holds 7 and more. The `n` histogram has 14 buckets. Buckets 0 to 12
+  hold exact counts. Bucket 13 holds 13 and more.
 
-The code predicts these values. At 30 FPS: `substeps` in bucket 1, `n` in
-bucket 8, and a `pre_dt_ms` maximum near 16.67. At 60 FPS: `n` in bucket 4
-and a maximum near 8.33. No run of this log exists yet.
+The runs of 2026-12-13 give these values. At 30 FPS with the measured step:
+`substeps` in bucket 1, `n` in bucket 8, and a `pre_dt_ms` maximum near 16.67.
+At the 60 FPS limit with the measured step the ride holds 38 to 60 FPS: `n` is
+in buckets 5 to 8. At 59 FPS `n` is in bucket 5 and the maximum is 9.786 ms.
+With the preset `MS_DYNAMIC_FPS=1` at the 60 FPS limit the ride holds 34 to 56
+FPS: `n` is 8 on most frames and 6 or 10 on some frames. The eight runs are in
+the measured table of `docs/research/FRAME_RATE.md`.
 `python scripts/check_vehicle_step_log.py` checks the launcher lines, the
 registration, the hook and the lifted bodies.
 
@@ -771,6 +935,31 @@ tests and a differential fuzz. With `--tree DIR`, it also checks each unit of
 a lifted tree. The rule and the limits are in
 [Register promotion](NATIVE_GAME.md#register-promotion).
 
+### Native BindAutoParams
+
+`renderer::Technique::BindAutoParams` (`func_007BC040`) and its eight in-slice
+callees can run through `src/motorstorm/bind_auto.cpp`. Build with
+`python scripts/project.py build --native-bind-auto`. Then start with
+`--native-bind-auto native` or `--native-bind-auto shadow`. The default is
+`--native-bind-auto off`, which keeps the lifted function. The launcher sets
+`MS_NATIVE_BIND_AUTO` and records it in `launch.json`. Passing `native` or
+`shadow` requires a build whose identity records `native_bind_auto` and matches
+the executable SHA-256; otherwise the launcher stops without starting the game.
+
+The adapter writes `[native-bind-auto] mode=<mode>` on first use and
+`[native-bind-auto] completed=<n> compared=<c> mismatches=<e> fallbacks=<k>
+unstable=<u>` at call 1, each power of two, and exit. `mismatches` counts
+bad output bytes of the lifted operation only. `fallbacks` also counts a
+shadow run that stops on a refused page. The contract and shadow
+comparison rules are in
+[Native BindAutoParams](NATIVE_GAME.md#native-bindautoparams).
+
+`python scripts/check_native_bind_auto.py` checks the launcher lines, the
+registration, companion body pinning, the adapter fixture, the expected native
+digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
+`--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
+present. The lifted part also compiles the adapter with the real header.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue
@@ -798,10 +987,57 @@ The launcher sets `GCM_FLIP_LIMIT_FPS=N` and records it in `launch.json`.
 frame clock writes `[FPSLIMIT] fps=<N> prompt=1` to `native.err` at the first
 held flip. A value outside 1 to 240 keeps the limit off.
 
-`python scripts/check_flip_limit.py` checks the hold, the beat rule and the
-launcher lines.
+The hold ends at the first loop pass after the deadline, and the next period
+starts at that take. The wake, the drain and the take after each deadline
+therefore lengthen every period: `--fps-limit 60` presents about 59 frames a
+second in a race. `scripts/run.py --fps-limit-grid` (`GCM_FLIP_LIMIT_GRID=1`)
+keeps the deadlines on a grid: a frame taken less than one eighth of a period
+after its deadline moves the reference by one period, not to its take. A
+later frame restarts the grid at its take, so a slow frame is never followed
+by a catch-up. The grid needs `--fps-limit`; the launcher refuses it alone.
+Any other value than `1` keeps the grid off.
+
+`python scripts/check_flip_limit.py` checks the hold, the grid, the beat rule
+and the launcher lines.
 
 Measured result: none. No run yet.
+
+### Minimum flip interval at the take (issue 430)
+
+With `GCM_FLIP_AT_TAKE` (`--prompt-flip`, or `--fps-limit`) the frame clock
+completes a flip when it takes the frame for present, but only when one vblank
+period (16.683 ms, 59.94 Hz) has passed since the last completion. A frame
+that is ready earlier waits for the next vblank beat.
+
+`scripts/run.py --flip-min-interval-us N` sets that gap to N microseconds,
+from 0 to 100000. `0` completes each taken frame at once: the take no longer
+waits for the 59.94 Hz cap. The vblank beat still completes a flip that is
+never taken, after the fallback. Without the option the gap stays one vblank
+period. The option needs `--prompt-flip` or `--fps-limit`.
+
+The launcher sets `GCM_FLIP_MIN_INTERVAL_US=N` and records it in
+`launch.json`. The runtime reads it once and writes
+`[cellGcmSys] GCM_FLIP_MIN_INTERVAL_US=<N>: taken frames complete at least <N> us apart`
+to `native.err`. A value that is not a decimal from 0 to 100000 keeps one
+vblank period and writes a line that names the value.
+
+Above 30 FPS the game takes the vehicle frame delta from real time (issue
+#481). Use `--flip-min-interval-us 0` with `--dynamic-fps 1`; see
+`MS_DYNAMIC_FPS` above.
+
+`python scripts/check_gcm_flip_prompt.py` checks the gap in modes
+`take-uncapped` (0), `take-interval` (33367) and `take-bad` (`0x`) with three
+mutants. `python scripts/check_flip_limit.py` checks the launcher lines.
+
+Measured result (2026-12-13, race, 10 runs per arm, alternating, i7-12700K and
+RTX 4070 SUPER, mean FPS over 90 s from the race HUD). Build: main `13fdf931`
+with PR #524 and PR #530 and the local race harness of the fork. Both arms
+set `GCM_FLIP_AT_TAKE=1`; the new arm adds `GCM_FLIP_MIN_INTERVAL_US=0` and
+`MS_DYNAMIC_FPS=1`. 49.29 to 56.06 FPS, +6.77 +- 1.09 FPS, p = 0.0001. The
+three 30 s slices gain +4.03, +8.96 and +7.32 FPS. `MS_DYNAMIC_FPS=1` alone
+at the 59.94 Hz cap gave +0.10 FPS (6 and 5 runs, p = 0.95), so the gain is
+the lifted cap. In one driven race with both switches at about 58 FPS the
+tyre grip felt like the console; one race is a feel check, not a fall rate.
 
 ## Capture discipline
 
@@ -1009,6 +1245,20 @@ own width; that rule has no hardware cross-check yet. Game-free coverage:
 [check_rsx_texture_mips.py](../scripts/check_rsx_texture_mips.py); D3D12
 readback and per-level sampling: `check_rsx_texture_gpu.py` phase `mips-only`.
 
+`--rsx-switch RSX_TEX3D_BC=1` samples block-compressed (DXT1/23/45) 3D
+textures as volumes. With power-of-two width and height the RSX stores such a
+volume in NVIDIA's VTC layout (`NV_texture_compression_vtc`): slices in
+groups of four, the group's blocks at one position next to each other, the
+`depth % 4` remainder a narrower last group; any other size is slice after
+slice. `rsx_texture_decode_volume` writes it out slice by slice and the unit
+becomes a `Texture3D`. Unset or `0`, these units keep the 2D path, which reads
+the first slice's worth of bytes (in VTC order, a mix of four slices). The
+race needs it for the boost fire trail: `ParticleFire_PS` samples a 128x64 DXT1
+volume (`particleDiffuseMap3D`) whose first slices are black, so without it no
+flames show under and behind the vehicle at high boost, and the exhaust flame
+keeps its cold colour. On the race base with its 60 fps limit it measured +0.09 fps (4 v 4 races, p=0.23), uncapped +3.98 fps (8 v 8, p=0.12, run-to-run spread about 5 fps): no cost measured. Those races hold the handbrake, so only the other vehicles' boost effects are drawn. Game-free coverage: the DXT cases of
+[check_rsx_texture_volume.py](../scripts/check_rsx_texture_volume.py).
+
 `--texture-watch 0|1|verify` (default `0`, needs `--texture-retention 1`)
 sets `PS3RECOMP_VM_WRITE_WATCH=1` and `RSX_TEX_WATCH=1`: a held texture whose
 guest pages have not been written since its last hash or upload is reused
@@ -1033,6 +1283,27 @@ and compared, and a difference is counted as `BAD=` in the stats line.
 launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
+
+`RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
+in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
+CPU-written and persistently mapped, but sit in video memory, so the GPU no
+longer reads the cached static meshes across PCIe on every draw; entries are
+written once, so the dearer CPU writes are paid on a miss only. The
+`[VCACHE] on` line then says `in video memory`, and each arena takes
+`RSX_VC_CACHE_MB` MiB of video memory. Without device support (no Resizable
+BAR, older runtime) or when the allocation fails, the upload heap stays, with
+a note. `RSX_VC_CACHE_VERIFY` reads the arenas back, which is slow from video
+memory. The per-frame vertex ring stays in the upload heap: with it, the VP
+constant banks and the arenas all in the GPU upload heap a race measured
+7.2 fps slower (p=0.03). Measured result (2026-12-16, i7-12700K + RTX 4070
+SUPER, Resizable BAR on, 8 v 8 race A/B with `RSX_DEPTH_READ_KEEP=1`, mean fps
+over the 90 s after the race HUD): +1.17 fps (p=0.0015); the first 30 s, with
+the pack in view, +3.28 fps (p=0.0001); the last 60 s sit at the 60 Hz cap.
+An earlier 4 v 4 build of the same placement measured +1.53 and +3.69.
+Uncapped (`GCM_FLIP_MIN_INTERVAL_US=0`, `MS_DYNAMIC_FPS=1`, 4 v 4): +15.87 fps
+(69.90 to 85.77, p=0.030), +14.0 to +17.9 in each 30 s slice.
+Game-free coverage:
+[check_rsx_vc_cache_gpu_upload.py](../scripts/check_rsx_vc_cache_gpu_upload.py).
 
 `--surface-prefetch 0|1` (default `0`) sets `RSX_CPU_SURFACE_PREFETCH` to
 MotorStorm's three race feedback surfaces: the 2048x2048 deformation surface
@@ -1375,6 +1646,38 @@ read back of a CPU surface by up to `N` draws. Reads stay coherent.
 force. Game-free coverage:
 [check_rsx_record_capacity.py](../scripts/check_rsx_record_capacity.py) and
 [check_rsx_record_sizing.py](../scripts/check_rsx_record_sizing.py).
+
+`--rsx-switch RSX_FP_DEPTH_EXPORT=1` lets a fragment program replace the
+fragment's depth. A program whose `SHADER_CONTROL` word has the depth-export
+bits (`0x0E`) writes `SV_DEPTH` from R1.z, the fp32 register, with either
+colour-export width. The race needs it for the wheel dust clouds: a
+two-instruction program copies the scene depth into the depth buffer of the
+320x180 dust pass (`TEX R1.xyw` of the depth buffer read as A8R8G8B8, `DP3
+R1.z` with 255/256, 255/65536 and 1/65536). Without the export that buffer
+keeps the copy quad's constant 0.5, every dust sprite (depth about 0.99) fails
+the `LEQUAL` test, and only the small full-resolution dirt specks remain.
+About nine large material programs of the race also set the bits. Unset or
+`0`, every program compiles byte for byte as before. On the race base with its
+60 fps limit it measured -0.03 fps (4 v 4 races, p=0.49), uncapped -0.15 fps
+(5 v 5, p=0.97; uncapped races vary by about 4.5 fps) on an i7-12700K with an
+RTX 4070 SUPER.
+Game-free coverage:
+[check_rsx_fp_depth_export.py](../scripts/check_rsx_fp_depth_export.py).
+`--rsx-switch RSX_DEPTH_READ_KEEP=1` keeps a sampled depth attachment a pixel
+shader resource while consecutive records read it. Without it (the default)
+every record that samples a depth attachment makes two transitions,
+`DEPTH_WRITE` to `PIXEL_SHADER_RESOURCE` and back; in a race nearly every
+main-scene draw samples the shadow map, so a frame made about 800 of them.
+With the switch a run of readers makes one pair. The attachment returns to
+`DEPTH_WRITE` before a record that does not read it, binds it as its DSV,
+clears, or converts a depth alias, and after the record loop, so every batch
+still ends with all attachments in `DEPTH_WRITE`. A D3D12 debug-layer race
+reported no errors. Measured result (2026-12-16, i7-12700K + RTX 4070 SUPER,
+7 v 7 race A/Bs, mean fps over the 90 s after the race HUD): +2.45 fps
+(p=0.047; first 30 s +2.83, p=0.014) and, with the time warp ended at the
+race loading screen, +1.53 fps (p=0.008; first 30 s +2.03, p=0.005).
+Game-free coverage:
+[check_rsx_depth_read_keep.py](../scripts/check_rsx_depth_read_keep.py).
 
 `--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
