@@ -6763,3 +6763,21 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Waits for the lock-line lock and the cellSync mutex (#333)
+
+Source: commits 82db3678 and 5cda11c2 of the draft pull request #535. Not in the
+fork of the runtime yet.
+
+A thread that waits for the lock-line lock or for a cellSync mutex parks after
+its spin budget. `SPU_LOCKLINE_WAIT=0` keeps the spin and yield,
+`SPU_GETLLAR_WAIT=0` keeps the busy loop of an SPU task that polls one line.
+The unlock is a locked store in both cases.
+
+Without these commits some races run slow from start to end. The Havok threads
+and the SPU task threads then use 3 to 4 times the processor time and spend 10 to
+15 % of their samples in `cellSyncMutexLock` and `spu_lockline_lock`. Measured on
+an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (72
+to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
+switches at 0. So a part that has no switch makes the difference. Which part was
+not tested.
