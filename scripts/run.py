@@ -116,6 +116,8 @@ def main():
     ap.add_argument('--spurs-kernel-notify',choices=('0','1'),default='0',help='Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)')
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
+    ap.add_argument('--spu-lockline-wait',choices=('0','1'),default='1',help='1: a host thread that waits for the SPU lock-line lock or for a cellSync mutex parks on WaitOnAddress after its spin budget, the default; 0: SPU_LOCKLINE_WAIT=0 keeps the spin and yield')
+    ap.add_argument('--spu-getllar-wait',choices=('0','1'),default='1',help='1: an SPU task thread that reads one unchanged guest line 1024 times again parks until a writer wakes it, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-substeps',choices=('0','8','all'),default=None,help='all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
@@ -439,6 +441,10 @@ def main():
     if args.spurs_wait_priority=='1':env['SPURS_WAIT_PRIORITY']='1'
     env.pop('SPURS_MARKER_WAKE',None)
     if args.spurs_marker_wake!='0':env['SPURS_MARKER_WAKE']=args.spurs_marker_wake
+    env.pop('SPU_LOCKLINE_WAIT',None)
+    if args.spu_lockline_wait=='0':env['SPU_LOCKLINE_WAIT']='0'
+    env.pop('SPU_GETLLAR_WAIT',None)
+    if args.spu_getllar_wait=='0':env['SPU_GETLLAR_WAIT']='0'
     env.pop('SPURS_LANES',None)
     if args.spurs_lanes!='0':env['SPURS_LANES']=args.spurs_lanes
     env.pop('MS_VEHICLE_SUBSTEPS',None)
@@ -521,6 +527,7 @@ def main():
     if 'PS3_TITLE' in env:record['environment']['PS3_TITLE']=env['PS3_TITLE']
     if 'SPURS_WAIT_PRIORITY' in env:record['environment']['SPURS_WAIT_PRIORITY']=env['SPURS_WAIT_PRIORITY']
     if 'SPURS_MARKER_WAKE' in env:record['environment']['SPURS_MARKER_WAKE']=env['SPURS_MARKER_WAKE']
+    record['environment'].update({k:env[k] for k in ('SPU_LOCKLINE_WAIT','SPU_GETLLAR_WAIT') if k in env})
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
     if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']

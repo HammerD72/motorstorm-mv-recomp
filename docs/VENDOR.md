@@ -7055,3 +7055,20 @@ inline batches and the time that joins waited.
 `scripts/check_rsx_replay_thread.py --mutants` runs the pending list against a
 model with random draws, reads and hand-overs, checks that each path that
 needs the batch submitted joins first, and rejects 24 broken versions.
+
+## Waits for the lock-line lock and the cellSync mutex (#333)
+
+Source: robbe1912's commits 82db3678 and 5cda11c2, from the draft pull request
+#535. In this fork.
+
+A thread that waits for the lock-line lock or for a cellSync mutex parks after
+its spin budget. `SPU_LOCKLINE_WAIT=0` keeps the spin and yield,
+`SPU_GETLLAR_WAIT=0` keeps the busy loop of an SPU task that polls one line.
+The unlock is a locked store in both cases.
+
+Measured in this fork (i7-12700K, Coyote Rage, car parked): without the
+commits 11 of 20 races ran slow from start to end, at 72 to 114 fps. The Havok
+threads and the SPU task threads then spent 10 to 15 % of their samples in
+`cellSyncMutexLock` and `spu_lockline_lock`. With the commits 12 of 12 races ran
+at 121 to 126 fps, also the six with both switches at 0. So a part that has no
+switch makes the difference. Which part was not tested.

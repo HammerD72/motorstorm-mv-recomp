@@ -17,7 +17,7 @@ navigate. It can belong to another command that uses the same flag name, and it 
 not establish that the page documents the switch, its default, or its effect.
 
 Scan result: 1147 switch names in 4 tables.
-444 rows have a complete mention. 703 rows have none.
+446 rows have a complete mention. 701 rows have none.
 
 Exclusions of the scan:
 
@@ -988,7 +988,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_FINGERPRINT_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:164 |  | `docs/OPERATIONS.md` |
 | `SPU_FINGERPRINT_STATS` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:181 |  | `docs/VENDOR.md` |
 | `SPU_GETHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:413 |  |  |
-| `SPU_GETLLAR_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:220 |  |  |
+| `SPU_GETLLAR_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:220 |  | `docs/VENDOR.md` |
 | `SPU_GREAD_RING` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:53 |  | `docs/VENDOR.md` |
 | `SPU_H2LSRC` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1475 |  |  |
 | `SPU_HOST_DEPTH_MAX` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:451 |  | `docs/VENDOR.md` |
@@ -1017,7 +1017,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_LAUNCH_QUIET_IMAGES` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:124 |  | `docs/VENDOR.md` |
 | `SPU_LLARWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1225 |  |  |
 | `SPU_LOCKGUARD` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2601 |  |  |
-| `SPU_LOCKLINE_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:91 |  |  |
+| `SPU_LOCKLINE_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:91 |  | `docs/VENDOR.md` |
 | `SPU_LOCKSTEP` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:88 |  | `docs/VENDOR.md` |
 | `SPU_LOCKSTEP_QUANTUM` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:91 |  |  |
 | `SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1829 |  |  |
