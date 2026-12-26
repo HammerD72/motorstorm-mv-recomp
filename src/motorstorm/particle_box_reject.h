@@ -21,6 +21,12 @@
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
 #define MOTORSTORM_BOX_REJECT 1
 #include <immintrin.h>
+#if defined(__clang__) && defined(_MSC_VER)
+// clang-cl omits these declarations at the baseline ISA. Only the target functions use them.
+#include <avxintrin.h>
+#include <avx2intrin.h>
+#include <fmaintrin.h>
+#endif
 
 struct MotorstormBoxReject {
     float column[4][3];   // world-to-box columns: X, Y, Z axis and origin

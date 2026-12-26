@@ -260,6 +260,8 @@ def main():
                 raise SystemExit(f'{description} mode requires a matching --{flag.replace("_","-")} build; no process launched')
     if args.particle_box_reject != '0':
         # The pre-test lives in the wrapper that the particle-box collision build puts around the lifted loop.
+        if args.native_particle_collisions != '0':
+            raise SystemExit('Select either --particle-box-reject or --native-particle-collisions, not both; no process launched')
         identity=admitted['build_identity']
         if not identity.get('native_particle_collisions') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('Particle-box pre-test requires a matching --native-particle-collisions build; no process launched')

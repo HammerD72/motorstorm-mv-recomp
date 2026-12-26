@@ -1793,7 +1793,9 @@ game. This is a reading of the counters, not a traced fact.
 
 The same build holds a pre-test in front of the lifted loop:
 `--particle-box-reject 0|shadow|1`. The default `0` overrides inherited
-`MS_PARTICLE_BOX_REJECT`. With `1` the wrapper tests all records of a batch at
+`MS_PARTICLE_BOX_REJECT`. Keep the **run** option `--native-particle-collisions`
+at `0`. The native batch replaces the loop that the pre-test needs.
+With `1` the wrapper tests all records of a batch at
 the first entry, eight at a time, and the lifted loop runs only for records
 that may hit. It needs AVX2 and FMA. Shadow runs both on two copies of the
 caller and aborts on `NATIVE_PARTICLE_BOX_REJECT_SHADOW_MISMATCH`. The
