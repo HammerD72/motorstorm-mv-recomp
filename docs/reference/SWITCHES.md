@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1113 switch names in 4 tables.
-411 rows have a complete mention. 702 rows have none.
+Scan result: 1114 switch names in 4 tables.
+412 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
