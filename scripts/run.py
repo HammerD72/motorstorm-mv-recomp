@@ -103,8 +103,10 @@ def main():
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
-    ap.add_argument('--vehicle-substeps',choices=('0','8'),default='0',help='8: MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps to the count of the console at each step time from 14 to 28 ms; 0 keeps the count of the game (default 0)')
+    ap.add_argument('--vehicle-substeps',choices=('0','8'),default=None,help='8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
+    ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
+    ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
@@ -118,6 +120,8 @@ def main():
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
     ap.add_argument('--profile-flip',action='store_true',help='Record flip wait, vblank and guest delivery latency in groups of 64 waits')
     ap.add_argument('--fps-limit',type=int,default=0,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
+    ap.add_argument('--fps-limit-grid',action='store_true',help='With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)')
+    ap.add_argument('--flip-min-interval-us',type=int,default=None,help='With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)')
     ap.add_argument('--drain-overlap',choices=('default','0','1'),default='default',help='Overlap recording with a submitted capacity batch; default preserves backend policy')
     ap.add_argument('--texture-retention',choices=('0','1'),default='0',help='Explicit reference or bounded persistent DX12 texture cache')
     ap.add_argument('--texture-watch',choices=('0','1','verify'),default='0',help='With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held texture)')
@@ -144,6 +148,7 @@ def main():
     ap.add_argument('--vehicle-step-log',choices=('0','1'),default='0',help='Vehicle step rate log: 1 prints one [vstep] line per second on the game thread; requires a matching --vehicle-step-log build')
     ap.add_argument('--native-memory-copy',choices=('0','1'),default='0',help='Native copy of the lifted memcpy: 1 uses the native copy; requires a matching --native-memory-copy build')
     ap.add_argument('--native-memory-copy-profile',action='store_true',help='Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1')
+    ap.add_argument('--native-bind-auto',choices=('off','native','shadow'),default='off',help='Native renderer::Technique::BindAutoParams mode (default off); native or shadow requires a matching --native-bind-auto build')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
     target=ap.add_argument_group('target','Hardware budget of the run')
     target.add_argument('--target-profile',choices=('none','deck'),default='none',help='Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit')
@@ -179,6 +184,9 @@ def main():
         raise SystemExit('--job-capture-seconds requires --capture-jobs, --menu-replay and a duration of 0.05..5 seconds')
     if args.submit_draws and args.submit_draws<16: raise SystemExit("Submit draw cap must be 0 (off) or at least 16")
     if not 0<=args.fps_limit<=240: raise SystemExit('Frame limit must be 0 (off) or 1..240; no process launched')
+    if args.fps_limit_grid and not args.fps_limit: raise SystemExit('--fps-limit-grid needs --fps-limit; no process launched')
+    if args.flip_min_interval_us is not None and not 0<=args.flip_min_interval_us<=100000: raise SystemExit('Flip minimum interval must be 0..100000 us; no process launched')
+    if args.flip_min_interval_us is not None and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-min-interval-us needs --prompt-flip or --fps-limit; no process launched')
     if args.texture_watch!='0' and args.texture_retention!='1': raise SystemExit('Texture watch needs --texture-retention 1')
     resource_policy=limits(args.min_free_commit_gib, args.min_free_physical_gib)
     if not 0<=args.capture_burst_frames<=120: raise SystemExit('Capture burst must be 0 (disabled) or 1..120 frames')
@@ -210,6 +218,9 @@ def main():
     if not 0<=args.trace_task_lifecycle<=4096: raise SystemExit('Task lifecycle trace must be 0..4096 events')
     if args.trace_task_image is not None and (args.trace_task_image<0 or not args.trace_task_lifecycle): raise SystemExit('Task image filter requires an enabled trace and nonnegative image ID')
     if not 0<=args.havok_threads<=6: raise SystemExit('Havok thread count must be 0 (game count) or 1..6; no process launched')
+    # The preset selects the 240 Hz grid only when MS_FIXED_STEP is unset: the
+    # wrapper gives an inherited value priority over the preset.
+    if args.dynamic_fps=='1' and 'MS_FIXED_STEP' in os.environ: raise SystemExit('--dynamic-fps 1 selects the MS_DYNAMIC_FPS=1 preset: unset MS_FIXED_STEP in the environment, an inherited value overrides the 240 Hz grid of the preset; no process launched')
     if any(p.info['name']=='ms1_recomp.exe' for p in psutil.process_iter(['name'])): raise SystemExit('A native instance already exists; close it first')
     c=config(); exe=(args.executable or ROOT/'build/native/ms1_recomp.exe').resolve()
     if args.menu_replay and hashlib.sha256(c['elf'].read_bytes()).hexdigest()!=replay_profile['elf_sha256']:
@@ -273,6 +284,10 @@ def main():
             raise SystemExit('Vehicle batch verify requires a matching --native-vehicle-batch build; no process launched')
     if args.native_memory_copy_profile and args.native_memory_copy != '1':
         raise SystemExit('--native-memory-copy-profile requires --native-memory-copy 1; no process launched')
+    if args.native_bind_auto != 'off':
+        identity=admitted['build_identity']
+        if not identity.get('native_bind_auto') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Native BindAutoParams requires a matching --native-bind-auto build; no process launched')
     if args.capture_jobs:
         identity = admitted['build_identity']
         if not identity.get('job_capture') or not identity.get('queue_call_observation'):
@@ -309,6 +324,7 @@ def main():
     env['MS_VEHICLE_STEP_LOG']=args.vehicle_step_log
     env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy
     env['MS_NATIVE_MEMORY_COPY_PROFILE']='1' if args.native_memory_copy_profile else '0'
+    env['MS_NATIVE_BIND_AUTO']=args.native_bind_auto
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
     env.pop('LLVM_PROFILE_FILE',None)
     if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
@@ -400,9 +416,13 @@ def main():
     env.pop('SPURS_LANES',None)
     if args.spurs_lanes!='0':env['SPURS_LANES']=args.spurs_lanes
     env.pop('MS_VEHICLE_SUBSTEPS',None)
-    if args.vehicle_substeps!='0':env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
+    if args.vehicle_substeps is not None:env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
     env.pop('MS_VEHICLE_BATCH',None)
     if args.vehicle_batch!='0':env['MS_VEHICLE_BATCH']=args.vehicle_batch
+    env.pop('MS_DYNAMIC_FPS',None)
+    if args.dynamic_fps is not None:env['MS_DYNAMIC_FPS']=args.dynamic_fps
+    env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
+    if args.vehicle_substep_uncap is not None:env['MS_VEHICLE_SUBSTEP_UNCAP']=args.vehicle_substep_uncap
     env.pop('PPU_WAIT_PROFILE',None)
     if args.profile_ppu_waits:env['PPU_WAIT_PROFILE']='1'
     env.pop('PPU_FM_SPINDET',None)
@@ -422,6 +442,8 @@ def main():
     if args.prompt_flip:
         env.update(GCM_FLIP_PROMPT='1', GCM_FLIP_AT_TAKE='1')
     if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)
+    if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'
+    if args.flip_min_interval_us is not None:env['GCM_FLIP_MIN_INTERVAL_US']=str(args.flip_min_interval_us)
     if args.drain_overlap != 'default':env['RSX_DRAIN_OVERLAP']=args.drain_overlap
     env.update(RSX_TEXTURE_RETENTION=args.texture_retention,RSX_TEXTURE_CACHE_MIB=str(args.texture_cache_mib),RSX_TEX_MIPS=args.texture_mips)
     env['RSX_VSYNC']=args.vsync
@@ -472,6 +494,8 @@ def main():
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
     if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
+    if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
+    if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']
     if 'PPU_FM_SPINDET' in env:record['environment']['PPU_FM_SPINDET']=env['PPU_FM_SPINDET']
@@ -496,6 +520,7 @@ def main():
     record['environment']['MS_VEHICLE_STEP_LOG'] = env['MS_VEHICLE_STEP_LOG']
     record['environment']['MS_NATIVE_MEMORY_COPY'] = env['MS_NATIVE_MEMORY_COPY']
     record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'] = env['MS_NATIVE_MEMORY_COPY_PROFILE']
+    record['environment']['MS_NATIVE_BIND_AUTO'] = env['MS_NATIVE_BIND_AUTO']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc
@@ -519,7 +544,7 @@ def main():
     record['headless']=args.headless
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
-    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
+    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER','GCM_FLIP_MIN_INTERVAL_US') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES','SPU_DMA_FAST') if k in env})
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False
