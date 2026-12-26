@@ -317,7 +317,7 @@ NativeWork native_scene(std::uint32_t list,bool commit) {
 }
 // MS_NATIVE_HIERARCHY=shadow: the original has run. Its worlds and flags must be the native ones.
 void compare_with_original(const NativeWork& work) {
-    static unsigned long long hierarchies=0,stale=0,different=0,moved=0;
+    static thread_local unsigned long long hierarchies=0,stale=0,different=0,moved=0;
     for(const auto& h:work.pending) {
         ++hierarchies;stale+=h.stale_roots;
         std::size_t words=0,first=0;
@@ -353,6 +353,7 @@ void motorstorm_scene_fixture_select(bool avx2) {
 
 void motorstorm_scene_evaluate(ppu_context* ctx) {
     State* runtime_state=nullptr;
+    bool original_started=false;
     try {
         auto& runtime=state();runtime_state=&runtime;
         if(runtime.enabled && runtime.host_supported) {
@@ -360,6 +361,7 @@ void motorstorm_scene_evaluate(ppu_context* ctx) {
                 const auto begin=std::chrono::steady_clock::now();
                 const auto work=native_scene(static_cast<std::uint32_t>(ctx->gpr[3]),!runtime.shadow);
                 if(runtime.shadow) {
+                    original_started=true;
                     game_original_scene_list_evaluate(ctx);
                     compare_with_original(work);
                     return;
@@ -376,6 +378,8 @@ void motorstorm_scene_evaluate(ppu_context* ctx) {
             ++runtime.original_cpu;
         }
     } catch(const std::exception& error) {
+        // Never submit the original twice if it or the comparison fails.
+        if(original_started)throw;
         // The first 16 and then each 256th: a list can fall back in each frame.
         const auto fallbacks=runtime_state?++runtime_state->fallbacks:1;
         if(fallbacks<=16 || fallbacks%256==0) {

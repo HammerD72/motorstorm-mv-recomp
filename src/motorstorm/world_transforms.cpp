@@ -23,6 +23,7 @@ private:
 }
 
 void evaluate_world_transforms(WorldTransforms& h) {
+    h.stale_roots = false;
     if (!h.transforms_dirty && !h.topology_dirty) return;
     if (h.count && (!h.local || !h.world || !h.parent || !h.root))
         throw std::invalid_argument("World transform buffer ownership");

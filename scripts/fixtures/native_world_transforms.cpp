@@ -27,6 +27,8 @@ int main(){try{
   check(rejected&&_mm_getcsr()==saved,"Forward parent rejection and FP preservation");
   parent[0]=0;check(!h.stale_roots,"Right root table");root[1]=1;evaluate_world_transforms(h);
   check(h.stale_roots&&root[1]==0&&world[1].row[3].value[0]==-10&&_mm_getcsr()==saved,"Stale root table uses the parents");
+  h.transforms_dirty=true;evaluate_world_transforms(h);
+  check(!h.stale_roots,"A repaired table is no longer stale");
   h.transforms_dirty=true;
   root[1]=0;const std::uint32_t infinity=0x7f800000u;std::memcpy(&local[0].row[0].value[0],&infinity,4);rejected=false;
   try{evaluate_world_transforms(h);}catch(const std::domain_error&){rejected=true;}

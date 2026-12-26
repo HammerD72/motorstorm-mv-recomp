@@ -126,6 +126,10 @@ int main(int argc,char** argv){try{
   prepare(ctx);shadow_original=[]{matrix(0x5000,3,5,7);matrix(0x5040,14,18,24);bytes[0x2028]=0;};
   before=bytes;csr_before=_mm_getcsr();motorstorm_scene_evaluate(&ctx);
   check(calls==1&&vm_read32(0x5070)==0x41600000,"Shadow mode keeps the original worlds");
+  prepare(ctx);shadow_original=[]{throw std::runtime_error("original failed");};
+  bool failed=false;
+  try{invoke(ctx);}catch(const std::runtime_error& error){failed=!std::strcmp(error.what(),"original failed");}
+  check(failed&&calls==1,"Shadow propagates original failure without a second submission");
   std::puts("PASS shadow mode");return 0;
  }
  if(argc>1){invoke(ctx);check(calls==1&&bytes==saved,"Disabled native path retains original");std::puts("PASS original reference mode");return 0;}
