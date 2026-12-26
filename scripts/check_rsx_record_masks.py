@@ -28,6 +28,13 @@ FIX = ROOT / 'scripts/fixtures'
 HEADER = VIDEO / 'rsx_record_masks.h'
 FIXTURE = FIX / 'rsx_record_masks.c'
 RECORD_START = 'typedef struct {\n    u32 vb_byte_offset;'
+# The two writers of a target in the resolve loop: the 2D binding and the cube
+# path of RSX_RT_CUBE (#537). Each line names its site through the next line.
+RT_WRITE = 'rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, rt);'
+BINDING_WRITE = RT_WRITE + '\n                    ID3D12Resource* _src = s_d3d.off_rt[rt].res;'
+CUBE_WRITE = ('if (_c >= 0) {\n'
+              '                        ' + RT_WRITE + '\n'
+              '                        srv_write_ex(wslot, s_rt_cube[_c].res,')
 CASES = ('copy', 'stale', 'writers', 'memo', 'planted', 'prefetch')
 ARMS = (0, 1)
 
@@ -93,8 +100,9 @@ def audit(backend, header, samplers, depth):
         need(render.count(line) == 1, f'{what} walks the set mask of the record in the mask arm')
     need(render.count('if (rsx_record_masks_on()) _rtm = dr->tex_rt_mask;') == 2,
          'the two target loops of the replay walk the target mask in the mask arm')
+    # The two writers of a target: the 2D binding and the cube path of RSX_RT_CUBE (#537).
     need(render.count('rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, -1);') == 1 and
-         render.count('rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, rt);') == 1,
+         render.count(RT_WRITE) == 2 and BINDING_WRITE in render and CUBE_WRITE in render,
          'the resolve loop writes the targets with their mask')
     need('rsx_record_flag_write(&dr->tex[0].set, &dr->tex_set_mask, 0, 1);' in render,
          'the RTT_VIEWRT block writes the set flag with its mask bit')
@@ -167,9 +175,10 @@ def audit_mutants(backend):
         ('flag-write-without-mask', 'backend',
          'rsx_record_flag_write(&dr->tex[0].set, &dr->tex_set_mask, 0, 1);', 'dr->tex[0].set = 1;',
          'written without its mask bit'),
-        ('target-write-without-mask', 'backend',
-         'rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, rt);', 'dr->tex_rt[_u] = rt;',
-         'written without its mask bit'),
+        ('target-write-without-mask', 'backend', BINDING_WRITE,
+         BINDING_WRITE.replace(RT_WRITE, 'dr->tex_rt[_u] = rt;'), 'written without its mask bit'),
+        ('cube-path-write-without-mask', 'backend', CUBE_WRITE,
+         CUBE_WRITE.replace(RT_WRITE, 'dr->tex_rt[_u] = rt;'), 'written without its mask bit'),
         ('second-creator-copies-alone', 'backend', '\n' + second + '\n', '\n' + second.replace('record_tex_copy(dr);', '(void)dr;') + '\n',
          'three record creators call the copy helper'),
         ('pin-loop-reads-the-flags', 'backend', 'if (rsx_record_masks_on()) _tm = dr->tex_set_mask;\n', '',
