@@ -7072,3 +7072,21 @@ threads and the SPU task threads then spent 10 to 15 % of their samples in
 `cellSyncMutexLock` and `spu_lockline_lock`. With the commits 12 of 12 races ran
 at 121 to 126 fps, also the six with both switches at 0. So a part that has no
 switch makes the difference. Which part was not tested.
+
+
+## Deformation reads at the edge of the map (#346, #350)
+
+`rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
+from guest memory. Level 1 of the deformation map has 2048 texels in a row and
+a pitch of 4096 bytes. The game blends a read of row 4095 with the bytes one
+pitch below, so for x from 2047 to 4095 it asks for these bytes. No draw and
+no surface copy writes them. The function returned fewer than four bytes for
+such a read, and the game then waited in `vm_read_snapshot` until the renderer
+ended the frame. Row 1 of level 1 (x = 4095, the right lower byte) is still
+not served.
+
+Measured with a recorder of the waits (local, not in the tree; i7-12700K,
+Coyote Rage, the game drives the car, 90 s from the race HUD): 39, 47
+and 3 frames of 12 ms or more were caused by such a read before, and 0, 1, 0
+and 4 after. The bytes were equal to those of the slow read in 48 of 48
+compared reads.
