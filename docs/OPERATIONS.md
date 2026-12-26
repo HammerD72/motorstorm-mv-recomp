@@ -185,11 +185,7 @@ The preset gives a value to an option only where the command line leaves that op
 default. An option that you pass keeps your value, also a value that equals the default. Without
 `--preset` the launcher changes nothing.
 
-The preset also sets `RSX_DEFORM_TARGETS=00A80500`, `RSX_DEFORM_BUFFER=1` and `RSX_VP_COMPACT=1`.
-Use `--rsx-switch KEY=VALUE` to override one of these values. For example, use
-`--rsx-switch RSX_DEFORM_BUFFER=0` to keep the original GPU read path for the terrain.
-
-Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
+The set has six option groups and the switch group `RSX`. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
 `--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
 and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
 `--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
@@ -206,6 +202,40 @@ default. `build_identity.json` holds `build_preset`.
 An option of the two groups stays off when the selected executable lacks its capability. The
 native depth query also stays off without the observer. `launch.json` holds `preset` and
 `preset_skipped`, the names of the options that stayed off.
+
+The set also holds the switch group `RSX` with the three RSX deform switches:
+`--rsx-switch RSX_DEFORM_TARGETS=00A80500`, `--rsx-switch RSX_DEFORM_BUFFER=1` and
+`--rsx-switch RSX_VP_COMPACT=1`. The preset appends these three switches to the switches of your
+command line. The switches of your command line stay first. When you pass a switch with the same
+key, your switch keeps its value and the preset appends no switch for that key. The key is the
+part before `=`. The launcher validates the appended switches with the same loop that validates
+the switches of your command line. A switch never stays off.
+
+Measured result (chain `w7pr`, 2026-12-13): the frame time is `dt_ms` of `frames.csv` over the
+last 1800 frames. Arm `pr0` is `--preset race` of the launcher before this change. It gives p50
+35.35 ms in 3 runs (standard deviation 1.33 ms). Arm `pr2` is the same set with the three
+switches. It gives p50 19.73 ms in 2 runs (standard deviation 0.62 ms). One run of arm `pr2` did
+not observe the menu replay target. The count does not include it. The p50 of arm `pr2` against
+arm `pr0` is -15.61 ms (Welch t -17.73). The exe is `f9b3fdaa8e2c` of build `w6-main`. The table
+of the four windows is in `docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset
+against the measured set".
+
+Three options of the full chain set are not in the preset: `--cpu-surface-stale 02A30480`,
+`--rsx-switch RSX_NO_BATCH_RETIRE=1` and `--spu-inplace-merge 1`. Chain `w7lo` (2026-12-13,
+exe `f9b3fdaa8e2c` of `build/w6-main`, commit `87823f20`, window last 1800 frames, `dt_ms` of
+`frames.csv`, valid runs only, perturbed runs excluded and replaced) tests removing each option
+from the full chain set: arm `lo1` (full set, 4 runs) gives p50 18.88 ms (sd 1.13, mean
+20.84 ms); arm `lo2` (without `--cpu-surface-stale 02A30480`, 3 runs) gives p50 19.22 ms
+(sd 0.32, p50 delta +0.34 ms, Welch t +0.58, mean 20.18 ms, mean delta -0.66 ms, t -2.80);
+arm `lo3` (without `--rsx-switch RSX_NO_BATCH_RETIRE=1`, 3 runs) gives p50 19.29 ms (sd 0.63,
+p50 delta +0.42 ms, Welch t +0.62, mean 20.32 ms, mean delta -0.52 ms, t -1.19); arm `lo4`
+(without `--spu-inplace-merge 1`, 2 valid runs) gives p50 19.08 ms (sd 0.54, p50 delta +0.21 ms,
+Welch t +0.31, mean 20.02 ms, mean delta -0.82 ms, t -1.21); arm `lo5` (without all three,
+3 runs) gives p50 18.93 ms (sd 0.41, p50 delta +0.05 ms, Welch t +0.08, mean 20.10 ms, mean
+delta -0.75 ms, t -2.15). The p50 deltas are inside the noise: +0.05 to +0.42 ms, Welch t
++0.08 to +0.62. The mean deltas favor the arm without the option: -0.52 to -0.82 ms, Welch t
+-1.19 to -2.80. The preset does not need the three options for the p50. The table is in
+`docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset against the measured set".
 
 The measurement of each group is in `docs/research/RIDE_FRAME_BUDGET.md`, section "Launcher
 options". The preset is not the default. `scripts/check_launch_preset.py` checks the wiring and
@@ -1327,6 +1357,43 @@ its first planned frame. There `@c` and `@k` fire after a fixed number of
 ticks from the countdown start and from GO. A frame can hold no tick or two
 ticks, so the poll of an event can come after its value. `@f` counts the
 frames of the process and is not repeatable between rides.
+
+### Minimum flip interval at the take (issue 430)
+
+With `GCM_FLIP_AT_TAKE` (`--prompt-flip`, or `--fps-limit`) the frame clock
+completes a flip when it takes the frame for present, but only when one vblank
+period (16.683 ms, 59.94 Hz) has passed since the last completion. A frame
+that is ready earlier waits for the next vblank beat.
+
+`scripts/run.py --flip-min-interval-us N` sets that gap to N microseconds,
+from 0 to 100000. `0` completes each taken frame at once: the take no longer
+waits for the 59.94 Hz cap. The vblank beat still completes a flip that is
+never taken, after the fallback. Without the option the gap stays one vblank
+period. The option needs `--prompt-flip` or `--fps-limit`.
+
+The launcher sets `GCM_FLIP_MIN_INTERVAL_US=N` and records it in
+`launch.json`. The runtime reads it once and writes
+`[cellGcmSys] GCM_FLIP_MIN_INTERVAL_US=<N>: taken frames complete at least <N> us apart`
+to `native.err`. A value that is not a decimal from 0 to 100000 keeps one
+vblank period and writes a line that names the value.
+
+Above 30 FPS the game takes the vehicle frame delta from real time (issue
+#481). Use `--flip-min-interval-us 0` with `--dynamic-fps 1`; see
+`MS_DYNAMIC_FPS` above.
+
+`python scripts/check_gcm_flip_prompt.py` checks the gap in modes
+`take-uncapped` (0), `take-interval` (33367) and `take-bad` (`0x`) with three
+mutants. `python scripts/check_flip_limit.py` checks the launcher lines.
+
+Measured result (2026-12-13, race, 10 runs per arm, alternating, i7-12700K and
+RTX 4070 SUPER, mean FPS over 90 s from the race HUD). Build: main `13fdf931`
+with PR #524 and PR #530 and the local race harness of the fork. Both arms
+set `GCM_FLIP_AT_TAKE=1`; the new arm adds `GCM_FLIP_MIN_INTERVAL_US=0` and
+`MS_DYNAMIC_FPS=1`. 49.29 to 56.06 FPS, +6.77 +- 1.09 FPS, p = 0.0001. The
+three 30 s slices gain +4.03, +8.96 and +7.32 FPS. `MS_DYNAMIC_FPS=1` alone
+at the 59.94 Hz cap gave +0.10 FPS (6 and 5 runs, p = 0.95), so the gain is
+the lifted cap. In one driven race with both switches at about 58 FPS the
+tyre grip felt like the console; one race is a feel check, not a fall rate.
 
 ### Minimum flip interval at the take (issue 430)
 
