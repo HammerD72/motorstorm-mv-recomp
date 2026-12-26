@@ -59,6 +59,27 @@ LAUNCHER_MUTANTS=[
 def count(text,name,expected):
     found=text.count(name)
     assert found==expected,'count {} of {} is {}'.format(found,name[:70],expected)
+def read(path):
+    # A hosted Windows Python defaults to cp1252 and stops on the UTF-8 bytes of
+    # docs/OPERATIONS.md (issue 556). The encoding is named at each text boundary.
+    # No errors= handler: an invalid byte fails the check, it is never replaced.
+    return path.read_text(encoding='utf-8')
+def write(path,text):
+    return path.write_text(text,encoding='utf-8')
+# The pattern of the failure this check must never grow back.
+BARE_TEXT=re.compile(r'(?:read|write)_text\(\s*\)')
+def audit_self():
+    assert not BARE_TEXT.search(read(Path(__file__).resolve())),\
+        str(Path(__file__).resolve())+' reads or writes text with no encoding'
+def encoding_probe(directory):
+    # One fixture of each kind: non-ASCII UTF-8 reads, an invalid byte fails.
+    name='list CROSS\u00d74 \u201c7-press\u201d'
+    good=directory/'non-ascii-utf8.md'; good.write_bytes(name.encode('utf-8'))
+    assert read(good)==name
+    bad=directory/'invalid-byte.md'; bad.write_bytes(b'list \x9d press')
+    try:read(bad)
+    except UnicodeDecodeError:return
+    raise AssertionError('read accepted an invalid utf-8 byte')
 def audit(header,workload,workload_header,launcher,operations):
     for name,expected in HEADER_WIRING:count(header,name,expected)
     for name,expected in WORKLOAD_WIRING:count(workload,name,expected)
@@ -208,8 +229,8 @@ def fixture(workload):
             .replace('@SMALL8@',str(oracle(data[:8192])))
             .replace('@OVERSIZED@',oversized).replace('@CHANGED@',','.join(changed)))
 def build(compiler,directory,workload,header):
-    source=directory/'test.c';source.write_text(fixture(workload))
-    (directory/'spu_fingerprint_cache.h').write_text(header)
+    source=directory/'test.c';write(source,fixture(workload))
+    write(directory/'spu_fingerprint_cache.h',header)
     exe=directory/('test.exe' if os.name=='nt' else 'test')
     if os.name=='nt':command=[compiler,'/nologo','/TC','/O2','/UNDEBUG','/D_CRT_SECURE_NO_WARNINGS','/I'+str(directory),str(source),'/Fe:'+str(exe)]
     else:command=[compiler,'-std=gnu11','-O2','-UNDEBUG','-Wall','-Wextra','-Werror','-pthread','-I'+str(directory),str(source),'-o',str(exe)]
@@ -236,7 +257,8 @@ def main():
     parser.add_argument('--launcher',type=Path,default=LAUNCHER)
     parser.add_argument('--operations',type=Path,default=OPERATIONS)
     args=parser.parse_args()
-    header,workload,workload_header,launcher,operations=(p.read_text() for p in (args.header,args.workload,args.workload_header,args.launcher,args.operations))
+    audit_self()
+    header,workload,workload_header,launcher,operations=(read(p) for p in (args.header,args.workload,args.workload_header,args.launcher,args.operations))
     audit(header,workload,workload_header,launcher,operations)
     # The header mutants keep every audited text: only the built fixture rejects them.
     for name,before,after,mode in HEADER_MUTANTS:
@@ -250,6 +272,7 @@ def main():
     assert compiler,'C compiler required'
     with tempfile.TemporaryDirectory() as temporary:
         directory=Path(temporary)
+        encoding_probe(directory)
         exe=build(compiler,directory,workload,header)
         verify(exe)
         for name,before,after,mode in HEADER_MUTANTS:
