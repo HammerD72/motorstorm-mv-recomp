@@ -20,11 +20,14 @@ FIXTURES = ROOT / "scripts/fixtures"
 SWITCH = "MS_AI_DRIVE"
 MUTANTS = (
     ("    game_original_ai_race_god_update(context);\n", ""),
+    ("word(flow + 0x68) != 14", "word(flow + 0x68) < 14"),
+    ("word(flow + 0x68) != 14", "word(flow + 0x68) > 14"),
+    ("context->gpr[29]", "context->gpr[30]"),
     ("!manager || ", ""),
     ("!client || ", ""),
     ("driver >= kDrivers", "driver > kDrivers"),
-    ("kOnline) == 1", "kOnline) == 2"),
-    ("(settings && word", "(word"),
+    ("kOnline) != 0", "kOnline) == 1"),
+    ("!settings || ", ""),
     ("!vm_base[client + kPadDrives]", "vm_base[client + kPadDrives] < 2"),
     ("kDriverIsAi) == 1", "kDriverIsAi) < 2"),
     ("    context->gpr[3] = god;\n", ""),
