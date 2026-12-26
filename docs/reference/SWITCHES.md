@@ -570,9 +570,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:655 |  |  |
 | `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:731 |  | `docs/NATIVE_GAME.md` |
 | `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c:153 |  |  |
-| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:676 |  |  |
-| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:785 |  |  |
-| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:800 |  |  |
+| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:677 |  |  |
+| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:791 |  |  |
+| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:806 |  |  |
 | `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:701 |  | `docs/OPERATIONS.md` |
 | `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3058 |  |  |
 | `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:129 |  |  |
