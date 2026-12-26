@@ -9,12 +9,15 @@ Compiles the vendored runtime/memory/vm_watch.c and drives it:
   static span stays clean on its first epoch;
 - a write to any byte of the span dirties it, one to the byte before or after
   it does not;
+- a changed texel in the first 128 bytes, in the middle and in the last 128
+  bytes of the span each makes the span dirty, so its texture is taken again;
 - a new watch by one reader does not turn an older reader of the same bytes
   clean;
 - a span over several pages has its other pages protected as before;
 - a decommit, a commit, an announced OS write and a preserving watch take the
   page out of the comparison;
-- a page goes back to the normal watch after its time;
+- a page goes back to the normal watch after its time, and a page that is no
+  longer written costs no fault then;
 - more hot pages than the copy pool holds stay correct;
 - a concurrent writer is never missed;
 - without the switch nothing changes: every write after a watch faults.
@@ -113,8 +116,11 @@ int main(void)
      * protection of the page must not hide that. */
     CHECK(vm_clean_since(lo, len, e) && !vm_clean_since(a + 0xB00u, 0x80, other));
     f = faults(); put(hot, 9); CHECK(faults() == f + 1 && !vm_clean_since(lo, len, e));
+    /* No write any more: the page is protected again and costs no fault. A
+     * page that is written again is compared again. */
+    f = faults(); CHECK(!vm_clean_since(lo, len, e) && faults() == f);
     e = frames(lo, len, hot, 40);
-    CHECK(compared() == 2 && vm_clean_since(lo, len, e));
+    CHECK(compared() == 2 && vm_clean_since(lo, len, e) && faults() > f);
 #else
     CHECK(f == 8 && compared() == 1);
     /* The neighbour writes on: no fault, and the first epoch stays good. */
@@ -132,6 +138,17 @@ int main(void)
         put(lo + i, v);
     }
     CHECK(missed == 0 && vm_clean_since(lo, len, e));  /* put back: the same content */
+    /* A changed texel in the first 128 bytes, in the middle and in the last
+     * 128 bytes of the span: each one makes the span dirty, so the texture or
+     * the vertex data of the span is taken again. */
+    const uint32_t where[3] = { lo, lo + len / 2u, lo + len - 64u };
+    for (int k = 0; k < 3; k++) {
+        const uint8_t v = vm_base[where[k]];
+        put(where[k], (uint8_t)(v ^ 1));
+        CHECK(!vm_clean_since(lo, len, e));
+        put(where[k], v);
+    }
+    CHECK(vm_clean_since(lo, len, e));                /* the same content again */
     /* Two readers of the same bytes. The second sees new bytes and watches:
      * the first one still holds the old ones. */
     uint64_t e2 = vm_watch(lo + 0x100, 0x80);
