@@ -2,9 +2,11 @@
 // step per frame of any length: the rider, the steering and the weight shift of
 // a bike. Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
+#include "camera_path.h"
 #include "chosen_step.h"
 #include "step_smooth.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +26,7 @@ void game_original_ai_race_pre_update(ppu_context*);
 void game_original_time_seconds(ppu_context*);
 void game_original_vehicle_camera(ppu_context*);
 void game_original_fixed_camera(ppu_context*);
+void game_original_camera_location(ppu_context*);
 
 namespace {
 // MS_RIDER_NEXT_STEP=1: Character::ApplyRagdoll 0x237FC4 takes the step of the
@@ -126,6 +129,15 @@ bool cameraFollowTime() {
     return value;
 }
 
+// MS_CAMERA_PATH_TIME=1: a camera on a path keeps the speed of the console
+// (camera_path.h). hkCamLocator::GetLocationAndOrientation 0x202404 reads the
+// place right after the update moved it. The wall time counts: the time of the
+// race stands still in some of these scenes.
+bool cameraPathTime() {
+    static const bool value = step_smooth::readCorrection("MS_CAMERA_PATH_TIME");
+    return value;
+}
+
 // MS_RIDER_FALL_LOG=1: one [fall] line per fall, and one per second with the
 // largest change of the second.
 bool fallLog() {
@@ -134,6 +146,7 @@ bool fallLog() {
 }
 
 constexpr double consoleFrame = 1.0 / 30.0;
+constexpr std::uint32_t pathMode = 2, pathPlaceOffset = 0x20; // hkCamLocator: the mode at +0, the place
 constexpr std::uint32_t steerOffset = 0x14;     // Steering: the filtered steer
 constexpr std::uint32_t pullOffset = 0x30;      // Weightshift: the filtered force
 constexpr std::uint32_t forceOffset = 0x120;    // ChassisState: the mean force
@@ -610,3 +623,15 @@ void motorstorm_time_seconds(ppu_context* ctx) {
 // a crash) and UpdateFixedCamera 0x20E808.
 void motorstorm_vehicle_camera(ppu_context* ctx) { runCamera(ctx, game_original_vehicle_camera); }
 void motorstorm_fixed_camera(ppu_context* ctx) { runCamera(ctx, game_original_fixed_camera); }
+
+void motorstorm_camera_location(ppu_context* ctx) {
+    static camera_path::Clock clock;   // the main thread only
+    const auto locator = static_cast<std::uint32_t>(ctx->gpr[3]);
+    if (cameraPathTime() && locator && vm_read32(locator) == pathMode) {
+        const std::chrono::duration<double> now = std::chrono::steady_clock::now().time_since_epoch();
+        const float before = readFloat(locator + pathPlaceOffset);
+        const float place = clock.place(locator, before, now.count());
+        if (place != before) writeFloat(locator + pathPlaceOffset, place);
+    }
+    game_original_camera_location(ctx);
+}

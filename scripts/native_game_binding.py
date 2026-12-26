@@ -154,6 +154,10 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '6455eea2787647c39c62e67af330ff92443fd83b7cfdd00f55fa18ee9a177681',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# hkCamLocator::GetLocationAndOrientation 0x202404 in unit 000.
+CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,
+    '160e86cc7bf1b887a96e28831d6c6d71541c146d079e4a8bc1a1729b0b6b062a',
+    'func_00202404', 'game_original_camera_location', 'motorstorm_camera_location')
 # GameVehicleAction::applyActionPhase3 0x65495C and applyActionPhase7 0x656ACC in unit 003.
 VEHICLE_PHASE3 = Contract(PRODUCTION.elf_sha256,
     '40933b4ad6ad7fc0b49fdccdfb03a9f6b346e184c748f3875c58b3b25412d169',
@@ -163,7 +167,7 @@ VEHICLE_PHASE7 = Contract(PRODUCTION.elf_sha256,
     'func_00656ACC', 'game_original_vehicle_phase7', 'motorstorm_vehicle_phase7')
 SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT, STEER_WEIGHTS, CAMERA_SHAKE,
                VEHICLE_PHASE3, VEHICLE_PHASE7, AI_RACE_PRE_UPDATE, AI_RACE_UPDATE, TIME_SECONDS,
-               VEHICLE_CAMERA, FIXED_CAMERA)
+               VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION)
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',

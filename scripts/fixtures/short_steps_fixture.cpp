@@ -1,6 +1,7 @@
 // Fixture of scripts/check_short_steps.py: src/motorstorm/short_steps.cpp and the
 // even step of src/motorstorm/step_smooth.h on a small guest memory.
 #include "ppu_recomp.h"
+#include "camera_path.h"
 #include "chosen_step.h"
 #include "step_smooth.h"
 
@@ -26,6 +27,7 @@ void motorstorm_ai_race_update(ppu_context*);
 void motorstorm_time_seconds(ppu_context*);
 void motorstorm_vehicle_camera(ppu_context*);
 void motorstorm_fixed_camera(ppu_context*);
+void motorstorm_camera_location(ppu_context*);
 
 static std::uint8_t memory[0x6000];
 static std::uint64_t main_step = 0; // T1: the slot of g_pGlobalVars gives the address 0x10
@@ -195,6 +197,8 @@ void game_original_vehicle_camera(ppu_context* ctx) {
     // The game activates a camera inside of an update.
     if (++chase.calls == 5) motorstorm_fixed_camera(ctx);
 }
+static double seen_place = 0;
+void game_original_camera_location(ppu_context* ctx) { seen_place = get(ctx->gpr[3] + 0x20); }
 static double fixed_step = 0;
 void game_original_fixed_camera(ppu_context*) { fixed_step = number(0x10007170); }
 
@@ -516,6 +520,41 @@ int main(int argc, char** argv) {
         ppu_context ctx{};
         motorstorm_fixed_camera(&ctx);
         std::printf("pause %.6f\n", fixed_step);
+    } else if (mode == "path") {
+        // Two cameras on a path: the update adds 1 per call. 10 s of the console are 300 places.
+        camera_path::Clock clock;
+        float place = 5, look = 40;
+        double time = 100, largest = 0;
+        clock.place(0x1500, place, time);
+        clock.place(0x1530, look, time);
+        for (unsigned i = 0; time < 110.0 - 1e-9; ++i) {
+            time += std::min(frame(rate, i), 110.0 - time);
+            const float before = place;
+            place = clock.place(0x1500, place + 1, time);
+            look = clock.place(0x1530, look + 1, time);
+            largest = std::max(largest, static_cast<double>(place) - before);
+        }
+        std::printf("way %.3f %.3f\nlargest %.3f\n", place - 5, look - 40, largest);
+        // A stall of 3 s, a clock that stands still, another path, a camera at rest.
+        const float stall = clock.place(0x1500, place + 1, time + 3);
+        std::printf("stall %.3f\n", stall - place);
+        std::printf("still %.3f\n", clock.place(0x1500, stall + 1, time + 3) - stall);
+        std::printf("jump %.3f\n", clock.place(0x1500, 7, time + 3.001));
+        std::printf("rest %.3f\n", clock.place(0x1500, 7, time + 3.002));
+        std::printf("other %.3f\n", clock.place(0x1600, 8, time + 3.003));
+        // The hook: a camera on a path, and one that is not (mode 1).
+        for (const std::uint32_t kind : {2u, 1u}) {
+            const std::uint32_t locator = 0x1500 + 0x30 * kind;
+            word(locator, kind);
+            put(locator + 0x20, 20);
+            ppu_context ctx{};
+            ctx.gpr[3] = locator;
+            motorstorm_camera_location(&ctx);
+            const double first = seen_place;
+            put(locator + 0x20, first + 1);
+            motorstorm_camera_location(&ctx);
+            std::printf("hook%u %d %d %d\n", kind, first == 20, seen_place < 20.9, seen_place == get(locator + 0x20));
+        }
     } else if (mode == "shake") {
         slow = argc > 3 ? 0.25 : 1.0;
         constexpr std::uint32_t shake = 0x1500;

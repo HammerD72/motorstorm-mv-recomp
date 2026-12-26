@@ -1,4 +1,4 @@
-"""Check src/motorstorm/short_steps.cpp and src/motorstorm/step_smooth.h.
+"""Check src/motorstorm/short_steps.cpp, step_smooth.h and camera_path.h.
 
 The rider and the filters of a bike must act the same per second at each frame
 rate: at 30, 60 and 175 frames per second and with uneven frames. With the
@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SWITCHES = ("MS_STEP_SMOOTH", "MS_RIDER_NEXT_STEP", "MS_RIDER_FALL_TIME", "MS_RIDER_FALL_LOG", "MS_BIKE_FILTER_TIME",
             "MS_RIDER_LEAN_TIME", "MS_CAMERA_SHAKE_TIME", "MS_VEHICLE_GRAVITY_TIME",
-            "MS_AI_TICK", "MS_CAMERA_FOLLOW_TIME", "MS_SHORT_STEPS")
+            "MS_AI_TICK", "MS_CAMERA_FOLLOW_TIME", "MS_CAMERA_PATH_TIME", "MS_SHORT_STEPS")
 CONTEXT = """#pragma once
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };
@@ -84,6 +84,14 @@ MUTANTS = {
     "camera without the way in": ("short_steps.cpp", ", {0x100622D8, CameraNumber::step}", ""),
     "camera without the crash": ("short_steps.cpp", ", {0x100622E0, CameraNumber::part}", ""),
     "camera without the bonnet": ("short_steps.cpp", ", {0x10139898, CameraNumber::part}", ""),
+    "path per call": ("camera_path.h", "(seconds - entry.seconds) * placesPerSecond", "1.0 + 0 * (seconds - entry.seconds) * placesPerSecond"),
+    "path at another speed": ("camera_path.h", "placesPerSecond = 30.0", "placesPerSecond = 60.0"),
+    "path jumps after a stall": ("camera_path.h", "placesPerSecond, 0.0, 1.0)", "placesPerSecond, 0.0, 1000.0)"),
+    "path of one camera": ("camera_path.h", "Entry entries[2]", "Entry entries[1]"),
+    "path changes a start": ("camera_path.h", "entry.locator == locator && place == entry.last + 1.0f", "entry.locator == locator && place != entry.last"),
+    "path of another camera": ("camera_path.h", "entry.locator == locator && place ==", "(entry.locator || locator) && place =="),
+    "path keeps the place of the game": ("short_steps.cpp", "if (place != before) writeFloat(", "if (place > before) writeFloat("),
+    "path of each mode": ("short_steps.cpp", "vm_read32(locator) == pathMode", "vm_read32(locator) <= pathMode"),
     "set without its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) || true ? name : "MS_SHORT_STEPS"'),
     "set over its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) && !std::getenv("MS_SHORT_STEPS") ? name : "MS_SHORT_STEPS"'),
     "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
@@ -109,7 +117,7 @@ def main():
     compiler = env.get("MV_CLANG") or env.get("CXX") or "c++"
     msvc = Path(compiler).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
     sources = {name: (ROOT / "src/motorstorm" / name).read_text(encoding="utf-8")
-               for name in ("short_steps.cpp", "step_smooth.h")}
+               for name in ("short_steps.cpp", "step_smooth.h", "camera_path.h")}
 
     def build(folder, files):
         folder.mkdir(exist_ok=True)
@@ -250,10 +258,19 @@ def main():
                 expect(rate == "uneven" or abs(seen["fixed"][0][0] * int(rate) - 0.5) < 2e-3, f"fixed camera at {rate} {slow}: {seen['fixed']}")
         expect(worst(camera("175")) > 0.6, f"camera without the switch: {worst(camera('175')):.3f} m")
         expect(camera("30", MS_CAMERA_FOLLOW_TIME="1") == console, "camera at 30")
+        # A camera on a path: 10 s are 300 places, and no step is longer than the 1 of
+        # the game. At 20 frames per second and in a stall it stays behind, as in the game.
+        for rate in ("30", "60", "175", "uneven", "20"):
+            text = run(exe, "path", rate, MS_CAMERA_PATH_TIME="1")[1]
+            path = {line.split()[0]: [float(v) for v in line.split()[1:]] for line in text.splitlines()}
+            way = 200 if rate == "20" else 300
+            expect(all(abs(v - way) < 0.5 for v in path["way"]) and path["largest"][0] <= 1.001, f"path at {rate}: {text}")
+            expect(path["stall"] == [1] and path["still"] == [0] and path["jump"] == [7] and path["rest"] == [7]
+                   and path["other"] == [8] and path["hook2"] == [1, 1, 1] and path["hook1"] == [1, 0, 1], f"path at {rate}: {text}")
         # The switch of the set: each correction without a value of its own.
         for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
                            ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"), ("rest", "MS_VEHICLE_GRAVITY_TIME"),
-                           ("ai", "MS_AI_TICK"), ("camera", "MS_CAMERA_FOLLOW_TIME")):
+                           ("ai", "MS_AI_TICK"), ("camera", "MS_CAMERA_FOLLOW_TIME"), ("path", "MS_CAMERA_PATH_TIME")):
             alone, both, none, off = (run(exe, mode, "175", **values)[1] for values in (
                 {name: "1"}, {"MS_SHORT_STEPS": "1"}, {}, {"MS_SHORT_STEPS": "1", name: "0"}))
             expect(alone == both != none == off, f"MS_SHORT_STEPS and {name}")
