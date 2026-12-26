@@ -112,12 +112,12 @@ MXCSR value** must be restored immediately after every normal or exceptional cal
 See [Intel's architecture manual](https://cdrdv2-public.intel.com/868137/325462-089-sdm-vol-1-2abcd-3abcd-4.pdf)
 for the mask and register contract.
 
-Seven minimal authored invalid cases cover a forward parent, out-of-range parent,
-wrong root at a root, wrong root at a child, infinity, finite overflow, and a
-topology-dirty failure after a preceding root may have been written. They require
-`std::invalid_argument` for parent/root failures and `std::domain_error` for numeric
-failures, plus unchanged inputs/guards and exact caller MXCSR restoration.
-All buffers are owned and valid; invalid indices are rejected before use.
+Five invalid cases cover a forward parent, an out-of-range parent, infinity,
+finite overflow and a topology error after a preceding root write. Parent errors
+must throw `std::invalid_argument`. Numeric errors must throw `std::domain_error`.
+Two more cases supply stale root indices at a root and at a child. Both must
+report the stale table and use the parent's path for the translation. All seven
+cases require unchanged inputs and guards and exact caller MXCSR restoration.
 Pending output contents and flags are deliberately discarded after an exception:
 the raw kernel does not promise transactional rollback.
 
