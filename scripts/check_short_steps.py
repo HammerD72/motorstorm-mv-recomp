@@ -84,8 +84,10 @@ MUTANTS = {
     "camera without the way in": ("short_steps.cpp", ", {0x100622D8, CameraNumber::step}", ""),
     "camera without the crash": ("short_steps.cpp", ", {0x100622E0, CameraNumber::part}", ""),
     "camera without the bonnet": ("short_steps.cpp", ", {0x10139898, CameraNumber::part}", ""),
-    "path per call": ("camera_path.h", "(seconds - entry.seconds) * placesPerSecond", "1.0 + 0 * (seconds - entry.seconds) * placesPerSecond"),
+    "path per call": ("camera_path.h", "std::clamp(frames > 0 ? frames : (seconds - entry.seconds) * placesPerSecond, 0.0, 1.0)", "1.0 + 0 * (seconds - entry.seconds) * placesPerSecond * frames"),
     "path at another speed": ("camera_path.h", "placesPerSecond = 30.0", "placesPerSecond = 60.0"),
+    "path by the clock only": ("camera_path.h", "frames > 0 ? frames : ", "frames > 99 ? frames : "),
+    "path by the step only": ("camera_path.h", "frames > 0 ? frames : ", "frames >= 0 ? frames : "),
     "path jumps after a stall": ("camera_path.h", "placesPerSecond, 0.0, 1.0)", "placesPerSecond, 0.0, 1000.0)"),
     "path of one camera": ("camera_path.h", "Entry entries[2]", "Entry entries[1]"),
     "path changes a start": ("camera_path.h", "entry.locator == locator && place == entry.last + 1.0f", "entry.locator == locator && place != entry.last"),
@@ -266,7 +268,7 @@ def main():
             way = 200 if rate == "20" else 300
             expect(all(abs(v - way) < 0.5 for v in path["way"]) and path["largest"][0] <= 1.001, f"path at {rate}: {text}")
             expect(path["stall"] == [1] and path["still"] == [0] and path["jump"] == [7] and path["rest"] == [7]
-                   and path["other"] == [8] and path["hook2"] == [1, 1, 1] and path["hook1"] == [1, 0, 1], f"path at {rate}: {text}")
+                   and path["other"] == [8] and path["even"] == [0.25] and path["hook2"] == [1, 0.24, 1] and path["hook1"] == [1, 1, 1], f"path at {rate}: {text}")
         # The switch of the set: each correction without a value of its own.
         for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
                            ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"), ("rest", "MS_VEHICLE_GRAVITY_TIME"),

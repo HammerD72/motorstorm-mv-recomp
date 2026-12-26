@@ -521,28 +521,34 @@ int main(int argc, char** argv) {
         motorstorm_fixed_camera(&ctx);
         std::printf("pause %.6f\n", fixed_step);
     } else if (mode == "path") {
-        // Two cameras on a path: the update adds 1 per call. 10 s of the console are 300 places.
+        // Two cameras on a path: the update adds 1 per call. 10 s of the console are 300
+        // places. The first gets the even step of the race, the second the time only.
         camera_path::Clock clock;
         float place = 5, look = 40;
         double time = 100, largest = 0;
-        clock.place(0x1500, place, time);
-        clock.place(0x1530, look, time);
+        clock.place(0x1500, place, 1.0, time);
+        clock.place(0x1530, look, 0.0, time);
         for (unsigned i = 0; time < 110.0 - 1e-9; ++i) {
-            time += std::min(frame(rate, i), 110.0 - time);
+            const double step = std::min(frame(rate, i), 110.0 - time);
+            time += step;
             const float before = place;
-            place = clock.place(0x1500, place + 1, time);
-            look = clock.place(0x1530, look + 1, time);
+            place = clock.place(0x1500, place + 1, 30.0 * step, time);
+            look = clock.place(0x1530, look + 1, 0.0, time);
             largest = std::max(largest, static_cast<double>(place) - before);
         }
         std::printf("way %.3f %.3f\nlargest %.3f\n", place - 5, look - 40, largest);
         // A stall of 3 s, a clock that stands still, another path, a camera at rest.
-        const float stall = clock.place(0x1500, place + 1, time + 3);
+        const float stall = clock.place(0x1500, place + 1, 0.0, time + 3);
         std::printf("stall %.3f\n", stall - place);
-        std::printf("still %.3f\n", clock.place(0x1500, stall + 1, time + 3) - stall);
-        std::printf("jump %.3f\n", clock.place(0x1500, 7, time + 3.001));
-        std::printf("rest %.3f\n", clock.place(0x1500, 7, time + 3.002));
-        std::printf("other %.3f\n", clock.place(0x1600, 8, time + 3.003));
-        // The hook: a camera on a path, and one that is not (mode 1).
+        std::printf("still %.3f\n", clock.place(0x1500, stall + 1, 0.0, time + 3) - stall);
+        std::printf("even %.3f\n", clock.place(0x1500, stall + 1, 0.25, time + 9) - stall);
+        std::printf("jump %.3f\n", clock.place(0x1500, 7, 0.25, time + 9.001));
+        std::printf("rest %.3f\n", clock.place(0x1500, 7, 0.25, time + 9.002));
+        std::printf("other %.3f\n", clock.place(0x1600, 8, 0.25, time + 9.003));
+        // The hook: a camera on a path, and one that is not (mode 1). The frame has
+        // 8 ms of T1: 0.24 of a place.
+        rider();
+        main_step = 8000;
         for (const std::uint32_t kind : {2u, 1u}) {
             const std::uint32_t locator = 0x1500 + 0x30 * kind;
             word(locator, kind);
@@ -553,7 +559,7 @@ int main(int argc, char** argv) {
             const double first = seen_place;
             put(locator + 0x20, first + 1);
             motorstorm_camera_location(&ctx);
-            std::printf("hook%u %d %d %d\n", kind, first == 20, seen_place < 20.9, seen_place == get(locator + 0x20));
+            std::printf("hook%u %d %.3f %d\n", kind, first == 20, seen_place - 20, seen_place == get(locator + 0x20));
         }
     } else if (mode == "shake") {
         slow = argc > 3 ? 0.25 : 1.0;

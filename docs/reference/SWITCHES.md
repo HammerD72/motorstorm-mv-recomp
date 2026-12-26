@@ -526,7 +526,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_BIKE_FILTER_TIME` | env | src/motorstorm/short_steps.cpp:65 |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_FOLLOW_TIME` | env | src/motorstorm/short_steps.cpp:128 |  | `docs/OPERATIONS.md` |
-| `MS_CAMERA_PATH_TIME` | env | src/motorstorm/short_steps.cpp:137 |  | `docs/OPERATIONS.md` |
+| `MS_CAMERA_PATH_TIME` | env | src/motorstorm/short_steps.cpp:136 |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_SHAKE_TIME` | env | src/motorstorm/short_steps.cpp:86 |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:178 |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:191 |  | `docs/OPERATIONS.md` |
@@ -559,7 +559,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp:33 |  |  |
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:316 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:322 |  | `docs/OPERATIONS.md` |
-| `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp:144 |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp:143 |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp:50 |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_LEAN_TIME` | env | src/motorstorm/short_steps.cpp:76 |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_NEXT_STEP` | env | src/motorstorm/short_steps.cpp:38 |  | `docs/OPERATIONS.md` |

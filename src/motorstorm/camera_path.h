@@ -10,14 +10,17 @@ namespace camera_path {
 // second. The game blends between two places, so a part of a place is valid.
 class Clock {
 public:
-    // The place to draw. `place` is the one that the game wrote, `seconds` the
-    // time of the call. Only a step of exactly 1 is changed: the first place of a
+    // The place to draw. `place` is the one that the game wrote. `frames` is the
+    // step of this frame in frames of the console, the same even step that moves
+    // the vehicles. When it is 0 the race stands still, and the time of the call,
+    // `seconds`, counts. Only a step of exactly 1 is changed: the first place of a
     // path and a camera at rest stay. A step is never longer than that of the
     // game: after a pause or a load the camera does not jump.
-    float place(std::uint32_t locator, float place, double seconds) {
+    float place(std::uint32_t locator, float place, double frames, double seconds) {
         Entry& entry = find(locator);
         if (entry.locator == locator && place == entry.last + 1.0f)
-            place = entry.last + static_cast<float>(std::clamp((seconds - entry.seconds) * placesPerSecond, 0.0, 1.0));
+            place = entry.last + static_cast<float>(
+                std::clamp(frames > 0 ? frames : (seconds - entry.seconds) * placesPerSecond, 0.0, 1.0));
         entry = {locator, place, seconds};
         return place;
     }

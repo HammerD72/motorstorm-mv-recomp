@@ -131,8 +131,7 @@ bool cameraFollowTime() {
 
 // MS_CAMERA_PATH_TIME=1: a camera on a path keeps the speed of the console
 // (camera_path.h). hkCamLocator::GetLocationAndOrientation 0x202404 reads the
-// place right after the update moved it. The wall time counts: the time of the
-// race stands still in some of these scenes.
+// place right after the update moved it.
 bool cameraPathTime() {
     static const bool value = step_smooth::readCorrection("MS_CAMERA_PATH_TIME");
     return value;
@@ -281,9 +280,9 @@ constexpr double havokClamp = 0.050847456;      // HavokUpdate cuts a longer ste
 
 // The frames of the console in the last step of T1. A frame of the console and
 // a game without g_pGlobalVars give 1.
-double consoleFrames() {
+double consoleFrames(bool orNone = false) {
     const std::uint32_t globals = vm_read32(globalVarsSlot) ? vm_read32(vm_read32(globalVarsSlot)) : 0;
-    if (!globals) return 1.0;
+    if (!globals) return orNone ? 0.0 : 1.0;
     const double step = std::clamp(static_cast<double>(vm_read64(globals + mainStepOffset)) * 1e-6, 0.0, havokClamp);
     const double frames = step / consoleFrameNow();
     return std::fabs(frames - 1.0) < 1e-3 ? 1.0 : frames;
@@ -630,7 +629,7 @@ void motorstorm_camera_location(ppu_context* ctx) {
     if (cameraPathTime() && locator && vm_read32(locator) == pathMode) {
         const std::chrono::duration<double> now = std::chrono::steady_clock::now().time_since_epoch();
         const float before = readFloat(locator + pathPlaceOffset);
-        const float place = clock.place(locator, before, now.count());
+        const float place = clock.place(locator, before, consoleFrames(true), now.count());
         if (place != before) writeFloat(locator + pathPlaceOffset, place);
     }
     game_original_camera_location(ctx);
