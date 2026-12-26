@@ -250,6 +250,8 @@ jobs:
         run: python scripts/check_rsx_vertex.py
       - name: Actual fragment source modifier regression
         run: python scripts/check_rsx_fp_source.py
+      - name: Fragment register copies keep packed halves (text)
+        run: python scripts/check_rsx_fp_raw_move.py
       - name: Typed guest surface readback regression
         run: python scripts/check_rsx_cpu_surface.py
       - name: CPU surface latency accounting regression

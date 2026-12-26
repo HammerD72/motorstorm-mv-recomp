@@ -9,6 +9,7 @@
 #include <cstring>
 #include <string>
 #include "rsx_fp_decompiler.h"
+#include "rsx_fp_raw_move_programs.h"
 using Microsoft::WRL::ComPtr;
 static void checked(HRESULT hr,const char* what) {
     if(FAILED(hr)){fprintf(stderr,"%s: %08X\n",what,(unsigned)hr);exit(2);}
@@ -20,51 +21,33 @@ static ComPtr<ID3DBlob> compile(const std::string& text,const char* target) {
     if(FAILED(hr)&&error)fwrite(error->GetBufferPointer(),1,error->GetBufferSize(),stderr);
     checked(hr,"compile");return code;
 }
-static void word(u8* p,u32 v) {
-    v=(v<<16)|(v>>16);p[0]=v>>24;p[1]=v>>16;p[2]=v>>8;p[3]=v;
-}
-/* Instruction words: a MOV that writes `dst`, reading `src` with swizzle `swz`. */
-enum : u32 { END=1u, XYZW=0xE4u, XXXX=0u, ALWAYS=7u<<18, GT=1u<<20 };
-static u32 H(u32 i,u32 mask) {return (i<<1)|(1u<<7)|(mask<<9);}
-static u32 R(u32 i,u32 mask) {return (i<<1)|(mask<<9);}
-static void mov(u8*& p,u32 dst,u32 src,u32 swz=XYZW,u32 exec=ALWAYS) {
-    word(p,(1u<<24)|(4u<<13)|dst);word(p+4,src|(swz<<9)|exec);p+=16;
-}
 static void swap_all(std::string& s,const std::string& from,const std::string& to) {
     auto at=s.find(from);if(at==s.npos){fprintf(stderr,"missing copy text\n");exit(2);}
     for(;at!=s.npos;at=s.find(from,at+to.size()))s.replace(at,from.size(),to);
 }
-/* Every program writes the low half of a lane, copies the lane while its high
- * half is still 0 (a denormal when read as one float) and reads the low half
- * back. TC0.x, .y are the halves, TC0.z the predicate. */
+/* TC0.x, .y are the halves and TC0.z the predicate of the program. The shader
+ * returns the copied lane, its low half and the half read back. */
 static std::string shader(unsigned mode,bool legacy) {
-    u8 code[80]={};u8* p=code;const u32 TC0=1u,R0=0u,R0H=1u<<8;
-    unsigned dst=0,lane=0;
-    if(mode==3)mov(p,(1u<<30)|(1u<<8)|(4u<<9),TC0);         /* MOVC RC.z, TC0 */
-    mov(p,H(0,1),TC0);                                      /* MOV H0.x, TC0 */
-    if(mode==0)mov(p,R(0,1),R0);                            /* MOV R0.x, R0 */
-    if(mode==1){dst=1;mov(p,R(1,1),R0);}                    /* MOV R1.x, R0 */
-    if(mode==2){dst=1;lane=1;mov(p,R(1,2),R0,XXXX);}        /* MOV R1.y, R0.x */
-    if(mode==3)mov(p,R(0,1),R0,XYZW,GT|(0xAAu<<21));        /* MOV R0.x(GT.z), R0 */
-    if(mode==0||mode==3)mov(p,H(0,2),TC0);                  /* MOV H0.y, TC0 */
-    mov(p,H(8,1)|END,R0H,XXXX);                             /* MOV H8.x, H0.x */
+    const raw_move_program program=raw_move_build(mode);
     static char hlsl[65536];
-    if(rsx_fp_decompile(code,sizeof code,0x40,hlsl,sizeof hlsl)!=(int)((p-code)/16))exit(2);
+    if(rsx_fp_decompile(program.code,sizeof program.code,0x40,hlsl,sizeof hlsl)!=(int)program.instructions)exit(2);
     std::string s=hlsl,entry="float4 main(PSInput input) : SV_TARGET";
     auto at=s.find(entry);if(at==s.npos)exit(2);
     s.replace(at,entry.size(),"uint4 main(PSInput input) : SV_TARGET");
     at=s.find('{',at);s.insert(at+1,"\n input.tc0=asfloat(test_bits);\n");
     const std::string tail="return (_o == _o) ? _o : (float4)0;";
     at=s.find(tail);if(at==s.npos)exit(2);
-    char out[160];const char c="xy"[lane],lo="xz"[lane];
+    char out[160];
     snprintf(out,sizeof out,"return uint4(rb[%u].%c, asuint(h[%u].%c), asuint(h[8].x), 0);",
-             dst,c,dst*2,lo);
+             program.dst,program.lane,program.dst*2,program.view[0]);
     s.replace(at,tail.size(),out);
     if(legacy){                                             /* the text before the fix */
         char from[96],to[96];
-        swap_all(s,mode==2?" uint4 _b = rb[0].xxxx;":" uint4 _b = rb[0].xyzw;","");
-        snprintf(from,sizeof from,"rb[%u].%c = _b.%c; r[%u].%c = asfloat(_b.%c);",dst,c,c,dst,c,c);
-        snprintf(to,sizeof to,"rb[%u].%c = asuint(r[%u].%c);",dst,c,dst,c);
+        swap_all(s,std::string(" uint4 _b = rb[0].")+program.swz+";","");
+        snprintf(from,sizeof from,"rb[%u].%c = _b.%c; r[%u].%c = asfloat(_b.%c);",
+                 program.dst,program.lane,program.lane,program.dst,program.lane,program.lane);
+        snprintf(to,sizeof to,"rb[%u].%c = asuint(r[%u].%c);",
+                 program.dst,program.lane,program.dst,program.lane);
         swap_all(s,from,to);
     }
     return "cbuffer TestValues : register(b2) { uint4 test_bits; };\n"+s;
