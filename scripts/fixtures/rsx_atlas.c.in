@@ -31,6 +31,7 @@ static void bind(u32 base_fmt, u32 width, u32 height, u32 offset)
 typedef struct { u32 offset, w, h; } Image;
 static Image image, old_image;
 static unsigned uploads, old_uploads;
+static unsigned creates, old_creates;   /* batches that make the resource for a new size */
 
 static int batch(const D3D12DrawRecord* records, u32 n)
 {
@@ -88,9 +89,16 @@ int main(int argc, char** argv)
         if (roll(4) == 0) { r[1].is_vp = 0; r[1].is_clear = 1; r[1].textured = 1; }
         if (roll(8) == 0) { r[2].is_vp = 0; r[2].textured = (int)roll(2); }
         const unsigned before = uploads;
+        /* A batch without a sampling record uploads only when no atlas
+         * resource exists. */
+        const unsigned create = !s_d3d.tex_ready && s_d3d.tex_bound;
         const int sampled = batch(r, 4);
+        const unsigned old_create = old_bound && !old_ready;
         old_batch();
+        creates += create; old_creates += old_create;
         CHECK(sampled == (!r[2].is_vp && r[2].textured));
+        /* A skip needs a ready atlas. */
+        CHECK(!s_d3d.tex_skipped || s_d3d.tex_ready);
         /* The choice of the fallback pixel shader does not change. */
         CHECK(rsx_atlas_present(s_d3d.tex_ready, s_d3d.tex_skipped) == old_ready);
         /* A batch that samples the atlas sees the bind that the old backend
@@ -101,18 +109,48 @@ int main(int argc, char** argv)
             CHECK(s_d3d.tex_ready);
             CHECK(image.offset >= old_image.offset && image.w == old_image.w && image.h == old_image.h);
         }
-        if (!always && !sampled) CHECK(uploads == before);
+        if (!always && !sampled) CHECK(uploads == before + create);
     }
     CHECK(sampled_batches > 1000);
     if (always) CHECK(uploads == old_uploads);
-    else CHECK(uploads * 4u < old_uploads);
+    /* The resource is made in the same batches as before. The other uploads
+     * are the ones that a sampling record asks for. */
+    CHECK(creates == old_creates && creates > 0);
+    if (!always) CHECK((uploads - creates) * 4u < old_uploads - old_creates);
     /* A race: each frame binds one B8 texture and draws with vertex programs. */
     uploads = 0; memset(&s_d3d, 0, sizeof s_d3d); s_d3d.srv_heap = s_d3d.pipeline_state_tex = &s_d3d;
     for (int i = 0; i < 100; i++) {
         D3D12DrawRecord r = {1, 0, 1};
         bind(0x81, 1024, 1024, 0x100000); batch(&r, 1);
     }
-    CHECK(uploads == (always ? 100u : 0u));
+    CHECK(uploads == (always ? 100u : 1u));   /* one upload makes the resource */
+    if (!always) CHECK(s_d3d.tex_skipped && s_d3d.tex_dirty);
+    CHECK(s_d3d.tex_ready);
+    /* A skip needs a ready atlas: the pipeline choice counts a skip as a
+     * present atlas. With no resource for the new size, a batch uploads, also
+     * when no record samples the atlas. */
+    bind(0x81, 512, 512, 0x200000);
+    CHECK(!s_d3d.tex_ready && !s_d3d.tex_skipped);
+    { D3D12DrawRecord r = {1, 0, 1}; CHECK(batch(&r, 1) == 0); }
+    CHECK(uploads == (always ? 101u : 2u));
+    CHECK(s_d3d.tex_ready && !s_d3d.tex_skipped);
+    /* After a skip the atlas stays dirty. A later batch that samples it uploads
+     * it, also when another texture is bound after the record of that batch. */
+    bind(0x81, 512, 512, 0x300000);
+    { D3D12DrawRecord r = {1, 0, 1}; batch(&r, 1); }
+    if (!always) CHECK(uploads == 2 && s_d3d.tex_skipped && s_d3d.tex_dirty);
+    else         CHECK(uploads == 102);
+    bind(0x81, 512, 512, 0x300000);
+    {
+        D3D12DrawRecord r[2] = { {1, 0, 0}, {0, 0, 1} };   /* the second record samples */
+        bind(0x85, 64, 64, 0x400000);
+        CHECK(!s_d3d.tex_bound);
+        CHECK(batch(r, 2) == 1);
+    }
+    if (!always) {
+        CHECK(uploads == 3 && !s_d3d.tex_skipped && !s_d3d.tex_dirty);
+        CHECK(image.offset == 0x300000 && image.w == 512 && image.h == 512);
+    }
     if (failures) { printf("%d checks failed\n", failures); return 1; }
     return 0;
 }

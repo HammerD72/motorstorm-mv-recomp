@@ -1,4 +1,5 @@
-"""The legacy atlas texture is uploaded only for a batch that samples it.
+"""The legacy atlas texture is uploaded for a batch that samples it, and for a
+batch with no atlas resource for the size of the bound texture.
 
 A bind of a B8 texture marks the atlas of the backend dirty. Only a record
 without a vertex program samples it, so a race that binds one B8 texture per
@@ -53,10 +54,10 @@ def main():
         ('a changed atlas stays old', 'header', '(!ready || dirty)', '(!ready)'),
         ('a vertex program samples it', 'header', 'return !is_vp && !is_clear && textured;', 'return !is_clear && textured;'),
         ('a clear samples it', 'header', 'return !is_vp && !is_clear && textured;', 'return !is_vp && textured;'),
-        ('the pipeline choice changes', 'header', 'return ready || skipped;', 'return ready;'),
         ('the skip is not kept', 'fixture', 'if (atlas == RSX_ATLAS_SKIP) s_d3d.tex_skipped = 1;', ''),
         ('a new size keeps the skip', 'fixture', '            s_d3d.tex_skipped = 0;\n        }', '        }'),
         ('the switch is lost', 'fixture', 'always || atlas_sampled', 'atlas_sampled'),
+        ('a skip without a ready atlas', 'header', 'if (!ready) return RSX_ATLAS_UPLOAD;', ''),
     ]
     with tempfile.TemporaryDirectory(prefix='rsx-atlas-') as directory:
         out = Path(directory)
@@ -93,7 +94,7 @@ def main():
             changed = text.replace(old, new)
             codes = run(f'mutant{index}', fixture if where == 'header' else changed, changed if where == 'header' else header)
             assert any(code == 1 for code, _ in codes), f'mutant survived: {name}'
-    print(f'PASS legacy atlas: uploaded only for a batch that samples it, same pictures and pipeline choice; {len(mutants)} mutants fail')
+    print(f'PASS legacy atlas: upload for a sampling batch or for a new resource, same pictures and pipeline choice; {len(mutants)} mutants fail')
 
 
 if __name__ == '__main__':
