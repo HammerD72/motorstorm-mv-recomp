@@ -43,6 +43,7 @@ DRAINS = [
     vertex_worker_drain(VW_READ);   /* a helper may still write the vertices of this draw */'''),
 ]
 MUTANTS = {
+    'wrong-diagonal': ('{ 0, 1, 2, 0, 2, 3 }', '{ 0, 1, 2, 0, 1, 3 }'),
     'drain-does-not-wait': ('    while (atomic_load_explicit(&s_vw.done, memory_order_acquire) != tail) _mm_pause();\n', ''),
     'done-before-the-job': ('''            vertex_job_run(&s_vw.job[n % VW_JOBS]);
             atomic_fetch_add_explicit(&s_vw.done, 1u, memory_order_release);
@@ -83,7 +84,8 @@ def main():
         env = build_environment()
         compiler, msvc = env['MV_CLANG'], True
     else:
-        compiler, msvc = env.get('CC') or shutil.which('clang') or shutil.which('cc'), False
+        compiler = env.get('CC') or shutil.which('clang') or shutil.which('cc')
+        msvc = bool(compiler) and Path(compiler).name.lower() in {'cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'}
     if not compiler:
         raise SystemExit('A C compiler is required')
     fetch = VIDEO / 'rsx_vertex_fetch.c'
