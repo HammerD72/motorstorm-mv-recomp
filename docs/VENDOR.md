@@ -787,8 +787,9 @@ targets: `00CAA180` with 2048 x 2048 and `00AA1580` and `014B4900` with
 1024 x 1024 texels. The word `auto` in `RSX_DEFORM_TARGETS` (alone, or next
 to offsets: `00A80500,auto`) lists the targets of the loaded track. When a
 draw sets up its colour target, the backend lists the offset of a square B8
-target of 1024, 2048 or 4096 texels with a pitch of 4096 at most, before
-its first clear or paint. It prints
+target of 1024, 2048 or 4096 texels whose pitch is its width, before its
+first clear or paint. Level 1 of a target has the pitch of level 0 and is
+not listed. It prints
 `[DEFORM] auto: target <n> at offset <offset>, <width>x<height>`. The list
 holds `RSX_DEFORM_TARGETS_MAX` (8) offsets. A full list gives the place of
 the target without a paint for the longest time; the offsets of the text

@@ -272,10 +272,11 @@ int main(void)
     CHECK(rsx_deform_true_size(0x00A7AF80) == 0);
     rsx_deform_note_target(0x00A7AF80, 0x148, 4096, 4096, 4096);    /* A8R8G8B8 layout */
     rsx_deform_note_target(0x00A7AF80, 0x149, 2048, 4096, 4096);    /* other pitch */
-    rsx_deform_note_target(0x00A7AF80, 0x149, 8192, 4096, 4096);
-    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 512, 512);      /* small, large, no power of two */
-    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 8192, 8192);
-    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 1536, 1536);
+    rsx_deform_note_target(0x00A7AF80, 0x149, 8192, 8192, 8192);
+    rsx_deform_note_target(0x010AA180, 0x149, 2048, 1024, 1024);    /* level 1 of 00CAA180 */
+    rsx_deform_note_target(0x01A80500, 0x149, 4096, 2048, 2048);    /* level 1 of 00A80500 */
+    rsx_deform_note_target(0x00A7AF80, 0x149, 512, 512, 512);       /* small, no power of two */
+    rsx_deform_note_target(0x00A7AF80, 0x149, 1536, 1536, 1536);
     rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 2048, 4096);    /* other clip */
     rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 4096, 2048);
     rsx_deform_note_target(0, 0x149, 4096, 4096, 4096);
@@ -290,7 +291,7 @@ int main(void)
     CHECK(s_deform.n_offsets == 2 && rsx_deform_true_size(0x00A80500) == 1);
     rsx_deform_note_target(0x00CAA180, 0x149, 2048, 2048, 2048);    /* the three of Mudpool */
     rsx_deform_note_target(0x00AA1580, 0x149, 1024, 1024, 1024);
-    rsx_deform_note_target(0x014B4900, 0x149, 4096, 1024, 1024);
+    rsx_deform_note_target(0x014B4900, 0x149, 1024, 1024, 1024);
     CHECK(s_deform.n_offsets == 5 && rsx_deform_true_size(0x00CAA180) == 1 && rsx_deform_true_size(0x014B4900) == 1);
     /* A full list: the place without a paint for the longest time, empty. The
      * offsets of the text stay. */
@@ -648,7 +649,8 @@ RUNTIME_MUTANTS = [
     ("auto-word-ignored", "            *auto_find = 1;\n", ""),
     ("auto-off-without-offsets", "if (!s_deform.n_offsets && !s_deform.auto_find) return;", "if (!s_deform.n_offsets) return;"),
     ("auto-any-layout", "(format & 0x1Fu) == 0x09u && ", ""),
-    ("auto-short-pitch", " && pitch >= clip_w", ""),
+    ("auto-short-pitch", "pitch == clip_w", "pitch <= clip_w"),
+    ("auto-lists-level-1", "pitch == clip_w", "pitch >= clip_w"),
     ("auto-long-pitch", " && pitch <= 4096u;", ";"),
     ("auto-not-square", " && clip_w == clip_h", ""),
     ("auto-small", "clip_w >= 1024u", "clip_w >= 512u"),
