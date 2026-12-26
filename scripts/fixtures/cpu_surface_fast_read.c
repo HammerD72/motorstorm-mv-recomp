@@ -287,7 +287,7 @@ static void stores(void) {
   cpu_surface_pending_add(0x1000, 32, 2);
   REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits for a recorded draw to its surface");
   REQUIRE(cpu_surface_write_clear(0x8000, 4), "a store beside the recorded targets is clear");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   u64 state = cpu_surface_view_load(&s_cpu_surface_view_state);
   cpu_surface_view_store(&s_cpu_surface_view_state, state | CPU_SURFACE_VIEW_UPDATING);
   REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits while the renderer changes the views");

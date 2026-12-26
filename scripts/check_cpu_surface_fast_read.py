@@ -77,7 +77,7 @@ def wiring(source, region, request, init, backend):
         "the renderer serves a queued store as a store"
     )
     body = function(source, "cpu_surface_write_request")
-    assert body.index("if(s_cpu_surface_recording && ") < body.index("cpu_surface_request(address,bytes,&store);"), (
+    assert body.index("replay_join(); if(s_cpu_surface_recording)return;") < body.index("cpu_surface_request(address,bytes,&store);"), (
         "a store of the recording renderer does not wait for its own batch"
     )
     assert region.count(RECHECK) == 1, "a client uses a view only when its sequence number did not change"
