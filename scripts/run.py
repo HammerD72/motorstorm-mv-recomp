@@ -44,19 +44,6 @@ def job_dump_directory(value):
     directory=':'.join(fields[i:])
     return directory or None
 
-def new_run_directory(parent, now=lambda: datetime.datetime.now(datetime.timezone.utc)):
-    """Make the directory of this run, named after the UTC time. Two launches
-    can read the same tick of the clock: the later one takes the next tick."""
-    for _ in range(1000):
-        out=parent/now().strftime('%Y%m%dT%H%M%S.%fZ')
-        try:
-            out.mkdir(parents=True)
-            return out
-        except FileExistsError:
-            time.sleep(0.001)
-    raise SystemExit(f'No free run directory under {parent}; no process launched')
-
-
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--seconds',type=int,default=600)
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
@@ -655,5 +642,18 @@ def main():
         (out/'final.json').write_text(json.dumps(record,indent=2));print('Closed:',reason,flush=True)
         from prune_latest_runs import automatic as trim_latest
         trim_latest(ROOT)
+
+def new_run_directory(parent, now=lambda: datetime.datetime.now(datetime.timezone.utc)):
+    """Make the directory of this run, named after the UTC time. Two launches
+    can read the same tick of the clock: the later one takes the next tick."""
+    for _ in range(1000):
+        out=parent/now().strftime('%Y%m%dT%H%M%S.%fZ')
+        try:
+            out.mkdir(parents=True)
+            return out
+        except FileExistsError:
+            time.sleep(0.001)
+    raise SystemExit(f'No free run directory under {parent}; no process launched')
+
 
 if __name__=='__main__':main()
