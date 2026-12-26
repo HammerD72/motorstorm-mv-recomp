@@ -61,7 +61,7 @@ def main():
  # Loaded programs compiled in the background, then read by the renderer as disk hits.
  def prepare(name,first=()):return build(fixtures/'shader_prepare.c',name,['d3dcompiler','bcrypt'],first=first,sources=[video/'rsx_fp_decompiler.c',video/'rsx_vp_decompiler.c'])
  exe=prepare('prepare')
- for mode in ('on','off','no-disk'):run([exe,out/('prepare-cache-'+mode),mode])
+ for mode in ('on','off','no-disk','keep'):run([exe,out/('prepare-cache-'+mode),mode])
  h=(video/'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
  for number,(needle,broken_text) in enumerate((
    ('s_shader_prepare.compiling[slot]=hash;','s_shader_prepare.compiling[slot]=0;'),
@@ -82,6 +82,32 @@ def main():
   assert h.count(needle)==1,needle
   mutant=out/f'mutant-prepare{number}';mutant.mkdir();(mutant/'rsx_shader_prepare_backend.h').write_text(h.replace(needle,broken_text),encoding='utf-8')
   run([prepare(f'broken-prepare{number}',[mutant]),out/f'prepare-cache-mutant{number}','on'],1)
+ # The kept texts of the fragment programs (RSX_FP_TEXT_STORE).
+ for number,(name,needle,broken_text) in enumerate((
+   ('rsx_fp_text_store.h','v[u].func=v[u].linear=0;',';'),
+   ('rsx_fp_text_store.h','e->key.depth_key==key->depth_key &&',''),
+   ('rsx_fp_text_store.h','e->key.ctrl==(key->ctrl&RSX_FP_TEXT_CTRL) &&',''),
+   ('rsx_fp_text_store.h','e->key.ctrl==(key->ctrl&RSX_FP_TEXT_CTRL)','e->key.ctrl==key->ctrl'),
+   ('rsx_fp_text_store.h','e->key.cube_mask==key->cube_mask &&',''),
+   ('rsx_fp_text_store.h',' && !memcmp(e->program,program,bytes)',''),
+   ('rsx_fp_text_store.h','found<0 || s->entries[found]->text_bytes>=capacity','found<0'),
+   ('rsx_fp_text_store.h','rsx_fp_text_drop(s,0);s->evicted++;','rsx_fp_text_drop(s,s->count-1u);s->evicted++;'),
+   ('rsx_fp_text_store.h',' || s->bytes+size>RSX_FP_TEXT_BYTES',''),
+   ('rsx_fp_text_store.h','s->count==RSX_FP_TEXT_ENTRIES || ','s->count+1u==RSX_FP_TEXT_ENTRIES || '),
+   ('rsx_fp_text_store.h','s->entries[found]->code_bytes=code_bytes;s->bytes+=code_bytes;','s->entries[found]->code_bytes=code_bytes;'),
+   ('rsx_fp_text_store.h','|| length>=RSX_FP_TEXT_BYTES/4u',''),
+   ('rsx_shader_prepare_backend.h','*depth_key=rsx_fp_text_depth_key(view);','*depth_key=0;'),
+   ('rsx_shader_prepare_backend.h','text.ctrl=job->ctrl;',''),
+   ('rsx_shader_prepare_backend.h','text.cube_mask=job->cube_mask;',''),
+   ('rsx_shader_prepare_backend.h','if(keep)fp_text_keep(&text,job->ucode,extent,hlsl,n,mask,bytes,count);',''),
+   ('rsx_shader_prepare_backend.h','if(keep && SUCCEEDED(hr) && blob)','if(0)'),
+   ('rsx_shader_prepare_backend.h','mask=rsx_guest_sampler_mask(hlsl);',''))):
+  source=(video/name).read_text(encoding='utf-8');assert source.count(needle)==1,needle
+  mutant=out/f'mutant-keep{number}';mutant.mkdir();(mutant/name).write_text(source.replace(needle,broken_text),encoding='utf-8')
+  # The header that includes the store must come from the same folder.
+  for other in ('rsx_fp_text_store.h','rsx_shader_prepare_backend.h'):
+   if other!=name:shutil.copyfile(video/other,mutant/other)
+  run([prepare(f'broken-keep{number}',[mutant]),out/f'keep-cache-mutant{number}','keep'],1)
  # Actual Windows workers, shutdown/leases and exact bounded prefetch identities.
  exe=build(fixtures/'rsx_fxc_pool.c','pool');run([exe])
  exe=build(fixtures/'rsx_prefetch_seen.c','prefetch',sources=[video/'rsx_fp_decompiler.c']);run([exe])

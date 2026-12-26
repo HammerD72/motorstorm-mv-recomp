@@ -7122,3 +7122,17 @@ from the race HUD): 10, 8, 11 and 2 frames of 12 ms or more came right after a
 switch without the move, 1, 2 and 2 with 512 KiB, and 1, 2, 2 and 3 with 2048
 KiB. The mean fps did not change beyond the noise. In a verify race every
 compared hit was equal.
+
+
+## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
+
+New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
+`rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and
+`rsx_fp_decompiler.c`. With `RSX_FP_TEXT_STORE=1` a pipeline miss takes the HLSL
+text and the bytecode of its program from memory instead of translating it again;
+`docs/SHADER_PIPELINE_CACHE.md` describes it. The decompiler writes its text with
+`rsx_fp_format`, which replaces `snprintf` and gives the same bytes.
+
+`check_shader_pipeline.py` runs the store with its real worker and lookup code and
+rejects its mutants. `check_rsx_fp_format.py` compares the formatter with `snprintf`
+for each call shape and for the texts of random programs, and rejects eight mutants.
