@@ -66,6 +66,48 @@ static void random_state(int live_type)
     if (live_type) s_state.vertex_attribs[1].type = 0;
 }
 
+/* Fetch each source once. Check both triangles independently of the worker. */
+static int check_quads(u32 width, u32 quads)
+{
+    static const u8 slots[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    static const u8 order[6] = {0, 1, 2, 0, 2, 3};
+    RSX_VPLAN_ALIGN16 rsx_vertex_value src[13 * 4 * 16], dst[13 * 6 * 16];
+    random_state(0);
+    for (u32 a = SLOTS; a < width; ++a) {
+        s_state.vertex_attribs[a] = s_state.vertex_attribs[0];
+        s_state.vertex_attribs[a].offset += a * 4096;
+    }
+    rsx_vertex_fetch_plan plan;
+    rsx_vertex_fetch_plan_init(&plan, &s_state, slots, width);
+    rsx_fetch_vertex_plan_range(&plan, 3, quads * 4, width, src, 0);
+    for (u32 pass = 0; pass <= (quads * 4 >= VW_MIN_VERTICES); ++pass) {
+        memset(dst, 0xAA, sizeof dst);
+        if (!pass) {
+            if (vp_expand_quads(&plan, 3, quads, width, dst) != quads * 6) return 0;
+        } else {
+            VertexJob* job = vertex_worker_slot(quads * 4);
+            if (!job) return 0;
+            job->plan = plan;
+            job->first = 3; job->count = quads * 4; job->nslots = width;
+            job->quads = 1; job->out = dst;
+            const u32 target = atomic_load(&s_vw.tail) + 1u;
+            vertex_worker_push(job);
+            /* A drain can run the job here. Let the helper finish it instead. */
+            if (atomic_load(&s_vw.tail) != target) return 0;
+            const double deadline = perf_now() + 1.0;
+            while (atomic_load(&s_vw.done) != target) {
+                if (perf_now() >= deadline) return 0;
+                Sleep(1);
+            }
+        }
+        for (u32 i = 0; i < quads * 6; ++i) {
+            const u32 index = 4 * (i / 6) + order[i % 6];
+            if (memcmp(dst + i * width, src + index * width, width * sizeof *src)) return 0;
+        }
+    }
+    return 1;
+}
+
 typedef struct {
     rsx_vertex_value* out;
     rsx_vertex_value* want;
@@ -83,6 +125,13 @@ int main(void)
         fprintf(stderr, "FAIL the helper is not on\n");
         return 1;
     }
+    fill_guest();
+    for (u32 width = 8; width <= 16; ++width)
+        for (u32 quads = 4; quads <= 13; ++quads)
+            if (!check_quads(width, quads)) {
+                fprintf(stderr, "FAIL %u slots, %u quads\n", width, quads);
+                return 1;
+            }
     for (u32 i = 0; i < DRAWS; i++) {
         draws[i].out = (rsx_vertex_value*)_aligned_malloc(sizeof(rsx_vertex_value) * SLOTS * MAX_VERTICES * 2, 64);
         draws[i].want = (rsx_vertex_value*)_aligned_malloc(sizeof(rsx_vertex_value) * SLOTS * MAX_VERTICES * 2, 64);

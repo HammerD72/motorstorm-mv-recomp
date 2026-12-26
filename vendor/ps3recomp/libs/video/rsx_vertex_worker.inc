@@ -42,13 +42,14 @@ static u32 vp_expand_quads(const rsx_vertex_fetch_plan* plan, u32 first, u32 qua
                            rsx_vertex_value* out)
 {
     const size_t vbytes = (size_t)nslots * sizeof(rsx_vertex_value);
-    RSX_VPLAN_ALIGN16 rsx_vertex_value vtile[RSX_VPLAN_TILE * 16];
-    RSX_VPLAN_ALIGN16 rsx_vertex_value otile[24 * 16];
+    enum { QUADS_PER_TILE = 4 };
+    RSX_VPLAN_ALIGN16 rsx_vertex_value vtile[QUADS_PER_TILE * 4 * 16];
+    RSX_VPLAN_ALIGN16 rsx_vertex_value otile[QUADS_PER_TILE * 6 * 16];
     const int use_stream = (((uintptr_t)out & 15u) == 0u);
     static const u32 qidx[6] = { 0, 1, 2, 0, 2, 3 };
     u32 o = 0;
-    for (u32 q = 0; q < quads; q += 8u) {
-        const u32 qb = (quads - q < 8u) ? (quads - q) : 8u;
+    for (u32 q = 0; q < quads; q += QUADS_PER_TILE) {
+        const u32 qb = (quads - q < QUADS_PER_TILE) ? (quads - q) : QUADS_PER_TILE;
         rsx_fetch_vertex_plan_range(plan, first + q * 4u, qb * 4u, nslots, vtile, 0);
         u32 ot_v = 0;
         for (u32 qi = 0; qi < qb; ++qi) {
