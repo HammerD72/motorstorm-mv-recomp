@@ -471,6 +471,40 @@ int main(void)
         cases++;
     }
 
+    /* 3. An empty record that is painted again with its last binding takes the
+     * long path: the live record under its range is empty again after the
+     * paint. With the short path the record comes back and both stay live
+     * over the same bytes. */
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    {
+        const u32 base = s_test_rt_addr;
+        RsxDeformSurface* outer = &s_deform_surface[0];
+        RsxDeformSurface* inner = &s_deform_surface[1];
+        s_deform.offsets[1] = DEFORM_RT_OFF + 0x10000u;
+        s_deform.n_offsets = 2;
+        *inner = *outer;
+        inner->offset = s_deform.offsets[1];
+        inner->guest_address = base + DEFORM_TEST_PITCH;
+        inner->mip_address = inner->guest_address + DEFORM_TEST_PITCH * DEFORM_TEST_H;
+        atomic_store(&inner->sequence, 2);
+        deform_record_empty(outer);
+        if (atomic_load(&outer->sequence) != 0 || outer->guest_address != base) {
+            fprintf(stderr, "FAIL empty record: sequence=%llu address=%08X\n",
+                    (unsigned long long)atomic_load(&outer->sequence), outer->guest_address);
+            return 1;
+        }
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const u64 outer_seq = atomic_load(&outer->sequence), inner_seq = atomic_load(&inner->sequence);
+        if ((outer_seq & 1u) != 0 || outer_seq == 0 || inner_seq != 0) {
+            fprintf(stderr, "FAIL empty record painted again: outer=%llu inner=%llu (want even and not 0, 0)\n",
+                    (unsigned long long)outer_seq, (unsigned long long)inner_seq);
+            return 1;
+        }
+        cases++;
+    }
+
     printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u)\n",
            cases, changed, mip_changed);
     return 0;
