@@ -27,7 +27,10 @@ NAME = 'rsx_transform_constant_packet'
 TEST_NAME = 'rsx_packet_under_test'
 BEGIN = '/* Transform constant packet (issue 333)'
 END = '/* The kind table of the methods for the counter line of the FIFO (issue 333).'
-PREFIX = '#include "rsx_commands.h"\n#include <stdlib.h>\n#include <string.h>\n\n'
+# RSX_FIFO_RUN stays off here; check_rsx_fifo_run.py covers its test of the stored words.
+PREFIX = ('#include "rsx_commands.h"\n#include <stdlib.h>\n#include <string.h>\n\nstatic int s_run_mode;\n'
+          'static int rsx_words_stored(const void* from, const u32* words, u32 count)\n'
+          '{ (void)from; (void)words; (void)count; return 0; }\n')
 CALL = 'if (rsx_transform_constant_packet(&s_state, method, words, count)) {'
 GATE = ('if (!compare && method >= NV4097_SET_TRANSFORM_CONSTANT && '
         'count <= NV4097_SET_TRANSFORM_CONSTANT_DWORDS) {')

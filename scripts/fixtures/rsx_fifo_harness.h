@@ -67,6 +67,7 @@ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 void ppu_dump_guest_stack(ppu_context* c, const char* t) { (void)c; (void)t; }
 void ppu_dump_bctrl_ring(uint32_t id, const char* t) { (void)id; (void)t; }
 #ifndef FIFO_HARNESS_REAL_DECODER
+#include "rsx_fifo_run_off.h"
 void rsx_state_init(rsx_state* state) { memset(state, 0, sizeof *state); }
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
 {

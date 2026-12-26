@@ -170,6 +170,7 @@ typedef struct {
     u32 tex_set_mask;   /* bit u = tex[u].set */
     u32 tex_rt_mask;    /* bit u = tex_rt[u] >= 0 */
     u32 depth_view_mask;/* bit u = depth_view[u].enabled */
+    u32 state_id;       /* RSX_DRAW_REPEAT: equal ids, equal prepared state; 0 = none */
     /* VP path per-draw shader/texture state, captured at draw_arrays time. */
     u32 fp_addr;        /* SET_SHADER_PROGRAM value (guest FP ucode location)   */
     u32 fp_ctrl;       /* SET_SHADER_CONTROL word at draw time (0x40 = 32-bit
@@ -5989,6 +5990,7 @@ static void vp_serve_pso_consts(u32 slot, D3D12DrawRecord* dr, u32 pso_n)
                   dr->fp_addr, pso_n, 10); } }
 }
 
+#include "rsx_fifo_block.h"   /* g_rsx_state_generation */
 #include "rsx_d3d12_sampler_tables.inc"
 #include "rsx_d3d12_native_depth.inc"
 
@@ -6213,6 +6215,8 @@ static DXGI_FORMAT rsx_surface_dxgi(u32 fmt)
     default:   return DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 }
+
+#include "rsx_draw_repeat.inc"
 
 /* ---- Constant slot reuse and state-equal draw merge ----------------------
  * RSX_CB_REUSE=1 (default): a record whose constant bytes equal those of the
@@ -6485,19 +6489,21 @@ static int vp_draw_merge(D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
     if (!contiguous && (!seg_merge_on() || s_draw_seg_count >= RSX_DRAW_SEGS_MAX))
         return merge_refused(dr, MR_CONTIGUOUS);
     const int joined = contiguous && !pv->seg_count;
+    /* RSX_DRAW_REPEAT: equal ids answer rules 5 to 8. */
+    const int repeat = draw_repeat_same(pv, dr);
     /* Rule 5: program and control. */
-    if (pv->fp_ctrl != dr->fp_ctrl || pv->alpha_ctl != dr->alpha_ctl) return merge_refused(dr, MR_PROGRAM);
+    if (!repeat && (pv->fp_ctrl != dr->fp_ctrl || pv->alpha_ctl != dr->alpha_ctl)) return merge_refused(dr, MR_PROGRAM);
     /* Rule 6: raster, blend and depth. */
-    if (pv->cull != dr->cull || pv->bias_key != dr->bias_key || pv->cmask != dr->cmask ||
+    if (!repeat && (pv->cull != dr->cull || pv->bias_key != dr->bias_key || pv->cmask != dr->cmask ||
         pv->blend != dr->blend || pv->blend_key != dr->blend_key || pv->ds_key != dr->ds_key ||
-        pv->stencil_ref != dr->stencil_ref) return merge_refused(dr, MR_RASTER);
+        pv->stencil_ref != dr->stencil_ref)) return merge_refused(dr, MR_RASTER);
     /* Rule 7: targets and viewport. */
-    if (pv->rt_off != dr->rt_off || memcmp(pv->rt_mrt, dr->rt_mrt, sizeof dr->rt_mrt) ||
+    if (!repeat && (pv->rt_off != dr->rt_off || memcmp(pv->rt_mrt, dr->rt_mrt, sizeof dr->rt_mrt) ||
         pv->rt_w != dr->rt_w || pv->rt_h != dr->rt_h || pv->rt_fmt != dr->rt_fmt ||
         pv->zeta_off != dr->zeta_off || pv->vp_x != dr->vp_x || pv->vp_y != dr->vp_y ||
-        pv->vp_w != dr->vp_w || pv->vp_h != dr->vp_h) return merge_refused(dr, MR_TARGETS);
+        pv->vp_w != dr->vp_w || pv->vp_h != dr->vp_h)) return merge_refused(dr, MR_TARGETS);
     /* Rule 8: the texture units, and below the samplers. */
-    if (memcmp(pv->tex, dr->tex, sizeof dr->tex)) return merge_refused(dr, MR_RESOURCES);
+    if (!repeat && memcmp(pv->tex, dr->tex, sizeof dr->tex)) return merge_refused(dr, MR_RESOURCES);
     /* Rule 9: the CPU surface inputs. A draw that reads one, or that the
      * CPU deformation paints, needs the vertices of its record in one range
      * of memory: such a draw joins ranges only. */
@@ -6506,7 +6512,7 @@ static int vp_draw_merge(D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
         (!joined && ((dr->cpu_address[0] | dr->cpu_address[1] | dr->cpu_address[2] | dr->cpu_address[3]) ||
                      (deform_on() && s_deform.buffer)))) return merge_refused(dr, MR_CPU_SURFACE);
     guest_sampler_record(dr);
-    if (memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) return merge_refused(dr, MR_RESOURCES);
+    if (!repeat && memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) return merge_refused(dr, MR_RESOURCES);
     /* Rule 10: no read of a surface that the record writes. */
     if (vp_draw_reads_own_target(dr)) return merge_refused(dr, MR_FEEDBACK);
     /* Rule 11: the same programs and the constant bytes (vp_cb_equal). */
@@ -7022,6 +7028,7 @@ typedef struct {
     u64 evict_gen;
     u32 sampler_mask;
     u8 resolved;
+    u8 plain;   /* the constants of the record matched the pipeline */
 } DrawPSOCache;
 static DrawPSOCache s_draw_pso[RSX_DRAWS_LIMIT];
 /* Descriptor-table dedup hash of a batch: draw index + 1, zero is empty. Two
@@ -8084,6 +8091,21 @@ static void guest_fb_present(u32 fi)
 }
 
 
+/* The pipeline of record d is that of record d-1: the same state, vertex
+ * program and depth textures, and a constant count that needs no repair.
+ * Not while the entry could have left the store. */
+static int draw_repeat_pso(u32 d)
+{
+    if (!d) return 0;
+    const D3D12DrawRecord *dr = &s_d3d.draws[d], *pv = &s_d3d.draws[d - 1u];
+    const DrawPSOCache* from = &s_draw_pso[d - 1u];
+    return draw_repeat_same(dr, pv) && dr->vs_idx == pv->vs_idx && dr->fp_const_n == pv->fp_const_n &&
+        !pv->is_clear && from->resolved && from->plain && from->evict_gen == s_vp_fp_evictions &&
+        dr->tex_rt_mask == pv->tex_rt_mask && !memcmp(dr->tex_rt, pv->tex_rt, sizeof dr->tex_rt) &&
+        dr->depth_sample_mask == pv->depth_sample_mask && dr->depth_alias_mask == pv->depth_alias_mask &&
+        (!dr->depth_sample_mask || !memcmp(dr->depth_sampled_slot, pv->depth_sampled_slot, sizeof dr->depth_sampled_slot));
+}
+static int s_pso_plain;   /* 0 when shader_compile_draw had to repair the constants of the record */
 static void shader_compile_draw(D3D12DrawRecord* dr)
 {
         if (dr->fp_addr) {
@@ -8101,6 +8123,7 @@ static void shader_compile_draw(D3D12DrawRecord* dr)
              * captured when the PSO was built -- the shader reads
              * fp_constants[pso_n] and zero-filling it renders black. */
             if (pso_n && dr->fp_const_n != (u32)pso_n) {
+                s_pso_plain = 0;
                 vp_record_fp_b1(dr->cb_slot, dr);
                 if (dr->fp_const_n != (u32)pso_n)
                     vp_serve_pso_consts(dr->cb_slot, dr, pso_n);
@@ -8568,6 +8591,7 @@ static void render_frame(void)
         if (rsx_record_prefetch_on())
             rsx_record_prefetch(s_d3d.draws, sizeof(D3D12DrawRecord), s_d3d.draw_count, MAX_DRAWS, _d);
         if (!dr->is_vp) continue;
+        if (_d && draw_repeat_same(dr, dr - 1)) continue;   /* the record before pinned them */
         int rt = off_rt_find(dr->rt_off);
         if (rt >= 0) s_d3d.off_rt[rt].used = 1;
         for (int m = 0; m < 3; m++) {
@@ -8695,6 +8719,7 @@ static void render_frame(void)
          * guest texture, or a null SRV. */
         double _sv0 = (perf_on() || phase_on()) ? perf_now() : 0.0;
         int _srv_memo_hit = 0;
+        const int _repeat = _d && draw_repeat_same(dr, dr - 1);
         u32 _set_mask = 0, _memo_slot = 0;
         u64 _memo_hash = 0;
         /* Feedback draws sample a snapshot, so their window is never shared. */
@@ -8705,7 +8730,7 @@ static void render_frame(void)
         if (rt_feedback_copy_on() && (dr->rt_off || dr->rt_mrt[0] || dr->rt_mrt[1] || dr->rt_mrt[2])) {
             /* Titles leave a unit pointing at the target while the program
              * samples nothing there; only sampled units are feedback. */
-            dr->fb_units = _fb_units = guest_sampler_record_mask(dr);
+            dr->fb_units = _fb_units = _repeat && dr[-1].fb_units ? dr[-1].fb_units : guest_sampler_record_mask(dr);
             /* RSX_RECORD_MASKS=1: the sampled and set units of the record only. */
             u32 _fm = RSX_RECORD_ALL_UNITS;
             if (rsx_record_masks_on()) _fm = _fb_units & dr->tex_set_mask;
@@ -8725,7 +8750,8 @@ static void render_frame(void)
                 const D3D12DrawRecord* _pdr = &s_d3d.draws[srv_prev_d];
                 if (dr->depth_alias_mask == _pdr->depth_alias_mask &&
                     dr->depth_sample_mask == _pdr->depth_sample_mask &&
-                    srv_draw_tex_equal(dr, _pdr, _set_mask)) {
+                    ((draw_repeat_same(dr, _pdr) && !(dr->depth_alias_mask | dr->depth_sample_mask)) ||
+                     srv_draw_tex_equal(dr, _pdr, _set_mask))) {
                     record_rt_copy(dr, _pdr);
                     s_draw_srv_base[_d] = s_draw_srv_base[srv_prev_d];
                     s_srv_tables_reused++;
@@ -8919,7 +8945,18 @@ static void render_frame(void)
         s_pso_resolved = 0;
         s_pso_last_pso = NULL;
         s_pso_sampler_mask = 0;
+        const int _pso_repeat = _repeat && draw_repeat_pso(_d);
+        if (_pso_repeat) s_repeat_pso_hits++;
+        if (_pso_repeat && draw_repeat_mode() == 1) {
+            s_draw_pso[_d] = s_draw_pso[_d - 1u];
+            continue;
+        }
+        s_pso_plain = 1;
         shader_prepare_draw(dr,shader_prefetch_pass);
+        s_draw_pso[_d].plain = (u8)s_pso_plain;
+        if (_pso_repeat && (s_pso_last_pso != s_draw_pso[_d - 1u].pso || s_pso_sampler_mask != s_draw_pso[_d - 1u].sampler_mask) &&
+            ++s_repeat_pso_wrong <= 32ull)
+            fprintf(stderr, "[drawrepeat] WRONG pipeline: record %u, fp 0x%08X\n", _d, dr->fp_addr);
         if (!dr->fp_addr || s_pso_resolved) {
             s_draw_pso[_d].pso = dr->fp_addr ? s_pso_last_pso : NULL;
             s_draw_pso[_d].sampler_mask = dr->fp_addr ? s_pso_sampler_mask : 0u;
@@ -9865,6 +9902,7 @@ static void render_frame(void)
     s_join_slots = 0;       /* and the constant slots of their joined draws */
     s_draw_arg_count = 0;   /* their indirect arguments */
     if (++s_fp_snap_batch == 0u) s_fp_snap_batch = 1u;
+    draw_repeat_batch();
     s_d3d.vp_parity ^= 1;  /* next frame's records go to the other half */
 
     /* The frame's draw records are gone, so their VP cache references die
@@ -12149,6 +12187,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->topology       = RSX_TOPOLOGY_TRIANGLES;
                 dr->textured       = s_d3d.tex_bound;
                 dr->is_vp          = 1;
+                if (draw_repeat_take(dr, vs_idx)) { vs_idx = -1; goto repeated_0; }
                 dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
                 dr->fp_snap = vp_fp_snap_for(dr->fp_addr);
                 dr->fp_ctrl = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_control : 0;
@@ -12199,6 +12238,8 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                     dr->vp_w = s_d3d.current_rsx_state->viewport_w;
                     dr->vp_h = s_d3d.current_rsx_state->viewport_h;
                 } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
+                draw_repeat_keep(dr);
+            repeated_0: ;
                 cpu_surface_capture(dr);
                 if (vp_draw_merge(dr, first, count, 0, primitive)) { vp_vs_unref(dr->vs_idx); return; }
                 rsx_deform_capture(dr, first, count, 0, primitive, 0);
@@ -12295,6 +12336,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->topology       = RSX_TOPOLOGY_TRIANGLES;
             dr->textured       = s_d3d.tex_bound;
             dr->is_vp          = 1;
+            if (draw_repeat_take(dr, vs_idx)) { vs_idx = -1; goto repeated_1; }
             dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
             dr->fp_snap = vp_fp_snap_for(dr->fp_addr);
             dr->fp_ctrl = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_control : 0;
@@ -12349,6 +12391,8 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->vp_w = s_d3d.current_rsx_state->viewport_w;
                 dr->vp_h = s_d3d.current_rsx_state->viewport_h;
             } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
+            draw_repeat_keep(dr);
+        repeated_1: ;
             cpu_surface_capture(dr);
             if (vp_draw_merge(dr, first, count, 0, primitive)) { vp_vs_unref(dr->vs_idx); return; }
             rsx_deform_capture(dr, first, count, 0, primitive, 0);
@@ -12505,6 +12549,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
         dr->topology       = RSX_TOPOLOGY_TRIANGLES;
         dr->textured       = s_d3d.tex_bound;
         dr->is_vp          = 1;
+        if (draw_repeat_take(dr, vs_idx)) { vs_idx = -1; goto repeated_2; }
         dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
         dr->fp_snap = vp_fp_snap_for(dr->fp_addr);
         dr->fp_ctrl = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_control : 0;
@@ -12549,6 +12594,8 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
             dr->vp_w = s_d3d.current_rsx_state->viewport_w;
             dr->vp_h = s_d3d.current_rsx_state->viewport_h;
         } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
+        draw_repeat_keep(dr);
+    repeated_2: ;
         cpu_surface_capture(dr);
         if (vp_draw_merge(dr, first, count, 1, primitive)) { vp_vs_unref(dr->vs_idx); return; }
         rsx_deform_capture(dr, first, count, 1, primitive, 0);

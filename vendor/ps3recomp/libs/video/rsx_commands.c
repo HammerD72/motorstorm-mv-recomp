@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
 #include <string.h>
+#include <stddef.h>   /* offsetof */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
 
 /* The cold half of the method ladder: never inlined into the hot function. */
@@ -51,6 +52,16 @@ rsx_backend* rsx_get_backend(void)
 {
     return s_backend;
 }
+
+/* Raised by each word that can change a part of the state that a draw record
+ * keeps, other than the vertex constants, the vertex microcode, the vertex
+ * arrays and the index array. Two draws with one value have equal parts. */
+u32 g_rsx_state_generation = 1;
+/* Raised by the drain for each packet of another class (transfers): guest
+ * memory can hold other bytes after it. */
+u32 g_rsx_transfer_generation;
+/* RSX_FIFO_RUN (rsx_fifo_run.inc): -1 until the drain asks, then the mode. */
+static int s_run_mode = -1;
 
 static void rsx_dispatch_init(void);
 static RSX_COLD_NOINLINE int rsx_process_method_cold(rsx_state* state, u32 method, u32 data);
@@ -448,6 +459,19 @@ static inline int rsx_train_none(u32 method, int result)
     return result;
 }
 
+/* 1 when the count host words at from equal the words at words. */
+static inline int rsx_words_stored(const void* from, const u32* words, u32 count)
+{
+    const unsigned char* p = (const unsigned char*)from;
+    u32 diff = 0;
+    for (u32 i = 0; i < count; i++) {
+        u32 v;
+        memcpy(&v, p + i * 4u, 4);
+        diff |= v ^ words[i];
+    }
+    return diff == 0;
+}
+
 /* One value per microcode word, for all states. */
 static u64 s_vp_ucode_epoch;
 /* Vertex program packet: the words of one inline array packet of the FIFO
@@ -472,6 +496,11 @@ int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words,
     const u32 bytes = count * 4u;
     if (w > sizeof(state->vp_ucode) - bytes) return 0;
     u8* out = state->vp_ucode + w;
+    /* RSX_FIFO_RUN: the store holds these words already. Only the cursor moves. */
+    if (s_run_mode > 0 && w + bytes <= state->vp_ucode_bytes && rsx_words_stored(out, words, count)) {
+        state->vp_ucode_write = w + bytes;
+        return 1;
+    }
     for (u32 i = 0; i < count; i++) {   /* little-endian bytes, as in the per-word path */
         const u32 v = words[i];
         const u8 b[4] = { (u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24) };
@@ -517,6 +546,11 @@ int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words
      * last slot below the limit. The slots grow with the words. */
     if (slot_last < state->transform_constant_load || slot_last >= RSX_MAX_VERTEX_CONSTANTS)
         return 0;
+    /* RSX_FIFO_RUN: the slots hold these words already. */
+    if (s_run_mode > 0 && state->vertex_constants_dirty && slot_first >= state->vertex_constants_lo &&
+        slot_last <= state->vertex_constants_hi &&
+        rsx_words_stored(&state->vertex_constants[slot_first][first & 3u], words, count))
+        return 1;
     const u32 seq0 = state->vertex_constants_seq;
     for (u32 i = 0; i < count; i++) {
         const u32 reg = first + i;
@@ -662,6 +696,8 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
      * other method: K_NONE returns at once, a hot kind jumps to its handler. */
     { const unsigned char kind = s_kind[method >> 2];
       if (kind == K_NONE) return -1;
+      g_rsx_state_generation += kind == K_TEX || kind == K_TEX_CONTROL3 ||
+          (kind == K_LADDER && method - NV4097_SET_INDEX_ARRAY_ADDRESS > 4u);
       switch (kind) {
       case K_VP_LOAD: goto lab_transform_program_load;
       case K_VP_START: goto lab_transform_program_start;
@@ -1246,6 +1282,8 @@ static RSX_COLD_NOINLINE int rsx_process_method_cold(rsx_state* state, u32 metho
 
     return -1;
 }
+
+#include "rsx_fifo_run.inc"     /* RSX_FIFO_RUN: the packets of one page in one call */
 
 /* ---------------------------------------------------------------------------
  * Command buffer parsing
