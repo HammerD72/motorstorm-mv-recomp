@@ -1439,11 +1439,12 @@ selection. `RSX_CPU_SURFACE_PREFETCH_LOG=1` prints used, waited, missed and
 copy counts. Game-free coverage:
 [check_cpu_surface_prefetch.py](../scripts/check_cpu_surface_prefetch.py).
 
-The backend uploads its legacy atlas texture (B8, descriptor 0) only for a
-batch with a draw that samples it: a textured draw without a vertex program.
-MotorStorm has none. `RSX_ATLAS_ALWAYS=1` uploads it for each batch with a new
-B8 bind, as before, for a comparison. Game-free coverage:
-[check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it (a textured draw without a vertex program), and
+for a batch with no atlas resource for the size of the bound texture.
+MotorStorm has no draw that samples it. `RSX_ATLAS_ALWAYS=1` uploads it for
+each batch with a new B8 bind, as before, for a comparison. Game-free
+coverage: [check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
 
 `RSX_CPU_SURFACE_FAST=1` lets a client thread serve reads of current surface
 copies when no recorded surface write waits for submission. The default uses
