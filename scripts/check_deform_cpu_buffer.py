@@ -109,6 +109,10 @@ def wiring(backend, cpu, deform, header, query):
     assert (place.index("sequence + 1, memory_order_relaxed);") < place.index("cpu_surface_extents_step();")
             < place.index("s->guest_address = address;") < place.index("sequence + 2, memory_order_release);")), \
         "a record that gets another place steps the number of range changes while its sequence number is odd"
+    compare = function(deform, "static void deform_shadow_compare(")
+    empty = "!atomic_load_explicit(&s->sequence, memory_order_relaxed)"
+    assert empty in compare and compare.index(empty) < compare.index("deform_off_rt("), \
+        "the shadow compare skips an empty record: a start would make it live with the binding of a target that is gone"
     assert "static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0, 0, 0 };" in deform, \
         "every switch is off by default"
     for prototype in PROTOTYPES:
@@ -327,7 +331,11 @@ int main(void)
     CHECK(rsx_deform_owned(0x02000000) == 1);
     rsx_deform_note_target(0x00D00000, 0x149, 4096, 4096, 4096);
     CHECK(s_deform.n_offsets == (int)RSX_DEFORM_TARGETS_MAX && s_deform.offsets[2] == 0x00D00000);
-    CHECK(rsx_deform_owned(0x00D00000) == 0 && s_deform_surface[2].guest_address == 0);
+    /* The place is empty by its sequence. Its record keeps its binding: a
+     * read of the game thread that loaded the sequence before the change
+     * reads inside the copy of the old binding. */
+    CHECK(rsx_deform_owned(0x00D00000) == 0 && atomic_load(&s_deform_surface[2].sequence) == 0);
+    CHECK(s_deform_surface[2].guest_address == BASE && s_deform_surface[2].mip_address == MIP);
     rsx_deform_note_target(0x00E00000, 0x149, 4096, 4096, 4096);
     CHECK(s_deform.offsets[3] == 0x00E00000 && s_deform.offsets[0] == 0x00A80500);
     configure("1,2,3,4,5,6,7,8,auto", "1", "", "");
@@ -355,6 +363,7 @@ int main(void)
     configure("00A80500,00AA1580,00F00000,00F10000", "1", "", "");
     CHECK(deform_on() == 1);
     bind();
+    s_deform_surface[0].level = (const void*)1;                    /* the GPU surface of the last start */
     for (int i = 1; i < 4; i++) {
         RsxDeformSurface* t = &s_deform_surface[i];
         *t = s_deform_surface[0];
@@ -363,9 +372,19 @@ int main(void)
         t->mip_address = t->guest_address + PITCH * ROWS;
     }
     log_text[0] = 0;
-    CHECK(rsx_deform_sample(BASE + PITCH, offsets, out) == 0);     /* the old record holds the address too */
+    /* The old record holds the address too. The read takes the record that
+     * starts at the address (deform_surface_from), so it needs no wait for the
+     * change of the old one. */
+    CHECK(rsx_deform_sample(BASE + PITCH, offsets, out) == 4 && out[0] == memory[BASE + PITCH]);
     deform_records_replaced(&s_deform_surface[1]);
     CHECK(rsx_deform_owned(0x00A80500) == 0 && rsx_deform_owned(0x00AA1580) == 1);
+    /* Only the sequence says that the record is empty. The binding, the GPU
+     * surface and the size stay. */
+    CHECK(atomic_load(&s_deform_surface[0].sequence) == 0);
+    CHECK(s_deform_surface[0].guest_address == BASE && s_deform_surface[0].mip_address == MIP
+          && s_deform_surface[0].level == (const void*)1 && s_deform_surface[0].pitch == PITCH
+          && s_deform_surface[0].width == PITCH && s_deform_surface[0].height == ROWS
+          && s_deform_surface[0].mip_width == PITCH / 2);
     CHECK(rsx_deform_sample(BASE + PITCH, offsets, out) == 4 && out[0] == memory[BASE + PITCH]);
     CHECK(rsx_deform_sample(BASE, offsets, out) == 0 && rsx_deform_serve_range(BASE, 4) == 0);
     CHECK(strstr(log_text, "[DEFORM] target 00AA1580 replaces 00A80500\n"));
@@ -726,6 +745,12 @@ RUNTIME_MUTANTS = [
     ("next-track-empties-the-next", "other->guest_address >= end", "other->guest_address > end"),
     ("next-track-empties-the-one-before", "other->mip_width <= begin", "other->mip_width < begin"),
     ("next-track-empties-one-side", "if (other->guest_address >= end ||", "if (other->guest_address >= begin ||"),
+    ("empty-clears-the-binding",
+     "    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);\n"
+     "    atomic_store_explicit(&s->sequence, 0, memory_order_release);",
+     "    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);\n"
+     "    s->guest_address = s->mip_address = 0;\n    s->level = NULL;\n"
+     "    atomic_store_explicit(&s->sequence, 0, memory_order_release);"),
     ("read-of-a-record-that-went", "if (!sequence || s->guest_address != address) return 0;", "if (!sequence) return 0;"),
     ("read-after-the-bound", "if (!sequence || s->guest_address != address) return 0;", "if (s->guest_address != address) return 0;"),
     ("auto-lists-twice", "    if (deform_listed(offset)) return 1;\n", ""),
@@ -764,6 +789,11 @@ WIRING_MUTANTS = [
     ("cpu-reads-not-counted", {"query": lambda text: text.replace("report(true, snapshot, from_cpu);", "report(true, snapshot);")}),
     ("header-without-yield-prototype",
      {"header": lambda text: re.sub(r"void\s+rsx_deform_yield\s*\(\s*void\s*\)\s*;", "", text)}),
+    ("compare-of-an-empty-record",
+     {"deform": lambda text: text.replace(
+         "    if (!s->ops[0] || !atomic_load_explicit(&s->sequence, memory_order_relaxed)\n"
+         "        || s->compare_frames >= s_deform.log_frames) return;",
+         "    if (!s->ops[0] || s->compare_frames >= s_deform.log_frames) return;")}),
 ]
 
 
