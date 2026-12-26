@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1147 switch names in 4 tables.
-446 rows have a complete mention. 701 rows have none.
+Scan result: 1148 switch names in 4 tables.
+447 rows have a complete mention. 701 rows have none.
 
 Exclusions of the scan:
 
@@ -883,11 +883,12 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:352 |  |  |
 | `RSX_VALIDATION_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9181 |  |  |
 | `RSX_VALIDATION_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8948 |  |  |
-| `RSX_VC_CACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12782 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_GPU_UPLOAD` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12664 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_MB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12785 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12807 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12806 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12800 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_GPU_UPLOAD` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12682 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_MB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12803 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12826 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12825 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_MOVE_KB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12824 |  | `docs/OPERATIONS.md` |
 | `RSX_VERTEX_DIAG_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7745 |  |  |
 | `RSX_VERTEX_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7708 |  |  |
 | `RSX_VERTEX_PATH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7709 |  |  |
@@ -1138,7 +1139,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `VP_FIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5784 |  | `docs/VENDOR.md` |
 | `VP_MVP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5727 |  |  |
 | `VP_NOFIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5783 |  | `docs/VENDOR.md` |
-| `VP_NOFREQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12474 |  | `docs/VENDOR.md` |
+| `VP_NOFREQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12492 |  | `docs/VENDOR.md` |
 | `VP_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7528 |  |  |
 | `VP_START_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3228 |  |  |
 | `VP_SUBMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7528 |  |  |

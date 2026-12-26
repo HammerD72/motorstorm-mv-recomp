@@ -1341,6 +1341,10 @@ allocates it, because 1 GiB takes about 70 ms, and until it is there such
 conversions go to the ring. A `[VCACHE] arena grown to` line on stderr gives the
 size.
 `RSX_VC_CACHE_MB` sets one fixed size for both (16 to 1024) instead.
+When an arena is full, the cache switches to the older one and empties it.
+`RSX_VC_MOVE_KB=<n>` (512 by default, 0 for off) moves up to n KiB of entries
+a present out of the older arena while draws use them, so that a switch does
+not convert a whole scene again in one frame.
 `verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
 and compared, and a difference is counted as `BAD=` in the stats line.
 `RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents. The
