@@ -84,7 +84,7 @@ def main():
     assert f"void {binding.VIDEO_PACE.native}(ppu_context* context)" in text
     assert f"void {binding.VIDEO_PACE.original}(ppu_context*);" in text
     assert "        selected.append(VIDEO_PACE)\n" in script
-    assert "VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME" in script
+    assert "VIDEO_PACE, HAVOK_ISLANDS, AI_DRIVE, PROGRAM_READ, FRAME_COUNTDOWN, FRAME_TIME" in script
     assert 'list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/video_pace.cpp")' in cmake
     print(f"PASS: video pace, {len(MUTANTS)} mutants rejected")
 
