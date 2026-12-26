@@ -83,6 +83,30 @@ RSX_SHADER_CACHE_STATS=1 writes a [SHADERPREP] line for each program that still
 compiles at a draw, with its time and the draw state. A line with the totals
 appears each time the queue is empty.
 
+## Translated texts kept in memory
+
+RSX_FP_TEXT_STORE=1 keeps the HLSL text and the bytecode of each translated fragment
+program in memory. It is off by default. A pipeline miss needs the text again: another
+blend state, write mask or vertex program gives another pipeline, and the disk cache is
+keyed by the text. Translating a program takes milliseconds of the renderer thread, and a
+scene that shows many new surfaces at once has many misses in one frame.
+
+The workers of RSX_SHADER_PREPARE=1 put each program into the store
+(rsx_fp_text_store.h) while the title loads it, and the renderer adds its own
+translations. An entry is found by the structural hash, the export bits of the shader
+control word, the cube and volume units and the depth view, and is used only if the
+instruction words are equal. The inline constants are not part of the text: the renderer
+reads them from the program of the draw. The kept bytecode is used only if nothing
+rewrites the text (alpha test, texel-space coordinates, aliases). The store holds at most
+2048 programs and 96 MiB; the oldest leave first.
+
+RSX_FP_TEXT_STORE=verify translates each program anyway and compares text, constants and
+bytecode. The [FPTEXT] line gives the counts. With RSX_SHADER_CACHE_STATS=1 a
+"[FPTEXT] miss" line names each program that was not found, and what is kept of it.
+
+The translator itself writes its text with rsx_fp_format.h, a replacement of snprintf for
+the few conversions that it needs. The text is the same.
+
 ## Compile-only workers and prefetch
 
 RSX_FXC_THREADS defaults to min(8, logical processors minus one), matching R48.

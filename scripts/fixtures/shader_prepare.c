@@ -6,8 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <d3d12.h>
 #include "rsx_fp_decompiler.h"
+#include "rsx_d3d12_guest_sampler.h"
 
+static size_t text_limit=1u<<20;
+#define RSX_FP_TEXT_ENTRIES 8u
+#define RSX_FP_TEXT_BYTES text_limit
 static DWORD owner_thread;static volatile LONG worker_compiles,owner_compiles;
 static HANDLE entered,release_worker;static volatile LONG hold;
 static HRESULT authored_compile(LPCVOID source,SIZE_T bytes,LPCSTR name,const D3D_SHADER_MACRO* defines,
@@ -147,14 +152,91 @@ static void owner_gets(const char* source,int compiles)
  CHECK(!memcmp(blob->lpVtbl->GetBufferPointer(blob),direct->lpVtbl->GetBufferPointer(direct),direct->lpVtbl->GetBufferSize(direct)));
  blob->lpVtbl->Release(blob);direct->lpVtbl->Release(direct);
 }
+/* The kept text of the program in `code`: found or not, equal to a fresh translation. */
+static char kept[262144];
+static int kept_text(u32 ctrl,u32 cube,const rsx_depth_sample_view* view,int with_code)
+{
+ u32 bytes=0,mask=0,n=0;void* bytecode=NULL;size_t count=0;
+ rsx_fp_text_key key={rsx_fp_structural_hash_sized(code,sizeof code,0,&bytes),view?rsx_fp_text_depth_key(view):0,ctrl,cube};
+ int k=fp_text_load(&key,code,bytes,kept,sizeof kept,&mask,&bytecode,&count);
+ if(!k){CHECK(!bytecode && !count);return 0;}
+ int m=view?rsx_fp_decompile_buffered_native_depth(code,sizeof code,ctrl,cube,view,text,sizeof text,&n,&block)
+           :rsx_fp_decompile_buffered_ex(code,sizeof code,ctrl,cube,text,sizeof text,&n,&block);
+ CHECK(k==m && !strcmp(kept,text) && mask==rsx_guest_sampler_mask(text));
+ {rsx_fp_constant_block own;CHECK(rsx_fp_collect_constants(code,sizeof code,&own)==(int)n);CHECK(!memcmp(own.values,block.values,n*16u));}
+ CHECK((bytecode!=NULL)==with_code);
+ if(bytecode){
+  ID3DBlob *direct=NULL,*error=NULL;
+  CHECK(SUCCEEDED(D3DCompile(text,strlen(text),"guest_fp",NULL,NULL,"main","ps_5_0",0,0,&direct,&error)));
+  CHECK(count==direct->lpVtbl->GetBufferSize(direct) && !memcmp(bytecode,direct->lpVtbl->GetBufferPointer(direct),count));
+  direct->lpVtbl->Release(direct);free(bytecode);
+ }
+ return 1;
+}
+static size_t kept_bytes(void)
+{ size_t n=0;for(unsigned i=0;i<s_fp_text.count;i++)n+=rsx_fp_text_size(s_fp_text.entries[i]);return n; }
+static void own_text(unsigned instructions,const void* bytecode,size_t count)
+{
+ u32 bytes=0;program(instructions,1,1);const char* source=renderer_text();
+ rsx_fp_text_key key={rsx_fp_structural_hash_sized(code,sizeof code,0,&bytes),0,0x440u,0};
+ fp_text_keep(&key,code,bytes,source,(int)instructions,0,bytecode,count);
+}
+static void kept_texts(void)
+{
+ rsx_depth_sample_view view[16];memset(view,0,sizeof view);
+ view[13].enabled=view[13].compare=1;view[13].width=view[13].height=64;view[13].resource_width=view[13].resource_height=128;
+ unsigned done=0;
+ for(int again=0;again<2;again++){ /* compiled by the worker, then read from the disk cache */
+  while(s_fp_text.count)rsx_fp_text_drop(&s_fp_text,0);
+  CHECK(!s_fp_text.bytes);memset(s_shader_prepare.seen,0,sizeof s_shader_prepare.seen);s_shader_prepare.seen_count=0;
+  u32 bytes=program(3,1,7);CHECK(!kept_text(0x440u,0,NULL,1));
+  CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));drain(++done);
+  program(3,1,9);CHECK(kept_text(0x440u,0,NULL,1));                 /* constants are no part of the text */
+  CHECK(kept_text(0x540u,0,NULL,1));CHECK(!kept_text(0x400u,0,NULL,1));
+  program(4,1,9);CHECK(!kept_text(0x440u,0,NULL,1));
+  bytes=sampler(2);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,4u,NULL));drain(++done);
+  CHECK(kept_text(0x440u,4u,NULL,1));CHECK(!kept_text(0x440u,0,NULL,1));
+  bytes=sampler(13);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,&shadow));drain(++done);
+  CHECK(kept_text(0x440u,0,view,1));CHECK(!kept_text(0x440u,0,NULL,1));
+  view[13].func=3;view[13].linear=1;CHECK(kept_text(0x440u,0,view,1)); /* the sampler has these */
+  view[13].width=32;CHECK(!kept_text(0x440u,0,view,1));view[13].width=64;
+  view[13].compare=0;CHECK(!kept_text(0x440u,0,view,1));view[13].compare=1;
+  CHECK(s_shader_prepare.cached==(again?3u:0u));
+ }
+ u32 bytes=vertex_program(3,1,0,0);CHECK(rsx_shader_prepare_vertex(vertex_code,bytes,0));drain(++done);
+ CHECK(s_fp_text.count==3 && s_fp_text.bytes==kept_bytes()); /* vertex programs are not kept */
+ /* The renderer keeps its own: first the text, later the bytecode. */
+ own_text(5,NULL,0);CHECK(kept_text(0x440u,0,NULL,0));CHECK(s_fp_text.count==4);
+ {ID3DBlob *blob=NULL,*error=NULL;const char* source=renderer_text();
+  CHECK(SUCCEEDED(D3DCompile(source,strlen(source),"guest_fp",NULL,NULL,"main","ps_5_0",0,0,&blob,&error)));
+  own_text(5,blob->lpVtbl->GetBufferPointer(blob),blob->lpVtbl->GetBufferSize(blob));blob->lpVtbl->Release(blob);}
+ CHECK(kept_text(0x440u,0,NULL,1));CHECK(s_fp_text.count==4 && s_fp_text.bytes==kept_bytes());
+ /* The same hash is not enough: the instructions must be equal. */
+ {u32 size=0,mask=0;void* b=NULL;size_t n=0;program(5,1,1);
+  rsx_fp_text_key key={rsx_fp_structural_hash_sized(code,sizeof code,0,&size),0,0x440u,0};
+  word(code+4,2u|0x1C9DC000u|1u<<17);CHECK(!fp_text_load(&key,code,size,kept,sizeof kept,&mask,&b,&n));
+  /* A text that does not fit is a miss. */
+  program(5,1,1);CHECK(!fp_text_load(&key,code,size,kept,16,&mask,&b,&n));CHECK(!b);}
+ /* The oldest leave at the limits. */
+ unsigned long long evicted=s_fp_text.evicted;
+ for(unsigned i=10;i<18;i++)own_text(i,NULL,0);
+ CHECK(s_fp_text.count==8 && s_fp_text.evicted==evicted+4 && s_fp_text.bytes==kept_bytes());
+ program(5,1,1);CHECK(!kept_text(0x440u,0,NULL,0));program(10,1,1);CHECK(kept_text(0x440u,0,NULL,0));
+ text_limit=s_fp_text.bytes;own_text(30,NULL,0);
+ CHECK(s_fp_text.bytes<=text_limit && s_fp_text.count<8 && s_fp_text.bytes==kept_bytes());
+ program(30,1,1);CHECK(kept_text(0x440u,0,NULL,0));program(10,1,1);CHECK(!kept_text(0x440u,0,NULL,0));
+ text_limit=400;{unsigned n=s_fp_text.count;own_text(31,NULL,0);CHECK(s_fp_text.count==n && s_fp_text.refused);}
+}
 int main(int argc,char** argv)
 {
  CHECK(argc==3);owner_thread=GetCurrentThreadId();
- int on=!strcmp(argv[2],"on"),disk=strcmp(argv[2],"no-disk")!=0;
+ int keep=!strcmp(argv[2],"keep"),on=keep || !strcmp(argv[2],"on"),disk=strcmp(argv[2],"no-disk")!=0;
  CHECK(SetEnvironmentVariableA("RSX_SHADER_DISK_CACHE",disk?argv[1]:"0"));
  CHECK(_putenv_s("RSX_SHADER_PREPARE",!strcmp(argv[2],"off")?"":"1")==0);
  entered=CreateEventA(NULL,FALSE,FALSE,NULL);release_worker=CreateEventA(NULL,FALSE,FALSE,NULL);
+ CHECK(_putenv_s("RSX_FP_TEXT_STORE",keep?"1":"")==0);
  u32 bytes=program(2,1,7);
+ if(keep){kept_texts();shader_prepare_finish();printf("PASS shader prepare keep\n");return 0;}
  if(!on){
   CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));CHECK(!s_shader_prepare.count);
   CHECK(!rsx_shader_prepare_vertex(vertex_code,vertex_program(3,1,0,0),0));
@@ -198,7 +280,7 @@ int main(int argc,char** argv)
  CHECK(!rsx_shader_prepare_fragment(NULL,16,0x440u,0,NULL));CHECK(!rsx_shader_prepare_fragment(code,0,0x440u,0,NULL));
  program(9,1,1);CHECK(!rsx_shader_prepare_fragment(code,32,0x440u,0,NULL));
  for(unsigned i=20;i<60;i++){bytes=program(i,1,1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));}
- shader_prepare_finish();CHECK(!s_shader_prepare.head);
+ shader_prepare_finish();CHECK(!s_shader_prepare.head);CHECK(!s_fp_text.count);
  CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
  printf("PASS shader prepare on\n");return 0;
 }
