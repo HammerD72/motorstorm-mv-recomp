@@ -101,9 +101,9 @@ enum {
     pvs_special_count = 0x16bb0, pvs_special_list = 0x16bc0,
     pvs_secondary_count = 0x17bc0, pvs_auxiliary_count = 0x17bd0,
     pvs_secondary_depth = 0x17be0, pvs_auxiliary_depth = 0x19be0,
+    pvs_occluder_limit = (0x266e0 - 0x1bbe0) / 304,   // the table of the job: 144 entries
     pvs_occluders = 0x1bbe0, pvs_occluder_count = 0x266e0,
     pvs_occluder_indices = 0x266f0, pvs_object_base = 0x27000,
-    pvs_occluder_limit = (0x266e0 - 0x1bbe0) / 304,   // the table of the job: 144 entries
     pvs_unit = 0x3f800000, pvs_refinement = 0x3f800001
 };
 
