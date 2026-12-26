@@ -66,7 +66,7 @@ def main():
         shutil.copyfile(FIXTURES / "havok_islands_api.h", folder / "ppu_recomp.h")
         target = folder / "havok_islands.exe"
         build(SOURCE, target)
-        for mode, value in (("off", None), ("off", "0"), ("on", "1")):
+        for mode, value in (("off", None), ("off", "0"), ("off", "10"), ("on", "1")):
             good, output = passes(target, mode, value)
             if not good:
                 raise SystemExit(f"{SWITCH}={value}: failed\n{output}")

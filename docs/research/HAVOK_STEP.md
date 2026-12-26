@@ -272,8 +272,8 @@ take the islands in reverse. Island 0 is mostly the largest one. It starts last,
 the other workers have nothing left to do.
 
 `MS_HAVOK_LARGE_FIRST=1` (off by default) puts such a job at the front only when no earlier island of the
-step has more constraints, else at the back. All other jobs keep their place. Two islands share no moving
-body, so their order changes no result of the solver. The hook is `src/motorstorm/havok_queue.cpp`. Each
+step has more constraints, else at the back. All other jobs keep their place. The queue check assumes that
+island zero arrives first. It does not prove equal solver results. The hook is `src/motorstorm/havok_queue.cpp`. Each
 build with the native frame time binds it. `[havok-queue] front= back=` in `native.err` counts the two cases.
 
 Measured on Coyote Rage with an i7-12700K, unlocked physics (one step per frame) and no vsync:
