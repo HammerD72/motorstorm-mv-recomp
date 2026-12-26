@@ -565,9 +565,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_PVS_STOP_LOG` | env | src/motorstorm/pvs_kernel_adapter.cpp:116 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VEHICLE_UPDATE` | env | src/motorstorm/vehicle_update_adapter.cpp:89 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY` | env | src/motorstorm/visibility_adapter.cpp:51 |  | `docs/BUILDING.md` |
-| `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp:33 |  |  |
-| `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:326 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:332 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp:34 |  |  |
+| `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:351 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:357 |  | `docs/OPERATIONS.md` |
 | `MS_PARTICLE_BOX_REJECT` | env | src/motorstorm/particle_box_collision_adapter.cpp:31 |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp:143 |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp:50 |  | `docs/OPERATIONS.md` |

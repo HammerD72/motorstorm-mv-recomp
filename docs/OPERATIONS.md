@@ -2111,7 +2111,10 @@ first native run and then each 1024 runs. An unsupported state prints
 `[native-visibility-batch] ORIGINAL fallback=N reason=<reason>` (the first 8,
 then each 4096) and runs the original. Shadow mode prints
 `[native-visibility-batch] SHADOW compared=N` at the first comparison and then
-each 16384. Shadow mode aborts on
+each 16384. The size test needs 96 bytes of stack above the batch buffers.
+Shadow mode ignores its saved stack pointer only when all four words match
+the entry register and the native code leaves the slot unchanged.
+Shadow mode aborts on
 `NATIVE_VISIBILITY_BATCH_SHADOW_MISMATCH`.
 In the same race run the batch completed 145,408 native runs with
 `fallbacks=4684` (reason `flushing batch`), so 96.9 % of its calls ran the
