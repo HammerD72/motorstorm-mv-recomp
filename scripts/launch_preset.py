@@ -12,6 +12,13 @@ key of the build identity record. `apply` leaves such an option off when the sel
 does not have the capability and returns the names of the options that stayed off. run.py then
 admits each with its own check, so an executable whose record names the capability but whose bytes
 differ still stops the launch.
+
+`SWITCHES` holds the RSX_ switches of each preset, in table order: `RSX_DEFORM_TARGETS=00A80500`,
+`RSX_DEFORM_BUFFER=1` and `RSX_VP_COMPACT=1`. `apply` appends each switch to the list of
+`--rsx-switch` after it set the options. A switch that the command line gives with the same key
+(the part before `=`) keeps the value of the user, and the preset appends no switch for that key.
+The switches of the user stay first. run.py validates the appended switches with the loop that
+validates the switches of the command line.
 """
 import argparse
 import sys
@@ -50,7 +57,7 @@ PRESETS={'race':{
     'native_depth':'1',
 }}
 
-# Keep explicit renderer switches first. run.py checks the full list.
+# The RSX_ switches of the preset, in table order. The key of a switch is the part before '='.
 SWITCHES={'race':('RSX_DEFORM_TARGETS=00A80500','RSX_DEFORM_BUFFER=1','RSX_VP_COMPACT=1')}
 
 BUILD_ADMITTED={
@@ -95,9 +102,10 @@ def resolve(args,defaults):
 
 
 def apply(args,given,identity,preset):
-    """Set the preset values on `args`; an option in `given` keeps its value. Returns the names of
-    the preset options that stayed off: their build capability is absent, or their required
-    option stayed off."""
+    """Set the preset values on `args`; an option in `given` keeps its value. Appends each switch
+    of `SWITCHES.get(preset, ())` whose key the command line does not give. Returns the names of
+    the preset options that stayed off: their build capability is absent, or their required option
+    stayed off. A switch never stays off."""
     stayed_off=[]
     for name,value in PRESETS[preset].items():
         if name in given:continue
