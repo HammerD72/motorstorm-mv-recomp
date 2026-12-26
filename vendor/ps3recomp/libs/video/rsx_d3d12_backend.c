@@ -758,6 +758,11 @@ static int s_phase_csv_checked;
 static u64 s_phase_gpu_frame, s_phase_gpu_result_frame;
 static int s_phase_gpu_valid;
 static double s_phase_gpu_ms, s_phase_gpu_small_ms, s_phase_gpu_other_ms;
+static u64 s_phase_batch_ids[RSX_BATCH_RING_DEPTH_MAX];
+static u32 phase_batch_slot(void)
+{
+    return s_phase_gpu_draws ? 0u : rsx_batch_timestamp_slot(batch_ring_last(), batch_ring_depth());
+}
 static int phase_on(void)
 {
     static int v = -1;
@@ -778,6 +783,7 @@ static void phase_gpu_begin(void)
         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
         D3D12_RESOURCE_DESC rd = {0};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = q.Count * 8u;
+        if (!s_phase_gpu_draws) rd.Width *= batch_ring_depth();
         rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
         rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         if (FAILED(s_d3d.device->lpVtbl->CreateQueryHeap(s_d3d.device, &q,
@@ -795,6 +801,7 @@ static void phase_gpu_begin(void)
     }
     s_phase_query_n = 1;
     s_phase_gpu_frame = s_d3d.frame_count;
+    s_phase_batch_ids[phase_batch_slot()] = s_phase_gpu_frame;
     s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_phase_queries,
                                     D3D12_QUERY_TYPE_TIMESTAMP, 0);
 }
@@ -803,9 +810,13 @@ static void phase_gpu_collect(void)
 {
     s_phase_gpu_valid = 0;
     if (!phase_on() || !s_phase_query_n || !s_phase_readback || !s_phase_frequency) return;
+    if (!s_phase_gpu_draws && batch_ring_on() && batch_ring_last() < batch_ring_depth()) return;
+    const u32 slot = phase_batch_slot();
+    s_phase_gpu_frame = s_phase_batch_ids[slot];
     u64* ticks = NULL;
-    D3D12_RANGE r = {0, (SIZE_T)s_phase_query_n * 8};
+    D3D12_RANGE r = {slot * 16u, slot * 16u + (SIZE_T)s_phase_query_n * 8};
     if (SUCCEEDED(s_phase_readback->lpVtbl->Map(s_phase_readback, 0, &r, (void**)&ticks))) {
+        ticks += slot * 2u;  /* Map returns the start of the resource. */
         double scale = 1.0 / (double)s_phase_frequency;
         s_phase_sum.gpu += (ticks[s_phase_query_n - 1] - ticks[0]) * scale;
         s_phase_gpu_ms = (ticks[s_phase_query_n - 1] - ticks[0]) * scale * 1000.0;
@@ -820,10 +831,12 @@ static void phase_gpu_collect(void)
         }
         s_phase_sum.gpu_frames++;
         s_phase_gpu_valid = 1; s_phase_gpu_result_frame = s_phase_gpu_frame;
+        phase_draw_rows_write(ticks, s_phase_query_n, s_phase_gpu_frame, s_phase_frequency);
         D3D12_RANGE no_write = {0, 0};
         s_phase_readback->lpVtbl->Unmap(s_phase_readback, 0, &no_write);
+    } else {
+        phase_draw_rows_write(NULL, 0, 0, 0);
     }
-    phase_draw_rows_write(ticks, s_phase_query_n, s_phase_gpu_frame, s_phase_frequency);
     s_phase_query_n = 0;
 }
 static void phase_gpu_draw(int is_small, int end)
@@ -839,7 +852,7 @@ static void phase_gpu_end(void)
     s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_phase_queries,
                                     D3D12_QUERY_TYPE_TIMESTAMP, s_phase_query_n++);
     s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_phase_queries,
-        D3D12_QUERY_TYPE_TIMESTAMP, 0, s_phase_query_n, s_phase_readback, 0);
+        D3D12_QUERY_TYPE_TIMESTAMP, 0, s_phase_query_n, s_phase_readback, phase_batch_slot() * 16u);
 }
 
 /* RSX draw CSV. RSX_PHASE_GPU_DRAWS=1 and a RSX_PHASE_CSV path start it.
@@ -2510,7 +2523,7 @@ static void batch_ring_begin(void)
 {
     static const rsx_gpu_reference_ops release = {NULL, gpu_pso_add, gpu_pso_release, batch_ring_checked};
     batch_ring_wait(rsx_batch_ring_required(&s_ring));
-    if (phase_on()) batch_ring_settle();   /* one timestamp heap for all batches */
+    if (s_phase_gpu_draws) batch_ring_settle();   /* Draw metadata shares one slot. */
     while (s_ring_released < s_ring.completed) {
         ++s_ring_released;
         rsx_gpu_reference_retire(&s_ring_pso_refs[s_ring_released % RSX_BATCH_RING_MAX], &release);
