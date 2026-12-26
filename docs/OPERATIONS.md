@@ -39,8 +39,9 @@ Owned child limits: 600s, available physical ≥4GiB, available commit ≥12GiB 
 
 Menu/replay captures select `RSX_CAP_SCREEN_ONLY=1` and record it in launch
 identity. A periodic sample due during an offscreen capacity drain stays due
-until a nonempty presenting batch; it spends neither the scheduled nor burst
-budget on the drain. Raw diagnostic capture remains the backend default
+until a present with draws since the previous present. The draws can all be
+in earlier batches. Neither a drain nor a present without any new draws
+spends the scheduled or burst budget. Raw diagnostic capture remains the backend default
 (unset or `RSX_CAP_SCREEN_ONLY=0`). This changes capture selection only, not
 rendering, submission order or guest presentation. A presenting manifest still
 requires successful-Present/error checks and semantic image inspection.
@@ -185,7 +186,7 @@ The preset gives a value to an option only where the command line leaves that op
 default. An option that you pass keeps your value, also a value that equals the default. Without
 `--preset` the launcher changes nothing.
 
-The set has four groups. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
+The set has six option groups and the switch group `RSX`. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
 `--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
 and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
 `--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
@@ -202,6 +203,40 @@ default. `build_identity.json` holds `build_preset`.
 An option of the two groups stays off when the selected executable lacks its capability. The
 native depth query also stays off without the observer. `launch.json` holds `preset` and
 `preset_skipped`, the names of the options that stayed off.
+
+The set also holds the switch group `RSX` with the three RSX deform switches:
+`--rsx-switch RSX_DEFORM_TARGETS=00A80500`, `--rsx-switch RSX_DEFORM_BUFFER=1` and
+`--rsx-switch RSX_VP_COMPACT=1`. The preset appends these three switches to the switches of your
+command line. The switches of your command line stay first. When you pass a switch with the same
+key, your switch keeps its value and the preset appends no switch for that key. The key is the
+part before `=`. The launcher validates the appended switches with the same loop that validates
+the switches of your command line. A switch never stays off.
+
+Measured result (chain `w7pr`, 2026-12-13): the frame time is `dt_ms` of `frames.csv` over the
+last 1800 frames. Arm `pr0` is `--preset race` of the launcher before this change. It gives p50
+35.35 ms in 3 runs (standard deviation 1.33 ms). Arm `pr2` is the same set with the three
+switches. It gives p50 19.73 ms in 2 runs (standard deviation 0.62 ms). One run of arm `pr2` did
+not observe the menu replay target. The count does not include it. The p50 of arm `pr2` against
+arm `pr0` is -15.61 ms (Welch t -17.73). The exe is `f9b3fdaa8e2c` of build `w6-main`. The table
+of the four windows is in `docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset
+against the measured set".
+
+Three options of the full chain set are not in the preset: `--cpu-surface-stale 02A30480`,
+`--rsx-switch RSX_NO_BATCH_RETIRE=1` and `--spu-inplace-merge 1`. Chain `w7lo` (2026-12-13,
+exe `f9b3fdaa8e2c` of `build/w6-main`, commit `87823f20`, window last 1800 frames, `dt_ms` of
+`frames.csv`, valid runs only, perturbed runs excluded and replaced) tests removing each option
+from the full chain set: arm `lo1` (full set, 4 runs) gives p50 18.88 ms (sd 1.13, mean
+20.84 ms); arm `lo2` (without `--cpu-surface-stale 02A30480`, 3 runs) gives p50 19.22 ms
+(sd 0.32, p50 delta +0.34 ms, Welch t +0.58, mean 20.18 ms, mean delta -0.66 ms, t -2.80);
+arm `lo3` (without `--rsx-switch RSX_NO_BATCH_RETIRE=1`, 3 runs) gives p50 19.29 ms (sd 0.63,
+p50 delta +0.42 ms, Welch t +0.62, mean 20.32 ms, mean delta -0.52 ms, t -1.19); arm `lo4`
+(without `--spu-inplace-merge 1`, 2 valid runs) gives p50 19.08 ms (sd 0.54, p50 delta +0.21 ms,
+Welch t +0.31, mean 20.02 ms, mean delta -0.82 ms, t -1.21); arm `lo5` (without all three,
+3 runs) gives p50 18.93 ms (sd 0.41, p50 delta +0.05 ms, Welch t +0.08, mean 20.10 ms, mean
+delta -0.75 ms, t -2.15). The p50 deltas are inside the noise: +0.05 to +0.42 ms, Welch t
++0.08 to +0.62. The mean deltas favor the arm without the option: -0.52 to -0.82 ms, Welch t
+-1.19 to -2.80. The preset does not need the three options for the p50. The table is in
+`docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset against the measured set".
 
 The measurement of each group is in `docs/research/RIDE_FRAME_BUDGET.md`, section "Launcher
 options". The preset is not the default. `scripts/check_launch_preset.py` checks the wiring and
@@ -398,6 +433,26 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 130.828 seconds. The private ticket-art reference was updated from an observed
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
+
+### The AI drives your vehicle (test runs)
+
+`python scripts/run.py --ai-drive 1` (`MS_AI_DRIVE=1`) lets the AI of the game
+drive the vehicle of the player in each offline race. It is off by default. Use
+it for unattended runs: a vehicle that stands at the start line or drifts into a
+wall gives a much lower load than one that drives in the pack.
+
+- Start the race through the menus. The AI takes control after GO, not during
+  the intro or countdown. Check that the vehicle starts on the grid and
+  moves through the pack. A takeover message alone does not prove movement.
+- The game has this switch itself: `AIRaceGod::SetAIControlOverPlayerVehicle`
+  (`0x14C68C`), which it uses at the finish line. The hook on
+  `AIRaceGod::Update` (`0x14ECB4`) in `src/motorstorm/ai_drive.cpp` calls it, and
+  calls it again when a reset to the track or a death cam turns the pad on.
+- Each such call writes a `[ai-drive]` line to the log.
+- The result of the race counts for the profile. Use a separate save folder.
+- Runs differ more than runs with a standing vehicle, because each race
+  develops in its own way. Compare several runs of each arm.
+- The build needs the native frame time, which is on by default.
 
 ### Native frame time
 
@@ -1886,12 +1941,21 @@ code and compare each batch. Use `--native-visibility-batch 0` for a
 reference run with the same executable.
 The batch runs after input DMA for a recognized image and caller. It leaves
 the original epilogue and completion in place. A batch that may reach a
-16 KiB output PUT uses the original interpreter path.
+16 KiB output PUT uses the original interpreter path (reason `flushing batch`).
+The other refusals of the batch check have the reasons `empty batch` (no
+record) and `batch layout` (a buffer outside `0x27010..0x3AFFF`, an overlap or
+a count above its limit). The job places its buffers after its fixed data, at an
+address that differs from track to track.
 The batch build binds the lifted function `0x88F8` of SPU image 210. Mode 1
 prints `[native-visibility-batch] completed=N compared=0 fallbacks=0` at the
 first native run and then each 1024 runs. An unsupported state prints
 `[native-visibility-batch] ORIGINAL fallback=N reason=<reason>` (the first 8,
-then each 4096) and runs the original. Shadow mode aborts on
+then each 4096) and runs the original. Shadow mode prints
+`[native-visibility-batch] SHADOW compared=N` at the first comparison and then
+each 16384. The size test needs 96 bytes of stack above the batch buffers.
+Shadow mode ignores its saved stack pointer only when all four words match
+the entry register and the native code leaves the slot unchanged.
+Shadow mode aborts on
 `NATIVE_VISIBILITY_BATCH_SHADOW_MISMATCH`.
 In the same race run the batch completed 145,408 native runs with
 `fallbacks=4684` (reason `flushing batch`), so 96.9 % of its calls ran the
