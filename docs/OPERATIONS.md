@@ -1357,6 +1357,43 @@ at the 59.94 Hz cap gave +0.10 FPS (6 and 5 runs, p = 0.95), so the gain is
 the lifted cap. In one driven race with both switches at about 58 FPS the
 tyre grip felt like the console; one race is a feel check, not a fall rate.
 
+### Minimum flip interval at the take (issue 430)
+
+With `GCM_FLIP_AT_TAKE` (`--prompt-flip`, or `--fps-limit`) the frame clock
+completes a flip when it takes the frame for present, but only when one vblank
+period (16.683 ms, 59.94 Hz) has passed since the last completion. A frame
+that is ready earlier waits for the next vblank beat.
+
+`scripts/run.py --flip-min-interval-us N` sets that gap to N microseconds,
+from 0 to 100000. `0` completes each taken frame at once: the take no longer
+waits for the 59.94 Hz cap. The vblank beat still completes a flip that is
+never taken, after the fallback. Without the option the gap stays one vblank
+period. The option needs `--prompt-flip` or `--fps-limit`.
+
+The launcher sets `GCM_FLIP_MIN_INTERVAL_US=N` and records it in
+`launch.json`. The runtime reads it once and writes
+`[cellGcmSys] GCM_FLIP_MIN_INTERVAL_US=<N>: taken frames complete at least <N> us apart`
+to `native.err`. A value that is not a decimal from 0 to 100000 keeps one
+vblank period and writes a line that names the value.
+
+Above 30 FPS the game takes the vehicle frame delta from real time (issue
+#481). Use `--flip-min-interval-us 0` with `--dynamic-fps 1`; see
+`MS_DYNAMIC_FPS` above.
+
+`python scripts/check_gcm_flip_prompt.py` checks the gap in modes
+`take-uncapped` (0), `take-interval` (33367) and `take-bad` (`0x`) with three
+mutants. `python scripts/check_flip_limit.py` checks the launcher lines.
+
+Measured result (2026-12-13, race, 10 runs per arm, alternating, i7-12700K and
+RTX 4070 SUPER, mean FPS over 90 s from the race HUD). Build: main `13fdf931`
+with PR #524 and PR #530 and the local race harness of the fork. Both arms
+set `GCM_FLIP_AT_TAKE=1`; the new arm adds `GCM_FLIP_MIN_INTERVAL_US=0` and
+`MS_DYNAMIC_FPS=1`. 49.29 to 56.06 FPS, +6.77 +- 1.09 FPS, p = 0.0001. The
+three 30 s slices gain +4.03, +8.96 and +7.32 FPS. `MS_DYNAMIC_FPS=1` alone
+at the 59.94 Hz cap gave +0.10 FPS (6 and 5 runs, p = 0.95), so the gain is
+the lifted cap. In one driven race with both switches at about 58 FPS the
+tyre grip felt like the console; one race is a feel check, not a fall rate.
+
 ## Capture discipline
 
 The Havok observer check allows 120 seconds for its compiler/linker and 15
