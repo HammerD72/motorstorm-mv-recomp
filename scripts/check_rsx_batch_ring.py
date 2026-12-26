@@ -43,6 +43,7 @@ static int ring_run(uint32_t depth, uint32_t seed)
     rsx_batch_ring ring;
     const uint32_t segments = rsx_batch_ring_segments(depth);
     uint64_t segment_user[8] = {0}, slot_user[RSX_BATCH_RING_MAX] = {0};
+    uint64_t timestamps[RSX_BATCH_RING_DEPTH_MAX] = {0};
     uint64_t next = 1, fence = 0, waits = 0, most = 0;
     memset(&ring, 0, sizeof ring);
     ring.depth = depth; s_seed = seed; s_done = 0;
@@ -70,6 +71,10 @@ static int ring_run(uint32_t depth, uint32_t seed)
             rsx_batch_ring_poll(&ring, s_value[s_done]);
         }
         REQUIRE(!rsx_batch_ring_busy(&ring, need));
+        const uint32_t slot_id = rsx_batch_timestamp_slot(ring.submitted, depth);
+        REQUIRE(slot_id < depth);
+        REQUIRE(timestamps[slot_id] == need);
+        timestamps[slot_id] = next;
         REQUIRE(ring.completed == s_done);
         REQUIRE(!slot_user[slot] || slot_user[slot] <= s_done);
         slot_user[slot] = next;
@@ -144,6 +149,7 @@ int main(void)
 
 # (name, file, text, replacement)
 MUTANTS = [
+    ('late_timestamp', 'rsx_batch_ring.h', 'submitted % depth', 'submitted % (depth + 1u)'),
     ('wait-one-late', 'rsx_batch_ring.h', 'ring->submitted + 1u - ring->depth : 0u', 'ring->submitted - ring->depth : 0u'),
     ('wait-one-early', 'rsx_batch_ring.h', 'ring->submitted + 1u - ring->depth : 0u', 'ring->submitted + 2u - ring->depth : 0u'),
     ('segment-missing', 'rsx_batch_ring.h', '{ return depth + 1u; }', '{ return depth; }'),

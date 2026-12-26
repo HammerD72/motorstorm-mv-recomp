@@ -7001,7 +7001,8 @@ needs n + 1 upload segments, because one more batch is recorded meanwhile.
 | A depth surface that grows, the font atlas, the legacy vertex buffer | Rewritten behind a full wait |
 | Fence value | A new one for each batch. `wait_for_gpu` leaves a signalled value behind, so the old path signals a value that is complete already |
 
-`RSX_PHASE_STATS=1` waits for every batch, because it has one timestamp heap.
+Batch timing reads two timestamps per slot after the fence completes.
+`RSX_PHASE_GPU_DRAWS=1` still waits for each batch because draw records share one slot.
 CPU reads of surfaces wait as before. At shutdown the backend prints the
 number of batches, of waits and of full waits (`settles`).
 
@@ -7010,7 +7011,7 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 
 `scripts/check_rsx_batch_ring.py --mutants` runs the rules against a simulated
 GPU that completes batches at random times, grows upload buffers of 2 to 4
-segments, checks that each shared rewrite has its guard, and rejects 23 broken
+segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
 
 

@@ -32,6 +32,12 @@ static uint32_t rsx_batch_ring_parse(const char* text)
 /* Upload segments. A depth of 1 keeps the two halves of the old path. */
 static uint32_t rsx_batch_ring_segments(uint32_t depth) { return depth + 1u; }
 
+/* Read the oldest timestamps before the next submission reuses their slot. */
+static uint32_t rsx_batch_timestamp_slot(uint64_t submitted, uint32_t depth)
+{
+    return (uint32_t)(submitted % depth);
+}
+
 /* The batch that has to be complete before the next submission, 0 = none. */
 static uint64_t rsx_batch_ring_required(const rsx_batch_ring* ring)
 {
