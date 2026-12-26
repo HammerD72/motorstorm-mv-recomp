@@ -1192,7 +1192,7 @@ switches of the game.
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
 | `CC` | env host | scripts/check_compressor_block.py:48 |  | `docs/BUILDING.md` |
-| `CXX` | env host | scripts/check_ai_drive.py:37 |  | `docs/NATIVE_GAME.md` |
+| `CXX` | env host | scripts/check_ai_drive.py:40 |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
 | `LIB` | env host | scripts/check_ppu_fp_console.py:404 |  |  |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |

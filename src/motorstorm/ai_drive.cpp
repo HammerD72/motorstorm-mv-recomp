@@ -44,8 +44,18 @@ std::uint32_t word(std::uint32_t address) {
 
 void motorstorm_ai_race_god_update(ppu_context* context) {
     const std::uint32_t god = static_cast<std::uint32_t>(context->gpr[3]);
+    // Both callers run during the intro. Each keeps the MotorStorm object
+    // in a different register. Save the caller before Update changes LR.
+    const auto caller = context->lr;
     game_original_ai_race_god_update(context);
     if (!enabled() || !god) return;
+    std::uint32_t construct;
+    if (caller == 0x004EBF80) construct = static_cast<std::uint32_t>(context->gpr[30]);
+    else if (caller == 0x004EAF00) construct = static_cast<std::uint32_t>(context->gpr[29]);
+    else return;
+    // GAMEFLOWMANAGER::onMsgUpdate sets state 14 at 0x391FB8, just before StartRace.
+    const auto flow = construct ? word(construct + 0x48) : 0u;
+    if (!flow || word(flow + 0x68) != 14) return;
     const std::uint32_t manager = word(kRaceManager), client = word(kClientHandler), settings = word(kGlobalSettings);
     const std::uint32_t driver = word(god + kPlayerDriver);
     // The game function stops the program without the two objects.

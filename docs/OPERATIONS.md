@@ -440,8 +440,9 @@ drive the vehicle of the player in each offline race. It is off by default. Use
 it for unattended runs: a vehicle that stands at the start line or drifts into a
 wall gives a much lower load than one that drives in the pack.
 
-- You still go through the menus and start the race. The AI has the vehicle from
-  the first update of the race; the pad does not steer.
+- Start the race through the menus. The AI takes control after GO, not during
+  the intro or countdown. Check that the vehicle starts on the grid and
+  moves through the pack. A takeover message alone does not prove movement.
 - The game has this switch itself: `AIRaceGod::SetAIControlOverPlayerVehicle`
   (`0x14C68C`), which it uses at the finish line. The hook on
   `AIRaceGod::Update` (`0x14ECB4`) in `src/motorstorm/ai_drive.cpp` calls it, and

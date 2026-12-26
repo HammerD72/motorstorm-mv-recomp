@@ -20,6 +20,9 @@ FIXTURES = ROOT / "scripts/fixtures"
 SWITCH = "MS_AI_DRIVE"
 MUTANTS = (
     ("    game_original_ai_race_god_update(context);\n", ""),
+    ("word(flow + 0x68) != 14", "word(flow + 0x68) < 14"),
+    ("word(flow + 0x68) != 14", "word(flow + 0x68) > 14"),
+    ("context->gpr[29]", "context->gpr[30]"),
     ("!manager || ", ""),
     ("!client || ", ""),
     ("driver >= kDrivers", "driver > kDrivers"),
