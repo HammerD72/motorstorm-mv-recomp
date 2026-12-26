@@ -25,6 +25,7 @@ constexpr uint32_t entry = 0x88f8, epilogue = 0x8bf0;
 constexpr uint32_t module_base = 0x4000, mutable_slot = 0x16580;
 constexpr uint32_t list_stall_event = 2;
 constexpr uint32_t workspace_begin = 0x16660, workspace_end = 0x27010;
+constexpr uint32_t size_test_frame = 0x60;
 constexpr uint32_t initialize_entry = 0x1635c, initialize_return = 0x162bc;
 constexpr uint64_t initialize_instructions = 2 + 4 * ((workspace_end - workspace_begin) / 16);
 
@@ -175,6 +176,12 @@ bool pending(const spu_context* ctx) {
     return ctx->int_enable && (events & ctx->event_mask);
 }
 
+bool valid_stack(uint32_t stack) {
+    // The size test pushes a frame below r1. Keep it above all batch buffers.
+    return !(stack & 15) && stack >= 0x3b000 + size_test_frame &&
+           stack <= sizeof(spu_context::ls_store) - 336;
+}
+
 const char* admission(const spu_context* ctx, unsigned& count) {
     if (!ctx || ctx->ls != ctx->ls_store) return "local-store ownership";
     if (ctx->pc != entry) return "entry state";
@@ -186,8 +193,7 @@ const char* admission(const spu_context* ctx, unsigned& count) {
     const unsigned stack = spu_preferred_u32(&ctx->gpr[1]);
     // This worker raises the list-stall event through MFC commands. This
     // slice issues no commands and admission excludes the PUT threshold.
-    if ((stack & 15) || stack < 0x3b000 || stack > sizeof(ctx->ls_store) - 336 ||
-        !known_caller(stage_be32(ctx->ls + stack + 320)))
+    if (!valid_stack(stack) || !known_caller(stage_be32(ctx->ls + stack + 320)))
         return "stack frame";
     count = spu_preferred_u32(&ctx->gpr[83]);
     if (!game_visibility_batch_code_matches(ctx)) return "code/data identity";
@@ -257,11 +263,33 @@ void execute(spu_context* ctx, unsigned count) {
     g_spu_trampoline_fn = jobmod_056ac0eea1a6_e12270_spu_func_00008BF0;
 }
 
+// The original size test at 0x7B50 saves all of r1. The native path must
+// leave the same 16 bytes untouched, even if the old slot already held r1.
+struct BackChain {
+    uint32_t address;
+    uint32_t words[4];
+    uint8_t before[16];
+
+    explicit BackChain(const spu_context* input)
+        : address(spu_preferred_u32(&input->gpr[1]) - size_test_frame) {
+        std::memcpy(words, input->gpr[1]._u32, sizeof(words));
+        std::memcpy(before, input->ls_store + address, sizeof(before));
+    }
+
+    bool matches(const spu_context* reference, const spu_context* candidate) const {
+        for (unsigned lane = 0; lane < 4; ++lane)
+            if (stage_be32(reference->ls_store + address + 4 * lane) != words[lane]) return false;
+        return !std::memcmp(candidate->ls_store + address, before, sizeof(before));
+    }
+};
+
 bool compare(const spu_context* ctx, unsigned count) {
     auto reference = std::make_unique<spu_context>();
     auto candidate = std::make_unique<spu_context>();
     if (!snapshot(ctx, reference.get(), candidate.get())) return false;
-    const auto return_pc = ctx->gpr[0]._u32[0] & SPU_LS_MASK;
+    if (!valid_stack(spu_preferred_u32(&reference->gpr[1]))) return false;
+    const BackChain chain(reference.get());
+    const auto return_pc = reference->gpr[0]._u32[0] & SPU_LS_MASK;
     reference->pc = entry;
     resume(reference.get(), return_pc, game_original_visibility_batch);
     execute(candidate.get(), count);
@@ -270,19 +298,16 @@ bool compare(const spu_context* ctx, unsigned count) {
     // r2..r79 are volatile in the SPU ABI: the caller of 0x8790 does not read them
     // after the call. The helpers of the batch write r27 for that reason.
     // r80..r127, r0 and r1 are equal, as is the whole local store, with one
-    // known exception: block 0x8A60 of the lifted code holds 4 quadwords of
+    // scratch region and a checked back chain. Block 0x8A60 holds 4 quadwords of
     // work data at r1+0x20..r1+0x5F (the frame of the caller of 0x8790).
     // The kernel does not write them. No lifted code reads that frame while
     // the batch runs, and the caller's own frame is above its stack pointer.
-    const std::size_t scratch = ctx->gpr[1]._u32[0] + 0x20u;
+    const std::size_t scratch = chain.words[0] + 0x20u;
     const std::size_t scratch_end = scratch + 0x40u;
-    // The size test 0x7B50 of the lifted code pushes a frame of 0x60 bytes. Its
-    // back chain, the stack pointer of the batch, stays below the stack.
-    const uint32_t stack = ctx->gpr[1]._u32[0];
-    const std::size_t chain = stack - 0x60u;
-    const bool chain_written = stage_be32(reference->ls_store + chain) == stack;
-    auto ignored = [=](std::size_t i) {
-        return (i >= scratch && i < scratch_end) || (chain_written && i >= chain && i < chain + 16);
+    const bool chain_written = chain.matches(reference.get(), candidate.get());
+    auto ignored = [=, &chain](std::size_t i) {
+        return (i >= scratch && i < scratch_end) ||
+               (chain_written && i >= chain.address && i < chain.address + 16);
     };
     auto same = [ignored](const spu_context* left, const spu_context* right) {
         if (left->pc != right->pc) return false;
