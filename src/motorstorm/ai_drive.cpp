@@ -49,7 +49,7 @@ void motorstorm_ai_race_god_update(ppu_context* context) {
     const std::uint32_t manager = word(kRaceManager), client = word(kClientHandler), settings = word(kGlobalSettings);
     const std::uint32_t driver = word(god + kPlayerDriver);
     // The game function stops the program without the two objects.
-    if (!manager || !client || driver >= kDrivers || (settings && word(settings + kOnline) == 1)) return;
+    if (!manager || !client || driver >= kDrivers || !settings || word(settings + kOnline) != 0) return;
     if (word(manager + driver * kDriverBytes + kDriverIsAi) == 1 && !vm_base[client + kPadDrives]) return;
     context->gpr[3] = god;
     context->gpr[4] = 1;

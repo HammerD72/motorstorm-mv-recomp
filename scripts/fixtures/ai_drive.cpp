@@ -50,7 +50,8 @@ int main(int argc, char** argv) {
     race(3); put32(0x10138DA8, 0); frame(); CHECK(calls == 0);               // no race
     race(3); put32(0x10138E00, 0); frame(); CHECK(calls == 0);
     race(3); put32(kSettings + 0xDC, 1); frame(); CHECK(calls == 0);         // an online race
-    race(3); put32(0x10138E48, 0); put32(0xDC, 1); frame(); CHECK(calls == 1); // no settings object
+    race(3); put32(0x10138E48, 0); frame(); CHECK(calls == 0);                // no settings object
+    race(3); put32(kSettings + 0xDC, 2); frame(); CHECK(calls == 0);         // unknown mode
     race(3); frame(0); CHECK(updates == 1 && calls == 0);
     std::puts("ai drive: passed");
     return 0;
