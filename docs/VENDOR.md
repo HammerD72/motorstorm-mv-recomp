@@ -1245,7 +1245,13 @@ seconds stays writable. The watch keeps a copy of it with one epoch for each
 128 bytes, and `vm_clean_since` compares the bytes of the asking span. After
 16 seconds the page returns to the normal watch. A protection change, an
 announced OS write or a preserving watch ends the comparison at once.
-[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py) covers it.
+At most 1024 pages hold a copy: about 10.25 MiB in total at a 4 KiB page,
+allocated when the switch is on. A hot page that finds the table full keeps
+the normal watch; `[vm-watch] compared page table full` says it once.
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py) covers it:
+a changed texel in the first, the middle and the last 128 bytes of a span,
+the three ways to end the comparison, the keep time (a page that is no longer
+written costs no fault after it), the full table, and ten wrong texts.
 
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.

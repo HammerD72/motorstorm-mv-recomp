@@ -18,7 +18,8 @@ Compiles the vendored runtime/memory/vm_watch.c and drives it:
   page out of the comparison;
 - a page goes back to the normal watch after its time, and a page that is no
   longer written costs no fault then;
-- more hot pages than the copy pool holds stay correct;
+- more hot pages than the copy table holds stay correct, and the full table is
+  said once;
 - a concurrent writer is never missed;
 - without the switch nothing changes: every write after a watch faults.
 Mutants of the source must fail.
@@ -277,6 +278,8 @@ MUTANTS = {
     'writes during the comparison are forgotten at its end': (
         'if (s_cmp_at[p]) __atomic_store_n(&s_epoch[p], BUMP(), __ATOMIC_RELEASE);', ''),
     'the time in the comparison has no end': ('now_ms() - s_cmp_born[slot] > CMP_KEEP_MS', '0'),
+    'the full copy table is not said': (
+        'if (full) fprintf(stderr, "[vm-watch] compared page table full:', 'if (0 && full) fprintf(stderr, "[vm-watch] compared page table full:'),
 }
 
 
@@ -313,6 +316,11 @@ def main():
                         if name == 'production':
                             raise SystemExit(f'FAIL production (short={short}, {extra}):\n{out}')
                     lines += [l for l in out.splitlines() if 'faults=' in l]
+                    said = out.count('compared page table full')
+                    if not short and extra and said != 1:
+                        caught = True
+                        if name == 'production':
+                            raise SystemExit(f'FAIL production (short={short}, {extra}): the full copy table is said {said} times, not once')
                 if caught:
                     break
             if name == 'production':
