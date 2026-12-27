@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,6 +25,8 @@ extern "C" uint8_t* vm_base;
 uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+volatile unsigned char vm_read_sync_pages[1u << 20];
+volatile uint32_t vm_read_sync_any;
 void motorstorm_shadow_objects(ppu_context*);
 void motorstorm_world_objects(ppu_context*);
 void motorstorm_occlusion_render(ppu_context*);
@@ -114,6 +117,20 @@ void stencil(uint32_t mode) {
     store(kSystem + 0x398, mode);
     emit(0x1348, mode);
 }
+/* A surface of the RSX: its pages have a mark, and the renderer writes the pixel
+ * into the guest memory only when a load asks for it. */
+struct Surface { uint32_t begin, at, pixel; };
+std::vector<Surface> pending;
+std::mutex pendingLock;
+void mark(uint32_t begin) {
+    vm_read_sync_pages[begin >> 12] = 1;
+    vm_read_sync_any = 1;
+}
+void surface(uint32_t begin, uint32_t at, uint32_t pixel) {
+    std::lock_guard<std::mutex> guard(pendingLock);
+    mark(begin);
+    pending.push_back({begin, at, pixel});
+}
 /* One scene object list: technique, stream, cull face, volume, kind, late page. */
 struct Object { uint32_t technique, stream, cull, volume, kind, late; };
 uint32_t scene(uint32_t number, const std::vector<Object>& objects) {
@@ -148,6 +165,14 @@ void parameter(uint32_t technique, uint32_t value) {
 }
 } // namespace
 
+extern "C" void vm_read_sync_dispatch(uint32_t ea, uint32_t bytes) {
+    std::lock_guard<std::mutex> guard(pendingLock);
+    for (size_t i = pending.size(); i-- > 0;) {
+        if (ea >= pending[i].begin + 0x1000u || ea + bytes <= pending[i].begin) continue;
+        store(pending[i].at, pending[i].pixel);
+        pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
 extern "C" int32_t cellGcmMapMainMemory(uint32_t ea, uint32_t size, uint32_t* offset) {
     if (ea != kArena || getenv("FIXTURE_NO_IO")) return -1;
     commit(ea, size);
@@ -230,10 +255,27 @@ int main() {
         steps.store(0);
         const uint32_t late = kLate + (frame + 1) * 0x1000u;
         store(late + 0x10, 0x1000u + frame);
+        if (frame > 1) surface(late, late + 0x10, 0x5000u + frame);
         start(motorstorm_world_objects, {{5, 1, 0x404, 1, 1, late}, {5, 1, 0x404, 0, 0, 0}});
         {
             ppu_context c = context(late);
             c.gpr[4] = 0x2000u + frame;
+            call(func_007C0000, c);
+        }
+        steps.fetch_add(1);
+        /* Pages that hold a surface. `film` gets its mark after its first use, `fresh` before it.
+         * The load from `edge` starts on a page without a mark and ends on one with it. */
+        const uint32_t film = kLate + 0x8000u, fresh = kLate + 0x10000u + frame * 0x2000u, edge = kLate + 0x20FEEu + frame * 0x4000u;
+        steps.store(0);
+        if (!frame) store(film + 0x10, 0x3000u);
+        else surface(film, film + 0x10, 0x6000u + frame);
+        surface(fresh, fresh + 0x10, 0x7000u + frame);
+        surface(edge + 0x12, edge + 0x12, 0x99990000u + frame);
+        start(motorstorm_world_objects, {{5, 1, 0x404, 0, 1, film}, {5, 1, 0x404, 0, 0, fresh}, {5, 1, 0x404, 0, 0, edge}});
+        mark(film);
+        if (frame == 2) {
+            ppu_context c = context(film);
+            c.gpr[4] = 0x4000u + frame;
             call(func_007C0000, c);
         }
         steps.fetch_add(1);

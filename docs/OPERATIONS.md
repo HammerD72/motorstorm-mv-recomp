@@ -984,12 +984,15 @@ launcher option: `MS_LIST_WORKER_LISTS` selects the lists (1 shadow, 2 world,
 4 volumes; default 7) and `MS_LIST_WORKER_MIN` is the smallest number of objects
 that goes to a helper thread (default 24).
 
-`native.err` has one `[listw]` report in 5 s. `wrong` must be 0. `stopped`
+`native.err` has one `[listw]` report in 5 s. In `verify`, `wrong` must be 0.
+`compare` also reports a store of another thread to a page that the list wrote,
+such as the counters of the sound thread, so look at the address first. `stopped`
 counts the lists that called a function outside of the set; the main thread runs
 those again. `[listw] outside of the set: <address>` names each such function
 once. `start_us`, `wait_us` and `merge_us` are main thread time per frame. In
-`compare`, `with another route` counts the used pages that the lifted loads do
-not read directly (the slow routes of `ppu_fastmem.h`).
+`compare`, `marked` counts the used pages where a surface lay (the copy asks the
+renderer before it reads them), and `with another route` counts the used pages
+with a route that the copy does not follow. The second number must be 0.
 
 The rules and the limits are in
 [Object lists on helper threads](NATIVE_GAME.md#object-lists-on-helper-threads).

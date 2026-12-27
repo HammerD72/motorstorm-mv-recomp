@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1120 switch names in 4 tables.
-419 rows have a complete mention. 701 rows have none.
+Scan result: 1125 switch names in 4 tables.
+423 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -151,6 +151,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--image` | flag | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |
 | `--images` | flag | scripts/spu/extract_ms1_named.py:240 | `also place the wrapped PM ELF beside the class-A SPU ELFs` | `docs/BUILDING.md` |
 | `--index` | flag | scripts/analysis/audit_ms1_asset_names.py:16 |  | `docs/BUILDING.md` |
+| `--input` | flag | scripts/gen_list_worker.py:93 | `folder of the bound PPU units` |  |
 | `--iterations` | flag | scripts/check_spu_stage_probe.py:639 |  | `docs/VENDOR.md` |
 | `--job-capture-execution-pc` | flag | scripts/run.py:76 | `Retain execution events matching a raw source or target SPU PC; repeat up to 32 times` | `docs/OPERATIONS.md` |
 | `--job-capture-seconds` | flag | scripts/run.py:75 | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
@@ -542,6 +543,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER` | env | src/motorstorm/list_worker.cpp:211 |  | `docs/BUILDING.md` |
+| `MS_LIST_WORKER_LISTS` | env | src/motorstorm/list_worker.cpp:212 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_MIN` | env | src/motorstorm/list_worker.cpp:214 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_THREADS` | env | src/motorstorm/list_worker.cpp:213 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |

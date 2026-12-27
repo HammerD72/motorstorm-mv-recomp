@@ -1187,6 +1187,14 @@ If not, one copy of the old contents is kept, and a list that uses the page late
 takes it. The test is one compare for a page that was seen since the last start
 of a list.
 
+Pages that held a surface. The runtime marks each page where a surface of the RSX
+with CPU reads lay, and the marks stay. The lifted code asks the renderer for
+pending pixels before each load from such a page (`ps3emu/guest_read_sync.h`).
+The copy does the same, also when it takes a whole page. It sees a mark when it
+first uses the page, else from the next frame on. Other data can lie there later:
+on Coyote Rage the lists read stored command words from 12 marked pages in one
+run, and from none in another.
+
 A function outside of the set ends the copy. The main thread then runs the
 lifted list into the same buffer at the end of the frame.
 
@@ -1201,6 +1209,5 @@ Limits:
   were such a case. Compare the picture as well.
 - A list that runs again after a stop reads the memory of the end of the frame.
 - The host needs free cores. The helper threads spin for 0.2 ms before they sleep.
-- The copy reads guest memory directly. It does not take the slow routes of
-  `ppu_fastmem.h` (surface read sync, the alias window). The lists do not read
-  such pages in the tested races.
+- The copy does not follow the alias window of `ppu_fastmem.h`. The lists read no
+  such page in the tested races. `--list-worker compare` counts them.

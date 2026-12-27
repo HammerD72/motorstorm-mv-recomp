@@ -7,8 +7,9 @@
    src/motorstorm/list_worker.cpp. A reader follows the command words and notes
    the state of each draw. The draws must be the same with the switch off and in
    each mode, also with one helper thread, with a list that leaves the set, with
-   more lists than places, and while the main thread changes the parameters that
-   a waiting copy has still to read. Mutants change one line; a run must fail.
+   more lists than places, while the main thread changes the parameters that a
+   waiting copy has still to read, and with pages that hold a surface of the RSX.
+   Mutants change one line; a run must fail.
 3. The lines that connect it: binding, build option, frame submit and launcher.
 No game runs.
 
@@ -48,9 +49,10 @@ struct alignas(16) ppu_vector { uint8_t bytes[16]; };
 struct ppu_context { uint64_t gpr[32]; ppu_vector vr[4]; uint64_t ctr; };
 extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+#include "ps3emu/guest_read_sync.h"
 #define DRAIN_TRAMPOLINE(c) while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; f(c); }
-static inline uint32_t fx_read32(uint64_t a) { uint32_t v; memcpy(&v, vm_base + (uint32_t)a, 4); return __builtin_bswap32(v); }
-static inline uint64_t fx_read64(uint64_t a) { uint64_t v; memcpy(&v, vm_base + (uint32_t)a, 8); return __builtin_bswap64(v); }
+static inline uint32_t fx_read32(uint64_t a) { uint32_t v; vm_cpu_read_sync((uint32_t)a, 4); memcpy(&v, vm_base + (uint32_t)a, 4); return __builtin_bswap32(v); }
+static inline uint64_t fx_read64(uint64_t a) { uint64_t v; vm_cpu_read_sync((uint32_t)a, 8); memcpy(&v, vm_base + (uint32_t)a, 8); return __builtin_bswap64(v); }
 static inline void fx_write8(uint64_t a, uint8_t v) { vm_base[(uint32_t)a] = v; }
 static inline void fx_write16(uint64_t a, uint16_t v) { v = __builtin_bswap16(v); memcpy(vm_base + (uint32_t)a, &v, 2); }
 static inline void fx_write32(uint64_t a, uint64_t w) { uint32_t v = __builtin_bswap32((uint32_t)w); memcpy(vm_base + (uint32_t)a, &v, 4); }
@@ -83,10 +85,10 @@ MODES = {'parallel': '3', 'verify': '4', 'wait': '2', 'compare': '1'}
 # name: (original, replacement, environment of the run that must fail)
 MUTANTS = {
     'main thread stores without a copy of the page': (
-        'if (held == 8 && job.copy(page))', 'if (held == 9 && job.copy(page))', {}),
+        'if ((held & 24u) && job.copy(page))', 'if (held == 9 && job.copy(page))', {}),
     'a first use reads the changed page': (
         'if (__atomic_load_n(&old[page], __ATOMIC_SEQ_CST)) claim(page);', '', {}),
-    'the kept page is the changed page': ('before ? before : vm_base', 'before && page == 1u ? before : vm_base', {}),
+    'the kept page is the changed page': ('before ? before : guest_page', 'before && page == 1u ? before : guest_page', {}),
     'the kept pages stay for the next frame': ('        for (uint32_t page : passed) old[page] = nullptr;\n', '', {}),
     'remembered streams stay': ('    forget_bindings(system);\n', '', {}),
     'the technique stays bound for the copy': ('    unbind_current(ctx, system);\n    forget', '    forget', {}),
@@ -100,7 +102,13 @@ MUTANTS = {
     'a stopped copy is taken': (' run_original(job);\n', ' store(vm_base, job.slot, 0x20000000u | job.back);\n', {}),
     'volumes of a stopped list are taken': ('.load(std::memory_order_acquire) == 3) return false;', '.load(std::memory_order_acquire) == 9) return false;', {}),
     'no limit for the places': ('s.count == kSlots || ', 's.count == kSlots - 1u || s.count > kSlots || ', {'expect': 'pass'}),
-    'the frame does not wait': ('    finish_all();\n    s.base', '    s.base', {}),
+    'the frame does not wait': ('    finish_all();\n    find_marks();', '    find_marks();', {}),
+    'a load of a marked page does not ask': (' == 16) vm_cpu_read_sync(ea, static_cast<uint32_t>(size));', ' == 99) vm_cpu_read_sync(ea, static_cast<uint32_t>(size));', {}),
+    'a first use does not see the mark': ('&held, marked(page) ? 16 : 8, false', '&held, 8, false', {}),
+    'a later mark is not seen': ('    find_marks();\n    s.base', '    s.base', {}),
+    'a page of its own loses the mark': ('for (uint32_t page : shared) frame.pages[page] = marked(page) ? 16 : 8;', 'for (uint32_t page : shared) frame.pages[page] = 8;', {}),
+    'a kept page lacks the pixels': ('    vm_cpu_read_sync(page << 12, 4096);\n', '', {}),
+    'a load that ends on a marked page does not ask': (' || vm_read_sync_page((page + 1u) & 0xFFFFFu)', '', {}),
     'the waiting reader is not woken': ('if (cellGcm_fifo_get() == job.offset) cellGcm_put_kick();', '', {}),
 }
 LINES = {
@@ -139,7 +147,7 @@ def command(*arguments, work):
 
 def build_object(source, target, work):
     name, windows = compiler()
-    include = [f'-I{work}', f'-I{ROOT / "src"}']
+    include = [f'-I{work}', f'-I{ROOT / "src"}', f'-I{ROOT / "vendor/ps3recomp/include"}']
     if windows:
         command(name, '/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/D_CRT_SECURE_NO_WARNINGS', *include, source, f'/Fo{target}', work=work)
     else:

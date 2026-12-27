@@ -5,9 +5,11 @@
  * One byte per 4 KB guest page: 0 = never used so far, 1 = the worker has its
  * own page, 2 = write the guest page (the command words), 4 = the copy of the
  * page is not ready yet, 8 = read the guest page; the main thread copies it
- * before it changes it (list_worker_share). The first store to a page with 0 or
- * 8 makes the own page. The own pages lie in a second 4 GB reservation at the
- * same offsets, so only the base changes. */
+ * before it changes it (list_worker_share), 16 = as 8, but the renderer marked
+ * the page: each load first asks it for the pixels of a surface that lies there
+ * (guest_read_sync.h), as the loads of the lifted code do. The first store to a
+ * page with 0, 8 or 16 makes the own page. The own pages lie in a second 4 GB
+ * reservation at the same offsets, so only the base changes. */
 #pragma once
 #include <stdint.h>
 #include <string.h>
@@ -21,7 +23,7 @@ struct list_worker_frame {
 struct list_worker_entry { uint32_t address; void (*function)(ppu_context*); };
 
 void list_worker_claim(ppu_context* ctx, uint32_t page);
-void list_worker_use(ppu_context* ctx, uint32_t page);
+void list_worker_use(ppu_context* ctx, uint32_t ea, size_t size);
 void list_worker_indirect(ppu_context* ctx);
 [[noreturn]] void list_worker_miss(ppu_context* ctx, uint32_t address);
 
@@ -29,8 +31,8 @@ static inline __attribute__((always_inline)) void lw_load(ppu_context* ctx, void
     const list_worker_frame* f = reinterpret_cast<const list_worker_frame*>(ctx);
     const uint8_t* state = f->pages + (ea >> 12);
     uint8_t s = __atomic_load_n(state, __ATOMIC_RELAXED);
-    if (__builtin_expect(s == 0, 0)) {
-        list_worker_use(ctx, ea >> 12);
+    if (__builtin_expect((s & 15u) == 0, 0)) {
+        list_worker_use(ctx, ea, size);
         s = __atomic_load_n(state, __ATOMIC_RELAXED);
     }
     memcpy(to, f->base[s & 1u] + ea, size);

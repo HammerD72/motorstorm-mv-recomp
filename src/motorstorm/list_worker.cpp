@@ -34,10 +34,16 @@
  * other running copies get a pointer to one copy of them (Job::old), and take
  * it if they use the page later.
  *
+ * Memory that held a surface of the RSX can hold other data later. The renderer
+ * marks such pages, and the lifted code asks it before each load from them
+ * (guest_read_sync.h). The copy does the same. It learns of a new mark when it
+ * first uses the page, else at the end of the frame (find_marks).
+ *
  * A copy that needs a function outside of its set stops. The main thread then
  * runs the game's list into the same buffer (run_original), with the memory of
  * that time. */
 #include "motorstorm/list_worker_memory.h"
+#include "ps3emu/guest_read_sync.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -102,6 +108,15 @@ void drain(ppu_context* c) {
 }
 double micros(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::micro>(b - a).count(); }
 
+/* The loads of a page before a marked one take the way of the marked page too: they can end there. */
+bool marked(uint32_t page) { return vm_read_sync_page(page) || vm_read_sync_page((page + 1u) & 0xFFFFFu); }
+/* The guest page, after the renderer wrote what it still held for it. */
+const uint8_t* guest_page(uint32_t page) {
+    vm_cpu_read_sync(page << 12, 4096);
+    return vm_base + (static_cast<uint64_t>(page) << 12);
+}
+void note_page(uint32_t page);
+
 struct Miss { uint32_t address; };
 struct Job {
     list_worker_frame frame{}; /* first: the lifted code gets a pointer to it */
@@ -136,18 +151,24 @@ struct Job {
         return frame.pages && old;
     }
     void claim(uint32_t page) { if (copy(page)) claimed.push_back(page); }
-    /* The first read of a page. The main thread sets `old` before it looks at the
-     * state of the page again, so one of the two sees the other. */
-    void use(uint32_t page) {
-        uint8_t none = 0;
-        __atomic_compare_exchange_n(&frame.pages[page], &none, 8, false, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE);
+    /* The first read of a page, and each read of a marked page. The main thread
+     * sets `old` before it looks at the state of the page again, so one of the
+     * two sees the other. */
+    void use(uint32_t ea, size_t size) {
+        const uint32_t page = ea >> 12;
+        uint8_t held = 0;
+        if (__atomic_compare_exchange_n(&frame.pages[page], &held, marked(page) ? 16 : 8, false, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) note_page(page);
         if (__atomic_load_n(&old[page], __ATOMIC_SEQ_CST)) claim(page);
+        if (__atomic_load_n(&frame.pages[page], __ATOMIC_ACQUIRE) == 16) vm_cpu_read_sync(ea, static_cast<uint32_t>(size));
     }
     bool copy(uint32_t page) {
         for (uint8_t held = __atomic_load_n(&frame.pages[page], __ATOMIC_ACQUIRE);;) {
             if (held == 4) { _mm_pause(); held = __atomic_load_n(&frame.pages[page], __ATOMIC_ACQUIRE); continue; }
             if (held & 3u) return false;
-            if (__atomic_compare_exchange_n(&frame.pages[page], &held, 4, false, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) break;
+            if (__atomic_compare_exchange_n(&frame.pages[page], &held, 4, false, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) {
+                if (!held) note_page(page);
+                break;
+            }
         }
 #ifdef _WIN32
         if (!committed[page >> 4]) {
@@ -159,13 +180,13 @@ struct Job {
         }
 #endif
         const uint8_t* before = __atomic_load_n(&old[page], __ATOMIC_SEQ_CST);
-        memcpy(frame.base[1] + (static_cast<uint64_t>(page) << 12), before ? before : vm_base + (static_cast<uint64_t>(page) << 12), 4096);
+        memcpy(frame.base[1] + (static_cast<uint64_t>(page) << 12), before ? before : guest_page(page), 4096);
         __atomic_store_n(&frame.pages[page], 1, __ATOMIC_RELEASE);
         return true;
     }
     void clear() {
-        for (uint32_t page : claimed) frame.pages[page] = 8;
-        for (uint32_t page : shared) frame.pages[page] = 8;
+        for (uint32_t page : claimed) frame.pages[page] = marked(page) ? 16 : 8;
+        for (uint32_t page : shared) frame.pages[page] = marked(page) ? 16 : 8;
         claimed.clear();
         shared.clear();
         for (uint32_t page : passed) old[page] = nullptr;
@@ -202,6 +223,9 @@ struct State {
     std::vector<void (*)(ppu_context*)> table;
     std::vector<uint32_t> keys;
     std::vector<uint32_t> missed; /* the functions outside of the set, each once */
+    std::vector<uint8_t> known;      /* per page: 1 = in `used`, 2 = and marked */
+    std::vector<uint32_t> used;      /* the pages that the copies used so far */
+    std::mutex used_lock;
     std::mutex lock;
     std::condition_variable wake;
     std::atomic<uint32_t> queued{0}, taken{0}, sleeping{0};
@@ -213,6 +237,24 @@ struct State {
 };
 void thread_main();
 State& state() { static State* s = new State; return *s; }
+
+void note_page(uint32_t page) {
+    State& s = state();
+    if (__atomic_exchange_n(&s.known[page], 1, __ATOMIC_RELAXED)) return;
+    std::lock_guard<std::mutex> guard(s.used_lock);
+    s.used.push_back(page);
+}
+/* Main thread, no copy runs: the pages that the renderer marked after their first use. */
+void find_marks() {
+    State& s = state();
+    for (uint32_t page : s.used) {
+        if (s.known[page] == 2 || !marked(page)) continue;
+        s.known[page] = 2;
+        for (uint32_t n = 0; n < kSlots; n++)
+            for (Job* job : {&s.jobs[n], &s.checks[n]})
+                if (job->frame.pages && job->frame.pages[page] == 8) job->frame.pages[page] = 16;
+    }
+}
 
 void (*find(uint32_t address))(ppu_context*) {
     State& s = state();
@@ -227,6 +269,7 @@ bool open() {
     State& s = state();
     if (s.opened) return !s.failed;
     s.opened = true;
+    s.known.assign(1u << 20, 0);
     for (Job& job : s.jobs) s.failed |= !job.open();
     for (Job& job : s.checks) s.failed |= s.mode == 4 && !job.open();
     if (s.failed) {
@@ -477,18 +520,18 @@ void compare(ppu_context* ctx, uint32_t kind) {
     s.wrong[kind] += wrong;
 }
 
-/* Mode 1: the pages that the lists used so far and whose loads have another
- * route in the lifted code (ppu_fastmem.h). The copy reads them directly. */
+/* Mode 1: the pages that the lists used so far, those with a mark, and those
+ * whose loads have another route in the lifted code that the copy does not
+ * follow (ppu_fastmem.h: an alias). The last number must be 0. */
 void report_routes() {
 #ifdef PPU_FM_K_READ
-    const uint8_t* pages = state().jobs[0].frame.pages;
-    uint32_t used = 0, routed = 0, first = 0;
-    for (uint32_t page = 0; page < 1u << 20; page++) {
-        if (!(pages[page] & 9u)) continue;
-        used++;
-        if ((ppu_fm_kind[page] & (PPU_FM_K_READ | PPU_FM_K_ALIAS)) && !routed++) first = page;
+    uint32_t marks = 0, routed = 0, first = 0;
+    for (uint32_t page : state().used) {
+        const bool mark = marked(page);
+        marks += mark;
+        if (((ppu_fm_kind[page] & PPU_FM_K_ALIAS) || (!mark && (ppu_fm_kind[page] & PPU_FM_K_READ))) && !routed++) first = page;
     }
-    fprintf(stderr, "[listw] pages=%u with another route=%u first=%05X\n", used, routed, first);
+    fprintf(stderr, "[listw] pages=%zu marked=%u with another route=%u first=%05X\n", state().used.size(), marks, routed, first);
 #endif
 }
 
@@ -619,7 +662,7 @@ const uint8_t* keep_page(uint32_t page) {
     State& s = state();
     if (s.old_count == s.old_pages.size()) s.old_pages.emplace_back(new uint8_t[4096]);
     uint8_t* to = s.old_pages[s.old_count++].get();
-    memcpy(to, vm_base + (static_cast<uint64_t>(page) << 12), 4096);
+    memcpy(to, guest_page(page), 4096);
     return to;
 }
 
@@ -655,11 +698,11 @@ void list_worker_share(uint32_t page) {
         }
         /* The worker copies this page right now: the store has to wait. */
         if (held == 4) while (__atomic_load_n(&job.frame.pages[page], __ATOMIC_ACQUIRE) == 4) _mm_pause();
-        if (held == 8 && job.copy(page)) { job.shared.push_back(page); s.shares++; }
+        if ((held & 24u) && job.copy(page)) { job.shared.push_back(page); s.shares++; }
     }
 }
 void list_worker_claim(ppu_context* ctx, uint32_t page) { reinterpret_cast<Job*>(ctx)->claim(page); }
-void list_worker_use(ppu_context* ctx, uint32_t page) { reinterpret_cast<Job*>(ctx)->use(page); }
+void list_worker_use(ppu_context* ctx, uint32_t ea, size_t size) { reinterpret_cast<Job*>(ctx)->use(ea, size); }
 void list_worker_miss(ppu_context*, uint32_t address) { throw Miss{address}; }
 void list_worker_indirect(ppu_context* ctx) {
     void (*function)(ppu_context*) = find(static_cast<uint32_t>(ctx->ctr));
@@ -695,6 +738,7 @@ void list_worker_join() {
     State& s = state();
     if (!s.mode) return;
     finish_all();
+    find_marks();
     s.base += s.count;
     s.count = s.merged = s.old_count = list_worker_active = 0;
     s.frame++;
