@@ -237,6 +237,23 @@ static unsigned rsx_shader_disk_preload(rsx_shader_disk_cache* c)
     } while(count<RSX_SHADER_DISK_IMAGES && FindNextFileW(search,&found));
     FindClose(search);return count;
 }
+/* A copy of the bytecode with this SHA-256, from the files in memory. The
+ * caller frees it. */
+static int rsx_shader_disk_payload(rsx_shader_disk_cache* c,const unsigned char digest[32],void** output,size_t* output_bytes)
+{
+    unsigned char check[32];void* copy=NULL;size_t bytes=0;
+    AcquireSRWLockShared(&c->io);
+    for(unsigned i=0;c->images && !copy && i<2u*RSX_SHADER_DISK_IMAGES;i++){
+        const rsx_shader_disk_image* image=&c->images[i];
+        if(image->size<=RSX_SHADER_DISK_HEADER || memcmp(image->bytes+56,digest,32))continue;
+        bytes=rsx_disk_u32(image->bytes+20);
+        if(bytes>=image->size-RSX_SHADER_DISK_HEADER)break;
+        copy=malloc(bytes);if(copy)memcpy(copy,image->bytes+image->size-bytes,bytes);
+    }
+    ReleaseSRWLockShared(&c->io);
+    if(!copy || !rsx_shader_digest(copy,bytes,check) || memcmp(check,digest,32) || !rsx_shader_disk_dxbc(copy,bytes)){free(copy);return 0;}
+    *output=copy;*output_bytes=bytes;return 1;
+}
 static int rsx_shader_disk_load(rsx_shader_disk_cache* c,const rsx_shader_key* k,
                                 void** output,size_t* output_bytes)
 {

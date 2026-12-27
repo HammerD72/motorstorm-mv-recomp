@@ -569,6 +569,7 @@ static void texture_retention_begin_batch(void);
 static u64 s_srv_res_gen = 1;
 static void srv_persist_reset(void);
 static void srv_persist_shutdown(void);
+static void pipeline_store_start(ID3D12RootSignature* root, const void* serialized, size_t bytes);
 char g_rsx_title_base[128] = "ps3recomp";
 static u32 s_dbg_last_draws = 0;
 static u64 s_req_verts = 0, s_req_draws = 0, s_drop_draws = 0;
@@ -1982,6 +1983,7 @@ static int init_d3d12(u32 width, u32 height)
             s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0,
                 sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig),
                 &IID_ID3D12RootSignature, (void**)&s_d3d.vp_root_sig);
+            pipeline_store_start(s_d3d.vp_root_sig, sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig));
             sig->lpVtbl->Release(sig);
         } else if (err) { printf("[D3D12] VP root sig: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
 
@@ -3272,6 +3274,7 @@ static void vp_layout_begin(int vs_idx)
 }
 
 #include "rsx_shader_pso_recovery.h"
+#include "rsx_d3d12_pipeline_store.inc"   /* RSX_PIPELINE_PRELOAD=1: pipelines of earlier sessions, made at the start */
 
 /* --- Guest blend state -> packed PSO key ----------------------------------
  * RSX blend factors/equation carry GL enums; each SFACTOR/DFACTOR/EQUATION
@@ -4239,7 +4242,13 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
 
     ID3D12PipelineState* pso = NULL;
     double shader_driver_seconds=0;
-    hr=shader_create_pso(&pd,hlsl,vs_idx,&vsb,&pb,s_fp_disk_origin,&pso,&shader_driver_seconds);
+    rsx_pipeline_recipe recipe;
+    if (pipeline_store_recipe(&pd, &recipe) && (pso = pipeline_store_take(&recipe)) != NULL) hr = S_OK;
+    else {
+        hr=shader_create_pso(&pd,hlsl,vs_idx,&vsb,&pb,s_fp_disk_origin,&pso,&shader_driver_seconds);
+        /* The description again: a refused program was replaced. */
+        if (SUCCEEDED(hr) && pso && pipeline_store_recipe(&pd, &recipe)) pipeline_store_keep(&recipe, pso);
+    }
     pb->lpVtbl->Release(pb);
     if (FAILED(hr)) {
         /* Why it failed, not just that it failed: the debug layer's info
@@ -11775,6 +11784,7 @@ void rsx_d3d12_backend_shutdown(void)
     for(int i=0;i<s_d3d.vp_vs_n;i++){
         shader_forget_vs_source(s_d3d.vp_vs[i].disk_source);s_d3d.vp_vs[i].disk_source=NULL;
     }
+    pipeline_store_shutdown();
     shader_pool_finish();
     rsx_shader_cache_clear(&s_fp_bytecode,&s_fp_blob_ops);
     /* Per-draw decompiled VS cache had no teardown of its own. */
