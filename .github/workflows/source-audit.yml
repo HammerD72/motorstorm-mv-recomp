@@ -630,6 +630,8 @@ jobs:
         run: python scripts/check_rsx_fp_snap_cache.py
       - name: Prompt flip completion (GCM_FLIP_PROMPT, GCM_FLIP_AT_TAKE)
         run: python scripts/check_gcm_flip_prompt.py
+      - name: Sound follows the output device chosen in Windows
+        run: python scripts/check_audio_output_follow.py
       - name: Sleep spin clock reads (TSC path reads no QPC)
         run: python scripts/check_sys_timer_clock_reads.py
       - name: Full render-batch accounting and submission errors
