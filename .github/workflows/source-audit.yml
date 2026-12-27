@@ -32,6 +32,8 @@ jobs:
         run: python scripts/check_ai_drive.py
       - name: Mud on the camera lens keeps the pace of the console
         run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
@@ -510,6 +512,8 @@ jobs:
         run: python scripts/check_ai_drive.py
       - name: Mud on the camera lens keeps the pace of the console
         run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets

@@ -117,6 +117,21 @@ AI_DRIVE = Contract(PRODUCTION.elf_sha256,
 SCREEN_MUD = Contract(PRODUCTION.elf_sha256,
     '534d9b43c7fcff5fe80c965b1b1aa3cf89ec3d09fd3ea21c996f6b9030a4f736',
     'func_001E1B28', 'game_original_camera_splats_update', 'motorstorm_camera_splats_update')
+# Parts of the game that count their calls as time (MS_CONSOLE_FRAMES, src/motorstorm/console_frames.cpp).
+CONSOLE_FRAMES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('1208ab19350daa521c76b21e0421776a259ea96a7647fdd4004deb466f078b69', 'func_006E3474', 'vehicle_mud_render'),
+        ('99401ac4b4096b1c5f85f0d2fc41d01e403280104e51b34d34d2137e9b91e8a6', 'func_00198A90', 'gag_damage_update'),
+        ('193d67269a9f9d0b6a722f9bdd7a26a97756a37bf004cffb5bbbcb6abeb13984', 'func_00651E04', 'vehicle_logic_update'),
+        ('6eaad4ff20fc686353cc0788d795aa34b2793c9f7245414419ffb971ae769ffc', 'func_00321438', 'ghosted_flash'),
+        ('0b27ea31d3899d56b794047de1a0a3d25c435383945dbfd8ea923d05b130727a', 'func_004BFA60', 'temperature_gauge'),
+        ('50dcbfcbcc9ff31747c14ca279f47ee25229d4557d7d03110ac19d983d4ef865', 'func_004BFCB8', 'bloom_flash'),
+        ('659871abc8fa795b7ef8cceb14d44f64d581acd0d4523e80ce5aeb1a364b4496', 'func_001AF474', 'gag_rev_engine'),
+        ('ab1804b542abe77349143742f513f90332800bff9117c29997c87d5b9d40a7a0', 'func_001AF7CC', 'gag_start_line_update'),
+        ('8438c436c26bb28d81d028b8008379de3156db25fa4056032ca78cd1ec2009c7', 'func_001A83F0', 'gag_lock_wheels_update'),
+        ('ad4febf9300d066265596654e8222bb586afab8170a0007515cdb8a8ecf74dcb', 'func_001A6B50', 'gag_indecision_time'),
+        ('737403a989bf2a3209ebf6e6fc19a1503a97d6aab4c89f6ab93d9e5c5eb7ec25', 'func_001D13C8', 'gag_stay_inverted_update'),
+    ))
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -374,7 +389,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, *CONSOLE_FRAMES, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -565,7 +580,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, SCREEN_MUD))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, SCREEN_MUD, *CONSOLE_FRAMES))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:

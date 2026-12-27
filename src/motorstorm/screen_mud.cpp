@@ -18,20 +18,15 @@
 // second does what it did. MS_SCREEN_MUD=0, or MS_FRAME_TIME=0, runs it each frame.
 // Guest addresses are those of the debug ELF.
 #include "ppu_recomp.h"
+#include "console_pace.h"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
 void game_original_camera_splats_update(ppu_context*);
-extern "C" uint8_t* vm_base;
 
 namespace {
-constexpr std::uint32_t kGlobalVars = 0x10138E40;   // g_pGlobalVars
-constexpr std::uint32_t kRealTime = 0x98;           // T3 (+0x90): its time in microseconds
-constexpr std::int64_t kTick = 33333;               // a frame of the console
-constexpr std::int64_t kSlack = 2000;               // the frames of a game at 30 per second are not all equal
-
 bool enabled() {
     static const bool value = [] {
         const char* mode = std::getenv("MS_SCREEN_MUD");
@@ -43,42 +38,20 @@ bool enabled() {
     return value;
 }
 
-std::uint32_t word(std::uint32_t address) {
-    const std::uint8_t* p = vm_base + address;
-    return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3];
-}
-
 // One lens exists, and one thread draws it.
-struct Lens {
+struct {
     std::uint32_t object = 0;
-    std::int64_t time = 0; // of the last frame
-    std::int64_t owed = 0; // the time that has no step yet
+    console_pace::Pace pace;
 } lens;
-
-// True when this frame is a step of the lens.
-bool step(std::uint32_t object, bool cut, std::int64_t now) {
-    const std::int64_t passed = now - lens.time;
-    lens.time = now;
-    if (cut || object != lens.object || passed < 0) {
-        lens.object = object;
-        lens.owed = 0;
-        return true;
-    }
-    lens.owed += passed;
-    if (lens.owed < kTick - kSlack) return false;
-    lens.owed -= kTick;
-    if (lens.owed > kTick) lens.owed = 0; // a frame of the console that took longer was one step too
-    return true;
-}
 }
 
 void motorstorm_camera_splats_update(ppu_context* context) {
-    if (enabled()) {
-        const std::uint32_t globals = word(kGlobalVars);
-        if (globals) {
-            const std::int64_t now = std::int64_t(std::uint64_t(word(globals + kRealTime)) << 32 | word(globals + kRealTime + 4));
-            if (!step(std::uint32_t(context->gpr[3]), context->gpr[4] != 0, now)) return;
-        }
+    std::int64_t now;
+    if (enabled() && console_pace::real_time(now)) {
+        const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]);
+        const bool cut = context->gpr[4] != 0, restart = cut || object != lens.object;
+        lens.object = object;
+        if (!lens.pace.step(restart, now)) return;
     }
     game_original_camera_splats_update(context);
 }

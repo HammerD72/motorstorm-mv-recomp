@@ -16,30 +16,31 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/motorstorm/screen_mud.cpp"
+PACE = ROOT / "src/motorstorm/console_pace.h"
 FIXTURES = ROOT / "scripts/fixtures"
 STATES = (("on", {}), ("on", {"MS_SCREEN_MUD": "1"}), ("on", {"MS_FRAME_TIME": "1"}),
           ("off", {"MS_SCREEN_MUD": "0"}), ("off", {"MS_FRAME_TIME": "0"}),
           ("off", {"MS_SCREEN_MUD": "1", "MS_FRAME_TIME": "0"}))
-MUTANTS = (  # original, replacement, state that must fail
-    ("    game_original_camera_splats_update(context);\n", "", 0),
-    ("kTick = 33333;", "kTick = 16667;", 0),
-    ("kSlack = 2000;", "kSlack = 0;", 0),
-    ("kSlack = 2000;", "kSlack = 12000;", 0),
-    ("kRealTime = 0x98;", "kRealTime = 0x58;", 0),
-    ("std::uint64_t(word(globals + kRealTime)) << 32 | ", "", 0),
-    ("if (cut || object", "if (object", 0),
-    (" || object != lens.object", "", 0),
-    (" || passed < 0", "", 0),
-    ("        lens.object = object;\n", "", 0),
-    ("        lens.owed = 0;\n        return true;", "        return true;", 0),
-    ("    lens.time = now;\n", "", 0),
-    ("lens.owed -= kTick;", "lens.owed = 0;", 0),
-    ("    if (lens.owed > kTick) lens.owed = 0;", "    ", 0),
-    ("        if (globals) {", "        {", 0),
-    ("context->gpr[4] != 0", "context->gpr[4] == 0", 0),
-    ("!(mode && !std::strcmp(mode, \"0\"))", "mode && !std::strcmp(mode, \"1\")", 0),
-    ("!(mode && !std::strcmp(mode, \"0\")) && ", "", 3),
-    (" && !(base && !std::strcmp(base, \"0\"))", "", 4),
+MUTANTS = (  # file, original, replacement, state that must fail
+    (SOURCE, "    game_original_camera_splats_update(context);\n", "", 0),
+    (PACE, "kTick = 33333;", "kTick = 16667;", 0),
+    (PACE, "kSlack = 2000;", "kSlack = 0;", 0),
+    (PACE, "kSlack = 2000;", "kSlack = 12000;", 0),
+    (PACE, "kRealTime = 0x98;", "kRealTime = 0x58;", 0),
+    (PACE, "    std::memcpy(&time, vm_base + globals + kRealTime, 8);\n", "    time = 0; std::memcpy(reinterpret_cast<char*>(&time) + 4, vm_base + globals + kRealTime + 4, 4);\n", 0),
+    (SOURCE, "restart = cut || object", "restart = object", 0),
+    (SOURCE, " || object != lens.object", "", 0),
+    (PACE, " || passed < 0", "", 0),
+    (SOURCE, "        lens.object = object;\n", "", 0),
+    (PACE, "            owed = 0;\n            return true;", "            return true;", 0),
+    (PACE, "        time = now;\n", "", 0),
+    (PACE, "owed -= kTick;", "owed = 0;", 0),
+    (PACE, "        if (owed > kTick) owed = 0;", "        ", 0),
+    (PACE, "    if (!globals) return false;\n", "", 0),
+    (SOURCE, "context->gpr[4] != 0", "context->gpr[4] == 0", 0),
+    (SOURCE, "!(mode && !std::strcmp(mode, \"0\"))", "mode && !std::strcmp(mode, \"1\")", 0),
+    (SOURCE, "!(mode && !std::strcmp(mode, \"0\")) && ", "", 3),
+    (SOURCE, " && !(base && !std::strcmp(base, \"0\"))", "", 4),
 )
 
 
@@ -50,15 +51,26 @@ def compiler():
     return name, Path(name).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
 
 
-def build(source, target):
+def build(folder, texts):
     name, windows = compiler()
-    files = [str(FIXTURES / "screen_mud.cpp"), str(source)]
-    if windows:
-        command = [name, "/nologo", "/std:c++17", "/O2", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS",
-                   f"/I{target.parent}", *files, f"/Fe:{target}"]
-    else:
-        command = [name, "-std=c++17", "-O2", "-Wall", "-Wextra", f"-I{target.parent}", *files, "-o", str(target)]
-    built = subprocess.run(command, cwd=target.parent, capture_output=True, text=True)
+    folder.mkdir()
+    shutil.copyfile(FIXTURES / "ai_drive_api.h", folder / "ppu_recomp.h")
+    for path, text in texts.items():
+        (folder / path.name).write_text(text, encoding="utf-8", newline="\n")
+    target = folder / "screen_mud.exe"
+    # The fixture and the source have the same file name, so each gets its own object file.
+    objects = []
+    for number, file in enumerate((FIXTURES / "screen_mud.cpp", folder / SOURCE.name)):
+        objects.append(str(folder / f"{number}.obj"))
+        run([name, "/nologo", "/std:c++17", "/O2", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", "/c", f"/I{folder}", str(file),
+             f"/Fo{objects[-1]}"] if windows else
+            [name, "-std=c++17", "-O2", "-Wall", "-Wextra", "-c", f"-I{folder}", str(file), "-o", objects[-1]], folder)
+    run([name, "/nologo", *objects, f"/Fe:{target}"] if windows else [name, *objects, "-o", str(target)], folder)
+    return target
+
+
+def run(command, folder):
+    built = subprocess.run(command, cwd=folder, capture_output=True, text=True)
     if built.returncode:
         raise SystemExit(f"build failed\n{built.stdout}{built.stderr}")
 
@@ -77,12 +89,10 @@ def main():
                  "if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']"):
         if launcher.count(part) != 1:
             raise SystemExit(f"scripts/run.py: {part!r} is missing")
-    text = SOURCE.read_text(encoding="utf-8")
+    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, PACE)}
     with tempfile.TemporaryDirectory(prefix="screen-mud-") as folder:
         folder = Path(folder)
-        shutil.copyfile(FIXTURES / "ai_drive_api.h", folder / "ppu_recomp.h")
-        target = folder / "screen_mud.exe"
-        build(SOURCE, target)
+        target = build(folder / "good", texts)
         for state in STATES:
             good, output = passes(target, state)
             if not good:
@@ -91,13 +101,10 @@ def main():
         for value in ("2", "on"):
             if passes(target, ("on", {"MS_SCREEN_MUD": value}))[0]:
                 raise SystemExit(f"MS_SCREEN_MUD={value!r} was accepted")
-        for number, (old, new, state) in enumerate(MUTANTS):
-            if text.count(old) != 1:
-                raise SystemExit(f"mutant {number}: {old!r} occurs {text.count(old)} times")
-            copy = folder / f"mutant{number}.cpp"
-            copy.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
-            target = folder / f"mutant{number}.exe"
-            build(copy, target)
+        for number, (path, old, new, state) in enumerate(MUTANTS):
+            if texts[path].count(old) != 1:
+                raise SystemExit(f"mutant {number}: {old!r} occurs {texts[path].count(old)} times")
+            target = build(folder / f"m{number}", {**texts, path: texts[path].replace(old, new)})
             if passes(target, STATES[state])[0]:
                 raise SystemExit(f"mutant {number} passed: {old!r}")
         print(f"{len(MUTANTS)} mutants fail")
