@@ -60,6 +60,14 @@ HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
 FRAME_SUBMIT = Contract(PRODUCTION.elf_sha256,
     '0337703cc192897bf309c05bcbb088d878eab117530e23a32df5e4c0411b4b7b',
     'func_00C8F9F0', 'game_original_frame_submit', 'motorstorm_frame_submit')
+# The object lists of the renderer: SceneObjectList renders the shadow objects and the
+# world objects, AmbOccVolRenderManager::Render draws the occlusion volumes that they
+# registered. Helper threads can run them (MS_LIST_WORKER, src/motorstorm/list_worker.cpp).
+LIST_WORKER = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('e95066aead030041342504793c657d3b6372ca1794caaf542fd59ed36cd73d7c', 'func_006C379C', 'shadow_objects'),
+        ('0a7eedb815665d2c0a2ba1c0b76d4bce1876984e209d2f6cc7b74bb092fc85c6', 'func_006C6C5C', 'world_objects'),
+        ('246bdac387a4762780c2a3e94a9079a1e9cd0320f7e15df2f958d6e529ddabb7', 'func_0074ED74', 'occlusion_render')))
 # Observers of the vehicle step rate (docs/research/VEHICLE_STEP_RATE.md).
 # Each wrapper counts one call and then runs the lifted function.
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
@@ -377,7 +385,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
-        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
+        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, *LIST_WORKER) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -540,6 +548,8 @@ def main():
     parser.add_argument('--menu-boot', action='store_true')
     parser.add_argument('--frame-time', action='store_true',
                         help='Bind the measured game step, race countdown and UI step')
+    parser.add_argument('--list-worker', action='store_true',
+                        help='Bind the object lists that helper threads can run (needs --frame-time)')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--native-bind-auto', action='store_true',
@@ -568,6 +578,8 @@ def main():
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT))
+    if args.list_worker:
+        selected.extend(LIST_WORKER)
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:

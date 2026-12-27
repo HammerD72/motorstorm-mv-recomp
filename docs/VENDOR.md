@@ -11,6 +11,13 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Wake the present thread at the flip wait, and the walker position (#430)
+
+`libs/video/cellGcmSys.c`: `cellGcmSetWaitFlip` signals the kick event when a
+flip is outstanding (`GCM_FLIP_KICK=1`, default off). `cellGcm_fifo_get` returns
+the IO offset of the word that the walker reads next, for the object lists on
+helper threads (`src/motorstorm/list_worker.cpp`). Not in the fork yet.
+
 ## Wake the FIFO walker on submit (#430)
 
 Carry [db8476bc33](https://github.com/robbe1912/ps3recomp/commit/db8476bc33f1072e71d78ffec25076e0a2343891)

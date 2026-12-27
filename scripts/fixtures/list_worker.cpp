@@ -1,0 +1,259 @@
+/* An authored game for scripts/check_list_worker.py: four frames with object
+ * lists, occlusion volumes, stores of the main thread and a reader of the
+ * command words. The lifted code comes from list_worker_unit.cpp, through
+ * scripts/gen_list_worker.py. The output has one line per draw with the state
+ * that the reader had then, so it must not depend on MS_LIST_WORKER. */
+#include "ppu_recomp.h"
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
+extern "C" uint8_t* vm_base;
+uint8_t* vm_base;
+extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+void motorstorm_shadow_objects(ppu_context*);
+void motorstorm_world_objects(ppu_context*);
+void motorstorm_occlusion_render(ppu_context*);
+void func_007C0000(ppu_context*); /* sets one parameter of a technique, guarded */
+void list_worker_join();
+
+namespace {
+constexpr uint32_t kSystem = 0x408C3000u, kCommands = 0x10276F24u, kBuffer = 0x20000000u, kIo = 0x0A000000u;
+constexpr uint32_t kOcclusion = 0x101A9260u, kStack = 0x0FEFF000u, kArena = 0x70000000u;
+constexpr uint32_t kScene = 0x30000000u, kTechniques = 0x31000000u, kLate = 0x32000000u;
+uint32_t bufferOffset = 0x01000000u; /* IO offset of kBuffer */
+std::atomic<uint32_t> get{0}, put{0}, kicks{0}, steps{0};
+std::atomic<bool> submitted{false};
+std::thread::id mainThread;
+std::string draws;
+const bool counts = getenv("FIXTURE_COUNT") != nullptr;
+
+void store(uint32_t ea, uint32_t v) { v = __builtin_bswap32(v); memcpy(vm_base + ea, &v, 4); }
+uint32_t load(uint32_t ea) { uint32_t v; memcpy(&v, vm_base + ea, 4); return __builtin_bswap32(v); }
+uint32_t address(uint32_t offset) { return offset >= kIo ? offset - kIo + kArena : offset - bufferOffset + kBuffer; }
+void commit(uint32_t ea, uint32_t bytes) {
+#ifdef _WIN32
+    if (!VirtualAlloc(vm_base + ea, bytes, MEM_COMMIT, PAGE_READWRITE)) abort();
+#else
+    (void)ea; (void)bytes;
+#endif
+}
+
+/* The reader: it follows the jumps, keeps the registers and notes each draw. The
+ * main thread moves `put` after each list, as the title submits parts of a frame
+ * early, so the reader often stands at a buffer that is not ready. */
+void read_commands(uint32_t from) {
+    static std::map<uint32_t, uint32_t> registers;
+    uint32_t at = from, last = 0;
+    std::chrono::steady_clock::time_point moved = std::chrono::steady_clock::now();
+    for (;;) {
+        if (at != last) { last = at; moved = std::chrono::steady_clock::now(); }
+        else if (std::chrono::steady_clock::now() - moved > std::chrono::seconds(6)) {
+            fprintf(stderr, "[fixture] the reader stands at %08X\n", at);
+            fflush(stderr);
+            std::_Exit(3);
+        }
+        get.store(at);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (at == put.load()) {
+            if (submitted.load() && at == put.load()) return;
+            std::this_thread::yield();
+            continue;
+        }
+        uint32_t word = load(address(at));
+        if ((word & 0xE0000000u) == 0x20000000u) {
+            const uint32_t to = word & 0x1FFFFFFFu;
+            if (to == at) std::this_thread::yield();
+            at = to;
+            continue;
+        }
+        if (!word) { at += 4; continue; }
+        const uint32_t count = word >> 18 & 0x7FFu, method = word & 0x3FFFCu;
+        for (uint32_t i = 0; i < count; i++) registers[method + 4 * i] = load(address(at + 4 + 4 * i));
+        at += 4 + 4 * count;
+        if (method == 0x1814u) {
+            char text[32];
+            for (const auto& entry : registers) { snprintf(text, sizeof text, " %X=%X", entry.first, entry.second); draws += text; }
+            draws += '\n';
+        }
+    }
+}
+
+void call(void (*function)(ppu_context*), ppu_context c) {
+    function(&c);
+    while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; f(&c); }
+}
+ppu_context context(uint32_t object, uint32_t executor = 0) {
+    ppu_context c{};
+    c.gpr[1] = kStack;
+    c.gpr[3] = object;
+    c.gpr[4] = executor;
+    return c;
+}
+void emit(uint32_t method, uint32_t value) {
+    const uint32_t at = load(kCommands + 8);
+    store(at, 0x40000u | method);
+    store(at + 4, value);
+    store(kCommands + 8, at + 8);
+}
+void stencil(uint32_t mode) {
+    if (load(kSystem + 0x398) == mode) return;
+    store(kSystem + 0x398, mode);
+    emit(0x1348, mode);
+}
+/* One scene object list: technique, stream, cull face, volume, kind, late page. */
+struct Object { uint32_t technique, stream, cull, volume, kind, late; };
+uint32_t scene(uint32_t number, const std::vector<Object>& objects) {
+    const uint32_t at = kScene + number * 0x4000u, visible = at + 0x100u, list = at + 0x200u;
+    store(at + 4, kSystem);
+    store(at + 0x58, visible);
+    store(visible, at + 0x1F0u);
+    store(visible + 0x28, list);
+    store(list + 0x10, static_cast<uint32_t>(objects.size()));
+    store(list + 0x18, 0);
+    for (uint32_t i = 0; i < objects.size(); i++) {
+        const uint32_t object = at + 0x1000u + i * 0x20u;
+        store(list + 0x20 + 4 * i, object);
+        store(object, kTechniques + objects[i].technique * 0x1000u);
+        store(object + 4, objects[i].stream);
+        store(object + 8, objects[i].cull);
+        store(object + 12, objects[i].volume);
+        store(object + 16, objects[i].kind);
+        store(object + 20, objects[i].late);
+    }
+    return at;
+}
+/* The main thread changes a parameter of a technique. The next draw has to bind it again. */
+void parameter(uint32_t technique, uint32_t value) {
+    ppu_context c = context(kTechniques + technique * 0x1000u);
+    if (load(kSystem + 0x24) == static_cast<uint32_t>(c.gpr[3])) {
+        call(func_007BC87C, c);
+        store(kSystem + 0x24, 0);
+    }
+    c.gpr[4] = value;
+    call(func_007C0000, c);
+}
+} // namespace
+
+extern "C" int32_t cellGcmMapMainMemory(uint32_t ea, uint32_t size, uint32_t* offset) {
+    if (ea != kArena || getenv("FIXTURE_NO_IO")) return -1;
+    commit(ea, size);
+    store(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(offset)), kIo);
+    return 0;
+}
+extern "C" int32_t cellGcmAddressToOffset(uint32_t ea, uint32_t* offset) {
+    store(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(offset)), ea - kBuffer + bufferOffset);
+    return 0;
+}
+extern "C" void cellGcm_put_kick(void) { kicks++; }
+extern "C" uint32_t cellGcm_fifo_get(void) { return get.load(); }
+
+/* An object of kind 1 holds the copy on a helper thread until the main thread
+ * has made its next stores, so the check does not depend on the timing. */
+void fixture_hold(void) {
+    static const bool waits = [] { const char* mode = getenv("MS_LIST_WORKER"); return mode && *mode > '2'; }();
+    if (!waits || std::this_thread::get_id() == mainThread) return;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!(steps.load() & 1u) && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+}
+/* An object of kind 3 draws another value in each call: mode 1 must report it. */
+uint32_t fixture_count(void) { static uint32_t n = 0; return ++n; }
+
+int main() {
+#ifdef _WIN32
+    vm_base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x100010000ull, MEM_RESERVE, PAGE_READWRITE));
+#else
+    vm_base = static_cast<uint8_t*>(mmap(nullptr, 0x100010000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+#endif
+    mainThread = std::this_thread::get_id();
+    commit(0x0FE00000u, 0x400000u);
+    commit(0x10276000u, 0x1000u);
+    commit(kSystem & ~0xFFFFu, 0x20000u);
+    commit(kBuffer, 0x400000u);
+    commit(kScene, 0x200000u);
+    commit(kTechniques, 0x40000u);
+    commit(kLate, 0x40000u);
+    for (uint32_t t = 0; t < 8; t++)
+        for (uint32_t p = 0; p < 4; p++) store(kTechniques + t * 0x1000u + 0x10 + 4 * p, 0x100u * t + p);
+    store(kSystem + 0x360, 0x404);
+    for (uint32_t frame = 0; frame < 4; frame++) {
+        /* The command words of a frame start behind those of the frame before it. */
+        const uint32_t begin = kBuffer + frame * 0x40000u;
+        store(kCommands, begin);
+        store(kCommands + 4, begin + 0x3F000u);
+        store(kCommands + 8, begin);
+        put.store(begin - kBuffer + bufferOffset);
+        submitted.store(false);
+        std::thread reader(read_commands, begin - kBuffer + bufferOffset);
+        const uint32_t executor = kScene + 0x1F0000u;
+        store(executor + 8, kSystem);
+        uint32_t number = 0;
+        auto start = [&](void (*function)(ppu_context*), const std::vector<Object>& objects) {
+            call(function, context(scene(number++, objects)));
+            put.store(load(kCommands + 8) - kBuffer + bufferOffset);
+        };
+        steps.store(0);
+        emit(0x1800, frame);
+        stencil(1);
+        /* Kind 1 waits, so its techniques are read after the stores below. */
+        start(motorstorm_shadow_objects, {{1, 5, 0x404, 1, 1, 0}, {2, 5, 0x405, 0, 0, 0}, {2, 6, 0x405, 1, 0, 0}});
+        parameter(1, 0xA000u + frame);
+        parameter(2, 0xB000u + frame);
+        emit(0x1804, 7 + frame);
+        /* A list below the smallest size, then one with the technique and the stream of the list before. */
+        start(motorstorm_world_objects, {{2, 6, 0x404, 1, 0, 0}});
+        start(motorstorm_world_objects, {{2, 6, 0x404, 0, 0, 0}, {3, 6, 0x404, 1, 0, 0}});
+        /* The game itself registers a volume between two lists. */
+        const uint32_t have = load(kOcclusion + 0x5A4);
+        for (uint32_t w = 0; w < 3; w++) store(kOcclusion + 4 + 12 * have + 4 * w, 0x7770u * (w + 1) + frame);
+        store(kOcclusion + 0x5A4, have + 1);
+        start(motorstorm_shadow_objects, {{4, 7, 0x405, 1, 0, 0}, {4, 7, 0x404, 1, 0, 0}});
+        steps.fetch_add(1); /* before the volumes: the check of mode 4 waits for the lists here */
+        call(motorstorm_occlusion_render, context(0, executor));
+        stencil(1);
+        parameter(3, 0xC000u + frame);
+        parameter(4, 0xD000u + frame);
+        /* A new page per frame: the copy uses it first after the store of the main thread. */
+        steps.store(0);
+        const uint32_t late = kLate + (frame + 1) * 0x1000u;
+        store(late + 0x10, 0x1000u + frame);
+        start(motorstorm_world_objects, {{5, 1, 0x404, 1, 1, late}, {5, 1, 0x404, 0, 0, 0}});
+        {
+            ppu_context c = context(late);
+            c.gpr[4] = 0x2000u + frame;
+            call(func_007C0000, c);
+        }
+        steps.fetch_add(1);
+        /* A function outside of the set: the main thread runs this list. */
+        start(motorstorm_world_objects, {{6, 1, 0x405, 1, 0, 0}, {6, 2, 0x404, 1, 2, 0}});
+        call(motorstorm_occlusion_render, context(0, executor));
+        if (counts) start(motorstorm_world_objects, {{7, 1, 0x404, 0, 3, 0}, {7, 1, 0x404, 0, 0, 0}});
+        /* Every second frame has more lists than places. */
+        for (uint32_t i = 0; i < (frame & 1u ? 36u : 3u); i++) start(motorstorm_world_objects, {{i & 7u, i + 1, 0x404, i % 9 == 0, 0, 0}, {i & 3u, i + 1, 0x405, 0, 0, 0}});
+        emit(0x1808, frame);
+        call(motorstorm_occlusion_render, context(0, executor));
+        list_worker_join();
+        put.store(load(kCommands + 8) - kBuffer + bufferOffset);
+        submitted.store(true);
+        reader.join();
+        draws += "volumes left " + std::to_string(load(kOcclusion + 0x5A4)) + "\n";
+    }
+    fputs(draws.c_str(), stdout);
+    fflush(stdout);
+    fprintf(stderr, "[fixture] kicks=%u\n", kicks.load());
+    fflush(stderr);
+    std::_Exit(0); /* the helper threads wait for work */
+}

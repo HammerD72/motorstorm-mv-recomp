@@ -957,6 +957,45 @@ digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
 `--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
 present. The lifted part also compiles the adapter with the real header.
 
+### Object lists on helper threads
+
+Three calls write most of the RSX commands of a race frame: the shadow objects,
+the world objects and the ambient occlusion volumes. The main thread runs all of
+them. Helper threads can run them instead. Build with
+`python scripts/project.py build --native-list-worker`, then start with
+`--list-worker parallel`:
+
+- `0` (default): the main thread runs the lists.
+- `parallel`: helper threads run the lists while the main thread continues.
+- `verify`: as `parallel`, but the main thread runs each list first and compares
+  the command words of both. Use it to look for a fault, not for a timing.
+- `wait`: a helper thread runs the list and the main thread waits for it. It
+  separates a fault of the copy from a fault of the order.
+- `compare`: both runs on the main thread, one after the other. It compares the
+  command words and each written page.
+
+`--list-worker-threads N`, with N from 1 to 8, sets the number of helper threads
+(default 2). The main thread takes the lists that still wait when it reaches the
+end of the frame. The launcher sets `MS_LIST_WORKER` and
+`MS_LIST_WORKER_THREADS` and records them in `launch.json`. It also sets
+`GCM_PUT_KICK=1` and `GCM_FLIP_KICK=1`: with shorter work on the main thread the
+present thread sleeps when the title waits for it. Two more variables have no
+launcher option: `MS_LIST_WORKER_LISTS` selects the lists (1 shadow, 2 world,
+4 volumes; default 7) and `MS_LIST_WORKER_MIN` is the smallest number of objects
+that goes to a helper thread (default 24).
+
+`native.err` has one `[listw]` report in 5 s. `wrong` must be 0. `stopped`
+counts the lists that called a function outside of the set; the main thread runs
+those again. `[listw] outside of the set: <address>` names each such function
+once. `start_us`, `wait_us` and `merge_us` are main thread time per frame. In
+`compare`, `with another route` counts the used pages that the lifted loads do
+not read directly (the slow routes of `ppu_fastmem.h`).
+
+The rules and the limits are in
+[Object lists on helper threads](NATIVE_GAME.md#object-lists-on-helper-threads).
+`python scripts/check_list_worker.py` checks the generator, an authored game in
+the four modes, and mutants.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue

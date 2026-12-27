@@ -1,0 +1,305 @@
+"""Check MS_LIST_WORKER: the object lists of the renderer on helper threads.
+
+1. The generator (scripts/gen_list_worker.py) with an authored lifted unit: the
+   bound functions, calls inside and outside of the set, vector loads and
+   stores, the guarded unit, and its refusals.
+2. An authored game (scripts/fixtures/list_worker.cpp) with that unit and
+   src/motorstorm/list_worker.cpp. A reader follows the command words and notes
+   the state of each draw. The draws must be the same with the switch off and in
+   each mode, also with one helper thread, with a list that leaves the set, with
+   more lists than places, and while the main thread changes the parameters that
+   a waiting copy has still to read. Mutants change one line; a run must fail.
+3. The lines that connect it: binding, build option, frame submit and launcher.
+No game runs.
+
+Run: python scripts/check_list_worker.py [--generated <lifted tree>]
+With --generated, the generator also runs on the real tree, with the function
+list of the repository. It needs no build.
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+import gen_list_worker as generator  # noqa: E402
+import native_game_binding as binding  # noqa: E402
+
+SOURCES = ROOT / 'src/motorstorm'
+WORKER = SOURCES / 'list_worker.cpp'
+UNIT = ROOT / 'scripts/fixtures/list_worker_unit.cpp'
+GAME = ROOT / 'scripts/fixtures/list_worker.cpp'
+FUNCTIONS = ('# authored set\n006C379C 006C6C5C 0074ED74 0087D278 007BC87C\n'
+             '007B0000 007B0100 007B0300 007B0400\nguard 007C0000 007BC87C\n')
+HEADER = '''#pragma once
+#include <stdint.h>
+#include <string.h>
+#if defined(_MSC_VER)
+#define PPU_THREAD_LOCAL __declspec(thread)
+#else
+#define PPU_THREAD_LOCAL __thread
+#endif
+struct alignas(16) ppu_vector { uint8_t bytes[16]; };
+struct ppu_context { uint64_t gpr[32]; ppu_vector vr[4]; uint64_t ctr; };
+extern "C" uint8_t* vm_base;
+extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+#define DRAIN_TRAMPOLINE(c) while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; f(c); }
+static inline uint32_t fx_read32(uint64_t a) { uint32_t v; memcpy(&v, vm_base + (uint32_t)a, 4); return __builtin_bswap32(v); }
+static inline uint64_t fx_read64(uint64_t a) { uint64_t v; memcpy(&v, vm_base + (uint32_t)a, 8); return __builtin_bswap64(v); }
+static inline void fx_write8(uint64_t a, uint8_t v) { vm_base[(uint32_t)a] = v; }
+static inline void fx_write16(uint64_t a, uint16_t v) { v = __builtin_bswap16(v); memcpy(vm_base + (uint32_t)a, &v, 2); }
+static inline void fx_write32(uint64_t a, uint64_t w) { uint32_t v = __builtin_bswap32((uint32_t)w); memcpy(vm_base + (uint32_t)a, &v, 4); }
+static inline void fx_write64(uint64_t a, uint64_t v) { v = __builtin_bswap64(v); memcpy(vm_base + (uint32_t)a, &v, 8); }
+#define vm_read32 fx_read32
+#define vm_read64 fx_read64
+#define vm_write8 fx_write8
+#define vm_write16 fx_write16
+#define vm_write32 fx_write32
+#define vm_write64 fx_write64
+void motorstorm_shadow_objects(ppu_context*);
+void motorstorm_world_objects(ppu_context*);
+void motorstorm_occlusion_render(ppu_context*);
+void game_original_shadow_objects(ppu_context*);
+void game_original_world_objects(ppu_context*);
+void game_original_occlusion_render(ppu_context*);
+void func_0087D278(ppu_context*);
+void func_007BC87C(ppu_context*);
+void func_007B0000(ppu_context*);
+void func_007B0100(ppu_context*);
+void func_007B0300(ppu_context*);
+void func_007B0400(ppu_context*);
+void func_00A00000(ppu_context*);
+void func_007C0000(ppu_context*);
+void fixture_hold(void);
+uint32_t fixture_count(void);
+static inline void ps3_indirect_call(ppu_context* ctx) { if (ctx->ctr == 0x007B0000) func_007B0000(ctx); }
+'''
+MODES = {'parallel': '3', 'verify': '4', 'wait': '2', 'compare': '1'}
+# name: (original, replacement, environment of the run that must fail)
+MUTANTS = {
+    'main thread stores without a copy of the page': (
+        'if (held == 8 && job.copy(page))', 'if (held == 9 && job.copy(page))', {}),
+    'a first use reads the changed page': (
+        'if (__atomic_load_n(&old[page], __ATOMIC_SEQ_CST)) claim(page);', '', {}),
+    'the kept page is the changed page': ('before ? before : vm_base', 'before && page == 1u ? before : vm_base', {}),
+    'the kept pages stay for the next frame': ('        for (uint32_t page : passed) old[page] = nullptr;\n', '', {}),
+    'remembered streams stay': ('    forget_bindings(system);\n', '', {}),
+    'the technique stays bound for the copy': ('    unbind_current(ctx, system);\n    forget', '    forget', {}),
+    'the cull face of the copy stays': ('if (job.own(job.system + 0x360u) != job.cull)', 'if (job.own(job.system + 0x360u) == 1u)', {}),
+    'volumes of the lists are lost': (
+        '        all.insert(all.end(), job.occlusion.begin(), job.occlusion.end());\n', '', {}),
+    'volumes of the game are lost': (
+        '    all.insert(all.end(), entries + from * kOcclusionEntry, entries + have * kOcclusionEntry);\n', '    (void)have;\n', {}),
+    'the table keeps its volumes': ('            store(vm_base, kOcclusion + kOcclusionCount, 0);\n', '', {}),
+    'the stencil mode is not noted': ('            store(vm_base, system + 0x398u, 4);\n', '', {}),
+    'a stopped copy is taken': (' run_original(job);\n', ' store(vm_base, job.slot, 0x20000000u | job.back);\n', {}),
+    'volumes of a stopped list are taken': ('.load(std::memory_order_acquire) == 3) return false;', '.load(std::memory_order_acquire) == 9) return false;', {}),
+    'no limit for the places': ('s.count == kSlots || ', 's.count == kSlots - 1u || s.count > kSlots || ', {'expect': 'pass'}),
+    'the frame does not wait': ('    finish_all();\n    s.base', '    s.base', {}),
+    'the waiting reader is not woken': ('if (cellGcm_fifo_get() == job.offset) cellGcm_put_kick();', '', {}),
+}
+LINES = {
+    'src/motorstorm/frame_submit.cpp': ('    list_worker_join();', '#ifdef MOTORSTORM_LIST_WORKER\nvoid list_worker_join();\n#endif\n'),
+    'src/motorstorm/native_world.cmake': (
+        'option(PORT_NATIVE_LIST_WORKER "Build a second copy of the object lists of the renderer for helper threads" OFF)\n',
+        '            message(FATAL_ERROR "The list worker requires PORT_NATIVE_FRAME_TIME")\n',
+        '        list(APPEND binding_options --list-worker)\n',
+        '"${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp" APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_LIST_WORKER=1)\n',
+        '        list(APPEND RECOMP_SOURCES "${list_code}")\n'),
+    'scripts/native_game_binding.py': (' FRAME_SUBMIT, *LIST_WORKER) if ', '    if args.list_worker:\n        selected.extend(LIST_WORKER)\n'),
+    'scripts/project.py': ("    b.add_argument('--native-list-worker',action='store_true',",
+        "                        f'-DPORT_NATIVE_LIST_WORKER={\"ON\" if list_worker else \"OFF\"}',\n",
+        "        identity['list_worker']=list_worker\n"),
+    'scripts/run.py': ("    ap.add_argument('--list-worker',choices=('0','compare','wait','parallel','verify'),default='0',",
+        "    if args.list_worker != '0': args.put_kick=args.flip_kick=True\n",
+        "        if not identity.get('list_worker') or identity.get('sha256') != admitted['exe_sha256']:\n",
+        "    env['MS_LIST_WORKER']=str(('0','compare','wait','parallel','verify').index(args.list_worker))\n",
+        "    env['MS_LIST_WORKER_THREADS']=str(args.list_worker_threads)\n"),
+    'vendor/ps3recomp/libs/video/cellGcmSys.c': ('u32 cellGcm_fifo_get(void) { return *(volatile u32*)&s_fifo_getoff; }\n',),
+}
+
+
+def compiler():
+    name = os.environ.get('MV_CLANG') or os.environ.get('CXX') or shutil.which('clang-cl' if os.name == 'nt' else 'c++')
+    if not name:
+        raise SystemExit('no C++ compiler: set MV_CLANG or CXX')
+    return name, Path(name).name.lower() in {'cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'}
+
+
+def command(*arguments, work):
+    done = subprocess.run([str(a) for a in arguments], cwd=work, capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(f'build failed\n{done.stdout[-3000:]}{done.stderr[-3000:]}')
+
+
+def build_object(source, target, work):
+    name, windows = compiler()
+    include = [f'-I{work}', f'-I{ROOT / "src"}']
+    if windows:
+        command(name, '/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/D_CRT_SECURE_NO_WARNINGS', *include, source, f'/Fo{target}', work=work)
+    else:
+        command(name, '-c', '-std=c++20', '-O2', '-Wall', '-Wextra', '-pthread', *include, source, '-o', target, work=work)
+
+
+def link(objects, target, work):
+    name, windows = compiler()
+    if windows:
+        command(name, '/nologo', *objects, f'/Fe:{target}', work=work)
+    else:
+        command(name, '-pthread', *objects, '-o', target, work=work)
+
+
+def generate(text, functions, folder):
+    """The generated folder of an authored unit, or the message of the refusal."""
+    units = folder / 'ppu'
+    units.mkdir(parents=True)
+    (units / 'ppu_recomp.cpp_000.cpp').write_text(text, encoding='latin-1', newline='\n')
+    (folder / 'functions.txt').write_text(functions, encoding='utf-8')
+    done = subprocess.run([sys.executable, str(ROOT / 'scripts/gen_list_worker.py'), '--input', str(units),
+                           '--functions', str(folder / 'functions.txt'), '--output', str(folder / 'list_worker_code.cpp')],
+                          capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr
+
+
+def check_generator(work):
+    text = UNIT.read_text(encoding='utf-8')
+    code, message = generate(text, FUNCTIONS, work / 'set')
+    assert code == 0, message
+    assert '9 functions, 2 outside' in message, message
+    copy = (work / 'set/list_worker_code.cpp').read_text(encoding='latin-1')
+    for part in ('static void lw_006C379C(ppu_context* ctx) {\n    const uint32_t scene',   # the body of the bound function
+                 'static void lw_miss_00A00000(ppu_context* ctx) { list_worker_miss(ctx, 0x00A00000u); }',
+                 'static void lw_miss_0087D278(ppu_context* ctx) { (void)ctx; }',            # the main thread has waited
+                 'lw_load(ctx, &ctx->vr[2], (uint32_t)ea, 16)', 'memcpy(lw_write(ctx, (uint32_t)ea), &ctx->vr[2], 16)',
+                 'list_worker_indirect(ctx);', '(void(*)(void*))lw_007B0100; return;', 'static inline uint32_t unit_word(',
+                 '    { 0x007B0000u, lw_007B0000 },\n'):
+        assert part in copy, part
+    assert not re.search(r'\bfunc_[0-9A-F]{8}', copy.split('#define LIST_WORKER_CODE 1')[1]), 'a call leaves the copy'
+    unit = (work / 'set/list_worker_units/ppu_recomp.cpp_000.cpp').read_text(encoding='latin-1')
+    for part in ('    vm_write32(ctx->gpr[1] - 8, ctx->gpr[4]);\n    lwg_write32(ctx->gpr[3] + 0x10, ',
+                 '    lwg_write32(ctx->gpr[3] + 0x108, 0);\n', '#include "motorstorm/list_worker_guard.h"\n',
+                 '    vm_write32(system + 0x24, technique);\n'):
+        assert part in unit, part
+    assert unit.replace('lwg_write', 'vm_write').replace('\n#include "motorstorm/list_worker_guard.h"\n', '', 1) == text
+    refusals = {
+        'no lifted body for 00000004': (text, FUNCTIONS.replace('0074ED74', '0074ED74 00000004')),
+        'no lifted body to guard for 00000008': (text, FUNCTIONS + 'guard 00000008\n'),
+        'unknown memory access in 007B0400': (text.replace('    ctx->gpr[3] = 0x1830;\n', '    ctx->gpr[3] = vm_base[0];\n'), FUNCTIONS),
+    }
+    for number, (expected, (body, functions)) in enumerate(refusals.items()):
+        code, message = generate(body, functions, work / f'refused{number}')
+        assert code and expected in message, (expected, message)
+    print(f'PASS generator: {len(refusals)} refusals')
+
+
+def run(target, environment):
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(('MS_LIST_WORKER', 'FIXTURE_'))}
+    done = subprocess.run([str(target)], env={**clean, 'MS_LIST_WORKER_MIN': '2', **environment},
+                          capture_output=True, text=True, timeout=30)
+    return done.returncode, done.stdout, done.stderr
+
+
+def problem(target, reference, environment):
+    """Why the runs in the four modes are not as they must be, or None."""
+    for mode, value in MODES.items():
+        for threads in ('1', '2') if value > '2' else ('2',):
+            name = f'{mode}, {threads} threads'
+            try:
+                code, draws, log = run(target, {**environment, 'MS_LIST_WORKER': value, 'MS_LIST_WORKER_THREADS': threads})
+            except subprocess.TimeoutExpired:
+                return name + ': no end'
+            if code or f'[listw] mode={value} ' not in log:
+                return f'{name}: exit code {code}\n{log[-800:]}'
+            if draws != reference:
+                mine, theirs = draws.splitlines(), reference.splitlines()
+                at = next((i for i, (a, b) in enumerate(zip(mine, theirs)) if a != b), min(len(mine), len(theirs)))
+                return f'{name}: draw {at} of {len(theirs)}\n  off  {theirs[at:at + 1]}\n  mode {mine[at:at + 1]}'
+            if 'WRONG' in log or not re.search(r'\[listw\] world runs=\d+ wrong=0 ', log):
+                return f'{name}: {log[-800:]}'
+            stopped = re.search(r'frames=1 stopped=(\d+) ', log)
+            # The list that leaves the set, and the volumes after it unless the main thread was faster.
+            if not stopped or int(stopped[1]) not in ((1,) if value == '1' else (1, 2)):
+                return f'{name}: stopped {stopped and stopped[0]}'
+            if value > '2' and 'kicks=0\n' in log:
+                return f'{name}: the reader was not woken'
+    return None
+
+
+def check_game(work):
+    (work / 'ppu_recomp.h').write_text(HEADER, encoding='utf-8', newline='\n')
+    extension = '.obj' if os.name == 'nt' else '.o'
+    objects = {}
+    for name, source in (('game', GAME), ('unit', work / 'set/list_worker_units/ppu_recomp.cpp_000.cpp'),
+                         ('copy', work / 'set/list_worker_code.cpp'), ('worker', WORKER)):
+        objects[name] = work / (name + extension)
+        build_object(source, objects[name], work)
+    target = work / 'list_worker.exe'
+    link(objects.values(), target, work)
+    code, reference, log = run(target, {})
+    assert code == 0 and '[listw]' not in log, (code, log)
+    assert reference.count('\n') > 200 and reference.count('volumes left 0\n') == 4, reference[-400:]
+    wrong = problem(target, reference, {})
+    assert not wrong, wrong
+    print(f'PASS game: {reference.count(chr(10))} lines are the same in {len(MODES)} modes')
+    code, _, log = run(target, {'MS_LIST_WORKER': '1', 'FIXTURE_COUNT': '1'})
+    assert code == 0 and '[listw] WRONG world: command word' in log and not re.search(r'world runs=\d+ wrong=0 ', log), log
+    code, draws, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_NO_IO': '1'})
+    assert code == 0 and draws == reference and "no IO mapping, the game's lists stay" in log, log
+    for name, value in (('MS_LIST_WORKER', '5'), ('MS_LIST_WORKER', 'on'), ('MS_LIST_WORKER_THREADS', '0'), ('MS_LIST_WORKER_LISTS', '8')):
+        code, _, log = run(target, {'MS_LIST_WORKER': '3', name: value})
+        assert code, f'{name}={value} was accepted'
+    print('PASS switch values, a wrong copy, and no IO mapping')
+    source = WORKER.read_text(encoding='utf-8')
+    for number, (name, (before, after, environment)) in enumerate(MUTANTS.items()):
+        assert source.count(before) == 1, f'{name}: {source.count(before)} places'
+        changed = work / f'mutant{number}.cpp'
+        changed.write_text(source.replace(before, after), encoding='utf-8', newline='\n')
+        build_object(changed, objects['worker'], work)
+        mutant = work / f'mutant{number}.exe'
+        link(objects.values(), mutant, work)
+        environment = dict(environment)
+        survives = environment.pop('expect', '') == 'pass'
+        wrong = problem(mutant, reference, environment)
+        assert survives == (wrong is None), f'mutant "{name}": {wrong}'
+    print(f'PASS {len(MUTANTS)} mutants')
+
+
+def check_lines():
+    for file, lines in LINES.items():
+        text = (ROOT / file).read_text(encoding='utf-8')
+        for line in lines:
+            assert text.count(line) == 1, f'{file}: {text.count(line)} times: {line}'
+    names = {contract.symbol: contract.native for contract in binding.LIST_WORKER}
+    assert names == {'func_006C379C': 'motorstorm_shadow_objects', 'func_006C6C5C': 'motorstorm_world_objects',
+                     'func_0074ED74': 'motorstorm_occlusion_render'}, names
+    worker = WORKER.read_text(encoding='utf-8')
+    for symbol, native in names.items():
+        assert f'0x{symbol[5:]}u' in worker and f'void {native}(ppu_context* ctx) {{' in worker, symbol
+    print('PASS connection')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--generated', type=Path, help='lifted tree with a ppu folder: run the generator on it')
+    args = parser.parse_args()
+    check_lines()
+    with tempfile.TemporaryDirectory(prefix='list-worker-', ignore_cleanup_errors=True) as directory:
+        work = Path(directory)
+        check_generator(work)
+        check_game(work)
+        if args.generated:
+            units = args.generated / 'ppu' if (args.generated / 'ppu').is_dir() else args.generated
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/gen_list_worker.py'), '--input', str(units),
+                                   '--functions', str(SOURCES / 'list_worker_functions.txt'), '--output', str(work / 'real.cpp')],
+                                  capture_output=True, text=True)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print('PASS lifted tree:', done.stdout.strip())
+
+
+if __name__ == '__main__':
+    main()

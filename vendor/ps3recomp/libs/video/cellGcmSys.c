@@ -1846,6 +1846,9 @@ static int gcm_put_kick_on(void)
     return value && value[0] == '1' && !value[1];
 }
 
+/* The IO offset of the command word that the walker reads next. */
+u32 cellGcm_fifo_get(void) { return *(volatile u32*)&s_fifo_getoff; }
+
 void cellGcm_put_kick(void)
 {
     if (!gcm_put_kick_on()) return;

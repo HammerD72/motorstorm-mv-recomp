@@ -39,7 +39,7 @@ LINES = {
         '            "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp"\n'
         '            "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")\n',),
     'scripts/native_game_binding.py': ('        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT))\n',
-        ' VEHICLE_BATCH_WAIT, FRAME_SUBMIT) if '),
+        ' VEHICLE_BATCH_WAIT, FRAME_SUBMIT, '),
     'scripts/project.py': ("        identity['frame_submit']=frame_time\n",),
     'src/main.cpp': ('        if (cellGcm_fifo_ready()) {\n',),
     'scripts/run.py': ("    if args.put_kick:\n        identity=admitted['build_identity']\n"

@@ -1143,3 +1143,64 @@ declared output set. The stack bytes of the lifted frames are not in the
 output set: a missing native store to the stack is not caught.
 
 Measured result: no frame time is measured on this commit alone.
+
+## Object lists on helper threads
+
+`SceneObjectList` renders the shadow objects (`func_006C379C`) and the world
+objects (`func_006C6C5C`). `AmbOccVolRenderManager::Render` (`func_0074ED74`)
+draws the occlusion volumes that these lists registered: the dark patches under
+the vehicles. The calls write RSX command words and little else, but they take
+a large part of the main thread. `src/motorstorm/list_worker.cpp` runs them on
+helper threads.
+
+The copy. `scripts/gen_list_worker.py` reads the bound PPU units and writes a
+second copy of each function that the lists can call. The addresses are in
+`src/motorstorm/list_worker_functions.txt`. In the copy, each load and store goes
+through a page map (`list_worker_memory.h`). The first store to a page makes an
+own page for this list, in a second 4 GB reservation. So the copy changes no
+guest memory. Its command words go to a buffer of 1 MB at `0x70000000` that the
+RSX can read. A frame has 32 places for lists, and three frames have their own
+buffers.
+
+The order. The main thread puts a JUMP to the buffer into its command list. The
+first word of the buffer is a JUMP to itself, which holds the FIFO walker until
+the copy is ready. The buffer ends with a JUMP back. The hook of the frame submit
+waits for all lists of the frame before `put` moves.
+
+The state. The main thread unbinds the technique before a list and forgets the
+remembered streams, index buffer and textures. The copy ends unbound and with the
+cull face of its start. So neither side depends on the state that the other one
+leaves on the GPU. This costs some repeated state commands.
+
+The volumes. A list registers its volumes in its own pages. The render call of
+the volumes goes to a helper thread as well. It waits for the lists before it and
+reads their entries in the order of the lists.
+
+The stores of the main thread. The main thread continues with the next work of
+the frame, and it can change a technique that a running list has still to read.
+The `guard` lines of the function file name 99 functions: the storing members of
+`Technique`, `TechniqueBase`, `TechniqueTranslate*` and `PixelBuffer`, and the
+functions that a trace of the game saw writing to a page that a list used. In
+these functions each store first looks if a running list used the page
+(`list_worker_guard.h`). If so, the list gets its own page with the old contents.
+If not, one copy of the old contents is kept, and a list that uses the page later
+takes it. The test is one compare for a page that was seen since the last start
+of a list.
+
+A function outside of the set ends the copy. The main thread then runs the
+lifted list into the same buffer at the end of the frame.
+
+Limits:
+
+- Only the guarded functions protect a running list. A store by another function
+  of the main thread, or by another thread, reaches a list that has not read the
+  page yet. `--list-worker verify` looks for this case. It cannot prove that it
+  never happens on a track that nobody has tested.
+- `verify` and `compare` do not find a change that a later step of the title
+  needs from the list, because the lifted list also runs. The occlusion volumes
+  were such a case. Compare the picture as well.
+- A list that runs again after a stop reads the memory of the end of the frame.
+- The host needs free cores. The helper threads spin for 0.2 ms before they sleep.
+- The copy reads guest memory directly. It does not take the slow routes of
+  `ppu_fastmem.h` (surface read sync, the alias window). The lists do not read
+  such pages in the tested races.
