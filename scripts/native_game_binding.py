@@ -113,6 +113,10 @@ FRAME_TIME = Contract(PRODUCTION.elf_sha256,
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
+# The mud on the camera lens takes 30 steps per second, not one per frame (MS_SCREEN_MUD).
+SCREEN_MUD = Contract(PRODUCTION.elf_sha256,
+    '534d9b43c7fcff5fe80c965b1b1aa3cf89ec3d09fd3ea21c996f6b9030a4f736',
+    'func_001E1B28', 'game_original_camera_splats_update', 'motorstorm_camera_splats_update')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -370,7 +374,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -561,7 +565,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, SCREEN_MUD))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:

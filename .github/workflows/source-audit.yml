@@ -30,6 +30,8 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
         run: python scripts/check_ai_drive.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
@@ -506,6 +508,8 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
         run: python scripts/check_ai_drive.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
