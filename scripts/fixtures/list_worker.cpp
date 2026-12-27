@@ -32,6 +32,7 @@ void motorstorm_world_objects(ppu_context*);
 void motorstorm_occlusion_render(ppu_context*);
 void func_007C0000(ppu_context*); /* sets one parameter of a technique, guarded */
 void list_worker_join();
+void list_worker_frame_start();
 
 namespace {
 constexpr uint32_t kSystem = 0x408C3000u, kCommands = 0x10276F24u, kBuffer = 0x20000000u, kIo = 0x0A000000u;
@@ -131,13 +132,54 @@ void surface(uint32_t begin, uint32_t at, uint32_t pixel) {
     mark(begin);
     pending.push_back({begin, at, pixel});
 }
+/* The visibility jobs: one queue, whose counters start again in each frame. A job
+ * gives the number of the objects of a list when it ends. */
+constexpr uint32_t kThread = 0x800u, kQueue = 0x301E0000u, kOwner = 0x301E0040u;
+uint32_t jobs = 0;
+std::atomic<uint32_t> ended{0};
+std::vector<std::thread> workers;
+void half(uint32_t ea, uint32_t v) { vm_base[ea] = static_cast<uint8_t>(v >> 8); vm_base[ea + 1] = static_cast<uint8_t>(v); }
+void counters(uint32_t v, uint32_t lanes) {
+    half(kOwner + 18, v);
+    for (uint32_t lane = 0; lane < lanes; lane++) half(kOwner + 20 + 2 * lane, v);
+}
+void visibility(uint32_t scene, uint32_t objects, unsigned micros) {
+    const uint32_t thread = scene + kThread, list = scene + 0x200u, marker = ++jobs;
+    store(list + 0x10, 0); /* nobody may use it before the job ends */
+    store(kQueue + 4, kOwner);
+    half(thread + 0x38, marker);
+    store(thread + 0x3C, kQueue);
+    store(thread + 0x20, 1);
+    workers.emplace_back([=] {
+        while (ended.load() != marker - 1) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::microseconds(micros / 2));
+        counters(marker, 5); /* the last lane still works */
+        std::this_thread::sleep_for(std::chrono::microseconds(micros / 2));
+        store(list + 0x10, objects);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        counters(marker, 6);
+        ended.store(marker);
+    });
+}
+/* evo::kernel::frameStart: all jobs have ended, and the counters start again. */
+std::atomic<bool> starting{false}; /* the copies that fixture_hold holds go on */
+void frame_start() {
+    starting.store(true);
+    list_worker_frame_start();
+    starting.store(false);
+    for (std::thread& worker : workers) worker.join();
+    workers.clear();
+    counters(0, 6);
+    jobs = 0;
+    ended.store(0);
+}
 /* One scene object list: technique, stream, cull face, volume, kind, late page. */
 struct Object { uint32_t technique, stream, cull, volume, kind, late; };
 uint32_t scene(uint32_t number, const std::vector<Object>& objects) {
     const uint32_t at = kScene + number * 0x4000u, visible = at + 0x100u, list = at + 0x200u;
     store(at + 4, kSystem);
     store(at + 0x58, visible);
-    store(visible, at + 0x1F0u);
+    store(visible, at + kThread);
     store(visible + 0x28, list);
     store(list + 0x10, static_cast<uint32_t>(objects.size()));
     store(list + 0x18, 0);
@@ -192,7 +234,15 @@ void fixture_hold(void) {
     static const bool waits = [] { const char* mode = getenv("MS_LIST_WORKER"); return mode && *mode > '2'; }();
     if (!waits || std::this_thread::get_id() == mainThread) return;
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!(steps.load() & 1u) && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+    while (!(steps.load() & 1u) && !starting.load() && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+}
+/* PVSPPUThread::Wait on the main thread. */
+void fixture_wait(uint32_t thread) {
+    if (std::this_thread::get_id() != mainThread) { fprintf(stderr, "[fixture] a helper waits as the game\n"); std::_Exit(4); }
+    const uint32_t marker = static_cast<uint32_t>(vm_base[thread + 0x38]) << 8 | vm_base[thread + 0x39];
+    for (uint32_t lane = 0; lane < 6; lane++)
+        while ((static_cast<uint32_t>(vm_base[kOwner + 20 + 2 * lane]) << 8 | vm_base[kOwner + 21 + 2 * lane]) < marker) std::this_thread::yield();
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 /* An object of kind 3 draws another value in each call: mode 1 must report it. */
 uint32_t fixture_count(void) { static uint32_t n = 0; return ++n; }
@@ -283,11 +333,40 @@ int main() {
         start(motorstorm_world_objects, {{6, 1, 0x405, 1, 0, 0}, {6, 2, 0x404, 1, 2, 0}});
         call(motorstorm_occlusion_render, context(0, executor));
         if (counts) start(motorstorm_world_objects, {{7, 1, 0x404, 0, 3, 0}, {7, 1, 0x404, 0, 0, 0}});
+        /* Lists whose visibility job still runs, one of them again in the next frame without
+         * a new job. Every second time a frame also starts before the lists are submitted. */
+        {
+            const std::vector<Object> some = {{1, 7, 0x404, 1, 0, 0}, {2, 7, 0x405, 0, 0, 0}, {3, 7, 0x404, 0, 0, 0}};
+            const auto draw = [&](uint32_t at) { call(motorstorm_world_objects, context(at)); put.store(load(kCommands + 8) - kBuffer + bufferOffset); };
+            const uint32_t a = scene(number++, some), b = scene(number++, some), c = scene(number++, some);
+            visibility(a, 3, 300);
+            visibility(b, 2, 0);
+            visibility(c, 3, 2000);
+            draw(a);
+            draw(b);
+            draw(c);
+            list_worker_join();
+            frame_start();
+            draw(c); /* the next frame draws it again without a new job */
+            if (frame & 1u) {
+                const uint32_t d = scene(number++, some);
+                steps.store(0);
+                start(motorstorm_world_objects, {{4, 8, 0x404, 0, 1, 0}, {4, 8, 0x404, 0, 0, 0}}); /* the helpers are busy */
+                start(motorstorm_world_objects, {{5, 8, 0x404, 0, 1, 0}, {5, 8, 0x404, 0, 0, 0}});
+                visibility(d, 3, 100);
+                draw(d);
+                frame_start(); /* a frame that was not submitted */
+                steps.fetch_add(1);
+                draw(d);       /* again, without a new job */
+                draw(a);
+            }
+        }
         /* Every second frame has more lists than places. */
-        for (uint32_t i = 0; i < (frame & 1u ? 36u : 3u); i++) start(motorstorm_world_objects, {{i & 7u, i + 1, 0x404, i % 9 == 0, 0, 0}, {i & 3u, i + 1, 0x405, 0, 0, 0}});
+        for (uint32_t i = 0; i < (frame & 1u ? 70u : 3u); i++) start(motorstorm_world_objects, {{i & 7u, i + 1, 0x404, i % 9 == 0, 0, 0}, {i & 3u, i + 1, 0x405, 0, 0, 0}});
         emit(0x1808, frame);
         call(motorstorm_occlusion_render, context(0, executor));
         list_worker_join();
+        frame_start();
         put.store(load(kCommands + 8) - kBuffer + bufferOffset);
         submitted.store(true);
         reader.join();

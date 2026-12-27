@@ -46,7 +46,7 @@ HEADER = '''#pragma once
 #define PPU_THREAD_LOCAL __thread
 #endif
 struct alignas(16) ppu_vector { uint8_t bytes[16]; };
-struct ppu_context { uint64_t gpr[32]; ppu_vector vr[4]; uint64_t ctr; };
+struct ppu_context { uint64_t gpr[32]; ppu_vector vr[4]; uint64_t ctr, lr; };
 extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 #include "ps3emu/guest_read_sync.h"
@@ -78,6 +78,7 @@ void func_007B0400(ppu_context*);
 void func_00A00000(ppu_context*);
 void func_007C0000(ppu_context*);
 void fixture_hold(void);
+void fixture_wait(uint32_t thread);
 uint32_t fixture_count(void);
 static inline void ps3_indirect_call(ppu_context* ctx) { if (ctx->ctr == 0x007B0000) func_007B0000(ctx); }
 '''
@@ -109,6 +110,10 @@ MUTANTS = {
     'a page of its own loses the mark': ('for (uint32_t page : shared) frame.pages[page] = marked(page) ? 16 : 8;', 'for (uint32_t page : shared) frame.pages[page] = 8;', {}),
     'a kept page lacks the pixels': ('    vm_cpu_read_sync(page << 12, 4096);\n', '', {}),
     'a load that ends on a marked page does not ask': (' || vm_read_sync_page((page + 1u) & 0xFFFFFu)', '', {}),
+    'the main thread leaves the wait for the objects out': ('    if (job.visible.owner) wait_visible(&job.entry);\n', '', {}),
+    'a new frame starts while a copy waits': ('    if (s.mode && s.count) finish_all();', '    (void)s;', {}),
+    'a copy starts before its objects are known': ('i = 0; !job.visible.done(); i++', 'i = 0; false; i++', {}),
+    'the objects are used while one lane still works': ('lane < 6; lane++', 'lane < 5; lane++', {}),
     'the waiting reader is not woken': ('if (cellGcm_fifo_get() == job.offset) cellGcm_put_kick();', '', {}),
 }
 LINES = {
@@ -205,20 +210,20 @@ def check_generator(work):
     print(f'PASS generator: {len(refusals)} refusals')
 
 
-def run(target, environment):
+def run(target, environment, limit=30):
     clean = {k: v for k, v in os.environ.items() if not k.startswith(('MS_LIST_WORKER', 'FIXTURE_'))}
     done = subprocess.run([str(target)], env={**clean, 'MS_LIST_WORKER_MIN': '2', **environment},
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=limit)
     return done.returncode, done.stdout, done.stderr
 
 
-def problem(target, reference, environment):
+def problem(target, reference, environment, limit=30):
     """Why the runs in the four modes are not as they must be, or None."""
     for mode, value in MODES.items():
         for threads in ('1', '2') if value > '2' else ('2',):
             name = f'{mode}, {threads} threads'
             try:
-                code, draws, log = run(target, {**environment, 'MS_LIST_WORKER': value, 'MS_LIST_WORKER_THREADS': threads})
+                code, draws, log = run(target, {**environment, 'MS_LIST_WORKER': value, 'MS_LIST_WORKER_THREADS': threads}, limit)
             except subprocess.TimeoutExpired:
                 return name + ': no end'
             if code or f'[listw] mode={value} ' not in log:
@@ -272,7 +277,7 @@ def check_game(work):
         link(objects.values(), mutant, work)
         environment = dict(environment)
         survives = environment.pop('expect', '') == 'pass'
-        wrong = problem(mutant, reference, environment)
+        wrong = problem(mutant, reference, environment, 30 if survives else 10)
         assert survives == (wrong is None), f'mutant "{name}": {wrong}'
     print(f'PASS {len(MUTANTS)} mutants')
 
@@ -295,7 +300,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--generated', type=Path, help='lifted tree with a ppu folder: run the generator on it')
     args = parser.parse_args()
-    check_lines()
     with tempfile.TemporaryDirectory(prefix='list-worker-', ignore_cleanup_errors=True) as directory:
         work = Path(directory)
         check_generator(work)

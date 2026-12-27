@@ -979,17 +979,24 @@ them. Helper threads can run them instead. Build with
 end of the frame. The launcher sets `MS_LIST_WORKER` and
 `MS_LIST_WORKER_THREADS` and records them in `launch.json`. It also sets
 `GCM_PUT_KICK=1` and `GCM_FLIP_KICK=1`: with shorter work on the main thread the
-present thread sleeps when the title waits for it. Two more variables have no
+present thread sleeps when the title waits for it. Three more variables have no
 launcher option: `MS_LIST_WORKER_LISTS` selects the lists (1 shadow, 2 world,
-4 volumes; default 7) and `MS_LIST_WORKER_MIN` is the smallest number of objects
-that goes to a helper thread (default 24).
+4 volumes; default 7), `MS_LIST_WORKER_MIN` is the smallest number of objects
+that goes to a helper thread (default 2), and `MS_LIST_WORKER_LATE=0` lets the
+main thread wait for the visibility job of a list before it hands the list over
+(default 1: the helper thread waits, `parallel` only).
+
+Two helper threads are the best number on an i7-12700K. With three, The Mudpool
+had 0.28 % of its frames over 8.33 ms instead of 0.12 %: the main thread itself
+ran slower in short stretches.
 
 `native.err` has one `[listw]` report in 5 s. In `verify`, `wrong` must be 0.
 `compare` also reports a store of another thread to a page that the list wrote,
 such as the counters of the sound thread, so look at the address first. `stopped`
 counts the lists that called a function outside of the set; the main thread runs
 those again. `[listw] outside of the set: <address>` names each such function
-once. `start_us`, `wait_us` and `merge_us` are main thread time per frame. In
+once. `late` counts the lists that started before their visibility job was done.
+`start_us`, `wait_us` and `merge_us` are main thread time per frame. In
 `compare`, `marked` counts the used pages where a surface lay (the copy asks the
 renderer before it reads them), and `with another route` counts the used pages
 with a route that the copy does not follow. The second number must be 0.

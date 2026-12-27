@@ -87,7 +87,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr uint32_t kCommands = 0x10276F24u; /* GcKernel::ms_context: begin, end, current */
 constexpr uint32_t kStackTop = 0x0FF00000u, kStackSave = 0x20000u;
-constexpr uint32_t kArena = 0x70000000u, kSlotSize = 0x100000u, kSlots = 32u, kFrames = 3u;
+constexpr uint32_t kArena = 0x70000000u, kSlotSize = 0x100000u, kSlots = 64u, kFrames = 3u;
 /* Mode 4 has one more region of kSlots buffers for its second copies. */
 constexpr uint32_t kRenderSystem = 0x420u; /* bytes of RenderSystemATG that the fallback restores */
 constexpr uint32_t kUnbind = 0x007BC87Cu;
@@ -119,6 +119,23 @@ const uint8_t* guest_page(uint32_t page) {
 void note_page(uint32_t page);
 
 struct Miss { uint32_t address; };
+/* The visibility job of a list (PVSPPUThread: 1 at +0x20 while nobody has waited
+ * for it, its marker at +0x38 and its job queue at +0x3C). The queue is at the
+ * marker when the count of taken jobs and those of all six lanes reached it. */
+struct Visible {
+    uint32_t owner = 0, marker = 0;
+    bool done() const {
+        uint32_t least = half(owner + 18u);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        for (uint32_t lane = 0; lane < 6; lane++) {
+            const uint32_t active = half(owner + 20u + lane * 2u);
+            if (active < least) least = active;
+        }
+        std::atomic_thread_fence(std::memory_order_acquire); /* before the objects */
+        return least >= marker;
+    }
+    static uint32_t half(uint32_t ea) { return static_cast<uint32_t>(vm_base[ea]) << 8 | vm_base[ea + 1u]; }
+};
 struct Job {
     list_worker_frame frame{}; /* first: the lifted code gets a pointer to it */
     std::vector<uint32_t> claimed, shared; /* shared: the pages that the main thread copied for the worker */
@@ -128,6 +145,8 @@ struct Job {
     ppu_context entry{};
     uint32_t kind = 0, slot = 0, back = 0, system = 0, missed = 0, used = 0, csr = 0, cull = 0, offset = 0;
     std::vector<uint8_t> system_copy, stack_copy;
+    Visible visible;                /* the copy waits for this job, when it has an owner */
+    uint32_t objects = 0;           /* that it then found */
     uint32_t occlusion_from = 0;    /* the count at the start of the list */
     std::vector<uint8_t> occlusion; /* what the list registered */
     std::vector<uint8_t> table;     /* the game's table at the start, with the count */
@@ -212,7 +231,8 @@ struct State {
     const int mode = setting("MS_LIST_WORKER", 0, 0, 4);
     const int lists = setting("MS_LIST_WORKER_LISTS", 7, 1, 7); /* 1 shadow, 2 world, 4 occlusion volumes */
     const int threads = setting("MS_LIST_WORKER_THREADS", 2, 1, 8);
-    const uint32_t minimum = static_cast<uint32_t>(setting("MS_LIST_WORKER_MIN", 24, 0, 100000)); /* objects of a list that is worth a start */
+    const uint32_t minimum = static_cast<uint32_t>(setting("MS_LIST_WORKER_MIN", 2, 0, 100000)); /* objects of a list that is worth a start */
+    const bool late = setting("MS_LIST_WORKER_LATE", 1, 0, 1); /* the helper waits for the visibility job, not the main thread */
     bool opened = false, failed = false;
     uint32_t io = 0, scratch = 0, frame = 0, count = 0;
     uint32_t base = 1; /* list_worker_active is base + count */
@@ -232,7 +252,7 @@ struct State {
     std::atomic<uint32_t> queued{0}, taken{0}, sleeping{0};
     /* the [listw] report */
     Clock::time_point last{};
-    uint32_t runs[kKindCount]{}, wrong[kKindCount]{}, stopped = 0, frames = 0, shares = 0, passes = 0;
+    uint32_t runs[kKindCount]{}, wrong[kKindCount]{}, stopped = 0, frames = 0, shares = 0, passes = 0, late_starts = 0;
     double copy_time[kKindCount]{}, game_time[kKindCount]{}, start_time = 0, wait_time = 0, merge_time = 0;
     uint64_t words[kKindCount]{}, pages[kKindCount]{};
 };
@@ -330,6 +350,7 @@ bool take_volumes(Job& job) {
     return true;
 }
 
+uint32_t object_count(ppu_context* ctx);
 /* The copy, on any thread. The page map must be ready. */
 void run_copy(Job& job, bool unbind) {
     const Clock::time_point t0 = Clock::now();
@@ -338,6 +359,13 @@ void run_copy(Job& job, bool unbind) {
     ppu_context* c = &job.frame.context;
     int result = 2;
     try {
+        if (job.visible.owner) {
+            for (int i = 0; !job.visible.done(); i++) {
+                for (int n = 0; n < 16; n++) _mm_pause();
+                if (i > 2000) std::this_thread::yield();
+            }
+            job.objects = object_count(&job.entry);
+        }
         if (job.kind == kOcclusionKind && !take_volumes(job)) throw Miss{0};
         find(kKinds[job.kind].address)(c);
         drain(c);
@@ -454,6 +482,18 @@ void wait_visible(ppu_context* ctx) {
     c.gpr[3] = load(vm_base, load(vm_base, static_cast<uint32_t>(ctx->gpr[3]) + 0x58u));
     func_0087D278(&c);
     drain(&c);
+}
+/* The visibility job of the list while it still runs. */
+Visible visible_job(ppu_context* ctx) {
+    Visible visible;
+    const uint32_t thread = load(vm_base, load(vm_base, static_cast<uint32_t>(ctx->gpr[3]) + 0x58u));
+    if (load(vm_base, thread + 0x20u) != 1u) return visible;
+    const uint32_t queue = load(vm_base, thread + 0x3Cu);
+    if (!queue) return visible;
+    visible.marker = Visible::half(thread + 0x38u);
+    visible.owner = load(vm_base, queue + 4u);
+    if (visible.owner && visible.done()) visible.owner = 0;
+    return visible;
 }
 void unbind_current(ppu_context* ctx, uint32_t system) {
     const uint32_t technique = load(vm_base, system + 0x24u);
@@ -576,6 +616,9 @@ void run_original(Job& job) {
 
 void finish(Job& job) {
     State& s = state();
+    /* The game's own wait for a visibility job that still ran at the start: the next
+     * time that the game draws the list it must not find that job. */
+    if (job.visible.owner) wait_visible(&job.entry);
     const Clock::time_point t0 = Clock::now();
     /* The main thread runs waiting copies itself, so few helpers are no loss. */
     while (job.state.load(std::memory_order_acquire) == 1)
@@ -598,6 +641,10 @@ void finish(Job& job) {
         s.copy_time[job.kind] += job.time;
         s.words[job.kind] += (job.used - job.slot) / 4;
     }
+    if (job.visible.owner && object_count(&job.entry) != job.objects) {
+        static int shown;
+        if (shown++ < 20) fprintf(stderr, "[listw] WRONG late %s: %u objects, at rest %u\n", kKinds[job.kind].name, job.objects, object_count(&job.entry));
+    }
     s.runs[job.kind]++;
     job.finished = true;
     job.state.store(0);
@@ -619,9 +666,18 @@ void finish_all() {
 
 bool start(ppu_context* ctx, uint32_t kind) {
     State& s = state();
-    if (kind < kLists) wait_visible(ctx);
     const uint32_t current = load(vm_base, kCommands + 8u);
-    if (s.count == kSlots || current + 0x1000u > load(vm_base, kCommands + 4u) || (kind < kLists && object_count(ctx) < s.minimum)) return false;
+    if (s.count == kSlots || current + 0x1000u > load(vm_base, kCommands + 4u)) return false;
+    /* While the visibility job runs, the number of objects is not known: the helper waits for it. */
+    Visible visible;
+    if (kind < kLists) {
+        if (s.late && s.mode == 3) visible = visible_job(ctx);
+        if (!visible.owner) {
+            wait_visible(ctx);
+            if (object_count(ctx) < s.minimum) return false;
+        }
+        s.late_starts += visible.owner != 0;
+    }
     const Clock::time_point t0 = Clock::now();
     Job& job = s.jobs[s.count];
     const uint32_t system = system_of(ctx, kind);
@@ -633,6 +689,7 @@ bool start(ppu_context* ctx, uint32_t kind) {
         run_copy(check, true);
     }
     prepare(job, ctx, kind, s.frame % kFrames, s.count);
+    job.visible = visible;
     const uint32_t stack = static_cast<uint32_t>(ctx->gpr[1]);
     job.system_copy.assign(vm_base + job.system, vm_base + job.system + kRenderSystem);
     job.stack_copy.assign(vm_base + stack, vm_base + kStackTop);
@@ -734,6 +791,16 @@ void motorstorm_occlusion_render(ppu_context* ctx) {
     game_original_occlusion_render(ctx);
 }
 
+/* Before the game starts a frame (frame_time.cpp). It does not submit every frame.
+ * The start of the next one starts the counters of the job queue again
+ * (evo::kernel::frameStart 0x673918): a helper that waits for a visibility job and
+ * did not look before that would wait forever. The game also changes and frees the
+ * objects that the lists still read. */
+void list_worker_frame_start() {
+    State& s = state();
+    if (s.mode && s.count) finish_all();
+}
+
 /* Before the main thread submits the frame (frame_submit.cpp). */
 void list_worker_join() {
     State& s = state();
@@ -751,10 +818,10 @@ void list_worker_join() {
             fprintf(stderr, "[listw] %s runs=%u wrong=%u words=%llu pages=%llu copy_us=%.0f game_us=%.0f\n", kKinds[k].name, s.runs[k], s.wrong[k],
                     static_cast<unsigned long long>(s.words[k] / s.runs[k]), static_cast<unsigned long long>(s.pages[k] / s.runs[k]), s.copy_time[k] / s.runs[k], s.game_time[k] / s.runs[k]);
     if (s.runs[0] + s.runs[1])
-        fprintf(stderr, "[listw] frames=%u stopped=%u start_us=%.0f wait_us=%.0f merge_us=%.0f shares=%u passes=%u\n", s.frames, s.stopped, s.start_time / s.frames, s.wait_time / s.frames, s.merge_time / s.frames, s.shares / s.frames, s.passes / s.frames);
+        fprintf(stderr, "[listw] frames=%u stopped=%u start_us=%.0f wait_us=%.0f merge_us=%.0f shares=%u passes=%u late=%u\n", s.frames, s.stopped, s.start_time / s.frames, s.wait_time / s.frames, s.merge_time / s.frames, s.shares / s.frames, s.passes / s.frames, s.late_starts);
     if (s.mode == 1 && s.opened && !s.failed) report_routes();
     s.last = now;
-    s.frames = s.stopped = s.shares = s.passes = 0;
+    s.frames = s.stopped = s.shares = s.passes = s.late_starts = 0;
     s.start_time = s.wait_time = s.merge_time = 0;
     for (uint32_t k = 0; k < kKindCount; k++) { s.runs[k] = 0; s.copy_time[k] = s.game_time[k] = 0; s.words[k] = s.pages[k] = 0; }
 }

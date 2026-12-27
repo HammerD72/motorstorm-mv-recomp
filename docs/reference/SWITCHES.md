@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1125 switch names in 4 tables.
-423 rows have a complete mention. 702 rows have none.
+Scan result: 1126 switch names in 4 tables.
+424 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -533,20 +533,21 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:171 |  |  |
 | `MS_AI_DRIVE` | env | src/motorstorm/ai_drive.cpp:33 |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
-| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:163 |  | `docs/OPERATIONS.md` |
-| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:176 |  | `docs/OPERATIONS.md` |
+| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:166 |  | `docs/OPERATIONS.md` |
+| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:179 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
-| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:67 |  | `docs/OPERATIONS.md` |
-| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:81 |  | `docs/OPERATIONS.md` |
-| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:39 |  | `docs/BUILDING.md` |
-| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:150 |  | `docs/OPERATIONS.md` |
+| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:70 |  | `docs/OPERATIONS.md` |
+| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:84 |  | `docs/OPERATIONS.md` |
+| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:42 |  | `docs/BUILDING.md` |
+| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:153 |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
-| `MS_LIST_WORKER` | env | src/motorstorm/list_worker.cpp:212 |  | `docs/BUILDING.md` |
-| `MS_LIST_WORKER_LISTS` | env | src/motorstorm/list_worker.cpp:213 |  | `docs/OPERATIONS.md` |
-| `MS_LIST_WORKER_MIN` | env | src/motorstorm/list_worker.cpp:215 |  | `docs/OPERATIONS.md` |
-| `MS_LIST_WORKER_THREADS` | env | src/motorstorm/list_worker.cpp:214 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER` | env | src/motorstorm/list_worker.cpp:231 |  | `docs/BUILDING.md` |
+| `MS_LIST_WORKER_LATE` | env | src/motorstorm/list_worker.cpp:235 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_LISTS` | env | src/motorstorm/list_worker.cpp:232 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_MIN` | env | src/motorstorm/list_worker.cpp:234 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_THREADS` | env | src/motorstorm/list_worker.cpp:233 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |
@@ -570,8 +571,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:357 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:145 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:59 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:103 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:116 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:106 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:119 |  | `docs/OPERATIONS.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:490 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10289 |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3519 |  | `docs/VENDOR.md` |

@@ -9,8 +9,14 @@ void func_006C379C(ppu_context* ctx) { motorstorm_shadow_objects(ctx); }
 void func_006C6C5C(ppu_context* ctx) { motorstorm_world_objects(ctx); }
 void func_0074ED74(ppu_context* ctx) { motorstorm_occlusion_render(ctx); }
 
+/* PVSPPUThread::Wait(r3 thread): only the main thread may come here */
 void func_0087D278(ppu_context* ctx) {
-    (void)ctx;
+    const uint32_t thread = static_cast<uint32_t>(ctx->gpr[3]);
+    if (vm_read32(thread + 0x20) != 1) return;
+    fixture_wait(thread);
+    vm_write32(thread + 0x20, 0);
+    vm_write32(thread + 0x38, 0);
+    vm_write32(thread + 0x3C, 0);
 }
 
 /* emit(r3 method, r4 value) */

@@ -1159,13 +1159,24 @@ second copy of each function that the lists can call. The addresses are in
 through a page map (`list_worker_memory.h`). The first store to a page makes an
 own page for this list, in a second 4 GB reservation. So the copy changes no
 guest memory. Its command words go to a buffer of 1 MB at `0x70000000` that the
-RSX can read. A frame has 32 places for lists, and three frames have their own
+RSX can read. A frame has 64 places for lists, and three frames have their own
 buffers.
 
 The order. The main thread puts a JUMP to the buffer into its command list. The
 first word of the buffer is a JUMP to itself, which holds the FIFO walker until
 the copy is ready. The buffer ends with a JUMP back. The hook of the frame submit
 waits for all lists of the frame before `put` moves.
+
+The visibility job. An SPU job writes the visible objects of a list, and the game
+waits for it when it draws the list (`PVSPPUThread::Wait`, `0x87D278`). A list
+whose job still runs goes to a helper thread at once, and that thread waits: it
+reads the counters of the job queue until they reach the marker of the job, and
+only then counts the objects. The main thread still calls the wait of the game,
+at the end of the frame. Without it the game keeps the job as running, and a
+frame that draws the list again without a new job waits for a marker of the
+frame before. `evo::kernel::frameStart` (`0x673918`) has started the counters
+again by then, so that wait never ends. For the same reason all lists end before
+the game starts a frame, also when it did not submit the last one.
 
 The state. The main thread unbinds the technique before a list and forgets the
 remembered streams, index buffer and textures. The copy ends unbound and with the
