@@ -98,6 +98,8 @@ static void cpu_surface_capture(D3D12DrawRecord* dr)
     dr->cpu_address[0] = s_test_rt_addr;
     dr->cpu_pitch[0] = s_test_rt_pitch;
 }
+/* No reader of the game thread runs here, so nothing looks at the extent count. */
+static void cpu_surface_extents_step(void) { }
 static int deform_capture_open(int which) { (void)which; return 0; }
 static void deform_capture_record(int which, const D3D12DrawRecord* dr, const rsx_state* st,
                                   u32 first, u32 count, int indexed)
