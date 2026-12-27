@@ -6816,7 +6816,8 @@ the CPU deformation buffer on):
 | with all four parts | 0, 0, 0 and 1 wait, 5 ms (4 races) | 0, 1, 0 and 0 waits, 7 ms (4 races) |
 
 Of the two waits that are left, one used up its 16 tries and one read a range
-that a recorded draw targets. This branch on `main` 01cc0cb7, three races each on
-Coyote Rage with the car standing: 105.0, 106.9 and 107.5 fps before, 108.9,
-111.2 and 113.8 fps after. The frames over 16.7 ms stay the same there (15, 14, 11
-and 12, 18, 12): other work makes them.
+that a recorded draw targets. On `main` 01cc0cb7 (the builds hold other new
+features too, all switched off), three races each on Coyote Rage with the car
+standing: 105.0, 106.9 and 107.5 fps before, 108.9, 111.2 and 113.8 fps after.
+The frames over 16.7 ms stay the same there (15, 14, 11 and 12, 18, 12): other
+work makes them.
