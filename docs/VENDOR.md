@@ -11,6 +11,14 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Wake the FIFO walker on submit (#430)
+
+Carry [db8476bc33](https://github.com/robbe1912/ps3recomp/commit/db8476bc33f1072e71d78ffec25076e0a2343891)
+from `perf/430-put-kick` on `combined` at `adbfef708c`.
+This adapts HammerD72's #571. It publishes the event atomically and reads
+the published GET after GCM setup. A pending flip keeps the timer wait.
+The switch defaults to off. No measured game result for this port.
+
 ## Screen capture after a draw drain (#430)
 
 Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.

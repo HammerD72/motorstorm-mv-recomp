@@ -999,6 +999,26 @@ and the launcher lines.
 
 Measured result: none. No run yet.
 
+### Wake the FIFO walker at the frame submit
+
+The present thread walks the FIFO and sleeps in slices of 1 ms between two
+drains. The title builds a frame in its own command buffer. At the end of the
+frame `0xC8F9F0` links that buffer into the ring and stores `put`, once per
+frame. The store signals nothing, so the walker starts up to 1 ms late. The
+title waits for the frame before it, so this delay also reaches the main thread.
+
+`scripts/run.py --put-kick` sets `GCM_PUT_KICK=1`:
+
+- A hook on `0xC8F9F0` (`src/motorstorm/frame_submit.cpp`) signals the kick
+  event of the walker after the store.
+- After a present, the walker can start the next queued frame without a wait.
+  It waits if a flip is pending or the queue stops at the same word twice.
+
+The option needs a build with `--frame-time` (the default). The default is off.
+The slice of 1 ms stays: it covers a store of `put` from any other place.
+
+`python scripts/check_gcm_put_kick.py` checks both parts with ten mutants.
+
 ### Minimum flip interval at the take (issue 430)
 
 With `GCM_FLIP_AT_TAKE` (`--prompt-flip`, or `--fps-limit`) the frame clock
