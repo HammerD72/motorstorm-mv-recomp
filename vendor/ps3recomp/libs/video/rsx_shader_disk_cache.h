@@ -12,7 +12,16 @@
 #define RSX_SHADER_DISK_SOURCE_MAX (1024u*1024u)
 #define RSX_SHADER_DISK_BLOB_MAX (16u*1024u*1024u)
 #define RSX_SHADER_DISK_HEADER 120u
-typedef struct { wchar_t directory[1024];unsigned char compiler[32];int enabled;SRWLOCK io; } rsx_shader_disk_cache;
+/* The bytes of one file of the cache, as they were at the preload. */
+typedef struct { unsigned char hash[32];unsigned char* bytes;size_t size; } rsx_shader_disk_image;
+#ifndef RSX_SHADER_DISK_IMAGES
+#define RSX_SHADER_DISK_IMAGES 4096u                    /* files at most, a power of two; the table has twice the places */
+#endif
+#define RSX_SHADER_DISK_IMAGE_BYTES (64u*1024u*1024u)   /* of all of them */
+typedef struct {
+    wchar_t directory[1024];unsigned char compiler[32];int enabled;SRWLOCK io;
+    rsx_shader_disk_image* images;unsigned image_count,changes;size_t image_bytes;   /* under io; changes: stores and removes */
+} rsx_shader_disk_cache;
 static INIT_ONCE rsx_disk_hash_once=INIT_ONCE_STATIC_INIT;
 static BCRYPT_ALG_HANDLE rsx_disk_algorithm;
 static volatile LONG64 rsx_disk_temp_counter;
@@ -152,6 +161,82 @@ static int rsx_disk_write(HANDLE file,const void* data,size_t size)
   if(size>MAXDWORD)return rsx_disk_error(ERROR_INVALID_PARAMETER);
   if(!WriteFile(file,data,(DWORD)size,&n,NULL))return 0;
   return n==size?1:rsx_disk_error(ERROR_WRITE_FAULT); }
+/* The place of a hash in the table, or its first empty place. Called with the lock. */
+static rsx_shader_disk_image* rsx_shader_disk_image_at(const rsx_shader_disk_cache* c,const unsigned char hash[32])
+{
+    unsigned at=rsx_disk_u32(hash)&(2u*RSX_SHADER_DISK_IMAGES-1u);
+    while(c->images[at].bytes && memcmp(c->images[at].hash,hash,32))at=(at+1u)&(2u*RSX_SHADER_DISK_IMAGES-1u);
+    return &c->images[at];
+}
+/* Called with the lock, for a file that changes or goes. Its image goes too:
+ * later loads read the disk. The place stays in use, so that the search for
+ * other hashes passes it. */
+static void rsx_shader_disk_image_drop(rsx_shader_disk_cache* c,const unsigned char hash[32])
+{
+    c->changes++;if(!c->images)return;
+    rsx_shader_disk_image* image=rsx_shader_disk_image_at(c,hash);
+    if(image->bytes)image->size=0;
+}
+/* The checks of a load, on the bytes of a whole file. */
+static int rsx_shader_disk_image_blob(const rsx_shader_disk_cache* c,const rsx_shader_disk_image* image,
+                                      const unsigned char* key,size_t key_bytes,unsigned char** output,size_t* output_bytes)
+{
+    const unsigned char* p=image->bytes;unsigned char check[32];
+    if(!p || image->size<=RSX_SHADER_DISK_HEADER+key_bytes)return 0;
+    const size_t blob_bytes=image->size-RSX_SHADER_DISK_HEADER-key_bytes;const unsigned char* blob=p+RSX_SHADER_DISK_HEADER+key_bytes;
+    if(memcmp(p,"RSXDXB02",8) || rsx_disk_u32(p+8)!=2 || rsx_disk_u32(p+12) || rsx_disk_u32(p+16)!=key_bytes ||
+       rsx_disk_u32(p+20)!=blob_bytes || blob_bytes>RSX_SHADER_DISK_BLOB_MAX || memcmp(p+24,image->hash,32) ||
+       memcmp(p+88,c->compiler,32) || memcmp(p+RSX_SHADER_DISK_HEADER,key,key_bytes) ||
+       !rsx_shader_digest(blob,blob_bytes,check) || memcmp(check,p+56,32) || !rsx_shader_disk_dxbc(blob,blob_bytes))return 0;
+    unsigned char* copy=(unsigned char*)malloc(blob_bytes);if(!copy)return 0;
+    memcpy(copy,blob,blob_bytes);*output=copy;*output_bytes=blob_bytes;return 1;
+}
+static int rsx_shader_disk_hex(const wchar_t* name,unsigned char hash[32])
+{
+    if(wcslen(name)!=68 || wcscmp(name+64,L".bin"))return 0;
+    for(unsigned i=0;i<64;i++){
+        const wchar_t h=name[i];const int v=h>=L'0' && h<=L'9'?h-L'0':h>=L'a' && h<=L'f'?h-L'a'+10:-1;
+        if(v<0)return 0;
+        if(i&1u)hash[i/2]=(unsigned char)(hash[i/2]|v);else hash[i/2]=(unsigned char)(v<<4);
+    }
+    return 1;
+}
+/* Any thread. Reads the files of the cache into memory. The first open of a
+ * file can take several milliseconds, and a load happens on the render thread
+ * in the frame that draws a program for the first time. Returns the number of
+ * files. A load still checks every byte of the image. */
+static unsigned rsx_shader_disk_preload(rsx_shader_disk_cache* c)
+{
+    if(!c || !c->enabled || c->images)return 0;
+    const size_t n=wcslen(c->directory);wchar_t path[1200];if(n>900)return 0;
+    memcpy(path,c->directory,n*sizeof(wchar_t));memcpy(path+n,L"\\*.bin",7*sizeof(wchar_t));
+    rsx_shader_disk_image* images=(rsx_shader_disk_image*)calloc(2u*RSX_SHADER_DISK_IMAGES,sizeof *images);if(!images)return 0;
+    AcquireSRWLockExclusive(&c->io);c->images=images;ReleaseSRWLockExclusive(&c->io);
+    WIN32_FIND_DATAW found;HANDLE search=FindFirstFileW(path,&found);if(search==INVALID_HANDLE_VALUE)return 0;
+    unsigned count=0;
+    do {
+        unsigned char hash[32];const size_t size=found.nFileSizeLow;
+        if((found.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) || found.nFileSizeHigh ||
+           size<=RSX_SHADER_DISK_HEADER || size>RSX_SHADER_DISK_IMAGE_BYTES-c->image_bytes || !rsx_shader_disk_hex(found.cFileName,hash))continue;
+        unsigned char* bytes=(unsigned char*)malloc(size);if(!bytes)break;
+        memcpy(path+n+1,found.cFileName,69*sizeof(wchar_t));
+        AcquireSRWLockShared(&c->io);const unsigned changes=c->changes;
+        HANDLE file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,NULL);
+        LARGE_INTEGER now;const int read=file!=INVALID_HANDLE_VALUE && GetFileSizeEx(file,&now) && now.QuadPart==(LONGLONG)size &&
+            rsx_disk_read(file,bytes,size) && !memcmp(bytes,"RSXDXB02",8) && !memcmp(bytes+24,hash,32) && !memcmp(bytes+88,c->compiler,32);
+        if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
+        ReleaseSRWLockShared(&c->io);
+        if(!read){free(bytes);continue;}
+        /* A store or a remove since the read can mean this file: it stays on the disk only. */
+        AcquireSRWLockExclusive(&c->io);
+        rsx_shader_disk_image* image=rsx_shader_disk_image_at(c,hash);
+        if(!image->bytes && c->changes==changes){memcpy(image->hash,hash,32);image->bytes=bytes;image->size=size;c->image_count++;c->image_bytes+=size;count++;bytes=NULL;}
+        ReleaseSRWLockExclusive(&c->io);
+        free(bytes);
+    } while(count<RSX_SHADER_DISK_IMAGES && FindNextFileW(search,&found));
+    FindClose(search);return count;
+}
 static int rsx_shader_disk_load(rsx_shader_disk_cache* c,const rsx_shader_key* k,
                                 void** output,size_t* output_bytes)
 {
@@ -160,6 +245,9 @@ static int rsx_shader_disk_load(rsx_shader_disk_cache* c,const rsx_shader_key* k
     size_t key_bytes=0;wchar_t path[1200];HANDLE file=INVALID_HANDLE_VALUE;int ok=0,locked=0;
     if(!rsx_shader_disk_key(c,k,&key,&key_bytes,digest) || !rsx_shader_disk_path(c,digest,path))goto done;
     AcquireSRWLockShared(&c->io);locked=1;
+    if(c->images && rsx_shader_disk_image_blob(c,rsx_shader_disk_image_at(c,digest),key,key_bytes,&blob,output_bytes)){
+        *output=blob;blob=NULL;ok=1;goto done;
+    }
     file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,
                      FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
     if(file==INVALID_HANDLE_VALUE)goto done;
@@ -215,6 +303,7 @@ static int rsx_shader_disk_store(rsx_shader_disk_cache* c,const rsx_shader_key* 
          * is a disposable-cache miss, with the previous checked file retained. */
         AcquireSRWLockExclusive(&c->io);
         ok=MoveFileExW(temporary,path,MOVEFILE_REPLACE_EXISTING)!=0;
+        if(ok)rsx_shader_disk_image_drop(c,digest);
         if(!ok)error=GetLastError();
         ReleaseSRWLockExclusive(&c->io);
     }
@@ -228,7 +317,7 @@ static void rsx_shader_disk_remove(rsx_shader_disk_cache* c,const rsx_shader_key
 {
     unsigned char* key=NULL,digest[32];size_t size=0;wchar_t path[1200];
     if(rsx_shader_disk_key(c,k,&key,&size,digest) && rsx_shader_disk_path(c,digest,path)){
-        AcquireSRWLockExclusive(&c->io);DeleteFileW(path);ReleaseSRWLockExclusive(&c->io);
+        AcquireSRWLockExclusive(&c->io);DeleteFileW(path);rsx_shader_disk_image_drop(c,digest);ReleaseSRWLockExclusive(&c->io);
     }
     free(key);
 }

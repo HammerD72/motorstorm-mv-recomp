@@ -58,6 +58,24 @@ def main():
  mutant=out/'mutant-integrity';mutant.mkdir();h=(video/'rsx_shader_disk_cache.h').read_text(encoding='utf-8');needle='memcmp(check,header+56,32)';assert needle in h
  (mutant/'rsx_shader_disk_cache.h').write_text(h.replace(needle,'0'),encoding='utf-8')
  broken=build(fixtures/'rsx_shader_disk_cache.c','broken-integrity',['d3dcompiler','bcrypt'],first=[mutant]);cache=out/'integrity-cache';cache.mkdir();run([broken,cache],1)
+ # RSX_SHADER_PRELOAD=1: the files in memory, and each rule of it broken once.
+ exe=build(fixtures/'rsx_shader_preload.c','preload',['d3dcompiler','bcrypt']);cache=out/'preload-cache';cache.mkdir();run([exe,cache])
+ h=(video/'rsx_shader_disk_cache.h').read_text(encoding='utf-8')
+ for name,needle,change in [
+  ('key','memcmp(p+RSX_SHADER_DISK_HEADER,key,key_bytes)','0'),
+  ('payload','memcmp(check,p+56,32)','0'),
+  ('keeps-removed','c->changes++;if(!c->images)return;','c->changes++;return;'),
+  ('ignores-changes',' && c->changes==changes',''),
+  ('frees-place','if(image->bytes)image->size=0;','if(image->bytes){image->size=0;image->bytes=NULL;}'),
+  ('first-place','while(c->images[at].bytes && memcmp(c->images[at].hash,hash,32))','while(0)'),
+  ('any-compiler',' && !memcmp(bytes+88,c->compiler,32)',''),
+  ('any-name',' && !memcmp(bytes+24,hash,32)',''),
+  ('no-limit','while(count<RSX_SHADER_DISK_IMAGES && FindNextFileW','while(FindNextFileW')]:
+  assert h.count(needle)==1,needle
+  mutant=out/('mutant-preload-'+name);mutant.mkdir();(mutant/'rsx_shader_disk_cache.h').write_text(h.replace(needle,change),encoding='utf-8')
+  broken=build(fixtures/'rsx_shader_preload.c','broken-preload-'+name,['d3dcompiler','bcrypt'],first=[mutant]);cache=out/('preload-cache-'+name);cache.mkdir()
+  q=run([broken,cache],1);assert 'FAIL line=' in q.stderr;print('PASS preload mutant',name,'rejected:',q.stderr.strip()[:120])
+ run([out/'adapter.exe',out/'adapter-cache'/'nested','preload'])
  # Actual Windows workers, shutdown/leases and exact bounded prefetch identities.
  exe=build(fixtures/'rsx_fxc_pool.c','pool');run([exe])
  exe=build(fixtures/'rsx_prefetch_seen.c','prefetch',sources=[video/'rsx_fp_decompiler.c']);run([exe])

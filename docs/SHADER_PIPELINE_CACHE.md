@@ -30,6 +30,7 @@ Run the authored Windows checks with Python and a configured Windows compiler:
 python tests/check_shader_pipeline.py --cc clang-cl in the runtime, or
 python scripts/check_shader_pipeline.py --cc clang-cl in the curated game.
 They cover exact keys, compiler changes, corrupt entries, concurrent replacement,
+the files in memory (nine broken rules are rejected),
 a 65 MiB authored executable and a distinct executable sharing one compiler,
 once-only failure logs, quiet disablement, actual coordinator provenance and
 PSO recovery, and deliberately broken import-thunk/integrity/recovery controls.
@@ -40,6 +41,30 @@ These tests establish storage/recovery behavior, not a native game deadline or
 minimum FPS. The prior R48 owner runs motivate this port; the new public source
 candidate still requires owner acceptance. Readable-span caching and unrelated
 renderer fixes are outside this change.
+
+## The files in memory (RSX_SHADER_PRELOAD)
+
+The first open of a cache file in a session can take several milliseconds. The
+file system reads its directory entry and the file, and a virus scanner may
+look at it. The load happens on the render thread, in the frame that draws the
+program for the first time. At a race start several programs come together.
+
+RSX_SHADER_PRELOAD=1 (default off) starts a thread of low priority with the
+cache. It reads every file of this compiler into memory, at most 4096 files and
+64 MiB. A load then copies its bytes from memory and opens no file. It makes the
+same checks as for a file: the complete key, the lengths, the DXBC bounds and
+the payload SHA256. Bytes that fail a check do not answer, and the load reads the
+file. A program that a file has, but memory does not, comes from the file too.
+
+A store and a removal drop the image of their file, so a program that the driver
+refused does not come back from memory. A file that changed between its read and
+its entry is not entered. One line reports the result:
+
+    [SHADERPRELOAD] files=357 bytes=10874877 ms=414
+
+Measured with the cache of MotorStorm (i7-12700K, 357 files, 10.9 MB): 0.41 s in
+the first run of a test program, 0.02 s in the second one, and
+0.018 ms for a load from memory.
 
 ## Compile-only workers and prefetch
 
