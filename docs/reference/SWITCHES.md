@@ -543,10 +543,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
-| `MS_LIST_WORKER` | env | src/motorstorm/list_worker.cpp:211 |  | `docs/BUILDING.md` |
-| `MS_LIST_WORKER_LISTS` | env | src/motorstorm/list_worker.cpp:212 |  | `docs/OPERATIONS.md` |
-| `MS_LIST_WORKER_MIN` | env | src/motorstorm/list_worker.cpp:214 |  | `docs/OPERATIONS.md` |
-| `MS_LIST_WORKER_THREADS` | env | src/motorstorm/list_worker.cpp:213 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER` | env | src/motorstorm/list_worker.cpp:212 |  | `docs/BUILDING.md` |
+| `MS_LIST_WORKER_LISTS` | env | src/motorstorm/list_worker.cpp:213 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_MIN` | env | src/motorstorm/list_worker.cpp:215 |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_THREADS` | env | src/motorstorm/list_worker.cpp:214 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |
