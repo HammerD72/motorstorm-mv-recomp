@@ -29,7 +29,9 @@ typedef struct shader_prepare_job {
 } shader_prepare_job;
 static struct {
     CRITICAL_SECTION lock;CONDITION_VARIABLE work,done;
-    HANDLE threads[RSX_SHADER_PREPARE_THREADS_MAX];unsigned count,stopping,busy;
+    HANDLE threads[RSX_SHADER_PREPARE_THREADS_MAX];
+    _Atomic unsigned count; /* Publish the worker handles and lock together. */
+    unsigned stopping,busy;
     struct {shader_prepare_job *head,*tail;} list[2]; /* 1: found ahead of time, waits for all of 0 */
     uint64_t compiling[RSX_SHADER_PREPARE_THREADS_MAX]; /* key hash, 0 = none */
     uint64_t seen[RSX_SHADER_PREPARE_SEEN];unsigned seen_count;
@@ -49,8 +51,12 @@ static int shader_prepare_remember(uint64_t id)
         uint64_t* slot=&s_shader_prepare.seen[i&(RSX_SHADER_PREPARE_SEEN-1u)];
         if(*slot==id)return 0;
         if(!*slot){
-            if(s_shader_prepare.seen_count>=RSX_SHADER_PREPARE_SEEN*3u/4u)return 0;
-            *slot=id;s_shader_prepare.seen_count++;return 1;
+            const unsigned limit=RSX_SHADER_PREPARE_SEEN*3u/4u;
+            if(s_shader_prepare.seen_count>=limit)return 0;
+            *slot=id;
+            if(++s_shader_prepare.seen_count==limit)
+                fprintf(stderr,"[SHADERPREP] program limit=%u; new programs compile at draw\n",limit);
+            return 1;
         }
     }
     return 0;
@@ -170,11 +176,13 @@ static BOOL CALLBACK shader_prepare_initialize(PINIT_ONCE once,PVOID arg,PVOID* 
     unsigned count=rsx_fxc_default_threads(info.dwNumberOfProcessors);
     InitializeCriticalSection(&s_shader_prepare.lock);
     InitializeConditionVariable(&s_shader_prepare.work);InitializeConditionVariable(&s_shader_prepare.done);
-    for(unsigned i=0;i<count;i++){
-        HANDLE t=CreateThread(NULL,0,shader_prepare_worker,(LPVOID)(uintptr_t)i,0,NULL);
+    unsigned started=0;
+    for(;started<count;started++){
+        HANDLE t=CreateThread(NULL,0,shader_prepare_worker,(LPVOID)(uintptr_t)started,0,NULL);
         if(!t)break;
-        SetThreadPriority(t,THREAD_PRIORITY_LOWEST);s_shader_prepare.threads[s_shader_prepare.count++]=t;
+        SetThreadPriority(t,THREAD_PRIORITY_LOWEST);s_shader_prepare.threads[started]=t;
     }
+    s_shader_prepare.count=started;
     fprintf(stderr,"[SHADERPREP] on: threads=%u\n",s_shader_prepare.count);
     return TRUE;
 }
@@ -261,18 +269,19 @@ int rsx_shader_prepare_vertex(const void* ucode,u32 max_bytes,u32 slot)
     for(u32 i=0;i<job->bytes;i++){id^=job->ucode[i];id*=1099511628211ull;}
     return shader_prepare_queue(job,id);
 }
-/* Renderer: a worker may be compiling this very text. Waiting for it ends no
- * later than a second compile would; the caller then reads the disk cache. */
+/* A wake for a different program must not restart the renderer timeout. */
 static int shader_prepare_wait(const rsx_shader_key* key)
 {
     if(!s_shader_prepare.count)return 0;
     uint64_t hash=shader_prepare_nonzero(rsx_shader_key_hash(key));int waited=0;
+    ULONGLONG deadline=0;
     EnterCriticalSection(&s_shader_prepare.lock);
     for(;;){
         unsigned i=0;while(i<s_shader_prepare.count && s_shader_prepare.compiling[i]!=hash)i++;
         if(i==s_shader_prepare.count)break;
-        if(!waited){waited=1;s_shader_prepare.waits++;}
-        if(!SleepConditionVariableCS(&s_shader_prepare.done,&s_shader_prepare.lock,RSX_SHADER_PREPARE_WAIT_MS))break;
+        const ULONGLONG now=GetTickCount64();
+        if(!waited){waited=1;s_shader_prepare.waits++;deadline=now+RSX_SHADER_PREPARE_WAIT_MS;}
+        if(now>=deadline || !SleepConditionVariableCS(&s_shader_prepare.done,&s_shader_prepare.lock,(DWORD)(deadline-now)))break;
     }
     LeaveCriticalSection(&s_shader_prepare.lock);
     return waited;
@@ -313,6 +322,8 @@ static void shader_prepare_finish(void)
     }
     WakeAllConditionVariable(&s_shader_prepare.work);
     LeaveCriticalSection(&s_shader_prepare.lock);
-    s_shader_prepare_ended=WaitForMultipleObjects(s_shader_prepare.count,s_shader_prepare.threads,TRUE,5000)<WAIT_OBJECT_0+MAXIMUM_WAIT_OBJECTS;
+    s_shader_prepare_ended=WaitForMultipleObjects(s_shader_prepare.count,s_shader_prepare.threads,TRUE,5000)==WAIT_OBJECT_0;
+    if(!s_shader_prepare_ended)fprintf(stderr,"[SHADERPREP] worker exit not confirmed after stop\n");
+    for(unsigned i=0;i<s_shader_prepare.count;i++)CloseHandle(s_shader_prepare.threads[i]);
 }
 #endif

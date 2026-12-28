@@ -246,6 +246,14 @@ int main(int argc,char** argv)
  program(9,1,1);CHECK(!rsx_shader_prepare_fragment(code,32,0x440u,0,NULL));
  for(unsigned i=20;i<60;i++){bytes=program(i,1,1);rsx_shader_prepare_ahead(i&1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));}
  rsx_shader_prepare_ahead(0);
+ /* Fill the program table while workers finish the last batch. */
+ EnterCriticalSection(&s_shader_prepare.lock);
+ const unsigned limit=RSX_SHADER_PREPARE_SEEN*3u/4u;
+ for(unsigned i=1;s_shader_prepare.seen_count<limit && i<=RSX_SHADER_PREPARE_SEEN;i++)
+  shader_prepare_remember(i);
+ CHECK(s_shader_prepare.seen_count==limit && !shader_prepare_remember(UINT64_MAX));
+ --s_shader_prepare.seen_count; /* Leave room for the submission after stop. */
+ LeaveCriticalSection(&s_shader_prepare.lock);
  shader_prepare_finish();CHECK(!s_shader_prepare.list[0].head && !s_shader_prepare.list[1].head);
  CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
  printf("PASS shader prepare on\n");return 0;

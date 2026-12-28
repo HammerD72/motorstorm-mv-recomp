@@ -3251,6 +3251,20 @@ the invalid-bytecode error. CI runs WARP; the portable third-source modifier
 check also remains in source audit. These tests do not prove that source
 negation caused the separate device hang or that a race reaches 30 FPS.
 
+### Fragment color input clamp (sp00nznet/ps3recomp#303)
+
+Fragment reads of COL0 and COL1 clamp every component to 0..1 before swizzle,
+abs and negate, as on the RSX. The two input expressions are backported from
+sp00nznet/ps3recomp#303 by tekulvw (merge `4376df6e`). Vertex output registers,
+fog and texture coordinates stay unbounded.
+
+MotorStorm exports COL0.w = 2 for some props and foliage. Their fragment programs multiply
+the lit color by it, so a bridge deck was drawn at twice its brightness.
+
+`scripts/check_rsx_fp_color_clamp.py` runs 72 authored programs (COL0, COL1, FOG,
+TC0; MOV, MUL, MAD; three source modifiers; two swizzles) with four inputs each
+on WARP/hardware. The control without the clamp fails all 144 color checks.
+
 ### Complete render-batch timing (#255)
 
 Own-fork modular branch `codex/issue-255-render-accounting` and combined commit
@@ -6800,3 +6814,12 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
+
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. `scripts/check_rsx_fp_unit_inputs.py` checks
+those inputs. `scripts/check_shader_pipeline.py` checks the workers and
+their disk output. No race time is available for this version.

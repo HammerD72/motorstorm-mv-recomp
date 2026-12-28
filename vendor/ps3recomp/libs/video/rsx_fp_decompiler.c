@@ -375,8 +375,12 @@ static const char* input_expr(u32 input_src)
         "input.tc4", "input.tc5", "input.tc6", "input.tc7" };
     switch (input_src) {
     case 0x0: return "input.position"; /* WPOS */
-    case 0x1: return "input.col0";     /* COL0 */
-    case 0x2: return "input.col1";     /* COL1 */
+    /* RSX clamps fragment color-input reads before swizzle/abs/negate.
+     * Texture coordinates and the vertex output registers remain unbounded.
+     * MotorStorm's vertex programs export a COL0.w of 2 for some props and
+     * foliage (a bridge, bushes), which lit them at twice their brightness. */
+    case 0x1: return "saturate(input.col0)"; /* COL0 */
+    case 0x2: return "saturate(input.col1)"; /* COL1 */
     case 0x3: return "input.fog";      /* FOGC */
     /* FACING: +1 on front faces, -1 on back faces (all four lanes). Programs
      * flip the normal of double-sided surfaces with FACING/|FACING|; a zero
@@ -468,7 +472,7 @@ static void dest_mask(u32 op0, char* m)
 #define FP_CTRL_DEPTH_EXPORT 0x0Eu
 static int fp_depth_export_enabled(void)
 {
-    static int enabled = -1;
+    static FP_THREAD_LOCAL int enabled = -1;
     if (enabled < 0) {
         const char* e = getenv("RSX_FP_DEPTH_EXPORT");
         enabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
