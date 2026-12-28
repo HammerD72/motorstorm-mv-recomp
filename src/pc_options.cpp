@@ -1,0 +1,118 @@
+#include "pc_options.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+extern "C" void cellGcm_set_flip_limit_fps(unsigned fps);   // GCM_FLIP_LIMIT_FPS while the game runs
+#if defined(_WIN32) || defined(PC_OPTIONS_CHECK)
+extern "C" void rsx_d3d12_allow_vsync_change(void);         // before the backend starts
+extern "C" void rsx_d3d12_set_vsync(int on);                // RSX_VSYNC while the game runs
+#else
+static void rsx_d3d12_allow_vsync_change() {}               // the D3D12 backend is for Windows
+static void rsx_d3d12_set_vsync(int) {}
+#endif
+
+namespace pc_options {
+namespace {
+
+const char* const kSwitchNames[] = {"OFF", "ON"};
+const char* const kSwitchValues[] = {"0", "1"};
+const char* const kLimitNames[] = {"OFF", "30", "60", "90", "120", "144", "165"};
+const char* const kLimitValues[] = {"0", "30", "60", "90", "120", "144", "165"};
+
+const Option kOptions[] = {
+    {"VSYNC", "vsync", "RSX_VSYNC", kSwitchNames, kSwitchValues, 2, 1,
+     [](int value) { rsx_d3d12_set_vsync(value); }},
+    {"FPS LIMIT", "fps_limit", "GCM_FLIP_LIMIT_FPS", kLimitNames, kLimitValues, 7, 0,
+     [](int value) { cellGcm_set_flip_limit_fps(static_cast<unsigned>(value)); }},
+};
+constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
+
+int chosen[kCount];        // index into names and values; -1: the launcher set a value that is not in the list
+std::string file;
+
+int find(const Option& option, const char* value) {
+    for (int i = 0; i < option.count; ++i) if (!std::strcmp(option.values[i], value)) return i;
+    return -1;
+}
+
+void set_variable(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+void read_file() {
+    std::FILE* in = std::fopen(file.c_str(), "rb");
+    if (!in) return;   // the first start
+    char line[128];
+    while (std::fgets(line, sizeof line, in)) {
+        line[std::strcspn(line, "\r\n")] = 0;
+        char* const value = std::strchr(line, '=');
+        if (!value) continue;
+        *value = 0;
+        for (int i = 0; i < kCount; ++i) {
+            if (std::strcmp(kOptions[i].key, line)) continue;
+            const int index = find(kOptions[i], value + 1);
+            if (index >= 0) chosen[i] = index;
+            else std::fprintf(stderr, "[pc-options] %s: %s=%s is not a choice\n", file.c_str(), line, value + 1);
+        }
+    }
+    std::fclose(in);
+}
+
+// A new file takes the place of the old one, so a crash never leaves half of it.
+void write_file() {
+    const std::string fresh = file + ".new";
+    std::FILE* out = std::fopen(fresh.c_str(), "wb");
+    bool good = out != nullptr;
+    for (int i = 0; good && i < kCount; ++i)
+        if (chosen[i] >= 0) good = std::fprintf(out, "%s=%s\n", kOptions[i].key, kOptions[i].values[chosen[i]]) > 0;
+    if (out) good = std::fclose(out) == 0 && good;
+#ifdef _WIN32
+    if (good) std::remove(file.c_str());   // rename does not replace a file on Windows
+#endif
+    if (!good || std::rename(fresh.c_str(), file.c_str()))
+        std::fprintf(stderr, "[pc-options] cannot write %s; the choice holds for this run\n", file.c_str());
+}
+
+}  // namespace
+
+bool enabled() { return !file.empty(); }
+int count() { return kCount; }
+
+void load() {
+    const char* const path = std::getenv("MS_PC_OPTIONS");
+    file = path ? path : "";
+    if (!enabled()) return;
+    rsx_d3d12_allow_vsync_change();
+    for (int i = 0; i < kCount; ++i) chosen[i] = kOptions[i].preset;
+    read_file();
+    for (int i = 0; i < kCount; ++i) {
+        const char* const given = std::getenv(kOptions[i].variable);
+        if (given && *given) chosen[i] = find(kOptions[i], given);
+        else set_variable(kOptions[i].variable, kOptions[i].values[chosen[i]]);
+        char line[64];
+        text(i, line, sizeof line);
+        std::fprintf(stderr, "[pc-options] %s%s\n", line, given && *given ? " (from the launcher)" : "");
+    }
+}
+
+void text(int option, char* out, std::size_t size) {
+    const Option& o = kOptions[option];
+    const char* const given = std::getenv(o.variable);
+    std::snprintf(out, size, "%s %s", o.label, chosen[option] >= 0 ? o.names[chosen[option]] : given ? given : "");
+}
+
+void next(int option) {
+    const Option& o = kOptions[option];
+    chosen[option] = (chosen[option] + 1) % o.count;
+    o.apply(std::atoi(o.values[chosen[option]]));
+    write_file();
+}
+
+}  // namespace pc_options

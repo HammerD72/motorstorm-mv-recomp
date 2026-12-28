@@ -1,0 +1,177 @@
+"""Check PC OPTIONS in the main menu (MS_PC_OPTIONS, src/pc_options.cpp, src/motorstorm/pc_options_menu.cpp)
+
+An authored main menu with the memory layout of the game goes through the new word: open, choose
+values, back, leave with the options open, and the other menus of the game. The settings part reads
+and writes its file; a switch of the launcher wins over the file. Each mutant changes one line, and
+the check must fail with it. No game runs and no game file is read.
+
+Run: python scripts/check_pc_options.py
+"""
+
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import native_game_binding as binding  # noqa: E402
+
+MENU = ROOT / "src/motorstorm/pc_options_menu.cpp"
+OPTIONS = ROOT / "src/pc_options.cpp"
+HEADER = ROOT / "src/pc_options.h"
+FIXTURE = ROOT / "scripts/fixtures/pc_options.cpp"
+RECOMP = """// Stand-in for the generated ppu_recomp.h.
+#pragma once
+#include <cstdint>
+struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
+"""
+SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS")
+OLD_FILE = "vsync=0\r\nresolution=4\nfps_limit=120\nfps_limit=77\nnothing\n"
+# name, content of the file before the start, switches of the launcher
+STATES = {
+    "off": (None, {}),
+    "menu": (None, {}),
+    "file": (OLD_FILE, {}),
+    "launcher": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100"}),
+    "read-only": (None, {}),
+}
+MUTANTS = (  # file, original, replacement, state that must fail
+    (OPTIONS, "if (given && *given) chosen[i] = find(kOptions[i], given);", "if (0) ;", "launcher"),
+    (OPTIONS, "        else set_variable(kOptions[i].variable, kOptions[i].values[chosen[i]]);\n", "", "menu"),
+    (OPTIONS, "if (index >= 0) chosen[i] = index;", "if (true) chosen[i] = index;", "file"),
+    (OPTIONS, "    read_file();\n", "", "file"),
+    (OPTIONS, '"\\r\\n"', '"\\n"', "file"),
+    (OPTIONS, "    write_file();\n", "", "menu"),
+    (OPTIONS, "    o.apply(std::atoi(o.values[chosen[option]]));\n", "", "menu"),
+    (OPTIONS, "o.apply(std::atoi(o.values[chosen[option]]));", "o.apply(chosen[option]);", "menu"),
+    (OPTIONS, "% o.count", "% 3", "menu"),
+    (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),
+    (OPTIONS, "    if (!enabled()) return;\n", "", "off"),
+    (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "menu"),
+    (MENU, "    if (!pc_options::enabled()) return;\n", "", "off"),
+    (MENU, "    page.own = items(menu);\n", "    page.own = 3;\n", "menu"),
+    (MENU, " || load(state + kChoice) != 0xFFFFFFFFu", "", "menu"),
+    (MENU, "state != page.state || ", "", "menu"),
+    (MENU, "event != kAccept || selected != page.own", "event != kAccept", "menu"),
+    (MENU, "event != kAccept || selected != page.own", "selected != page.own", "menu"),
+    (MENU, "        play(context, kSoundAccept);\n        open(context, menu);", "        open(context, menu);", "menu"),
+    (MENU, "        play(context, kSoundBack);\n", "", "menu"),
+    (MENU, "if (page.open && page.state ==", "if (0 && page.state ==", "menu"),
+    (MENU, "    page.state = 0;\n    page.open = false;\n", "", "menu"),
+    (MENU, "event == kRight || event == kLeft", "event == kRight", "menu"),
+    (MENU, "        pc_options::next(selected);\n", "", "menu"),
+    (MENU, "option_text(selected).c_str(), 5);", "option_text(selected).c_str(), 4);", "menu"),
+    (MENU, "    context->gpr[3] = kNothing;", "    ;", "menu"),
+    (MENU, "    show(context, menu, page.own);\n", "    show(context, menu, 0);\n", "menu"),
+    (MENU, "    call(context, func_00596958, menu);\n", "", "menu"),
+    (MENU, "        if (!w.help.empty())", "        if (0)", "menu"),
+    (MENU, "        std::memcpy(vm_base + load(menu + kItemsEnd) - kItemBytes + kItemFlags, w.flags, sizeof w.flags);\n", "", "menu"),
+    (MENU, "load(string + kTextRoom) > 15 ? load(string + kTextInside) : string + kTextInside", "string + kTextInside", "menu"),
+    (MENU, "    c.gpr[1] = frame;\n", "", "menu"),
+    (MENU, "c.gpr[text_register] = frame + kFrameText;", "c.gpr[text_register] = frame;", "menu"),
+    (MENU, "    function(&c);\n    complete_calls(&c);\n", "    function(&c);\n", "menu"),
+    (MENU, "- kFrame;\n    store(frame, 0);", "+ 0x20;\n    store(frame, 0);", "menu"),
+)
+
+
+def compiler():
+    name = os.environ.get("MV_CLANG") or os.environ.get("CXX") or shutil.which("clang-cl" if os.name == "nt" else "c++")
+    if not name:
+        raise SystemExit("no C++ compiler: set MV_CLANG or CXX")
+    return name, Path(name).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
+
+
+def run(command, folder):
+    done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(f"build failed\n{done.stdout}{done.stderr}")
+
+
+def build(folder, texts):
+    name, windows = compiler()
+    (folder / "src/motorstorm").mkdir(parents=True)
+    (folder / "ppu_recomp.h").write_text(RECOMP, encoding="utf-8", newline="\n")
+    for path, text in texts.items():
+        (folder / path.relative_to(ROOT)).write_text(text, encoding="utf-8", newline="\n")
+    files = [str(FIXTURE), str(folder / OPTIONS.relative_to(ROOT)), str(folder / MENU.relative_to(ROOT))]
+    target = folder / "options.exe"
+    if windows:
+        command = [name, "/nologo", "/std:c++17", "/O1", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", f"/I{folder}", f"/I{folder / 'src'}"]
+        for number, file in enumerate(files):   # one object each: two files have the same name
+            files[number] = str(folder / f"{number}.obj")
+            run([*command, "/c", file, f"/Fo{files[number]}"], folder)
+        run([name, "/nologo", *files, f"/Fe:{target}"], folder)
+    else:
+        command = [name, "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-DPC_OPTIONS_CHECK", f"-I{folder}", f"-I{folder / 'src'}"]
+        for number, file in enumerate(files):
+            files[number] = str(folder / f"{number}.o")
+            run([*command, "-c", file, "-o", files[number]], folder)
+        run([name, *files, "-o", str(target)], folder)
+    return target
+
+
+def passes(target, state):
+    content, switches = STATES[state]
+    folder = target.parent / f"run-{state}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    file = folder / ("missing/options.txt" if state == "read-only" else "options.txt")
+    if content is not None:
+        file.write_bytes(content.encode())
+    environment = {key: text for key, text in os.environ.items() if key not in SWITCHES}
+    if state != "off":
+        environment["MS_PC_OPTIONS"] = str(file)
+    done = subprocess.run([str(target), state, str(file)], env={**environment, **switches}, capture_output=True, text=True,
+                          timeout=60)
+    good = done.returncode == 0 and "pc options: passed" in done.stdout
+    if good and state == "read-only":
+        good = "cannot write" in done.stderr
+    if good and state == "file":
+        good = "fps_limit=77 is not a choice" in done.stderr
+    return good, done.stdout + done.stderr
+
+
+def check_lines():
+    text = MENU.read_text(encoding="utf-8")
+    for contract in binding.PC_OPTIONS:
+        if f"void {contract.native}(ppu_context* context)" not in text or f"void {contract.original}(ppu_context*);" not in text:
+            raise SystemExit(f"{MENU.name}: {contract.symbol} is not connected")
+    if len(re.findall(r"^void motorstorm_\w+\(", text, re.M)) != len(binding.PC_OPTIONS):
+        raise SystemExit("a function of the module has no binding")
+    if (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8").count("/pc_options_menu.cpp") != 1 \
+            or (ROOT / "CMakeLists.txt").read_text(encoding="utf-8").count("src/pc_options.cpp") != 1:
+        raise SystemExit("a module is not in the build")
+    main = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
+    body = main[main.index("int main(int argc, char** argv)"):]
+    if body.count("pc_options::load();") != 1 or body.index("pc_options::load();") > body.index("alloc_guest_vm()"):
+        raise SystemExit("the settings are not read at the start")
+    print(f"{len(binding.PC_OPTIONS)} functions connected")
+
+
+def main():
+    check_lines()
+    texts = {path: path.read_text(encoding="utf-8") for path in (MENU, OPTIONS, HEADER)}
+    with tempfile.TemporaryDirectory(prefix="pc-options-") as folder:
+        folder = Path(folder)
+        target = build(folder / "good", texts)
+        for state in STATES:
+            good, output = passes(target, state)
+            if not good:
+                raise SystemExit(f"{state}: failed\n{output}")
+            print(f"{state}: passed")
+        for number, (path, old, new, state) in enumerate(MUTANTS):
+            if texts[path].count(old) != 1:
+                raise SystemExit(f"mutant {number}: {old!r} occurs {texts[path].count(old)} times")
+            target = build(folder / f"m{number}", {**texts, path: texts[path].replace(old, new)})
+            if passes(target, state)[0]:
+                raise SystemExit(f"mutant {number} passed: {old!r}")
+        print(f"{len(MUTANTS)} mutants fail")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

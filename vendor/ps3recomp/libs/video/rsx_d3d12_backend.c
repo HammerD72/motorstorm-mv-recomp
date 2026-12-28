@@ -1215,6 +1215,14 @@ static int rsx_headless_read_once(int* out_headless)
     return 0;
 }
 
+/* The host can change vsync while the title runs. It says so before the
+ * backend starts, because only a new swap chain can allow tearing; the flag
+ * changes nothing while vsync is on. rsx_d3d12_set_vsync takes effect at the
+ * next Present. */
+static int s_vsync_can_change;
+void rsx_d3d12_allow_vsync_change(void) { s_vsync_can_change = 1; }
+void rsx_d3d12_set_vsync(int on) { s_d3d.vsync = on != 0; }
+
 /* RSX_VSYNC: host Present sync policy. Unset, empty, or "1" enables vsync
  * (default); exact "0" disables vsync and enables tearing when supported;
  * any other nonempty value is rejected during backend initialization. */
@@ -1412,7 +1420,7 @@ static int init_d3d12(u32 width, u32 height)
         sc_desc.BufferCount = FRAME_COUNT;
         sc_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         int tearing_supported = 0;
-        s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync, &tearing_supported);
+        s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync && !s_vsync_can_change, &tearing_supported);
         sc_desc.Flags = s_d3d.swap_chain_flags;
         printf("[D3D12] Present sync: vsync=%d tearing_supported=%d swap_chain_flags=0x%X\n",
                s_d3d.vsync, tearing_supported, (unsigned)s_d3d.swap_chain_flags);
