@@ -257,7 +257,7 @@ struct Rider {
 constexpr std::uint32_t phaseOffset = 0x14, phaseStepOffset = 0x34, strengthOffset = 0x44, impactOffset = 0x48,
                         dazeOffset = 0x4C;
 // The step of T1 (GlobalVars + 0x50 + 0x10), in microseconds, through the TOC slot of g_pGlobalVars.
-constexpr std::uint32_t globalVarsSlot = 0xE829CC, mainStepOffset = 0x60;
+constexpr std::uint32_t globalVarsSlot = 0xE829CC, mainStepOffset = 0x60, resetPressOffset = 0x1EC;
 // The time mode of T1 (Timer + 0x18) and its time rate: below 1 in the slow motion of a crash.
 constexpr std::uint32_t mainModeOffset = 0x68, rateOffset = 0x14;
 
@@ -606,7 +606,21 @@ void motorstorm_ai_race_update(ppu_context* ctx) {
         game_original_ai_race_update(ctx);
         return;
     }
-    if (!aiClock.rests) runAi(ctx, game_original_ai_race_update);
+    // The pad update writes 1 to GlobalVars +0x1EC in the one frame of a press of
+    // SELECT, and DRIVER::Update 0x85EEC then puts the player back on the track. A
+    // press in a frame without a run waits for the next one. A pause drops it.
+    static bool waits = false; // the main thread only
+    const std::uint32_t step = mainStepAddress(), press = step - mainStepOffset + resetPressOffset;
+    const bool pressed = step && vm_read8(press);
+    if (aiClock.rests) {
+        waits = waits || pressed;
+        return;
+    }
+    const bool gives = waits && step && !pressed && vm_read64(step);
+    waits = false;
+    if (gives) vm_write8(press, 1);
+    runAi(ctx, game_original_ai_race_update);
+    if (gives) vm_write8(press, 0);
 }
 
 // Time::GetSeconds 0x67173C: microseconds to seconds, in the steps of the game.

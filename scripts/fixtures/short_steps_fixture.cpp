@@ -47,6 +47,10 @@ std::uint32_t vm_read32(std::uint64_t address) {
     std::memcpy(&value, memory + address, sizeof(value));
     return value;
 }
+void vm_write8(std::uint64_t address, std::uint8_t value) {
+    ++stores;
+    memory[address] = value;
+}
 void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++stores;
     if (address >= 0x10000000) {
@@ -153,6 +157,8 @@ static double seconds_of(std::uint32_t address) {
 static double ai_seconds = 0;
 static unsigned ai_runs[2] = {};
 static bool ai_other = true;
+static unsigned ai_presses = 0; // runs that saw a press of SELECT
+static std::uint32_t select() { return vm_read32(0x1F00) + 0x1EC; }
 void game_original_ai_race_pre_update(ppu_context*) {
     ai_seconds += seconds_of(t1());
     ai_other = ai_other && seconds_of(0x80) == 7.0;
@@ -165,6 +171,7 @@ void game_original_ai_race_update(ppu_context* ctx) {
     put(self + 0x78, error);
     ai_seconds += seconds_of(t1());
     ++ai_runs[1];
+    ai_presses += memory[select()] != 0;
 }
 
 // The chase camera: the two springs of UpdateFinalChaseCamera on one axis, and the
@@ -456,9 +463,12 @@ int main(int argc, char** argv) {
         put(target + 0x74, 0.0);
         put(target + 0x78, 1.0);
         double time = 0, speed = 0, swing = 0, race = 0;
-        bool outside = true;
+        bool outside = true, kept = true;
+        unsigned presses = 0;
         for (unsigned i = 0; time < 6.0; ++i) {
             const double wall = frame(rate, i);
+            memory[select()] = i % 23 == 4; // the pad update: 1 in the frame of a press
+            presses += memory[select()];
             main_step = static_cast<std::uint64_t>(1e6 * slow * wall + 0.5);
             // The vehicle keeps the last steering. The time of the test is the wall time.
             speed -= get(target + 0x74) * wall;
@@ -472,9 +482,24 @@ int main(int argc, char** argv) {
             outside = outside && std::fabs(seconds_of(t1()) - static_cast<double>(main_step) * 1e-6) < 1e-7;
             ctx.gpr[3] = target;
             motorstorm_ai_race_update(&ctx);
+            kept = kept && memory[select()] == (i % 23 == 4);
         }
         std::printf("swing %.4f\nlag %.4f\nruns %u %u\nother %d\n", swing, race - ai_seconds / 2, ai_runs[0], ai_runs[1],
                     ai_other && outside);
+        std::printf("press %u %u %d\n", presses, ai_presses, kept);
+        // A press in a frame without a run, and then a pause: it is gone after it.
+        for (unsigned i = 0; i < 12; ++i) {
+            const unsigned runs = ai_runs[1];
+            ppu_context ctx{};
+            main_step = 5000;
+            memory[select()] = 1;
+            ctx.gpr[3] = target;
+            motorstorm_ai_race_pre_update(&ctx);
+            motorstorm_ai_race_update(&ctx);
+            if (ai_runs[1] == runs) break;
+        }
+        memory[select()] = 0;
+        ai_presses = 0;
         // A pause: the AI runs in each frame, without time.
         const unsigned before = ai_runs[1];
         main_step = 0;
@@ -486,6 +511,14 @@ int main(int argc, char** argv) {
             motorstorm_ai_race_update(&ctx);
         }
         std::printf("pause %u %d\n", ai_runs[1] - before, ai_seconds < 0.08);
+        main_step = 40000;
+        for (unsigned i = 0; i < 5; ++i) {
+            ppu_context ctx{};
+            ctx.gpr[3] = target;
+            motorstorm_ai_race_pre_update(&ctx);
+            motorstorm_ai_race_update(&ctx);
+        }
+        std::printf("late %u\n", ai_presses);
     } else if (mode == "camera") {
         slow = argc > 3 ? 0.25 : 1.0;
         rider();

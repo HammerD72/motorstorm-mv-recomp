@@ -22,6 +22,7 @@ std::uint8_t vm_read8(std::uint64_t address);
 std::uint32_t vm_read32(std::uint64_t address);
 std::uint64_t vm_read64(std::uint64_t address);
 void vm_write32(std::uint64_t address, std::uint32_t value);
+void vm_write8(std::uint64_t address, std::uint8_t value);
 """
 # The rates of the two filters of the console: ln 0.9 and ln 0.8 per 1/60 s.
 STEER, PULL = -6.32163, -13.38861
@@ -70,7 +71,11 @@ MUTANTS = {
     "AI without the rest": ("short_steps.cpp", "step ? aiClock.owed - 1.0 : 0.0", "step ? 0.0 : 0.0"),
     "AI with the time of a frame": ("short_steps.cpp", "aiClock.stepUs = aiClock.elapsedUs", "aiClock.stepUs = step"),
     "AI in race time": ("short_steps.cpp", "aiClock.owed += consoleFrames()", "aiClock.owed += static_cast<double>(step) * 30e-6"),
-    "AI rests in one half": ("short_steps.cpp", "if (!aiClock.rests) runAi(ctx, game_original_ai_race_update)", "runAi(ctx, game_original_ai_race_update)"),
+    "AI rests in one half": ("short_steps.cpp", "        waits = waits || pressed;\n        return;\n", "        waits = waits || pressed;\n"),
+    "a press between two runs lost": ("short_steps.cpp", "waits = waits || pressed;", "waits = false;"),
+    "a press seen again": ("short_steps.cpp", "    waits = false;\n    if (gives)", "    if (gives)"),
+    "a press stays": ("short_steps.cpp", "    if (gives) vm_write8(press, 0);\n", ""),
+    "a press from before a pause": ("short_steps.cpp", " && !pressed && vm_read64(step);", " && !pressed;"),
     "AI rests in a pause": ("short_steps.cpp", "aiClock.rests = step && aiClock", "aiClock.rests = aiClock"),
     "AI time after the run": ("short_steps.cpp", "    original(ctx);\n    aiStepUs = 0;\n", "    original(ctx);\n"),
     "AI time of each clock": ("short_steps.cpp", "if (aiStepUs && static_cast<std::uint32_t>(ctx->gpr[3]) == mainStepAddress())", "if (aiStepUs)"),
@@ -236,6 +241,8 @@ def main():
                        f"AI runs at {rate} {slow}: {text}")
                 expect(ai["swing"][0] < 0.12 or rate == "20", f"AI steering at {rate} {slow}: {text}")
                 expect(-1e-6 < ai["lag"][0] < 0.04 and ai["other"] == [1] and ai["pause"] == [5, 1], f"AI time at {rate} {slow}: {text}")
+                expect(ai["press"][0] > 4 and ai["press"][0] - 1 <= ai["press"][1] <= ai["press"][0] and ai["press"][2] == 1
+                       and ai["late"] == [0], f"presses of SELECT at {rate} {slow}: {text}")
         expect(float(run(exe, "ai", "175")[1].split()[1]) > 0.3, "the model of the AI swings without the switch")
         for rate in ("30", "20"):
             on, off = (run(exe, "ai", rate, MS_AI_TICK=switch)[1] for switch in "10")
