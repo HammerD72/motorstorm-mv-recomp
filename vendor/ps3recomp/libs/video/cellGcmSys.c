@@ -1806,11 +1806,16 @@ static void gcm_rsx_process_fifo_unlocked(void);
  * 16 ms tick per fence was ~0.75 s/frame (the 2 FPS intro). The walker (and
  * the D3D12 backend it feeds) stays on the present thread -- running it from
  * the polling game thread killed the process silently. */
-static HANDLE s_gcm_kick_ev = NULL;
+static _Atomic(HANDLE) s_gcm_kick_ev = NULL;
 void* cellGcm_fifo_kick_event(void)
 {
-    if (!s_gcm_kick_ev) s_gcm_kick_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-    return (void*)s_gcm_kick_ev;
+    HANDLE event = atomic_load(&s_gcm_kick_ev);
+    if (event) return event;
+    HANDLE created = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!created) return NULL;
+    if (atomic_compare_exchange_strong(&s_gcm_kick_ev, &event, created)) return created;
+    CloseHandle(created);
+    return event;
 }
 
 /* The present thread's idle wait. It used to be a flat Sleep(4), which meant
@@ -1850,16 +1855,43 @@ static int gcm_put_kick_on(void)
     return on;
 }
 
+static atomic_ullong s_put_kicks;
+static atomic_ullong s_kick_waits;
+
+static void gcm_put_kick_report(void)
+{
+    fprintf(stderr, "[gcm-put-kick] kicks=%llu waits=%llu\n",
+            atomic_load_explicit(&s_put_kicks, memory_order_relaxed),
+            atomic_load_explicit(&s_kick_waits, memory_order_relaxed));
+}
+
+/* The present thread supplies its clock sample. Other producers share the
+ * event. A wake is not proof of a particular submit. */
+void cellGcm_put_kick_stats(int woke, unsigned long long now, unsigned long long frequency)
+{
+    static unsigned long long next;
+    if (!gcm_put_kick_on()) return;
+    if (woke) atomic_fetch_add_explicit(&s_kick_waits, 1, memory_order_relaxed);
+    if (now < next) return;
+    if (!next) atexit(gcm_put_kick_report);
+    else gcm_put_kick_report();
+    next = now + frequency;
+}
+
 void cellGcm_put_kick(void)
 {
-    if (gcm_put_kick_on() && s_gcm_kick_ev) SetEvent(s_gcm_kick_ev);
+    if (!gcm_put_kick_on()) return;
+    HANDLE event = atomic_load(&s_gcm_kick_ev);
+    if (event && SetEvent(event))
+        atomic_fetch_add_explicit(&s_put_kicks, 1, memory_order_relaxed);
 }
 
 int cellGcm_fifo_ready(void)
 {
     static u32 answered = 0xFFFFFFFFu;     /* the present thread only */
     if (!gcm_put_kick_on()) return 0;
-    const u32 get = s_fifo_getoff;
+    if (!s_gcm_context_ea && !s_gcm_syscall_mode) return 0;
+    const u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
     if (get == vm_read32(GCM_CONTROL_GUEST_ADDR + 0)) { answered = 0xFFFFFFFFu; return 0; }
     if (s_flip_hold && s_flip_pending) return 0;   /* the flip limit holds this frame */
     if (get == answered) return 0;
