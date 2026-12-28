@@ -7,6 +7,7 @@
  * shadow map, the depth view that the renderer will use. A program whose draw
  * state gives another HLSL text (alpha test, texel-space coordinates, aliases,
  * another depth view) compiles as before.
+ * Each program then goes to the driver, too (rsx_shader_prepare_driver.h).
  * RSX_SHADER_PREPARE=1 enables it; it needs the disk cache. */
 #ifndef RSX_SHADER_PREPARE_BACKEND_H
 #define RSX_SHADER_PREPARE_BACKEND_H
@@ -22,19 +23,22 @@
 /* A depth texture read with a comparison sampler. width 0 = none. */
 typedef struct {u32 unit,width,height,resource_width,resource_height;} rsx_shader_prepare_depth;
 typedef struct shader_prepare_job {
-    struct shader_prepare_job* next;u32 ctrl,cube_mask,bytes;
+    struct shader_prepare_job* next;uint64_t id;u32 ctrl,cube_mask,bytes;
     u32 vertex,slot; /* a vertex program and the store slot it is linked for */
     rsx_shader_prepare_depth depth;unsigned char ucode[1];
 } shader_prepare_job;
 static struct {
     CRITICAL_SECTION lock;CONDITION_VARIABLE work,done;
     HANDLE threads[RSX_SHADER_PREPARE_THREADS_MAX];unsigned count,stopping,busy;
-    shader_prepare_job *head,*tail;
+    struct {shader_prepare_job *head,*tail;} list[2]; /* 1: found ahead of time, waits for all of 0 */
     uint64_t compiling[RSX_SHADER_PREPARE_THREADS_MAX]; /* key hash, 0 = none */
     uint64_t seen[RSX_SHADER_PREPARE_SEEN];unsigned seen_count;
     unsigned queued,cached,compiled,failed,waits;
+    int (*driver)(const void* code,size_t bytes,int vertex,u32 inputs);unsigned driver_programs,driver_failed;
 } s_shader_prepare;
+static int s_shader_prepare_ended; /* no worker is left */
 static INIT_ONCE s_shader_prepare_once=INIT_ONCE_STATIC_INIT;
+static _Thread_local int s_shader_prepare_ahead;
 
 static uint64_t shader_prepare_nonzero(uint64_t v){ return v?v:1u; }
 /* 1 = the program was not seen before. A full table refuses new programs. */
@@ -89,7 +93,8 @@ static int shader_prepare_fragment_text(const shader_prepare_job* job,char* hlsl
 static void shader_prepare_compile(unsigned slot,const shader_prepare_job* job,char* hlsl,
                                    rsx_fp_constant_block* block)
 {
-    unsigned* result=&s_shader_prepare.failed;u32 inputs;
+    unsigned* result=&s_shader_prepare.failed;u32 inputs=0;
+    void* bytes=NULL;size_t count=0;ID3DBlob* blob=NULL;
     int n=job->vertex ? vp_renderer_text(job->ucode,job->bytes,job->slot,hlsl,RSX_SHADER_PREPARE_HLSL,&inputs)
                       : shader_prepare_fragment_text(job,hlsl,block);
     if(n>0){
@@ -97,26 +102,34 @@ static void shader_prepare_compile(unsigned slot,const shader_prepare_job* job,c
         rsx_shader_key key={hlsl,strlen(hlsl),job->vertex?"guest_vp2":"guest_fp","main",
                             job->vertex?"vs_5_0":"ps_5_0",0,0};
         uint64_t hash=shader_prepare_nonzero(rsx_shader_key_hash(&key));
-        void* bytes=NULL;size_t count=0;
         EnterCriticalSection(&s_shader_prepare.lock);
         s_shader_prepare.compiling[slot]=hash;
         LeaveCriticalSection(&s_shader_prepare.lock);
-        if(rsx_shader_disk_load(&s_shader_disk,&key,&bytes,&count)){free(bytes);result=&s_shader_prepare.cached;}
+        if(rsx_shader_disk_load(&s_shader_disk,&key,&bytes,&count))result=&s_shader_prepare.cached;
         else{
-            ID3DBlob *blob=NULL,*error=NULL;
+            ID3DBlob* error=NULL;
             HRESULT hr=D3DCompile(key.source,key.bytes,key.name,NULL,NULL,key.entry,key.target,
                                   key.flags1,key.flags2,&blob,&error);
             if(error)error->lpVtbl->Release(error);
-            if(SUCCEEDED(hr) && blob &&
-               rsx_shader_disk_store(&s_shader_disk,&key,blob->lpVtbl->GetBufferPointer(blob),
-                                     blob->lpVtbl->GetBufferSize(blob)))result=&s_shader_prepare.compiled;
-            if(blob)blob->lpVtbl->Release(blob);
+            if(FAILED(hr) && blob){blob->lpVtbl->Release(blob);blob=NULL;}
+            if(blob && rsx_shader_disk_store(&s_shader_disk,&key,blob->lpVtbl->GetBufferPointer(blob),
+                                             blob->lpVtbl->GetBufferSize(blob)))result=&s_shader_prepare.compiled;
         }
     }
     EnterCriticalSection(&s_shader_prepare.lock);
     s_shader_prepare.compiling[slot]=0;++*result;
+    int (*driver)(const void*,size_t,int,u32)=s_shader_prepare.driver;
     WakeAllConditionVariable(&s_shader_prepare.done);
     LeaveCriticalSection(&s_shader_prepare.lock);
+    /* The renderer does not wait for this part (rsx_shader_prepare_driver.h). */
+    if(driver && (blob || bytes)){
+        const int good=blob?driver(blob->lpVtbl->GetBufferPointer(blob),blob->lpVtbl->GetBufferSize(blob),job->vertex!=0,inputs)
+                           :driver(bytes,count,job->vertex!=0,inputs);
+        EnterCriticalSection(&s_shader_prepare.lock);
+        if(good)s_shader_prepare.driver_programs++;else s_shader_prepare.driver_failed++;
+        LeaveCriticalSection(&s_shader_prepare.lock);
+    }
+    free(bytes);if(blob)blob->lpVtbl->Release(blob);
 }
 static DWORD WINAPI shader_prepare_worker(LPVOID context)
 {
@@ -126,20 +139,23 @@ static DWORD WINAPI shader_prepare_worker(LPVOID context)
     if(!hlsl || !block){free(hlsl);free(block);return 0;}
     for(;;){
         EnterCriticalSection(&s_shader_prepare.lock);
-        while(!s_shader_prepare.head && !s_shader_prepare.stopping)
+        while(!s_shader_prepare.list[0].head && !s_shader_prepare.list[1].head && !s_shader_prepare.stopping)
             SleepConditionVariableCS(&s_shader_prepare.work,&s_shader_prepare.lock,INFINITE);
-        shader_prepare_job* job=s_shader_prepare.head;
+        const int late=!s_shader_prepare.list[0].head;
+        shader_prepare_job* job=s_shader_prepare.list[late].head;
         if(s_shader_prepare.stopping){LeaveCriticalSection(&s_shader_prepare.lock);break;}
-        s_shader_prepare.head=job->next;if(!job->next)s_shader_prepare.tail=NULL;
+        s_shader_prepare.list[late].head=job->next;if(!job->next)s_shader_prepare.list[late].tail=NULL;
         s_shader_prepare.busy++;
         LeaveCriticalSection(&s_shader_prepare.lock);
         shader_prepare_compile(slot,job,hlsl,block);free(job);
         EnterCriticalSection(&s_shader_prepare.lock);
-        int drained=!--s_shader_prepare.busy && !s_shader_prepare.head;
+        int drained=!--s_shader_prepare.busy && !s_shader_prepare.list[0].head && !s_shader_prepare.list[1].head;
         unsigned q=s_shader_prepare.queued,h=s_shader_prepare.cached,c=s_shader_prepare.compiled,
-                 f=s_shader_prepare.failed,w=s_shader_prepare.waits;
+                 f=s_shader_prepare.failed,w=s_shader_prepare.waits,d=s_shader_prepare.driver_programs,
+                 r=s_shader_prepare.driver_failed;
         LeaveCriticalSection(&s_shader_prepare.lock);
-        if(drained)fprintf(stderr,"[SHADERPREP] queue empty: programs=%u cached=%u compiled=%u failed=%u renderer_waits=%u\n",q,h,c,f,w);
+        if(drained)fprintf(stderr,"[SHADERPREP] queue empty: programs=%u cached=%u compiled=%u failed=%u renderer_waits=%u"
+                " driver=%u driver_failed=%u\n",q,h,c,f,w,d,r);
     }
     free(hlsl);free(block);return 0;
 }
@@ -165,15 +181,46 @@ static BOOL CALLBACK shader_prepare_initialize(PINIT_ONCE once,PVOID arg,PVOID* 
 static int shader_prepare_on(void)
 { InitOnceExecuteOnce(&s_shader_prepare_once,shader_prepare_initialize,NULL,NULL);return s_shader_prepare.count!=0; }
 
+/* The programs that this thread hands over from now on: 0 = the title loads
+ * them now, 1 = the host found them ahead of time. The second kind waits until
+ * no program of the first kind does. Returns the mode before. */
+int rsx_shader_prepare_ahead(int on){ const int before=s_shader_prepare_ahead;s_shader_prepare_ahead=on!=0;return before; }
+/* The directory of the disk cache, for lists that belong to it. 0 = no
+ * program is prepared, or no room. */
+int rsx_shader_prepare_directory(wchar_t* out,unsigned capacity)
+{
+    if(!shader_prepare_on() || wcslen(s_shader_disk.directory)>=capacity)return 0;
+    wcscpy(out,s_shader_disk.directory);return 1;
+}
+/* With the lock. */
+static void shader_prepare_append(shader_prepare_job* job,int late)
+{
+    job->next=NULL;
+    if(s_shader_prepare.list[late].tail)s_shader_prepare.list[late].tail->next=job;else s_shader_prepare.list[late].head=job;
+    s_shader_prepare.list[late].tail=job;
+}
+/* With the lock. The title loads a program that was found ahead of time and
+ * still waits: it goes to the first list. */
+static void shader_prepare_hurry(uint64_t id)
+{
+    shader_prepare_job* before=NULL;
+    for(shader_prepare_job* job=s_shader_prepare.list[1].head;job;before=job,job=job->next){
+        if(job->id!=id)continue;
+        if(before)before->next=job->next;else s_shader_prepare.list[1].head=job->next;
+        if(!job->next)s_shader_prepare.list[1].tail=before;
+        shader_prepare_append(job,0);return;
+    }
+}
 /* Takes the job: queues it, or frees it if the program was seen before. */
 static int shader_prepare_queue(shader_prepare_job* job,uint64_t id)
 {
+    job->id=id;
     EnterCriticalSection(&s_shader_prepare.lock);
     int fresh=!s_shader_prepare.stopping && shader_prepare_remember(id);
     if(fresh){
-        if(s_shader_prepare.tail)s_shader_prepare.tail->next=job;else s_shader_prepare.head=job;
-        s_shader_prepare.tail=job;s_shader_prepare.queued++;WakeConditionVariable(&s_shader_prepare.work);
-    }
+        shader_prepare_append(job,s_shader_prepare_ahead);
+        s_shader_prepare.queued++;WakeConditionVariable(&s_shader_prepare.work);
+    }else if(!s_shader_prepare_ahead)shader_prepare_hurry(id);
     LeaveCriticalSection(&s_shader_prepare.lock);
     if(!fresh)free(job);
     return fresh;
@@ -243,17 +290,29 @@ static int shader_prepare_was_seen(uint64_t structural,u32 ctrl,u32 cube_mask,in
     }
     LeaveCriticalSection(&s_shader_prepare.lock);return found;
 }
+/* Render thread: from now on each program goes to the driver too. */
+static void shader_prepare_set_driver(int (*driver)(const void* code,size_t bytes,int vertex,u32 inputs))
+{
+    if(!shader_prepare_on())return;
+    EnterCriticalSection(&s_shader_prepare.lock);
+    s_shader_prepare.driver=driver;
+    LeaveCriticalSection(&s_shader_prepare.lock);
+}
 /* Called once, before the process ends. A worker inside D3DCompile that does
  * not return in time keeps the storage; it touches no renderer state. */
 static void shader_prepare_finish(void)
 {
-    if(!s_shader_prepare.count)return;
+    if(!s_shader_prepare.count){s_shader_prepare_ended=1;return;}
     EnterCriticalSection(&s_shader_prepare.lock);
     s_shader_prepare.stopping=1;
-    while(s_shader_prepare.head){shader_prepare_job* j=s_shader_prepare.head;s_shader_prepare.head=j->next;free(j);}
-    s_shader_prepare.tail=NULL;
+    for(int late=0;late<2;late++){
+        while(s_shader_prepare.list[late].head){
+            shader_prepare_job* j=s_shader_prepare.list[late].head;s_shader_prepare.list[late].head=j->next;free(j);
+        }
+        s_shader_prepare.list[late].tail=NULL;
+    }
     WakeAllConditionVariable(&s_shader_prepare.work);
     LeaveCriticalSection(&s_shader_prepare.lock);
-    WaitForMultipleObjects(s_shader_prepare.count,s_shader_prepare.threads,TRUE,5000);
+    s_shader_prepare_ended=WaitForMultipleObjects(s_shader_prepare.count,s_shader_prepare.threads,TRUE,5000)<WAIT_OBJECT_0+MAXIMUM_WAIT_OBJECTS;
 }
 #endif

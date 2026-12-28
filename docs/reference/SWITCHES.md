@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1115 switch names in 4 tables.
-416 rows have a complete mention. 699 rows have none.
+Scan result: 1118 switch names in 4 tables.
+419 rows have a complete mention. 699 rows have none.
 
 Exclusions of the scan:
 
@@ -108,6 +108,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--depth-observer` | flag | scripts/native_game_binding.py |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
 | `--disc` | flag | scripts/project.py |  | `docs/BUILDING.md` |
+| `--disc-shaders` | flag | scripts/run.py | `1: MS_DISC_SHADERS=1 compiles the shaders of the whole disc in the background at the start, not only those that the game loads; it needs --rsx-switch RSX_SHADER_PREPARE=1 and the disk cache (docs/SHADER_PIPELINE_CACHE.md) (default 0)` | `docs/SHADER_PIPELINE_CACHE.md` |
 | `--dma` | flag | scripts/spu_job_dump.py | `list the DMA records of each job` | `docs/OPERATIONS.md` |
 | `--drain-overlap` | flag | scripts/run.py | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
 | `--dump` | flag | scripts/check_spu_dma_hash.py |  | `docs/BUILDING.md` |
@@ -533,6 +534,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp |  | `docs/NATIVE_GAME.md` |
+| `MS_DISC_SHADERS` | env | src/motorstorm/disc_shaders.cpp |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp |  | `docs/BUILDING.md` |
@@ -841,6 +843,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_SHADER_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_PREPARE` | env | src/motorstorm/fragment_prepare.cpp |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_SHADER_PREPARE_DRIVER` | env | vendor/ps3recomp/libs/video/rsx_shader_prepare_driver.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_TARGET_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |

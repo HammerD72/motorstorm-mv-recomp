@@ -62,11 +62,11 @@ The game reads all shaders of a track, a vehicle or a menu while it loads them
 src/motorstorm/fragment_prepare.cpp takes the microcode and the shader-control
 word of each loaded program. The format does not say which samplers are cube or
 volume textures, so the hook knows them by the hash of their names. With
-RSX_DEPTH_TEXTURE=1 it also passes the view of the shadow map (shadMap). All of
-this goes to rsx_shader_prepare_fragment(). Low-priority workers (the count of
+RSX_DEPTH_TEXTURE=1 it also passes the view of the shadow map (shadMap), and the
+same program without one for the menus that draw it so. All of this goes to rsx_shader_prepare_fragment(). Low-priority workers (the count of
 rsx_fxc_default_threads) translate and compile each different program once and
 store the bytecode in the disk cache. The workers never touch the bytecode
-cache of the renderer, a PSO or the device. At the first draw the renderer finds
+cache or a PSO of the renderer. At the first draw the renderer finds
 an ordinary, fully checked disk entry. If a worker is compiling that same text
 at that moment, the renderer waits for it instead of compiling it again.
 
@@ -82,6 +82,58 @@ other than the shadow map. Such a variant compiles at its first draw, as before.
 RSX_SHADER_CACHE_STATS=1 writes a [SHADERPREP] line for each program that still
 compiles at a draw, with its time and the draw state. A line with the totals
 appears each time the queue is empty.
+
+### The driver compiles them as well
+
+The bytecode is only half of the work. The driver translates a program for the
+GPU when the first pipeline has it, on the thread that asks for the pipeline.
+176 pipelines of MotorStorm races, made one after the other by a test program
+without the game, on an i7-12700K with an RTX 4070 SUPER:
+
+| Cache of the driver | All 176 | Median | Longest |
+|---|---|---|---|
+| empty | 3920 ms | 20 ms | 68 ms |
+| empty, after one plain pipeline for each program | 15 ms | 0.1 ms | 0.2 ms |
+
+A second pipeline with a known program is cheap whatever its blending, targets,
+depth state and other program are. So the workers put each program that they have
+into one pipeline before a draw needs it, with an authored program for the other
+stage, and throw that pipeline away (rsx_shader_prepare_driver.h). For the 206
+programs of that table this took 0.8 s on 8 threads. The driver keeps its work on
+disk, so later starts take 0.1 ms per program. A new version of the driver starts
+with an empty cache; then this work is done again at the start and not in a race.
+RSX_SHADER_PREPARE_DRIVER=0 turns it off. Other drivers were not measured.
+
+### All programs of the disc
+
+With MS_DISC_SHADERS=1 (`--disc-shaders 1`, off by default) the programs of all
+tracks, vehicles and menus are prepared at the start, not only those that the
+game loads. The disc of BCUS98137 has 350 different ones.
+
+src/motorstorm/disc_shaders.cpp reads cache_ps3.dat, the packed file of the game,
+once: 91753 blocks of 32 KB. evo_pack.h unpacks them, and shader_blob.h knows the
+programs by their mark, their kind and their lengths. That happens on up to 8
+threads in the background mode of Windows (low priority for the processor and the
+disk), after the game has read its first shader. The
+places of the programs go to `disc-shaders.txt` beside the disk cache, with the
+identity of the disc; a later start reads only these blocks. The file holds
+offsets and sizes, no bytes of the game.
+
+These programs wait in a second list of the workers: one that the game loads now
+goes first, also when it already waits there. All of this ends by itself. Without
+the switch nothing changes.
+
+The first start, rehearsed by a test program without the game (the complete
+renderer, an empty shader cache, an empty cache of the driver, the PC above): the
+scan takes 2.4 s, and after 10 s all programs are compiled and known to the
+driver, 429 with the second version of those that read a shadow map. Of the 176
+pipelines of earlier races 6 then take more than 4 ms, and 146 without this. The
+second start needs 1.3 s.
+
+`scripts/check_disc_shaders.py` has a packer of its own for the format and tests
+the unpacker with it, then the scan of an authored disc: programs over the edge of
+blocks, repeated ones, false marks, damaged blocks, and later starts with good and
+broken lists.
 
 ## Compile-only workers and prefetch
 

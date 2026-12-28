@@ -209,6 +209,7 @@ function(motorstorm_configure_world_transforms target)
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/fragment_prepare.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/disc_shaders.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp")
     endif()
     if(PORT_QUEUE_CALL_OBSERVATION)
