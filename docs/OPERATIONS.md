@@ -782,6 +782,26 @@ The log reads guest memory and writes none.
 store rule of the full rate, the log lines with and without an action, and the
 switch values. Mutants of each rule must fail.
 
+### Camera shake by the time of the race
+
+`python scripts/run.py --camera-shake-time 1` (`MS_CAMERA_SHAKE_TIME=1`, off by
+default) lets the camera shake at the speed of the console at each frame rate.
+
+`CameraShake::Update` (`0x1DDF7C`) runs once per frame and has no time in it. Each
+call moves four phases by a fixed angle, takes 0.3 of the way from the strength to
+the impact, and lets the impact and the daze of a crash decay. At 60 FPS the camera
+shakes twice as fast as at 30 FPS, and for half as long. The wrapper in
+`src/motorstorm/camera_shake.cpp` gives each number the change that the last step
+of T1 holds, in frames of the console. In the slow motion of a crash a frame of the
+console holds less time of the race, and the shake goes on per frame, as on the
+console. A step of 1/30 s calls the original with no change, so nothing changes at
+30 FPS. The camera only draws: no force and no race result depends on it. A camera
+without a vehicle keeps all its numbers.
+
+`scripts/check_camera_shake.py` compares 0.4 s of a crash with 12 frames of the
+console at 15, 20, 30, 60 and 175 FPS and at uneven frame times. A stall counts as
+three frames.
+
 ### Havok worker threads
 
 The game starts two PPU threads for the Havok step. Each thread name is
