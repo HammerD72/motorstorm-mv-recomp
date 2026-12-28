@@ -9,9 +9,13 @@ extern "C" void cellGcm_set_flip_limit_fps(unsigned fps);   // GCM_FLIP_LIMIT_FP
 #if defined(_WIN32) || defined(PC_OPTIONS_CHECK)
 extern "C" void rsx_d3d12_allow_vsync_change(void);         // before the backend starts
 extern "C" void rsx_d3d12_set_vsync(int on);                // RSX_VSYNC while the game runs
+extern "C" int rsx_d3d12_set_res_scale(const char* text);   // RSX_RES_SCALE, the same
+extern "C" int rsx_d3d12_set_shadow_scale(const char* text);   // RSX_SHADOW_SCALE
 #else
 static void rsx_d3d12_allow_vsync_change() {}               // the D3D12 backend is for Windows
 static void rsx_d3d12_set_vsync(int) {}
+static int rsx_d3d12_set_res_scale(const char*) { return 0; }
+static int rsx_d3d12_set_shadow_scale(const char*) { return 0; }
 #endif
 
 namespace pc_options {
@@ -21,12 +25,21 @@ const char* const kSwitchNames[] = {"OFF", "ON"};
 const char* const kSwitchValues[] = {"0", "1"};
 const char* const kLimitNames[] = {"OFF", "30", "60", "90", "120", "144", "165"};
 const char* const kLimitValues[] = {"0", "30", "60", "90", "120", "144", "165"};
+// The lines of the picture, and its scale: the game draws 1280 x 720.
+const char* const kLinesNames[] = {"720", "1080", "1440", "2160"};
+const char* const kLinesValues[] = {"1", "1.5", "2", "3"};
+const char* const kShadowNames[] = {"NORMAL", "HIGH", "ULTRA"};
+const char* const kShadowValues[] = {"1", "2", "4"};
 
 const Option kOptions[] = {
     {"VSYNC", "vsync", "RSX_VSYNC", kSwitchNames, kSwitchValues, 2, 1,
-     [](int value) { rsx_d3d12_set_vsync(value); }},
+     [](const char* value) { rsx_d3d12_set_vsync(*value == '1'); }},
     {"FPS LIMIT", "fps_limit", "GCM_FLIP_LIMIT_FPS", kLimitNames, kLimitValues, 7, 0,
-     [](int value) { cellGcm_set_flip_limit_fps(static_cast<unsigned>(value)); }},
+     [](const char* value) { cellGcm_set_flip_limit_fps(static_cast<unsigned>(std::atoi(value))); }},
+    {"RESOLUTION", "resolution", "RSX_RES_SCALE", kLinesNames, kLinesValues, 4, 0,
+     [](const char* value) { rsx_d3d12_set_res_scale(value); }},
+    {"SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
+     [](const char* value) { rsx_d3d12_set_shadow_scale(value); }},
 };
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 
@@ -111,7 +124,7 @@ void text(int option, char* out, std::size_t size) {
 void next(int option) {
     const Option& o = kOptions[option];
     chosen[option] = (chosen[option] + 1) % o.count;
-    o.apply(std::atoi(o.values[chosen[option]]));
+    o.apply(o.values[chosen[option]]);
     write_file();
 }
 

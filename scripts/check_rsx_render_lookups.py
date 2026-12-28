@@ -369,7 +369,7 @@ WRITE = re.compile(r'(?:off_rt\[[^\]]*\]\.|\br->)(?:res|off)\s*=(?!=)|\(void\*\*
 
 
 def wiring(backend, others):
-    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
+    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, rsx_res_scale scale)')
     lines = get.split('\n')
     writes = 0
     for i, line in enumerate(lines):
@@ -396,7 +396,7 @@ def wiring(backend, others):
 WIRING_MUTANTS = [
     ('wiring-evict-unannounced', 's_d3d.off_rt[slot].res = NULL;\n                off_rt_changed();\n',
      's_d3d.off_rt[slot].res = NULL;\n'),
-    ('wiring-off-unannounced', 'r->dxgi = (u32)want_fmt;\n    off_rt_changed();\n', 'r->dxgi = (u32)want_fmt;\n'),
+    ('wiring-off-unannounced', 'r->scale = scale;\n    off_rt_changed();\n', 'r->scale = scale;\n'),
 ]
 
 

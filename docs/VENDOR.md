@@ -6763,3 +6763,46 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
+
+New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
+multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers.
+All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
+of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
+give the size of the host resource.
+
+- `dr_scale` chooses the scale of a draw or a clear: `RSX_SHADOW_SCALE` when the
+  colour target and the depth buffer have one address (a depth-only pass),
+  `RSX_RES_SCALE` for the display buffer and for a target of the picture
+  (`rsx_res_scale_picture`: both sides are sides of the display or twice that,
+  and the target is no square), else 1. A colour target and its depth buffer
+  always have the same scale. A depth buffer that is used with another scale is
+  made again and logged: `[D3D12DEPTH] ... scale 1/1 becomes 2/1`.
+- The viewport is multiplied by the scale of the bound target, and the scissor
+  covers every pixel that it touches.
+- Texture coordinates stay as they are: they are fractions, and the texel-space
+  units (`dr_unnorm`) divide by the size of the title. The view of a depth
+  buffer uses the sizes of the title too, and its ratio is the same.
+- A fragment program that reads WPOS divides the position by the scale. Only
+  such a program has the scale in its pipeline key; the text and the key of all
+  others do not change. 1 of 482 cached MotorStorm programs reads WPOS.
+- The first fill of a target spreads the guest picture over the host pixels. The
+  copy to guest memory (`cpu_surface_pack_rows`) takes the host pixel at the
+  centre of each guest pixel, so a fill and a copy give the same bytes back. The
+  packed depth copy (`RSX_DEPTH_ALIAS`) keeps the size of the title.
+- `rsx_d3d12_set_res_scale` and `rsx_d3d12_set_shadow_scale` change the scale
+  while the title runs. The renderer takes it at the start of its next batch:
+  it waits for the GPU and resizes the display buffers; each other target is
+  made again at its next use and keeps its picture by way of guest memory.
+- Not for a title that shows its picture with `GCM_COMPOSITE_RT` or
+  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line. Lines
+  and points stay one host pixel wide.
+
+`scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
+on the software adapter (`scripts/fixtures/rsx_frame_bench.h`: the command
+registers, the translators and the backend are the real ones) and compares each
+target pixel by pixel with the authored geometry, at ten pairs of scales.
+
+Design ideas from sp00nznet#546 (the parts that a scale touches) and
+sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.

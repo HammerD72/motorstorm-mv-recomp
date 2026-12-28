@@ -1,0 +1,247 @@
+/* The scale of the render targets (rsx_res_scale.h) in frames of the complete
+ * backend: each target is compared pixel by pixel with what the authored
+ * geometry gives at the centre of that pixel. Arguments: the scale of the
+ * picture and of the shadow map at the start (the text of RSX_RES_SCALE and
+ * RSX_SHADOW_SCALE), and the two that the host chooses while the title runs. */
+#include "rsx_frame_bench.h"
+
+#define DW 320u                 /* the display of the title */
+#define DH 180u
+#define T_SCENE   0x01480000u   /* 360x320: the picture on its side, two samples a pixel */
+#define Z_SCENE   0x00D00000u
+#define T_RESOLVE 0x02000000u   /* 180x320: the picture on its side */
+#define T_WPOS    0x02400000u   /* 360x320, four floats a pixel */
+#define T_SMALL   0x02A00000u   /* 80x45: not a part of the picture */
+#define T_DEPTH   0x02A40000u   /* 200x120: reads the depth of the scene */
+#define T_ALIAS   0x02A80000u   /* 200x120: reads it as packed colour */
+#define T_SHADOW  0x02B90000u   /* 256x256: colour and depth at one address */
+#define T_LIT     0x02C40000u   /* 200x120: reads the shadow map */
+#define T_FILL    0x02D00000u   /* 320x180: guest memory, and a draw to a part of it */
+#define T_WPOS1   0x02E00000u   /* 200x120, four floats a pixel: the program of T_WPOS */
+
+static rsx_res_scale S, H;      /* the picture, the shadow map */
+static rsx_res_scale B = {1, 1};   /* the picture before the host chose S */
+static int g_failed;
+#define FAIL(...) do { if (g_failed++ < 12) { fprintf(stderr, "FAIL "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+#define NEAR(a, b, d) (fabs((double)(a) - (double)(b)) <= (d))
+
+/* ---- the authored geometry ---- */
+#define SPOKES 40
+static V g_spoke[SPOKES * 3], g_shade[3];
+static const float k_quad[6][2] = { {-1,-1},{1,-1},{1,1},{-1,-1},{1,1},{-1,1} };
+static u32 g_wall, g_quad, g_turn, g_white, g_shade_at;
+static void build(void)
+{
+    static V v[6 + SPOKES * 3]; u32 n = 0; V s[6];
+    /* A wall with a colour ramp, whose depth rises with x, and thin spokes in front of it. */
+    for (int i = 0; i < 6; i++) {
+        const float u = k_quad[i][0] * .5f + .5f, w = k_quad[i][1] * .5f + .5f;
+        v[n++] = (V){ { k_quad[i][0], k_quad[i][1], 0.2f + 0.6f * u, 1 }, { u, w, 0.25f, 1 }, {0} };
+    }
+    for (int i = 0; i < SPOKES; i++) {
+        const float a = 6.2831853f * (float)i / SPOKES + 0.013f, r = 0.9f, d = 0.0045f, z = 0.1f, g = (float)(i & 1);
+        g_spoke[i * 3 + 0] = (V){ { 0, 0, z, 1 }, { 1, g, 1, 1 }, {0} };
+        g_spoke[i * 3 + 1] = (V){ { r * cosf(a) - d * sinf(a), r * sinf(a) + d * cosf(a), z, 1 }, { 1, g, 1, 1 }, {0} };
+        g_spoke[i * 3 + 2] = (V){ { r * cosf(a) + d * sinf(a), r * sinf(a) - d * cosf(a), z, 1 }, { 1, g, 1, 1 }, {0} };
+    }
+    memcpy(v + n, g_spoke, sizeof g_spoke); g_wall = mesh(v, n + SPOKES * 3);
+    for (int i = 0; i < 6; i++) s[i] = (V){ { k_quad[i][0], k_quad[i][1], 0, 1 }, { 1, 1, 1, 1 }, { k_quad[i][0] * .5f + .5f, .5f - k_quad[i][1] * .5f, 0, 1 } };
+    g_quad = mesh(s, 6); g_white = g_quad;
+    /* The final image turns the picture upright. */
+    for (int i = 0; i < 6; i++) s[i] = (V){ { k_quad[i][0], k_quad[i][1], 0, 1 }, { 1, 1, 1, 1 }, { .5f - k_quad[i][1] * .5f, .5f - k_quad[i][0] * .5f, 0, 1 } };
+    g_turn = mesh(s, 6);
+    g_shade[0] = (V){ { -0.71f, -0.63f, 0.4f, 1 }, { 1, 1, 0, 1 }, {0} };
+    g_shade[1] = (V){ { 0.83f, -0.52f, 0.4f, 1 }, { 1, 1, 0, 1 }, {0} };
+    g_shade[2] = (V){ { 0.12f, 0.91f, 0.4f, 1 }, { 1, 1, 0, 1 }, {0} };
+    g_shade_at = mesh(g_shade, 3);
+}
+/* Side of (x, y) of the triangle t: 1 inside, 0 outside, -1 too close to an edge to say. */
+static int side(const V* t, double x, double y)
+{
+    double e[3]; int neg = 0, pos = 0;
+    for (int i = 0; i < 3; i++) {
+        const float* a = t[i].p, *b = t[(i + 1) % 3].p;
+        const double dx = b[0] - a[0], dy = b[1] - a[1];
+        e[i] = (dx * (y - a[1]) - dy * (x - a[0])) / sqrt(dx * dx + dy * dy);
+        if (fabs(e[i]) < 2e-4) return -1;
+        if (e[i] < 0) neg = 1; else pos = 1;
+    }
+    return !(neg && pos);
+}
+
+static u32 ramp(u32 x, u32 y) { return 0xFF000000u | ((x * 7u & 255u) << 16) | ((y * 5u & 255u) << 8) | ((x + y) & 255u); }
+
+static void frame(void)
+{
+    target(T_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); clear(0xFF000000u); depth(1, 1); draw(g_wall, 6 + SPOKES * 3, FP_COL);
+    depth(0, 0);
+    target(T_WPOS, 180, 320, 12, 3, 5760, 0); draw(g_quad, 6, FP_WPOS);
+    target(T_WPOS1, 200, 120, 12, 0, 3200, 0); draw(g_quad, 6, FP_WPOS);
+    target(T_SMALL, 80, 45, 8, 0, 320, 0); texture(T_SCENE, 360, 320, 0xA5, 1440, 0); draw(g_quad, 6, FP_TEX);
+    target(T_DEPTH, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xB0, 1440, 0); draw(g_quad, 6, FP_TEX);
+    target(T_ALIAS, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xA5, 1440, 0); draw(g_quad, 6, FP_TEX);
+    target(T_SHADOW, 256, 256, 8, 0, 1024, T_SHADOW); clear(0xFF000000u); depth(1, 1);
+    m(NV4097_SET_COLOR_MASK, 0); draw(g_shade_at, 3, FP_COL); m(NV4097_SET_COLOR_MASK, 0x01010101u); depth(0, 0);
+    target(T_LIT, 200, 120, 8, 0, 800, 0); texture(T_SHADOW, 256, 256, 0xB0, 1024, 0); draw(g_quad, 6, FP_TEX);
+    target(T_RESOLVE, 180, 320, 8, 0, 720, 0); texture(T_SCENE, 360, 320, 0xA5, 1440, 1); draw(g_quad, 6, FP_TEX);
+    texture(T_RESOLVE, 180, 320, 0xA5, 720, 0); draw(g_quad, 6, FP_TEX);   /* each pixel reads itself */
+    target(T_FILL, DW, DH, 8, 0, 1280, 0);
+    m(NV4097_SET_VIEWPORT_HORIZONTAL, (100u << 16) | 40u); m(NV4097_SET_VIEWPORT_VERTICAL, (60u << 16) | 20u); draw(g_white, 6, FP_COL);
+    target(0, DW, DH, 8, 0, 1280, 0); texture(T_RESOLVE, 180, 320, 0xA5, 720, 1); draw(g_turn, 6, FP_TEX);
+}
+
+/* ---- the checks ---- */
+static const u8* at(const Pic* p, u32 x, u32 y) { return p->px + (size_t)y * p->pitch + (size_t)x * p->bpp; }
+static int size(const char* name, const Pic* p, u32 w, u32 h, rsx_res_scale s)
+{
+    const u32 pw = w * s.num / s.den, ph = h * s.num / s.den;
+    if (p->px && p->w == pw && p->h == ph) return 1;
+    FAIL("%s: %ux%u, want %ux%u", name, p->w, p->h, pw, ph);
+    return 0;
+}
+/* 0 wall, 1 spoke, -1 cannot say; NDC of the pixel centre. */
+static int scene_at(double x, double y, int* green)
+{
+    if (x * x + y * y < 0.03) return -1;          /* the spokes cross here */
+    for (int i = 0; i < SPOKES; i++) {
+        const int s = side(g_spoke + i * 3, x, y);
+        if (s < 0) return -1;
+        if (s) { *green = i & 1; return 1; }
+    }
+    return 0;
+}
+static void check_scene(const Pic* p)
+{
+    if (!size("scene", p, 360, 320, S)) return;
+    u32 spokes = 0, unknown = 0;
+    for (u32 y = 0; y < p->h; y++) for (u32 x = 0; x < p->w; x++) {
+        const double u = (x + .5) / p->w, w = 1 - (y + .5) / p->h; int g = 0;
+        const int s = scene_at(u * 2 - 1, w * 2 - 1, &g); const u8* c = at(p, x, y);
+        if (s < 0) { unknown++; continue; }
+        spokes += (u32)s;
+        const int ok = s ? c[0] == 255 && c[1] == (g ? 255 : 0) && c[2] == 255
+                         : NEAR(c[0], u * 255, 1) && NEAR(c[1], w * 255, 1) && NEAR(c[2], 64, 1);
+        if (!ok) FAIL("scene (%u,%u) = %u %u %u, %s", x, y, c[0], c[1], c[2], s ? "a spoke is here" : "the wall is here");
+    }
+    if (spokes < 200 || unknown > p->w * p->h / 10u) FAIL("scene: %u spoke pixels, %u unknown", spokes, unknown);
+}
+static void check_wpos(const Pic* p, u32 w, u32 h, rsx_res_scale s)
+{
+    if (!size("wpos", p, w, h, s)) return;
+    const double k = (double)s.num / s.den;
+    for (u32 y = 0; y < p->h; y++) for (u32 x = 0; x < p->w; x++) {
+        const float* c = (const float*)at(p, x, y);
+        if (!NEAR(c[0], (x + .5) / k, 1e-3) || !NEAR(c[1], (y + .5) / k, 1e-3) || c[3] != 1.0f)
+            FAIL("wpos (%u,%u) = %g %g", x, y, c[0], c[1]);
+    }
+}
+/* The texel of a nearest read at pos, in texels. 0: on the border of two. */
+static int texel(double pos, u32* out) { *out = (u32)pos; return fabs(pos - floor(pos + .5)) > 1e-4; }
+static void check_reads(const Pic* little, const Pic* depth, const Pic* alias, const Pic* lit, const Pic* scene)
+{
+    const rsx_res_scale one = {1, 1};
+    if (size("small", little, 80, 45, one))
+        for (u32 y = 0; y < 45; y++) for (u32 x = 0; x < 80; x++) {
+            u32 sx, sy; if (!texel((x + .5) / 80 * scene->w, &sx) || !texel((y + .5) / 45 * scene->h, &sy)) continue;
+            if (memcmp(at(little, x, y), at(scene, sx, sy), 3)) FAIL("little (%u,%u) is not the scene at (%u,%u)", x, y, sx, sy);
+        }
+    if (size("depth", depth, 200, 120, one))
+        for (u32 y = 0; y < 120; y++) for (u32 x = 0; x < 200; x++) {
+            u32 sx, sy; int g; if (!texel((x + .5) / 200 * scene->w, &sx) || !texel((y + .5) / 120 * scene->h, &sy)) continue;
+            const double u = (sx + .5) / scene->w; const int s = scene_at(u * 2 - 1, 1 - (sy + .5) / scene->h * 2, &g);
+            if (s >= 0 && !NEAR(at(depth, x, y)[0], (s ? 0.1 : 0.2 + 0.6 * u) * 255, 1)) FAIL("depth (%u,%u) = %u", x, y, at(depth, x, y)[0]);
+        }
+    if (size("alias", alias, 200, 120, one))   /* the packed copy has the size of the title */
+        for (u32 y = 0; y < 120; y++) for (u32 x = 0; x < 200; x++) {
+            u32 gx, gy; int g; if (!texel((x + .5) / 200 * 360, &gx) || !texel((y + .5) / 120 * 320, &gy)) continue;
+            const u32 sx = rsx_res_scale_pick_at(S, gx), sy = rsx_res_scale_pick_at(S, gy);
+            const double u = (sx + .5) / scene->w; const int s = scene_at(u * 2 - 1, 1 - (sy + .5) / scene->h * 2, &g);
+            if (s >= 0 && !NEAR(at(alias, x, y)[3], (s ? 0.1 : 0.2 + 0.6 * u) * 256 - .5, 1.01)) FAIL("alias (%u,%u) = %u", x, y, at(alias, x, y)[3]);
+        }
+    if (size("lit", lit, 200, 120, one)) {
+        const u32 n = 256u * H.num / H.den; u32 dark = 0;
+        for (u32 y = 0; y < 120; y++) for (u32 x = 0; x < 200; x++) {
+            u32 sx, sy; if (!texel((x + .5) / 200 * n, &sx) || !texel((y + .5) / 120 * n, &sy)) continue;
+            const int s = side(g_shade, (sx + .5) / n * 2 - 1, 1 - (sy + .5) / n * 2);
+            if (s >= 0 && !NEAR(at(lit, x, y)[0], s ? 102 : 255, 1)) FAIL("lit (%u,%u) = %u", x, y, at(lit, x, y)[0]);
+            dark += s == 1;
+        }
+        if (dark < 1000) FAIL("lit: %u dark pixels", dark);
+    }
+}
+static void check_picture(const Pic* resolve, const Pic* back, const Pic* scene)
+{
+    if (size("resolve", resolve, 180, 320, S))
+        for (u32 y = 0; y < resolve->h; y++) for (u32 x = 0; x < resolve->w; x++)
+            for (u32 c = 0; c < 3; c++)
+                if (!NEAR(at(resolve, x, y)[c], (at(scene, 2 * x, y)[c] + at(scene, 2 * x + 1, y)[c]) / 2.0, 1.01)) FAIL("resolve (%u,%u)", x, y);
+    if (size("back", back, DW, DH, S))
+        for (u32 y = 0; y < back->h; y++) for (u32 x = 0; x < back->w; x++)
+            for (u32 c = 0; c < 3; c++)
+                if (!NEAR(at(back, x, y)[c], at(resolve, y, resolve->h - 1 - x)[c], 1)) FAIL("back (%u,%u)", x, y);
+}
+/* The pixel of the title whose colour a host pixel has: from the guest picture,
+ * by way of the target that had the scale B. */
+static u32 origin(u32 x, u32 side_length)
+{
+    const u32 g = rsx_res_scale_spread_at(S, x, side_length);
+    return rsx_res_scale_spread_at(B, rsx_res_scale_pick_at(B, g), side_length);
+}
+static void check_fill(const Pic* p)
+{
+    if (!size("fill", p, DW, DH, S)) return;
+    const double k = (double)S.num / S.den;
+    for (u32 y = 0; y < p->h; y++) for (u32 x = 0; x < p->w; x++) {
+        const double gx = (x + .5) / k, gy = (y + .5) / k; const u8* c = at(p, x, y);
+        const u32 want = gx > 40 && gx < 140 && gy > 20 && gy < 80 ? 0xFFFFFFFFu : ramp(origin(x, DW), origin(y, DH));
+        if (c[0] != (want >> 16 & 255) || c[1] != (want >> 8 & 255) || c[2] != (want & 255)) FAIL("fill (%u,%u) = %u %u %u", x, y, c[0], c[1], c[2]);
+    }
+}
+/* The CPU reads the scene: one host pixel for each pixel of the title. */
+static void check_guest(const Pic* scene, const char* how)
+{
+    for (u32 y = 0; y < 320; y++) for (u32 x = 0; x < 360; x++) {
+        const u8* g = vm_base + LOCAL + T_SCENE + y * 1440u + x * 4u;
+        const u8* h = at(scene, rsx_res_scale_pick_at(S, x), rsx_res_scale_pick_at(S, y));
+        if (g[0] != h[3] || g[1] != h[0] || g[2] != h[1] || g[3] != h[2]) FAIL("%s: guest (%u,%u) = %02X%02X%02X%02X", how, x, y, g[0], g[1], g[2], g[3]);
+    }
+}
+
+static void round_of(const char* name)
+{
+    for (int f = 0; f < 2; f++) { frame(); bench_present(); }
+    const Pic scene = grab_rt(T_SCENE), wpos = grab_rt(T_WPOS), wpos1 = grab_rt(T_WPOS1), little = grab_rt(T_SMALL), dep = grab_rt(T_DEPTH), alias = grab_rt(T_ALIAS),
+              lit = grab_rt(T_LIT), resolve = grab_rt(T_RESOLVE), fill = grab_rt(T_FILL), back = grab_back();
+    const rsx_res_scale one = {1, 1};
+    check_scene(&scene); check_wpos(&wpos, 360, 320, S); check_wpos(&wpos1, 200, 120, one); check_reads(&little, &dep, &alias, &lit, &scene); check_picture(&resolve, &back, &scene); check_fill(&fill);
+    /* The CPU reads the scene. That read asks for a copy ahead of the next one
+     * (RSX_CPU_SURFACE_PREFETCH). */
+    memset(vm_base + LOCAL + T_SCENE, 0, 1440u * 320u);
+    cpu_surface_read(LOCAL + T_SCENE, 4); check_guest(&scene, "copy");
+    const u64 used = s_cpu_surface_prefetch_count ? s_cpu_surface_prefetch[0].used : 0;
+    frame(); bench_present();
+    memset(vm_base + LOCAL + T_SCENE, 0, 1440u * 320u);
+    cpu_surface_read(LOCAL + T_SCENE, 4); check_guest(&scene, "prefetch");
+    if (!s_cpu_surface_prefetch_count || s_cpu_surface_prefetch[0].used == used) FAIL("the copy ahead was not used");
+    const char* dir = getenv("BENCH_PICTURES");
+    if (dir) {
+        const struct { const char* n; const Pic* p; u32 f; } o[] = { {"scene", &scene, 28}, {"small", &little, 28}, {"depth", &dep, 28}, {"alias", &alias, 28},
+            {"lit", &lit, 28}, {"resolve", &resolve, 28}, {"fill", &fill, 28}, {"back", &back, 28} };
+        for (u32 i = 0; i < sizeof o / sizeof o[0]; i++) if (o[i].p->px) { char f[512]; snprintf(f, sizeof f, "%s/%s-%s.bmp", dir, name, o[i].n); cap_write_bmp(f, o[i].p->px, o[i].p->w, o[i].p->h, o[i].p->pitch, o[i].f); }
+    }
+    printf("%s: picture %u/%u, shadow map %u/%u: %d failures\n", name, S.num, S.den, H.num, H.den, g_failed);
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 5 || rsx_res_scale_parse(argv[1], &S) < 0 || rsx_res_scale_parse(argv[2], &H) < 0) return 2;
+    bench_start(DW, DH); build();
+    for (u32 y = 0; y < DH; y++) for (u32 x = 0; x < DW; x++) be32(LOCAL + T_FILL + y * 1280u + x * 4u, ramp(x, y));
+    round_of("start");
+    if (rsx_d3d12_set_res_scale("1.3") != -1 || rsx_d3d12_set_shadow_scale("0") != -1) FAIL("a bad scale is taken");
+    if (rsx_d3d12_set_res_scale(argv[3]) || rsx_d3d12_set_shadow_scale(argv[4])) return 2;
+    B = S;
+    rsx_res_scale_parse(argv[3], &S); rsx_res_scale_parse(argv[4], &H);
+    round_of("changed");
+    return g_failed ? 1 : 0;
+}

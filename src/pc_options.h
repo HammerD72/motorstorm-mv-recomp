@@ -17,7 +17,7 @@ struct Option {
     const char* const* values;  // the same values in the file and in the switch
     int count;
     int preset;                 // the value when neither the switch nor the file has one
-    void (*apply)(int value);   // changes the running game; the number of values[]
+    void (*apply)(const char* value);   // changes the running game; one of values[]
 };
 
 // At the start of the process, before the runtime reads its switches.

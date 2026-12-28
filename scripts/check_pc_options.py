@@ -29,14 +29,14 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS")
-OLD_FILE = "vsync=0\r\nresolution=4\nfps_limit=120\nfps_limit=77\nnothing\n"
+SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE")
+OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\nnothing\n"
 # name, content of the file before the start, switches of the launcher
 STATES = {
     "off": (None, {}),
     "menu": (None, {}),
     "file": (OLD_FILE, {}),
-    "launcher": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100"}),
+    "launcher": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "read-only": (None, {}),
 }
 MUTANTS = (  # file, original, replacement, state that must fail
@@ -46,8 +46,9 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "    read_file();\n", "", "file"),
     (OPTIONS, '"\\r\\n"', '"\\n"', "file"),
     (OPTIONS, "    write_file();\n", "", "menu"),
-    (OPTIONS, "    o.apply(std::atoi(o.values[chosen[option]]));\n", "", "menu"),
-    (OPTIONS, "o.apply(std::atoi(o.values[chosen[option]]));", "o.apply(chosen[option]);", "menu"),
+    (OPTIONS, "    o.apply(o.values[chosen[option]]);\n", "", "menu"),
+    (OPTIONS, "o.apply(o.values[chosen[option]]);", "o.apply(o.names[chosen[option]]);", "menu"),
+    (OPTIONS, "{ rsx_d3d12_set_shadow_scale(value); }", "{ rsx_d3d12_set_res_scale(value); }", "menu"),
     (OPTIONS, "% o.count", "% 3", "menu"),
     (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),
     (OPTIONS, "    if (!enabled()) return;\n", "", "off"),
