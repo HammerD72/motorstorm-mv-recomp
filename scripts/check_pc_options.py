@@ -91,7 +91,7 @@ def run(command, folder):
         raise SystemExit(f"build failed\n{done.stdout}{done.stderr}")
 
 
-def build(folder, texts):
+def build(folder, texts, strict=True):
     name, windows = compiler()
     (folder / "src/motorstorm").mkdir(parents=True)
     (folder / "ppu_recomp.h").write_text(RECOMP, encoding="utf-8", newline="\n")
@@ -106,7 +106,8 @@ def build(folder, texts):
             run([*command, "/c", file, f"/Fo{files[number]}"], folder)
         run([name, "/nologo", *files, f"/Fe:{target}"], folder)
     else:
-        command = [name, "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-DPC_OPTIONS_CHECK", f"-I{folder}", f"-I{folder / 'src'}"]
+        warnings = ["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]
+        command = [name, "-std=c++17", "-O1", *warnings, "-DPC_OPTIONS_CHECK", f"-I{folder}", f"-I{folder / 'src'}"]
         for number, file in enumerate(files):
             files[number] = str(folder / f"{number}.o")
             run([*command, "-c", file, "-o", files[number]], folder)
@@ -166,7 +167,8 @@ def main():
         for number, (path, old, new, state) in enumerate(MUTANTS):
             if texts[path].count(old) != 1:
                 raise SystemExit(f"mutant {number}: {old!r} occurs {texts[path].count(old)} times")
-            target = build(folder / f"m{number}", {**texts, path: texts[path].replace(old, new)})
+            # A line less can leave a function without a use: no warnings here.
+            target = build(folder / f"m{number}", {**texts, path: texts[path].replace(old, new)}, strict=False)
             if passes(target, state)[0]:
                 raise SystemExit(f"mutant {number} passed: {old!r}")
         print(f"{len(MUTANTS)} mutants fail")
