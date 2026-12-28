@@ -84,6 +84,7 @@ def main():
     ap.add_argument('--native-particle-thresholds',choices=('0','shadow','1'),default='0',help='Explicit verified particle threshold scan mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility',choices=('0','shadow','1'),default='0',help='Explicit verified visibility mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility-batch',choices=('0','shadow','1'),default='0',help='Explicit visibility batch mode; requires matching native-enabled build')
+    ap.add_argument('--rider-lean-time',choices=('0','1'),default='0',help='1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
@@ -105,7 +106,6 @@ def main():
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-substeps',choices=('0','8'),default=None,help='8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
-    ap.add_argument('--rider-lean-time',choices=('0','1'),default='0',help='1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
@@ -320,6 +320,8 @@ def main():
     env['MS_NATIVE_VISIBILITY']=args.native_visibility
     env['MS_NATIVE_VISIBILITY_BATCH']=args.native_visibility_batch
     env['MS_NATIVE_COMPRESSOR_BLOCK']=args.native_compressor_block
+    env.pop('MS_RIDER_LEAN_TIME',None)
+    if args.rider_lean_time=='1':env['MS_RIDER_LEAN_TIME']=args.rider_lean_time
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
@@ -421,8 +423,6 @@ def main():
     if args.vehicle_substeps is not None:env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
     env.pop('MS_VEHICLE_BATCH',None)
     if args.vehicle_batch!='0':env['MS_VEHICLE_BATCH']=args.vehicle_batch
-    env.pop('MS_RIDER_LEAN_TIME',None)
-    if args.rider_lean_time=='1':env['MS_RIDER_LEAN_TIME']=args.rider_lean_time
     env.pop('MS_DYNAMIC_FPS',None)
     if args.dynamic_fps is not None:env['MS_DYNAMIC_FPS']=args.dynamic_fps
     env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
@@ -492,6 +492,7 @@ def main():
         try: budget=target_profile.DeckBudget(proc,cores=args.target_cores,memory_bytes=round(args.target_memory_gib*(1<<30)),clock_scale=args.target_cpu_scale)
         except BaseException: p.terminate(); p.wait(timeout=10); log.close(); err.close(); raise
     record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_NATIVE_POLICY_PASS','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
+    if 'MS_RIDER_LEAN_TIME' in env:record['environment']['MS_RIDER_LEAN_TIME']=env['MS_RIDER_LEAN_TIME']
     if 'SPURS_KERNEL_NOTIFY' in env:record['environment']['SPURS_KERNEL_NOTIFY']=env['SPURS_KERNEL_NOTIFY']
     if 'SPU_INTERP_STATS' in env:record['environment']['SPU_INTERP_STATS']=env['SPU_INTERP_STATS']
     if 'PS3_TITLE' in env:record['environment']['PS3_TITLE']=env['PS3_TITLE']
@@ -500,7 +501,6 @@ def main():
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
     if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
-    if 'MS_RIDER_LEAN_TIME' in env:record['environment']['MS_RIDER_LEAN_TIME']=env['MS_RIDER_LEAN_TIME']
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']

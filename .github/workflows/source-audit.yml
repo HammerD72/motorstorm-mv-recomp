@@ -26,8 +26,6 @@ jobs:
         run: python scripts/check_lift_manifest.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
-      - name: Lean of the rider at the speed of the console
-        run: python scripts/check_rider_lean.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -214,6 +212,8 @@ jobs:
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lean of the rider at the speed of the console
+        run: python scripts/check_rider_lean.py
       - name: Lifter PPU float results that match the console
         run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
@@ -506,8 +506,6 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
-      - name: Lean of the rider at the speed of the console
-        run: python scripts/check_rider_lean.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -558,6 +556,8 @@ jobs:
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lean of the rider at the speed of the console
+        run: python scripts/check_rider_lean.py
       - name: Lifter PPU float results that match the console
         run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
