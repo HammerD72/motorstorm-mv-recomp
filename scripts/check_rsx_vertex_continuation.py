@@ -47,6 +47,13 @@ def worker_seam(backend):
             'static void vertex_worker_push(VertexJob* job) { (void)job; }']
 
 
+def drain_seam(backend):
+    """vc_join_run waits for the helper; no job is ever queued here."""
+    if 'vertex_worker_drain(VW_READ)' not in backend:
+        return []
+    return ['enum { VW_READ = 6 };\nstatic void vertex_worker_drain(int site) { (void)site; }']
+
+
 def unit(backend, baseline=None):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -57,6 +64,7 @@ def unit(backend, baseline=None):
     profile_start = backend.index('/* RSX_VERTEX_PROFILE=1:')
     profile = backend[profile_start:backend.index('static void rsx_vertex_profile_finish(', profile_start)]
     parts += [profile, 'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;']
+    parts += drain_seam(backend)
     signatures = ['static void vp_upload_reserve_bytes(', 'static void vp_upload_reserve(',
                   'static void vp_vs_unref(', 'static void vp_layout_begin(',
                   'static u32 rsx_record_color_masks(', 'static u32 rsx_cull_key(',
@@ -118,6 +126,7 @@ def deform_unit(backend, deform):
         function(deform, 'static void rsx_deform_capture('),
         profile,
         'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
+        *drain_seam(backend),
         *worker_seam(backend),
         *[function(backend, sig) for sig in vc_helpers],
         backend[decl_start:decl_end],

@@ -2956,7 +2956,8 @@ that needs the live RSX state and a CPU without SSE4.1 take the direct path.
 The guest may write its arrays again when it sees that the RSX has passed the
 draw. So each queued job ends before a label, the reference count, GET or a
 report is written, before a 2D engine method (it can write guest memory),
-before the batch is submitted and before the upload ring moves. The hook
+before the batch is submitted, before the upload ring moves and before
+`vc_join_run` moves the vertices of a joined draw. The hook
 `g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
 the renderer thread runs the jobs that the helper has not begun, so it waits
 for one job at most.
