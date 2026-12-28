@@ -631,7 +631,7 @@ STATES = {
 }
 # (name, production text, mutant text, the state that exposes it)
 MUTANTS = (
-    ('snapshot in pixels of the title', 'td.Width = off_rt_host_w(r); td.Height = off_rt_host_h(r);', 'td.Width = r->w; td.Height = r->h;',
+    ('snapshot in pixels of the title', 'td.Width = off_rt_host_w(r); td.Height = off_rt_host_h(r);', 'td.Width = r->w; td.Height = r->h; (void)off_rt_host_w; (void)off_rt_host_h;',
      'snapshot created'),
     ('default off', "on = !(e && e[0] == '0');", "on = (e && e[0] != '0');", 'switch on by default'),
     ('is-draw-target without the MRT entries',
