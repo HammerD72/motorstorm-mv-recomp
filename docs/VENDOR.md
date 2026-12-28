@@ -7081,6 +7081,10 @@ needs the batch submitted joins first, and rejects 24 broken versions.
 
 Source: robbe1912's commits 82db3678 and 5cda11c2, from the draft pull request
 #535. In this fork.
+## Waits for the lock-line lock and the cellSync mutex (#333)
+
+Source: commits 82db3678 and 5cda11c2 of the draft pull request #535. Not in the
+fork of the runtime yet.
 
 A thread that waits for the lock-line lock or for a cellSync mutex parks after
 its spin budget. `SPU_LOCKLINE_WAIT=0` keeps the spin and yield,
@@ -7241,3 +7245,10 @@ Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
 takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
 the longest gap between two blocks was 12 to 15 ms. The owner also changed the
 output during a race: the sound moved to the other device.
+Without these commits some races run slow from start to end. The Havok threads
+and the SPU task threads then use 3 to 4 times the processor time and spend 10 to
+15 % of their samples in `cellSyncMutexLock` and `spu_lockline_lock`. Measured on
+an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (72
+to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
+switches at 0. So a part that has no switch makes the difference. Which part was
+not tested.
