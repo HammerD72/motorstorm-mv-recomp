@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1114 switch names in 4 tables.
-413 rows have a complete mention. 701 rows have none.
+Scan result: 1116 switch names in 4 tables.
+415 rows have a complete mention. 701 rows have none.
 
 Exclusions of the scan:
 
@@ -66,6 +66,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py |  |  |
 | `--against` | flag | scripts/bench_spu_call_path.py | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
 | `--ai-drive` | flag | scripts/run.py | `1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)` | `docs/OPERATIONS.md` |
+| `--ai-tick` | flag | scripts/run.py | `1: MS_AI_TICK=1 runs the AI drivers once per 1/30 s of the race at each frame rate; 0: once per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
 | `--all` | flag | scripts/gen_hle_nids.py | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
 | `--allow-stale-lift` | flag | scripts/project.py | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
@@ -529,6 +530,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MS_AI_DRIVE` | env | src/motorstorm/ai_drive.cpp |  | `docs/OPERATIONS.md` |
+| `MS_AI_TICK` | env | src/motorstorm/ai_tick.cpp |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |

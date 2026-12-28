@@ -454,6 +454,27 @@ wall gives a much lower load than one that drives in the pack.
   develops in its own way. Compare several runs of each arm.
 - The build needs the native frame time, which is on by default.
 
+### AI drivers at 30 calls per second
+
+`python scripts/run.py --ai-tick 1` (`MS_AI_TICK=1`, off by default) runs the AI
+drivers once per 1/30 s of the race at each frame rate.
+
+`AIRACEMANAGER::PreUpdate` (`0x157C8C`) and `Update` (`0x15CDDC`) run once per
+frame, and much of their code has no time in it. The damping of the steering
+(`FuzzyDriver_GetAction`, `0x72A20`) uses the change of the error since the last
+call. The avoidance adds its force to the distance to the line in each call
+(`DRIVER::GetAvoidanceForces`, `0x8265C`), and the way back to the line is 0.994 per
+call. At 60 FPS the drivers steer with half of the damping and dodge twice as fast.
+The wrappers in `src/motorstorm/ai_tick.cpp` skip the calls between two frames of
+the console. The vehicles keep their inputs meanwhile, and `Time::GetSeconds`
+(`0x67173C`) gives the code of the AI the time since its last run. A press of SELECT
+(put the player back on the track) in a skipped frame waits for the next run. A step
+of 1/30 s calls both originals in each frame, so nothing changes at 30 FPS.
+
+`scripts/check_ai_tick.py` lets an authored driver find its line for 6 s at 15, 20,
+30, 60 and 175 FPS and at uneven frame times. Below 30 FPS the AI runs once per
+frame, as in the game.
+
 ### Native frame time
 
 Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
