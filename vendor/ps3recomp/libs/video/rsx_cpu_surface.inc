@@ -1461,14 +1461,16 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);
     cpu_surface_extent_changed();
 }
-/* Renderer thread. 1 when one entry holds [begin, end): a draw to that range adds
- * nothing. Only this thread writes the list, so it reads it without the
- * sequence number. */
+/* Renderer thread. 1 when one entry of this batch holds [begin, end): a draw to
+ * that range adds nothing. The entries before the split go away when the helper
+ * has submitted its batch, so they do not count. Only this thread writes the
+ * list, so it reads it without the sequence number. */
 static int cpu_surface_pending_holds(u64 begin,u64 end) {
     static u64 hit;   /* most draws repeat the target of the draw before */
+    const u64 split=s_cpu_surface_pending_split;
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
-    if(hit<count && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return 1;
-    for(u64 i=0;i<count;i++)
+    if(hit>=split && hit<count && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return 1;
+    for(u64 i=split;i<count;i++)
         if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}
     return 0;
 }

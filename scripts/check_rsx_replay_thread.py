@@ -57,7 +57,7 @@ static int compare(int in_flight)
     /* "All of memory" stands only for a batch whose target found no place. */
     REQUIRE(full == (s_model[0].unknown || s_model[0].full || s_model[1].unknown || s_model[1].full));
     for (int i = 0; i < 40; i++) {
-        const u32 address = 0x1000u * (1 + rnd(220)), bytes = 1 + rnd(0x3000);
+        const u32 address = 0x1000u * (1 + rnd(320)), bytes = 1 + rnd(0x3000);
         const int want = model_overlaps(&s_model[1], address, bytes) || (in_flight && model_overlaps(&s_model[0], address, bytes));
         const int got = cpu_surface_pending_overlaps(address, bytes);
         REQUIRE(!want || got);
@@ -86,8 +86,8 @@ static int run(uint32_t seed, uint32_t targets, int helper)
             if (rnd(4000) == 0) { cpu_surface_pending_add(0x1000, 256, 0); m->unknown = 1; }
             else {
                 const u32 k = rnd(targets), begin = 0x3000u * (1 + k), end = begin + 0x1000u * (1 + k % 3);
-                u32 own = 0;   /* 1 when this batch wrote the target before */
-                for (u32 i = 0; i < m->count; i++) own |= m->begin[i] == begin;
+                u32 own = 0;   /* 1 when this batch wrote the target or one that touches it: they share one entry */
+                for (u32 i = 0; i < m->count; i++) own |= begin <= m->end[i] && end >= m->begin[i];
                 if (!own && s_cpu_surface_pending_count == CPU_SURFACE_PENDING_MAX) m->full = 1;
                 cpu_surface_pending_add(begin, 256, (end - begin) / 256);
                 m->begin[m->count] = begin; m->end[m->count++] = end;
@@ -106,7 +106,7 @@ static int run(uint32_t seed, uint32_t targets, int helper)
 }
 int main(void)
 {
-    static const uint32_t targets[] = {3, 20, 40, 70};
+    static const uint32_t targets[] = {3, 20, 40, 100};
     (void)s_cpu_surface_prompt;
     for (int helper = 0; helper < 2; helper++)
         for (int t = 0; t < 4; t++)
@@ -128,6 +128,7 @@ MUTANTS = [
     ('overflow-not-noted', 's_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}\n',
      'cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}\n'),
     ('hint-in-the-other-batch', 'hit<count && hit>=s_cpu_surface_pending_split && ', 'hit<count && '),
+    ('held-by-the-batch-before', 'const u64 split=s_cpu_surface_pending_split;\n    u64 count', 'const u64 split=0;\n    u64 count'),
     ('split-stays', '    s_cpu_surface_pending_split=0;\n', ''),
     ('split-not-set', '    s_cpu_surface_pending_split=cpu_surface_view_load(&s_cpu_surface_pending_count);\n', ''),
     ('recorded-bit', 'cpu_surface_view_recorded(count>split || s_cpu_surface_pending_overflow_new);', 'cpu_surface_view_recorded(0);'),
