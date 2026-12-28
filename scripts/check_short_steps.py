@@ -88,7 +88,8 @@ MUTANTS = {
     "camera speed per call": ("short_steps.cpp", "? value / frames", "? value * 1.0"),
     "camera filter per call": ("short_steps.cpp", "1.0 - std::pow(1.0 - value, frames)", "value"),
     "camera numbers stay": ("short_steps.cpp", "vm_write32(cameraNumbers[i].address, before[i])", "if (i) vm_write32(cameraNumbers[i].address, before[i])"),
-    "camera numbers twice": ("short_steps.cpp", "cameraFollowTime() && !inside ?", "(static_cast<void>(inside), cameraFollowTime()) ?"),
+    "camera numbers twice": ("short_steps.cpp", "= inside ? 1.0 : cameraFrames();", "= inside && !ctx ? 1.0 : cameraFrames();"),
+    "camera of a long frame": ("short_steps.cpp", "std::min(consoleFrames(), 1.0) : 1.0; }", "consoleFrames() : 1.0; }"),
     "camera of a pause": ("short_steps.cpp", "frames = realFrames();", "frames = 0.0 * realFrames();"),
     "camera of a pause without time": ("short_steps.cpp", "    if (frames == 1.0 || frames <= 0.0) {\n", "    if (frames == 1.0) {\n"),
     "camera of a long pause frame": ("short_steps.cpp", "* 1e-6 / consoleFrame, 1.0)", "* 1e-6 / consoleFrame, 100.0)"),
@@ -291,6 +292,9 @@ def main():
         expect(worst(camera("175")) > 0.6, f"camera without the switch: {worst(camera('175')):.3f} m")
         expect(camera("175")["eye"][13][0] < 0.1, "the eye on a bike stays back without the switch")
         expect(camera("30", MS_CAMERA_FOLLOW_TIME="1") == console, "camera at 30")
+        # Below 30 frames per second the camera is the one of the game: a longer step lets its first spring swing up.
+        for slow in ((), ("slow",)):
+            expect(camera("20", *slow, MS_CAMERA_FOLLOW_TIME="1") == camera("20", *slow), f"camera at 20 {slow}")
         # A camera on a path: 10 s are 300 places, and no step is longer than the 1 of
         # the game. At 20 frames per second and in a stall it stays behind, as in the game.
         for rate in ("30", "60", "175", "uneven", "20"):

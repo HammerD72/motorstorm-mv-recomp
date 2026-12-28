@@ -337,9 +337,14 @@ constexpr CameraNumber cameraNumbers[] = {
     {0x101398C0, CameraNumber::part}, {0x10139898, CameraNumber::part}, // the speed in g_FinalChaseCamSF, g_BonnetCamSF
 };
 
+// No step is longer than that of the game. The first spring (900 and 80) swings up by
+// itself when a step is longer than 1.33 frames of the console: the camera would fly
+// away below 22 frames per second.
+double cameraFrames() { return cameraFollowTime() ? std::min(consoleFrames(), 1.0) : 1.0; }
+
 void runCamera(ppu_context* ctx, void (*original)(ppu_context*)) {
     static thread_local bool inside = false;
-    double frames = cameraFollowTime() && !inside ? consoleFrames() : 1.0;
+    double frames = inside ? 1.0 : cameraFrames();
     // In a pause T1 has no step, but the camera moves on around the vehicle.
     if (frames <= 0.0) frames = realFrames();
     if (frames == 1.0 || frames <= 0.0) {
@@ -385,7 +390,7 @@ float floatOf(std::uint32_t bits) {
 }
 // After a call that moved the eye: the offset for the time of the frame.
 void followEye(const Eye& before, bool valid) {
-    const double frames = cameraFollowTime() ? consoleFrames() : 1.0;
+    const double frames = cameraFrames();
     const Eye after = eyeNow();
     if (frames == 1.0 || frames <= 0.0 || !std::memcmp(&before, &after, sizeof(after))) return;
     const double damping = readFloat(eyeDamping), kept = std::pow(damping, frames);
