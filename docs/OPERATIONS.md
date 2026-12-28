@@ -904,6 +904,34 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
+### Race camera by the time of the race
+
+`python scripts/run.py --camera-follow-time 1` (`MS_CAMERA_FOLLOW_TIME=1`, off by
+default) lets the race camera follow the vehicle at the speed of the console at each
+frame rate.
+
+`CameraSystem::UpdateFinalChaseCamera` (`0x20AD84`) hangs the camera on two springs
+and moves them by 1/60 s in each call. It has no time in it, and the vehicle moves by
+the step of the race. At 60 FPS the springs are twice as fast as on the console, so
+the camera stands in another place. With uneven frames the distance to the vehicle
+jumps from frame to frame, and the view jitters. More numbers count per call: the way
+out of a collision of the camera and back (0.1 m and 1 m), the filter of the speed
+(0.05), and the camera of a crash (0.2 and 0.1). The wrappers of `UpdateCameraVehicle`
+(`0x216F1C`) and `UpdateFixedCamera` (`0x20E808`) in `src/motorstorm/camera_follow.cpp`
+give these numbers the value for the last step of T1, call the original and put the old
+values back. In a pause T1 has no step, and the camera moves by the real-time timer.
+
+The view from a bike or an ATV moves the eye by 0.43 of its way per call: 0.43 m at
+30 m/s on the console, and 0.21 m at 60 FPS. The offset gets the way per 1/30 s.
+
+The camera only draws: no force and no race result depends on it. No step is longer
+than that of the game, because the first spring swings up by itself from 1.33 frames of
+the console on. So nothing changes at 30 FPS and below.
+
+`scripts/check_camera_follow.py` lets a vehicle weave for 4 s and a bike brake at 15,
+20, 30, 60 and 175 FPS and at uneven frame times, and compares the camera with the
+console.
+
 ### Native vehicle batch verify
 
 `--vehicle-batch {0,verify}` enables shadow verification of standalone host
