@@ -208,7 +208,8 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"
-            "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp")
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/rider_lean.cpp")
     endif()
     if(PORT_QUEUE_CALL_OBSERVATION)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/job_queue_lifecycle.cpp")
