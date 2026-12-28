@@ -212,12 +212,19 @@ static double fixed_step = 0;
 // The view from a bike: `eye_base` is the place of the bike, eye_place the place of the eye.
 static double eye_base = 0;
 static bool on_bike = false;
+static std::uint32_t view = 0; // another number: a look back
 static void number(std::uint32_t address, double wide) {
     const float value = static_cast<float>(wide);
     std::memcpy(&numbers.at(address), &value, sizeof(value));
 }
 void game_original_fixed_camera(ppu_context*) {
     fixed_step = number(0x10007170);
+    if (numbers.at(0x10139A14) != view) { // ResetFixedCamera
+        numbers.at(0x10139A14) = view;
+        numbers.at(0x10139A10) = 0;
+        for (std::uint32_t i = 0; i < 12; i += 4) number(0x10139A00 + i, 0.0);
+    }
+    if (view) return;
     for (std::uint32_t i = 0; on_bike && i < 12; i += 4) {
         const double eye = (1 + i) * eye_base + number(0x10139A00 + i), offset = number(0x10139A00 + i);
         number(0x10139A00 + i, number(0x1006225C) * (offset + (numbers.at(0x10139A10) ? eye - number(0x101399F0 + i) : 0.0)));
@@ -504,19 +511,6 @@ int main(int argc, char** argv) {
         std::printf("swing %.4f\nlag %.4f\nruns %u %u\nother %d\n", swing, race - ai_seconds / 2, ai_runs[0], ai_runs[1],
                     ai_other && outside);
         std::printf("press %u %u %d\n", presses, ai_presses, kept);
-        // A press in a frame without a run, and then a pause: it is gone after it.
-        for (unsigned i = 0; i < 12; ++i) {
-            const unsigned runs = ai_runs[1];
-            ppu_context ctx{};
-            main_step = 5000;
-            memory[select()] = 1;
-            ctx.gpr[3] = target;
-            motorstorm_ai_race_pre_update(&ctx);
-            motorstorm_ai_race_update(&ctx);
-            if (ai_runs[1] == runs) break;
-        }
-        memory[select()] = 0;
-        ai_presses = 0;
         // A pause: the AI runs in each frame, without time.
         const unsigned before = ai_runs[1];
         main_step = 0;
@@ -528,14 +522,6 @@ int main(int argc, char** argv) {
             motorstorm_ai_race_update(&ctx);
         }
         std::printf("pause %u %d\n", ai_runs[1] - before, ai_seconds < 0.08);
-        main_step = 40000;
-        for (unsigned i = 0; i < 5; ++i) {
-            ppu_context ctx{};
-            ctx.gpr[3] = target;
-            motorstorm_ai_race_pre_update(&ctx);
-            motorstorm_ai_race_update(&ctx);
-        }
-        std::printf("late %u\n", ai_presses);
     } else if (mode == "camera") {
         slow = argc > 3 ? 0.25 : 1.0;
         rider();
@@ -544,7 +530,7 @@ int main(int argc, char** argv) {
             {0x10007180, 60.0f}, {0x10007184, 60.0f}, {0x10007188, 60.0f}, {0x1000718C, 60.0f},
             {0x100622D4, 0.1f}, {0x100622D8, 1.0f}, {0x100622DC, 0.2f}, {0x100622E0, 0.1f}, {0x101398C0, 0.05f}, {0x10139898, 0.05f},
             {0x10139A00, 0.0f}, {0x10139A04, 0.0f}, {0x10139A08, 0.0f}, {0x101399F0, 0.0f}, {0x101399F4, 0.0f}, {0x101399F8, 0.0f},
-            {0x10139A10, 0.0f}, {0x1006225C, 0.3f}};
+            {0x10139A10, 0.0f}, {0x10139A14, 0.0f}, {0x1006225C, 0.3f}};
         for (const auto& [address, value] : start) std::memcpy(&numbers[address], &value, sizeof(value));
         const auto first = numbers;
         // The vehicle weaves by 1.5 m to each side.
@@ -593,6 +579,12 @@ int main(int argc, char** argv) {
             last = offset;
         }
         std::printf("axes %.4f %.4f\n", number(0x10139A04) / number(0x10139A00), number(0x10139A08) / number(0x10139A00));
+        // A look back: the offset starts at 0 in both frames that change the view.
+        for (const std::uint32_t next_view : {1u, 1u, 0u}) {
+            view = next_view;
+            motorstorm_fixed_camera(&ctx);
+            std::printf("back %.4f\n", number(0x10139A00));
+        }
         // The first call has no place before it. A view without the bike leaves the offset.
         numbers.at(0x10139A10) = 0;
         number(0x10139A00, 1.0);

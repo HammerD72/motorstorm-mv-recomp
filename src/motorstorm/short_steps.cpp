@@ -364,7 +364,8 @@ void runCamera(ppu_context* ctx, void (*original)(ppu_context*)) {
 // Each call makes it 0.3 x (offset + way of the eye since the last call). At a steady
 // speed that is 0.43 x the way per call: 0.43 m at 30 m/s on the console, and 0.09 m
 // at 150 frames per second.
-constexpr std::uint32_t eyeOffset = 0x10139A00, eyePlace = 0x101399F0, eyePlaceValid = 0x10139A10, eyeDamping = 0x1006225C;
+constexpr std::uint32_t eyeOffset = 0x10139A00, eyePlace = 0x101399F0, eyePlaceValid = 0x10139A10, eyeMode = 0x10139A14,
+                        eyeDamping = 0x1006225C;
 struct Eye {
     std::uint32_t offset[3], place[3];
 };
@@ -649,15 +650,15 @@ void motorstorm_ai_race_update(ppu_context* ctx) {
     }
     // The pad update writes 1 to GlobalVars +0x1EC in the one frame of a press of
     // SELECT, and DRIVER::Update 0x85EEC then puts the player back on the track. A
-    // press in a frame without a run waits for the next one. A pause drops it.
+    // press in a frame without a run waits for the next one, also over a pause.
     static bool waits = false; // the main thread only
-    const std::uint32_t step = mainStepAddress(), press = step - mainStepOffset + resetPressOffset;
-    const bool pressed = step && vm_read8(press);
+    const std::uint32_t step = mainStepAddress(), press = step ? step - mainStepOffset + resetPressOffset : 0;
+    const bool pressed = press && vm_read8(press);
     if (aiClock.rests) {
         waits = waits || pressed;
         return;
     }
-    const bool gives = waits && step && !pressed && vm_read64(step);
+    const bool gives = waits && press && !pressed;
     waits = false;
     if (gives) vm_write8(press, 1);
     runAi(ctx, game_original_ai_race_update);
@@ -679,8 +680,10 @@ void motorstorm_vehicle_camera(ppu_context* ctx) { runCamera(ctx, game_original_
 void motorstorm_fixed_camera(ppu_context* ctx) {
     const Eye before = eyeNow();
     const bool valid = vm_read8(eyePlaceValid) != 0;
+    const std::uint32_t mode = vm_read32(eyeMode);
     runCamera(ctx, game_original_fixed_camera);
-    followEye(before, valid);
+    // A look back or to the side changes the mode, and the call starts the offset anew.
+    if (vm_read32(eyeMode) == mode) followEye(before, valid);
 }
 
 void motorstorm_camera_location(ppu_context* ctx) {

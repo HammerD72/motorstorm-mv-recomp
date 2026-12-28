@@ -75,7 +75,7 @@ MUTANTS = {
     "a press between two runs lost": ("short_steps.cpp", "waits = waits || pressed;", "waits = false;"),
     "a press seen again": ("short_steps.cpp", "    waits = false;\n    if (gives)", "    if (gives)"),
     "a press stays": ("short_steps.cpp", "    if (gives) vm_write8(press, 0);\n", ""),
-    "a press from before a pause": ("short_steps.cpp", " && !pressed && vm_read64(step);", " && !pressed;"),
+    "eye keeps the offset of another view": ("short_steps.cpp", "if (vm_read32(eyeMode) == mode) followEye", "if (vm_read32(eyeMode) == mode || true) followEye"),
     "AI rests in a pause": ("short_steps.cpp", "aiClock.rests = step && aiClock", "aiClock.rests = aiClock"),
     "AI time after the run": ("short_steps.cpp", "    original(ctx);\n    aiStepUs = 0;\n", "    original(ctx);\n"),
     "AI time of each clock": ("short_steps.cpp", "if (aiStepUs && static_cast<std::uint32_t>(ctx->gpr[3]) == mainStepAddress())", "if (aiStepUs)"),
@@ -89,7 +89,7 @@ MUTANTS = {
     "camera of a long pause frame": ("short_steps.cpp", "* 1e-6 / consoleFrame, 1.0)", "* 1e-6 / consoleFrame, 100.0)"),
     "eye by the way per call": ("short_steps.cpp", " - floatOf(before.place[i])) / frames", " - floatOf(before.place[i])) / 1.0"),
     "eye damped per call": ("short_steps.cpp", "kept = std::pow(damping, frames)", "kept = damping"),
-    "eye as in the game": ("short_steps.cpp", "    followEye(before, valid);\n", "    if (!ctx) followEye(before, valid);\n"),
+    "eye as in the game": ("short_steps.cpp", " == mode) followEye(before, valid);", " == mode && !ctx) followEye(before, valid);"),
     "eye on one axis": ("short_steps.cpp", "writeFloat(eyeOffset + 4 * i,", "if (!i) writeFloat(eyeOffset + 4 * i,"),
     "eye without a place before": ("short_steps.cpp", "const double way = valid ?", "const double way = valid || true ?"),
     "eye of another view": ("short_steps.cpp", " || !std::memcmp(&before, &after, sizeof(after))) return;", ") return;"),
@@ -249,8 +249,8 @@ def main():
                        f"AI runs at {rate} {slow}: {text}")
                 expect(ai["swing"][0] < 0.12 or rate == "20", f"AI steering at {rate} {slow}: {text}")
                 expect(-1e-6 < ai["lag"][0] < 0.04 and ai["other"] == [1] and ai["pause"] == [5, 1], f"AI time at {rate} {slow}: {text}")
-                expect(ai["press"][0] > 4 and ai["press"][0] - 1 <= ai["press"][1] <= ai["press"][0] and ai["press"][2] == 1
-                       and ai["late"] == [0], f"presses of SELECT at {rate} {slow}: {text}")
+                expect(ai["press"][0] > 4 and ai["press"][0] - 1 <= ai["press"][1] <= ai["press"][0] and ai["press"][2] == 1,
+                       f"presses of SELECT at {rate} {slow}: {text}")
         expect(float(run(exe, "ai", "175")[1].split()[1]) > 0.3, "the model of the AI swings without the switch")
         for rate in ("30", "20"):
             on, off = (run(exe, "ai", rate, MS_AI_TICK=switch)[1] for switch in "10")
@@ -278,6 +278,7 @@ def main():
                 expect(eye < (0.1 if rate == "uneven" else 0.06) and close(seen["eye"][13][0], 3 / 7 * (0.25 if slow else 1), 0.01)
                        and all(close(a, b, 0.05) for a, b in zip(seen["axes"][0], (5, 9))),
                        f"eye on a bike at {rate} {slow}: {eye:.3f} m {seen['eye'][13]} {seen['axes']}")
+                expect(seen["back"] == [[0], [0], [0]], f"eye after a look back at {rate} {slow}: {seen['back']}")
                 expect(seen["other"] == [[1]] and (rate == "uneven" or close(seen["start"][0][0], 0.3 ** (30 / int(rate)), 1e-3)),
                        f"eye at the start at {rate} {slow}: {seen['start']} {seen['other']}")
                 expect(rate == "uneven" or abs(seen["fixed"][0][0] * int(rate) - 0.5) < 2e-3, f"fixed camera at {rate} {slow}: {seen['fixed']}")
