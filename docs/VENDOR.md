@@ -1253,6 +1253,12 @@ a changed texel in the first, the middle and the last 128 bytes of a span,
 the three ways to end the comparison, the keep time (a page that is no longer
 written costs no fault after it), the full table, and ten wrong texts.
 
+The count line of the compared pages for the log of a run is
+`[VMWATCH] compared=<n> full=<n>`: one line at the end of a process that
+compared at least one page. `compared` counts the pages that moved to the
+comparison; `full` is 1 when the copy table was full once. The fixture of
+the check prints the line.
+
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.
 It uses no game data. The author reported race results on the original

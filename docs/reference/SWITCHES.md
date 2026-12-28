@@ -648,10 +648,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3RECOMP_SHORT_SLEEP_MIN_US` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:69 |  |  |
 | `PS3RECOMP_SPU_SIGNAL_POLL_MS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1798 |  | `docs/VENDOR.md` |
 | `PS3RECOMP_SPU_TASK_POOL` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1418 |  | `docs/OPERATIONS.md` |
-| `PS3RECOMP_VM_PRESERVE_POOL_MB` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:737 |  |  |
-| `PS3RECOMP_VM_WATCH_COMPARE` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:280 |  | `docs/OPERATIONS.md` |
-| `PS3RECOMP_VM_WRITE_WATCH` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:473 |  | `docs/OPERATIONS.md` |
-| `PS3RECOMP_VM_WRITE_WATCH_STRICT` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:493 |  | `docs/OPERATIONS.md` |
+| `PS3RECOMP_VM_PRESERVE_POOL_MB` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:746 |  |  |
+| `PS3RECOMP_VM_WATCH_COMPARE` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:289 |  | `docs/OPERATIONS.md` |
+| `PS3RECOMP_VM_WRITE_WATCH` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:482 |  | `docs/OPERATIONS.md` |
+| `PS3RECOMP_VM_WRITE_WATCH_STRICT` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:502 |  | `docs/OPERATIONS.md` |
 | `PS3_ALLOCTAG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2737 |  |  |
 | `PS3_ARGV` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4929 |  |  |
 | `PS3_BOOT_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4916 |  |  |
