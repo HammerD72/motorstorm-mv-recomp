@@ -14,6 +14,8 @@
 //  - GagActionDamage::Update (0x198A90): one hit on the vehicle per call.
 //  - GameVehicleSystem::LogicUpdate (0x651E04): only counts down the constraints
 //    between two vehicles, and ends those that are over.
+//  - AIRaceGod::FadeoutBoostExention (0x14DAE8): takes 0.05 off the volume of the two
+//    sounds of a long boost.
 // or it runs and its counter goes back:
 //  - VehicleComponent::onMsgUpdate (0x3373CC): the strong start of a boost lasts 30
 //    calls, and the blur of a boost comes and goes by a fixed amount per call.
@@ -28,6 +30,13 @@
 //    (0x1A6B50): the length of the action in calls.
 //  - GagActionStayInverted::Update (0x1D13C8): a vehicle that lies on its roof for more
 //    than 120 calls.
+//  - OsdSystemComponent::ShowRacePosition (0x4C5790), and the one for other modes
+//    (0x4C5F54): the place changes no sooner than 30 calls after its last change.
+//  - OsdSystemComponent::onMsgPostScriptEvent (0x4D32DC): the menu after a race goes away
+//    after 150 calls without a button, a list after 250.
+//  - VehicleComponent::BulbState (0x325358): the brake lights of the other vehicles go on
+//    after 4 calls and off after 7.
+//  - ExhaustFlame::Process (0x317BCC): a new random length of the flame of a boost.
 //
 // A frame of 1/30 s or more counts each time, so a game at 30 frames per second does
 // what it did. MS_CONSOLE_FRAMES=0, or MS_FRAME_TIME=0, counts each call.
@@ -38,10 +47,7 @@
 #include "console_pace.h"
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <stdexcept>
-#include <string>
 
 void game_original_ambient_splat(ppu_context*);
 void game_original_vehicle_mud_render(ppu_context*);
@@ -56,40 +62,38 @@ void game_original_gag_start_line_update(ppu_context*);
 void game_original_gag_lock_wheels_update(ppu_context*);
 void game_original_gag_indecision_time(ppu_context*);
 void game_original_gag_stay_inverted_update(ppu_context*);
-extern "C" uint8_t* vm_base;
+void game_original_race_position(ppu_context*);
+void game_original_race_position_of(ppu_context*);
+void game_original_osd_script_event(ppu_context*);
+void game_original_bulb_state(ppu_context*);
+void game_original_boost_sound_fade(ppu_context*);
+void game_original_exhaust_flame(ppu_context*);
 
 namespace {
-enum Part : unsigned { splat, mud, vehicle, damage, constraints, ghost, gauge, bloom, rev, start_line, lock_wheels, indecision, inverted, part_count };
-const char* const kNames[part_count] = {"splat", "mud", "vehicle", "damage", "constraints", "ghost", "gauge", "bloom", "rev", "start", "lock", "indecision", "inverted"};
+using console_pace::enabled;
+using console_pace::load;
+using console_pace::store;
+enum Part : unsigned { splat, mud, vehicle, damage, constraints, ghost, gauge, bloom, rev, start_line, lock_wheels, indecision, inverted, place, menu, bulbs, roar, flame, part_count };
+const char* const kNames[part_count] = {"splat", "mud", "vehicle", "damage", "constraints", "ghost", "gauge", "bloom", "rev", "start", "lock", "indecision", "inverted", "place", "menu", "bulbs", "roar", "flame"};
 constexpr std::uint32_t kGaugeOffset = 0x1013AA80, kGaugeAlpha = 0x10065B24;
 constexpr std::uint32_t kGlobalSettings = 0x10138E48;               // g_pGlobalSettings
 constexpr std::uint32_t kBlurRise = 0xB4, kBlurFall = 0xB8;         // of GlobalSettings, per call
 constexpr std::uint32_t kStrongBoost = 0x440;                       // of VehicleComponent: calls until its end
 constexpr std::uint32_t kRenderSystem = 0x68, kMudNumber = 0x64C;   // of VehicleMud
 constexpr std::uint32_t kPresented = 0x2B0;                         // of RenderSystem: frames
-
-bool setting(const char* name, bool initial) {
-    const char* text = std::getenv(name);
-    if (text && std::strcmp(text, "0") && std::strcmp(text, "1")) throw std::runtime_error(std::string(name) + " must be 0 or 1");
-    return text ? *text == '1' : initial;
-}
-bool enabled() {
-    static const bool value = setting("MS_CONSOLE_FRAMES", true) && setting("MS_FRAME_TIME", true);
-    return value;
-}
-
-std::uint32_t load(std::uint32_t at) { std::uint32_t v; std::memcpy(&v, vm_base + at, 4); return __builtin_bswap32(v); }
-void store(std::uint32_t at, std::uint32_t v) { v = __builtin_bswap32(v); std::memcpy(vm_base + at, &v, 4); }
+constexpr std::uint32_t kFlameMin = 0x10063A2C, kFlameMax = 0x10063A30; // flame_min_size, flame_max_size
+constexpr std::uint32_t kPlayer = 0x134, kBrakeCalls = 0x500;       // of VehicleComponent
+constexpr std::uint32_t kIdleCalls[] = {0x794, 0x798};              // of OsdSystemComponent: a list, the menu after a race
 
 void report(Part part, bool counted, std::int64_t now) {
-    static const bool on = setting("MS_CONSOLE_FRAMES_LOG", false);
+    static const bool on = console_pace::setting("MS_CONSOLE_FRAMES_LOG", false);
     static unsigned calls[part_count], frames[part_count];
     static std::int64_t last;
     if (!on) return;
     calls[part]++;
     frames[part] += counted;
     if (now - last < 10'000'000 && now >= last) return;
-    char line[400];
+    char line[800];
     int size = std::snprintf(line, sizeof line, "[pace]");
     for (unsigned i = 0; i < part_count; i++)
         if (calls[i]) size += std::snprintf(line + size, sizeof line - size, " %s %u/%u", kNames[i], frames[i], calls[i]);
@@ -203,3 +207,41 @@ void motorstorm_gag_indecision_time(ppu_context* context) {
     if (held(indecision, context, game_original_gag_indecision_time, 0x6C, -1)) context->gpr[3] = 1;
 }
 void motorstorm_gag_stay_inverted_update(ppu_context* context) { held(inverted, context, game_original_gag_stay_inverted_update, 0x7C, 1); }
+void motorstorm_race_position(ppu_context* context) { held(place, context, game_original_race_position, 0x79C, 1); }
+void motorstorm_race_position_of(ppu_context* context) { held(place, context, game_original_race_position_of, 0x79C, 1); }
+void motorstorm_osd_script_event(ppu_context* context) {
+    const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]), before[] = {load(object + kIdleCalls[0]), load(object + kIdleCalls[1])};
+    const bool frame = counted(menu, context);
+    game_original_osd_script_event(context); // a button starts the count again at once
+    for (unsigned i = 0; !frame && i < 2; i++)
+        if (load(object + kIdleCalls[i]) == before[i] + 1) store(object + kIdleCalls[i], before[i]);
+}
+void motorstorm_bulb_state(ppu_context* context) {
+    const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]);
+    // The call counts and then looks at the number (above 3: on), so the number makes its
+    // step back before the call. Braking adds 1 up to 10, and else 1 goes off down to 0.
+    if (!vm_base[object + kPlayer] && !counted(bulbs, context)) {
+        const std::int32_t calls = static_cast<std::int32_t>(load(object + kBrakeCalls));
+        const bool brakes = context->gpr[4] != 0;
+        if (brakes ? calls < 10 : calls > 0) store(object + kBrakeCalls, static_cast<std::uint32_t>(brakes ? calls - 1 : calls + 1));
+    }
+    game_original_bulb_state(context);
+}
+void motorstorm_boost_sound_fade(ppu_context* context) {
+    if (counted(roar, context)) game_original_boost_sound_fade(context);
+}
+void motorstorm_exhaust_flame(ppu_context* context) {
+    std::uint32_t calls;
+    counted(flame, context, &calls);
+    if (!calls || console_pace::paused()) return game_original_exhaust_flame(context);
+    // The function draws a length between two numbers. Both get the length of this step.
+    const std::uint32_t least = load(kFlameMin), most = load(kFlameMax);
+    const std::uint32_t mixed = ((static_cast<std::uint32_t>(context->gpr[3]) >> 4) + calls * 0x9E3779B1u) * 0x85EBCA77u;
+    const float from = console_pace::load_float(kFlameMin), to = console_pace::load_float(kFlameMax);
+    const float length = from + (to - from) * (static_cast<float>(mixed >> 8) / 16777216.0f);
+    console_pace::store_float(kFlameMin, length);
+    console_pace::store_float(kFlameMax, length);
+    game_original_exhaust_flame(context);
+    store(kFlameMin, least);
+    store(kFlameMax, most);
+}
