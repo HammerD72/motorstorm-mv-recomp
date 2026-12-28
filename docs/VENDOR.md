@@ -7083,10 +7083,6 @@ needs the batch submitted joins first, and rejects 24 broken versions.
 
 Source: robbe1912's commits 82db3678 and 5cda11c2, from the draft pull request
 #535. In this fork.
-## Waits for the lock-line lock and the cellSync mutex (#333)
-
-Source: commits 82db3678 and 5cda11c2 of the draft pull request #535. Not in the
-fork of the runtime yet.
 
 A thread that waits for the lock-line lock or for a cellSync mutex parks after
 its spin budget. `SPU_LOCKLINE_WAIT=0` keeps the spin and yield,
@@ -7254,3 +7250,12 @@ an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (
 to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
 switches at 0. So a part that has no switch makes the difference. Which part was
 not tested.
+
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. `scripts/check_rsx_fp_unit_inputs.py` checks
+those inputs. `scripts/check_shader_pipeline.py` checks the workers and
+their disk output. No race time is available for this version.

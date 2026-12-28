@@ -61,7 +61,9 @@ def main():
  # Loaded programs compiled in the background, then read by the renderer as disk hits.
  def prepare(name,first=()):return build(fixtures/'shader_prepare.c',name,['d3dcompiler','bcrypt'],first=first,sources=[video/'rsx_fp_decompiler.c',video/'rsx_vp_decompiler.c'])
  exe=prepare('prepare')
- for mode in ('on','off','no-disk','keep'):run([exe,out/('prepare-cache-'+mode),mode])
+ for mode in ('on','off','no-disk','keep'):
+  q=run([exe,out/('prepare-cache-'+mode),mode])
+  assert q.stderr.count('[SHADERPREP] program limit=6144;')==int(mode=='on')
  h=(video/'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
  for number,(needle,broken_text) in enumerate((
    ('s_shader_prepare.compiling[slot]=hash;','s_shader_prepare.compiling[slot]=0;'),
@@ -73,6 +75,7 @@ def main():
    ('^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)',''),
    ('int fresh=!s_shader_prepare.stopping &&','int fresh='),
    ('if(*slot==id)return 0;','if(*slot==id)return 1;'),
+   ('if(s_shader_prepare.seen_count>=limit)return 0;',''),
    ('job->ucode[i]=in[i+3];','job->ucode[i]=in[i];'),
    ('job->vertex=1;job->slot=slot;','job->vertex=1;'),
    ('job->vertex?"guest_vp2":"guest_fp"','"guest_fp"'),
