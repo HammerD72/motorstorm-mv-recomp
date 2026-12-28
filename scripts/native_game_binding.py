@@ -374,7 +374,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, HAVOK_ISLANDS, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -383,6 +383,10 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     directories = {Path(entry.directory) for entry in known}
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
+    # The island order is known for the production ELF with and without its option. Its
+    # directory is the one of the AI drive contract, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_ISLANDS not in known:
+        known = (*known, HAVOK_ISLANDS)
     files = {}
     for root in roots:
         for path in sorted(root.rglob('*')):
@@ -565,7 +569,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, HAVOK_ISLANDS))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:
@@ -574,6 +578,8 @@ def main():
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
+    if args.frame_time:
+        selected.append(HAVOK_ISLANDS)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
