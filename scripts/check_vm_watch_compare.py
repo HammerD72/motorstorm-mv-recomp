@@ -20,7 +20,9 @@ Compiles the vendored runtime/memory/vm_watch.c and drives it:
   longer written costs no fault then;
 - more hot pages than the copy table holds stay correct, and the full table is
   said once;
-- a concurrent writer is never missed;
+- a concurrent writer is never missed (the loop runs until 1000 changes are
+  seen, 15 seconds at most, so the writer's processor time on the host does not
+  decide the result);
 - without the switch nothing changes: every write after a watch faults.
 Mutants of the source must fail.
 
@@ -50,6 +52,15 @@ TEST = r'''
   #include <unistd.h>
   static void nap(unsigned ms) { usleep(ms * 1000u); }
 #endif
+static uint64_t now_ms(void)
+{
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+#endif
+}
 uint8_t* vm_base;
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -228,15 +239,20 @@ int main(void)
     }
     CHECK(wrong == 0 && stay > 900 && stay <= 1024 && faults() - f == MANY - stay);
 
-    /* A concurrent writer of the span itself. */
+    /* A concurrent writer of the span itself. The loop ends when 1000 changes
+     * are seen, or after 15 seconds. Its count of iterations is not fixed: the
+     * writer thread gets its processor time at another rate on every host, and
+     * that is not a fault of the watch. */
     static uint8_t snap[0x1000]; uint32_t w = 0x1F00000u; unsigned clean = 0, dirty = 0, late = 0;
+    const uint64_t until = now_ms() + 15000u;
     memset(vm_base + w, 0, PG);
 #ifdef _WIN32
     HANDLE th = CreateThread(NULL, 0, writer, &w, 0, NULL);
 #else
     pthread_t th; pthread_create(&th, NULL, writer, &w);
 #endif
-    for (int k = 0; k < 20000; k++) {
+    for (int k = 0; dirty <= 1000u && now_ms() < until; k++) {
+        nap(0);   /* the writer gets its turn when both threads share a core */
         const uint64_t h = vm_watch(w, 0x1000);
         memcpy(snap, vm_base + w, sizeof snap);
         for (volatile int z = 0; z < (k & 255) * 20; z++) {}
