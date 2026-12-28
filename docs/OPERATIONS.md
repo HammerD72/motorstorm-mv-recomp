@@ -567,7 +567,9 @@ executable then holds both arms of an A/B test.
 
   | Function | What it counts | Between two counted calls |
   |---|---|---|
-  | `VehicleMud::Render` (`0x6E3474`) | Draws the new mud and dents of a vehicle on the six sides of its mud map | Does not run. The vehicles take turns. |
+  | `VehicleComponent::AmbientSplat` (`0x320780`) | One new spot of mud on a vehicle per call | Does not run |
+  | `VehicleMud::Render` (`0x6E3474`) | Draws the new mud and dents of a vehicle on the six sides of its mud map. In every 32nd frame it takes some mud off. | Does not run. The vehicles take turns. The counted calls take the place of the frames, so all vehicles lose mud at the same rate at a steady 60 or 120 FPS too. |
+  | `VehicleComponent::onMsgUpdate` (`0x3373CC`) | The strong start of a boost lasts 30 calls. The blur of a boost comes and goes by a fixed amount per call. | Runs. Counter and blur stay. |
   | `GagActionDamage::Update` (`0x198A90`) | One hit on an AI vehicle per call | Does not run |
   | `GameVehicleSystem::LogicUpdate` (`0x651E04`) | The length of a constraint between two vehicles | Does not run |
   | `VehicleComponent::onMsgGetGhostedFlash` (`0x321438`) | The blinking of a vehicle after a reset | Same answer |

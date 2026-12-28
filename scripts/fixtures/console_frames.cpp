@@ -17,12 +17,30 @@ static void store(std::uint32_t at, std::uint32_t v) { std::uint8_t* p = memory.
 static std::uint32_t self(ppu_context* c) { return std::uint32_t(c->gpr[3]); }
 static std::uint32_t step(std::uint32_t at, int by) { store(at, load(at) + std::uint32_t(by)); return load(at); }
 
-static const std::uint32_t kGlobals = 0x1000, kGaugeOffset = 0x1013AA80, kGaugeAlpha = 0x10065B24;
-static int draws[4096], hits, steers, ended;
-static bool shaking = true, onRoof = true, inWindow = true;
+static float real(std::uint32_t at) { const std::uint32_t v = load(at); float f; std::memcpy(&f, &v, 4); return f; }
+static void real(std::uint32_t at, float f) { std::uint32_t v; std::memcpy(&v, &f, 4); store(at, v); }
+
+static const std::uint32_t kGlobals = 0x1000, kSettings = 0x2000, kSystem = 0x3000, kGaugeOffset = 0x1013AA80, kGaugeAlpha = 0x10065B24;
+static int draws[4096], dries[4096], splats[4096], hits, steers, ended, updates, normal;
+static bool shaking = true, onRoof = true, inWindow = true, boosting = true, strongPart = true, again = false;
 static std::vector<std::uint32_t> pedal;
 
-PART(vehicle_mud_render) { ++draws[self(context) >> 4 & 4095]; }
+PART(ambient_splat) { ++splats[self(context) >> 4 & 4095]; }
+PART(vehicle_mud_render) { // a 32nd of the frames takes mud off
+    const std::uint32_t object = self(context);
+    ++draws[object >> 4 & 4095];
+    dries[object >> 4 & 4095] += !((load(load(object + 0x68) + 0x2B0) + load(object + 0x64C)) & 31);
+}
+PART(vehicle_update) {
+    const std::uint32_t object = self(context), settings = load(0x10138E48);
+    ++updates;
+    if (strongPart && std::int32_t(load(object + 0x440)) > 0 && !step(object + 0x440, -1)) ++normal;
+    if (again) store(object + 0x440, 99);
+    for (std::uint32_t at : {0x3C8u, 0x3CCu}) { // the two strengths of the blur
+        const float strength = real(object + at) + (boosting ? real(settings + 0xB4) : -real(settings + 0xB8));
+        real(object + at, strength > 1 ? 1 : strength < 0.5f ? 0.5f : strength);
+    }
+}
 PART(gag_damage_update) {
     if (std::int32_t(step(self(context) + 0x74, -1)) == -1) { context->gpr[3] = 1; return; }
     ++hits;
@@ -72,6 +90,7 @@ PART(gag_stay_inverted_update) {
 static std::int64_t now = 5000000000;
 static void pass(std::int64_t us) {
     now += us;
+    step(kSystem + 0x2B0, 1); // a frame
     store(kGlobals + 0x98, std::uint32_t(std::uint64_t(now) >> 32));
     store(kGlobals + 0x9C, std::uint32_t(now));
 }
@@ -154,31 +173,77 @@ static int parts(int us, double rate) {
         CHECK(call(motorstorm_ghosted_flash, object) == 0 && load(object + 0x110) == blink);
     }
     shaking = true; inWindow = true;
+    // The strong start of a boost lasts 30 calls. The vehicle is updated in each frame.
+    object = fresh(); store(object + 0x440, 30); real(object + 0x3C8, 0.5f); real(object + 0x3CC, 0.5f);
+    normal = updates = frames = 0; boosting = true;
+    int blurred = 0;
+    for (; frames * frame < 60 / rate; ++frames) {
+        const int before = normal;
+        pass(us); call(motorstorm_vehicle_update, object);
+        CHECK(real(kSettings + 0xB4) == 0.015f && real(kSettings + 0xB8) == 0.02f);
+        if (normal != before) NEAR((frames + 1) * frame, 30 / rate, slack);
+        if (!blurred && real(object + 0x3C8) == 1 && real(object + 0x3CC) == 1) blurred = frames + 1;
+    }
+    CHECK(normal == 1 && load(object + 0x440) == 0 && updates == frames);
+    NEAR(blurred * frame, 34 / rate, slack);
+    boosting = false;
+    for (frames = 0; real(object + 0x3C8) > 0.5f || real(object + 0x3CC) > 0.5f; ++frames) { pass(us); call(motorstorm_vehicle_update, object); CHECK(frames < 100000); }
+    NEAR(frames * frame, 25 / rate, slack);
+    // A call that leaves the counter alone, and one that starts it anew.
+    store(object + 0x440, 30); strongPart = false;
+    for (int i = 0; i < 50; ++i) { pass(us); call(motorstorm_vehicle_update, object); CHECK(load(object + 0x440) == 30); }
+    strongPart = again = true;
+    for (int i = 0; i < 50; ++i) { store(object + 0x440, 30); pass(us); call(motorstorm_vehicle_update, object); CHECK(load(object + 0x440) == 99); }
+    again = false;
     // The mud of twelve vehicles: each at the pace, and not all in the same frame.
-    std::uint32_t vehicles[12];
-    for (std::uint32_t& v : vehicles) { v = fresh() + 0x40; draws[v >> 4 & 4095] = 0; }
+    std::uint32_t vehicles[12], number = 3;
+    for (std::uint32_t& v : vehicles) {
+        v = fresh() + 0x40;
+        draws[v >> 4 & 4095] = dries[v >> 4 & 4095] = splats[v >> 4 & 4095] = 0;
+        store(v + 0x68, kSystem); store(v + 0x64C, number++);
+    }
     int most = 0;
     for (frames = 0; frames * frame < 10; ++frames) {
         pass(us);
         int before = 0, after = 0;
         for (std::uint32_t v : vehicles) before += draws[v >> 4 & 4095];
-        for (std::uint32_t v : vehicles) call(motorstorm_vehicle_mud_render, v);
+        for (std::uint32_t v : vehicles) { call(motorstorm_ambient_splat, v); call(motorstorm_vehicle_mud_render, v); }
         for (std::uint32_t v : vehicles) after += draws[v >> 4 & 4095];
         if (frames > 0 && after - before > most) most = after - before;
     }
-    for (std::uint32_t v : vehicles) NEAR(draws[v >> 4 & 4095], 10 * rate, 3);
-    if (us < 8000 && rate < 31) CHECK(most <= 7);
+    number = 3;
+    for (std::uint32_t v : vehicles) {
+        NEAR(draws[v >> 4 & 4095], 10 * rate, 3);
+        NEAR(splats[v >> 4 & 4095], 10 * rate, 3);
+        NEAR(dries[v >> 4 & 4095], 10 * rate / 32, 1.2);
+        CHECK(load(v + 0x64C) == number++);
+    }
+    if (us >= 8000 || rate > 31) return 0;
+    CHECK(most <= 7);
+    // They still take turns after a long frame and after a pause.
+    for (std::int64_t length : {80000, 3000000}) {
+        pass(length);
+        for (std::uint32_t v : vehicles) call(motorstorm_vehicle_mud_render, v);
+        for (int i = 0; i < 200; ++i) {
+            pass(us);
+            int before = 0, after = 0;
+            for (std::uint32_t v : vehicles) { before += draws[v >> 4 & 4095]; call(motorstorm_vehicle_mud_render, v); after += draws[v >> 4 & 4095]; }
+            CHECK(after - before <= 7);
+        }
+    }
     return 0;
 }
 
 int main(int argc, char** argv) {
     store(0x10138E40, kGlobals);
+    store(0x10138E48, kSettings);
+    real(kSettings + 0xB4, 0.015f); real(kSettings + 0xB8, 0.02f);
     int us = 6250;
     if (argc > 1 && !std::strcmp(argv[1], "off")) {
         if (parts(6250, 160)) return 1;
         std::puts("console frames: passed"); return 0;
     }
-    for (int length : {33333, 40000, 16667, 22222, 7692, 6250, 4000})
+    for (int length : {33333, 40000, 16667, 22222, 8333, 7692, 6250, 4000})
         if (parts(length, length < 33000 ? 30 : 1e6 / length)) return 1;
     // At 30 frames per second and below each call counts, also with uneven frames.
     std::uint32_t object = fresh(); store(object + 0x74, 2000);
@@ -189,6 +254,10 @@ int main(int argc, char** argv) {
         call(motorstorm_gag_lock_wheels_update, object);
         CHECK(load(object + 0x74) == left - 1);
     }
+    // Objects at equal distances do not push each other out of the table.
+    for (int i = 0; i < 15; ++i) splats[(0x800000u + i * 0x1790u) >> 4 & 4095] = 0;
+    for (int frame = 0; frame < 1600; ++frame) { pass(6250); for (int i = 0; i < 15; ++i) call(motorstorm_ambient_splat, 0x800000u + i * 0x1790u); }
+    for (int i = 0; i < 15; ++i) NEAR(splats[(0x800000u + i * 0x1790u) >> 4 & 4095], 300, 3);
     // More objects than the table holds: nothing is lost, and the last ones keep their pace.
     for (int i = 0; i < 3000; ++i) { pass(10); call(motorstorm_vehicle_mud_render, 0x4000000u + i * 0x40u); }
     object = fresh(); store(object + 0x74, 30);

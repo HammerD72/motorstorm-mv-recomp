@@ -36,7 +36,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (PACE, "            owed = 0;\n            return true;", "            return true;", 0),
     (PACE, "        time = now;\n", "", 0),
     (PACE, "owed -= kTick;", "owed = 0;", 0),
-    (PACE, "        if (owed > kTick) owed = 0;", "        ", 0),
+    (PACE, "        owed %= kTick;", "        ", 0),
     (PACE, "    if (!globals) return false;\n", "", 0),
     (SOURCE, "context->gpr[4] != 0", "context->gpr[4] == 0", 0),
     (SOURCE, "!(mode && !std::strcmp(mode, \"0\"))", "mode && !std::strcmp(mode, \"1\")", 0),

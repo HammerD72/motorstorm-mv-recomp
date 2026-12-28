@@ -6,12 +6,17 @@
 // game (T3 of GlobalVars), which also runs while the race is paused.
 //
 // A call between two of them either does not run at all:
+//  - VehicleComponent::AmbientSplat (0x320780): one new spot of mud on a vehicle per
+//    call.
 //  - VehicleMud::Render (0x6E3474): draws the new mud and dents of a vehicle on the
-//    six sides of its mud map. What waits is drawn by the next counted call.
+//    six sides of its mud map. What waits is drawn by the next counted call. Each
+//    32nd call also takes some mud off again.
 //  - GagActionDamage::Update (0x198A90): one hit on the vehicle per call.
 //  - GameVehicleSystem::LogicUpdate (0x651E04): only counts down the constraints
 //    between two vehicles, and ends those that are over.
 // or it runs and its counter goes back:
+//  - VehicleComponent::onMsgUpdate (0x3373CC): the strong start of a boost lasts 30
+//    calls, and the blur of a boost comes and goes by a fixed amount per call.
 //  - VehicleComponent::onMsgGetGhostedFlash (0x321438): a vehicle that came back to
 //    the track is not drawn in every second call.
 //  - OsdSystemComponent::UpdateTemperatureGauge (0x4BFA60): place and brightness of
@@ -38,7 +43,9 @@
 #include <stdexcept>
 #include <string>
 
+void game_original_ambient_splat(ppu_context*);
 void game_original_vehicle_mud_render(ppu_context*);
+void game_original_vehicle_update(ppu_context*);
 void game_original_gag_damage_update(ppu_context*);
 void game_original_vehicle_logic_update(ppu_context*);
 void game_original_ghosted_flash(ppu_context*);
@@ -52,9 +59,14 @@ void game_original_gag_stay_inverted_update(ppu_context*);
 extern "C" uint8_t* vm_base;
 
 namespace {
-enum Part : unsigned { mud, damage, constraints, ghost, gauge, bloom, rev, start_line, lock_wheels, indecision, inverted, part_count };
-const char* const kNames[part_count] = {"mud", "damage", "constraints", "ghost", "gauge", "bloom", "rev", "start", "lock", "indecision", "inverted"};
+enum Part : unsigned { splat, mud, vehicle, damage, constraints, ghost, gauge, bloom, rev, start_line, lock_wheels, indecision, inverted, part_count };
+const char* const kNames[part_count] = {"splat", "mud", "vehicle", "damage", "constraints", "ghost", "gauge", "bloom", "rev", "start", "lock", "indecision", "inverted"};
 constexpr std::uint32_t kGaugeOffset = 0x1013AA80, kGaugeAlpha = 0x10065B24;
+constexpr std::uint32_t kGlobalSettings = 0x10138E48;               // g_pGlobalSettings
+constexpr std::uint32_t kBlurRise = 0xB4, kBlurFall = 0xB8;         // of GlobalSettings, per call
+constexpr std::uint32_t kStrongBoost = 0x440;                       // of VehicleComponent: calls until its end
+constexpr std::uint32_t kRenderSystem = 0x68, kMudNumber = 0x64C;   // of VehicleMud
+constexpr std::uint32_t kPresented = 0x2B0;                         // of RenderSystem: frames
 
 bool setting(const char* name, bool initial) {
     const char* text = std::getenv(name);
@@ -88,14 +100,16 @@ void report(Part part, bool counted, std::int64_t now) {
 }
 
 // True when the call is one that the console counted. Each object has its own pace.
-bool counted(Part part, const ppu_context* context) {
+// `calls` gets the number of the counted calls of the object, and 0 when each call counts.
+bool counted(Part part, const ppu_context* context, std::uint32_t* calls = nullptr) {
     std::int64_t now;
+    if (calls) *calls = 0;
     if (!enabled() || !console_pace::real_time(now)) return true;
-    static struct Entry { std::uint32_t object; Part part; console_pace::Pace pace; } entries[256];
+    static struct Entry { std::uint32_t object; Part part; std::uint32_t calls; console_pace::Pace pace; } entries[256];
     const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]), mixed = (object >> 4) * 0x9E3779B1u + part * 0x61C88647u;
     Entry* entry = &entries[mixed >> 24];
     bool known = false;
-    for (std::uint32_t i = 0; i < 8 && !known; i++) { // no place: the entry that was not used for the longest time
+    for (std::uint32_t i = 0; i < 32 && !known; i++) { // no place: the entry that was not used for the longest time
         Entry& e = entries[((mixed >> 24) + i) & 255u];
         known = e.object == object && e.part == part;
         if (known || e.pace.time < entry->pace.time) entry = &e;
@@ -107,6 +121,8 @@ bool counted(Part part, const ppu_context* context) {
         // The vehicles take turns: their mud is not drawn in the same frame.
         if (part == mud) entry->pace.owed = static_cast<std::int64_t>(mixed) % console_pace::kTick;
     }
+    entry->calls += result;
+    if (calls) *calls = entry->calls;
     report(part, result, now);
     return result;
 }
@@ -122,8 +138,41 @@ bool held(Part part, ppu_context* context, void (*original)(ppu_context*), std::
 }
 }
 
+void motorstorm_ambient_splat(ppu_context* context) {
+    if (counted(splat, context)) game_original_ambient_splat(context);
+}
 void motorstorm_vehicle_mud_render(ppu_context* context) {
-    if (counted(mud, context)) game_original_vehicle_mud_render(context);
+    const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]);
+    std::uint32_t calls;
+    if (!counted(mud, context, &calls)) return;
+    // The game takes mud off when (presented frames + number of the vehicle) & 31 is 0. At a
+    // steady 60 or 120 frames per second that frame is always or never a counted one, so the
+    // counted calls take the place of the presented frames.
+    const std::uint32_t number = load(object + kMudNumber);
+    if (calls) store(object + kMudNumber, number + calls - load(load(object + kRenderSystem) + kPresented));
+    game_original_vehicle_mud_render(context);
+    store(object + kMudNumber, number);
+}
+void motorstorm_vehicle_update(ppu_context* context) {
+    if (counted(vehicle, context)) return game_original_vehicle_update(context);
+    // The call takes 1 off the counter of the strong start, and at 0 the normal boost begins.
+    // So the counter goes up before the call, and back when the call left it alone.
+    const std::uint32_t at = static_cast<std::uint32_t>(context->gpr[3]) + kStrongBoost, left = load(at), settings = load(kGlobalSettings);
+    const bool strong = static_cast<std::int32_t>(left) > 0;
+    std::uint32_t rise = 0, fall = 0;
+    if (strong) store(at, left + 1);
+    if (settings) {
+        rise = load(settings + kBlurRise);
+        fall = load(settings + kBlurFall);
+        store(settings + kBlurRise, 0);
+        store(settings + kBlurFall, 0);
+    }
+    game_original_vehicle_update(context);
+    if (settings) {
+        store(settings + kBlurRise, rise);
+        store(settings + kBlurFall, fall);
+    }
+    if (strong && load(at) == left + 1) store(at, left);
 }
 void motorstorm_gag_damage_update(ppu_context* context) {
     if (counted(damage, context)) game_original_gag_damage_update(context);

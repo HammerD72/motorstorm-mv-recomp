@@ -120,7 +120,9 @@ SCREEN_MUD = Contract(PRODUCTION.elf_sha256,
 # Parts of the game that count their calls as time (MS_CONSOLE_FRAMES, src/motorstorm/console_frames.cpp).
 CONSOLE_FRAMES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
+        ('1a64039f242f199c4761b0780aa11b70417cac761600a6d3add42e46cfacc222', 'func_00320780', 'ambient_splat'),
         ('1208ab19350daa521c76b21e0421776a259ea96a7647fdd4004deb466f078b69', 'func_006E3474', 'vehicle_mud_render'),
+        ('702230b5c0a7c9c84ccfda9f9ba7bb0a52fe71f750c43881eaf89883705c2048', 'func_003373CC', 'vehicle_update'),
         ('99401ac4b4096b1c5f85f0d2fc41d01e403280104e51b34d34d2137e9b91e8a6', 'func_00198A90', 'gag_damage_update'),
         ('193d67269a9f9d0b6a722f9bdd7a26a97756a37bf004cffb5bbbcb6abeb13984', 'func_00651E04', 'vehicle_logic_update'),
         ('6eaad4ff20fc686353cc0788d795aa34b2793c9f7245414419ffb971ae769ffc', 'func_00321438', 'ghosted_flash'),

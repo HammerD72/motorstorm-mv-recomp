@@ -39,7 +39,7 @@ struct Pace {
         owed += passed;
         if (owed < kTick - kSlack) return false;
         owed -= kTick;
-        if (owed > kTick) owed = 0; // a frame of the console that took longer was one frame too
+        owed %= kTick; // a frame of the console that took longer was one frame too; those who take turns still do
         return true;
     }
 };
