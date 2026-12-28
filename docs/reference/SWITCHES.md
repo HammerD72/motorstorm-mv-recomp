@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1150 switch names in 4 tables.
-449 rows have a complete mention. 701 rows have none.
+Scan result: 1151 switch names in 4 tables.
+450 rows have a complete mention. 701 rows have none.
 
 Exclusions of the scan:
 
@@ -102,6 +102,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--days` | flag | scripts/prune_runs.py:221 |  |  |
 | `--depth-observer` | flag | scripts/native_game_binding.py:626 |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py:41 | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
+| `--devices` | flag | scripts/check_audio_output_follow.py:63 | `also use the real output devices of this PC (silent)` | `docs/VENDOR.md` |
 | `--disc` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
 | `--dma` | flag | scripts/spu_job_dump.py:200 | `list the DMA records of each job` | `docs/OPERATIONS.md` |
 | `--drain-overlap` | flag | scripts/run.py:130 | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
@@ -370,10 +371,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2929 |  |  |
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c:204 |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3065 |  |  |
-| `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:317 |  |  |
-| `AUDIO_PEAK` | env | vendor/ps3recomp/libs/audio/cellAudio.c:470 |  |  |
-| `AUDIO_RATE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:599 |  |  |
-| `AUDIO_WAV` | env | vendor/ps3recomp/libs/audio/cellAudio.c:595 |  |  |
+| `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:331 |  |  |
+| `AUDIO_PEAK` | env | vendor/ps3recomp/libs/audio/cellAudio.c:614 |  |  |
+| `AUDIO_RATE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:754 |  |  |
+| `AUDIO_WAV` | env | vendor/ps3recomp/libs/audio/cellAudio.c:750 |  |  |
 | `BCTRL_RING` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1085 |  |  |
 | `BLENDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3529 |  |  |
 | `CAP_BIKE_ARM_FILE` | env | src/diagnostics/bike_capture.h:77 |  | `docs/OPERATIONS.md` |
@@ -720,7 +721,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_MEMTRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:523 |  |  |
 | `PS3_MILESTONE_OUT` | env | vendor/ps3recomp/runtime/milestone.c:104 |  |  |
 | `PS3_NET_ONLINE` | env | vendor/ps3recomp/libs/network/cellNetCtl.c:47 |  |  |
-| `PS3_NO_AUDIO` | env | vendor/ps3recomp/libs/audio/cellAudio.c:718 |  |  |
+| `PS3_NO_AUDIO` | env | vendor/ps3recomp/libs/audio/cellAudio.c:873 |  |  |
 | `PS3_NO_GUEST_PTR_TRAP` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:138 |  |  |
 | `PS3_NO_JOBCHAIN` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3257 |  |  |
 | `PS3_NO_SAIL` | env | vendor/ps3recomp/libs/codec/cellSail.c:507 |  |  |
@@ -1153,7 +1154,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `VTX_POS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3204 |  | `docs/VENDOR.md` |
 | `VTX_TYPEDBG` | env | vendor/ps3recomp/libs/video/rsx_vertex_fetch.c:314 |  |  |
 | `WAITBT_EVERY` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:365 |  |  |
-| `WWS_KICK` | env | vendor/ps3recomp/libs/audio/cellAudio.c:624 |  |  |
+| `WWS_KICK` | env | vendor/ps3recomp/libs/audio/cellAudio.c:779 |  |  |
 | `YDKJ_ASSERTBT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:135 |  |  |
 | `YDKJ_CRIBT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:112 |  |  |
 | `YDKJ_CRI_CHAIN` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1050 |  |  |

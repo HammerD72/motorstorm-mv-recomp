@@ -718,6 +718,8 @@ jobs:
         run: python scripts/check_gcm_flip_prompt.py
       - name: Frame submit wakes the FIFO walker (GCM_PUT_KICK)
         run: python scripts/check_gcm_put_kick.py
+      - name: Sound follows the output device chosen in Windows
+        run: python scripts/check_audio_output_follow.py
       - name: Sleep spin clock reads (TSC path reads no QPC)
         run: python scripts/check_sys_timer_clock_reads.py
       - name: Full render-batch accounting and submission errors

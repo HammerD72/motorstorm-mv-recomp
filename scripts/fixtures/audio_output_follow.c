@@ -1,0 +1,451 @@
+/* cellAudio.c with sound devices made of memory (or, with --devices, the real
+ * ones of this PC): the output has to follow the default device of Windows.
+ * Each block that is mixed carries its number, so a lost, doubled or late
+ * block shows. Built and run by scripts/check_audio_output_follow.py. */
+#define CINTERFACE
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <timeapi.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <audiopolicy.h>
+#include <process.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static HRESULT make_devices(REFCLSID cls, IUnknown* outer, DWORD where, REFIID iid, void** out);
+#define CoCreateInstance make_devices
+#include "cellAudio.c"
+#undef CoCreateInstance
+
+#define EXPECT(what) do { if (!(what)) { printf("FAIL line %d: %s\n", __LINE__, #what); fflush(stdout); ExitProcess(1); } } while (0)
+
+static double now_ms(void)
+{
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return c.QuadPart * 1000.0 / f.QuadPart;
+}
+#define UNTIL(what, ms) do { const double t_ = now_ms() + (ms); while (!(what) && now_ms() < t_) Sleep(1); EXPECT(what); } while (0)
+
+/* ---- The guest's side: one stereo port, refilled at each block event. ---- */
+
+/* What the guest memory's functions need. The test never calls them; the read
+ * sync comes from runtime/memory/guest_read_sync.c. */
+uint8_t*     vm_base;
+uint32_t     ppu_vm_size;
+int          g_resv_store_active;
+uint32_t     g_ww_lo, g_ww_hi;
+volatile int g_spu_coh_armed;
+void ppu_resv_break_store(uint64_t ea) { (void)ea; }
+void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
+int  spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+void spu_coh_notify_write(uint32_t a) { (void)a; }
+void spu_lockline_lock(void) {}
+void spu_lockline_unlock(void) {}
+uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
+void ps3_thread_setname(uintptr_t thread, const char* name) { (void)thread; (void)name; }
+uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size) { (void)key; (void)size; return 0; }
+
+static float         g_ring[CELL_AUDIO_BLOCK_8 * CELL_AUDIO_BLOCK_SAMPLES * 2];
+static volatile LONG g_events;            /* block events so far */
+static double        g_last_event, g_longest_gap;
+static int           g_silent;            /* --devices: play nothing */
+
+static void put_block(LONG n)
+{
+    const float v = g_silent ? 0.0f : (float)(n % 8192 + 1) / 16384.0f;
+    uint32_t    w;
+    memcpy(&w, &v, 4);
+    w = _byteswap_ulong(w);
+    float* at = g_ring + (n % CELL_AUDIO_BLOCK_8) * CELL_AUDIO_BLOCK_SAMPLES * 2;
+    for (int i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) memcpy(at + i, &w, 4);
+}
+
+uint32_t sys_event_find_queue_by_key(uint64_t key) { (void)key; return 1; }
+int sys_event_queue_push_by_id(uint32_t id, uint64_t s, uint64_t a, uint64_t b, uint64_t c)
+{
+    (void)id; (void)s; (void)a; (void)b; (void)c;
+    const double t = now_ms();
+    if (g_last_event && t - g_last_event > g_longest_gap) g_longest_gap = t - g_last_event;
+    g_last_event = t;
+    put_block(g_events + CELL_AUDIO_BLOCK_8);     /* the block just played is free again */
+    InterlockedIncrement(&g_events);
+    return 0;
+}
+
+static void start_guest(void)
+{
+    EXPECT(cellAudioInit() == CELL_OK);
+    mutex_lock(&s_audio_mutex);
+    const LONG next = g_events;
+    for (LONG n = next; n < next + CELL_AUDIO_BLOCK_8; n++) put_block(n);
+    s_ports[0].param.nChannel = 2;
+    s_ports[0].param.nBlock = CELL_AUDIO_BLOCK_8;
+    s_ports[0].param.level = 1.0f;
+    s_ports[0].buffer = g_ring;
+    s_ports[0].read_index = next;
+    s_ports[0].in_use = s_ports[0].running = 1;
+    s_notify_queues[0].key = 1;
+    s_notify_queues[0].in_use = 1;
+    mutex_unlock(&s_audio_mutex);
+}
+
+/* ---- Devices made of memory. ---- */
+
+enum { DEVICES = 4, FRAMES = 1056 };
+typedef struct Stream Stream;
+typedef struct {
+    IMMDevice     com;                     /* first: a Device* is its IMMDevice* */
+    const WCHAR*  name;
+    volatile LONG streams, opened, blocks; /* open now, ever opened, blocks written */
+    volatile LONG generation;              /* a stream of an older one is invalid */
+    volatile LONG broken;                  /* cannot be opened */
+    int           needs_convert, no_events;
+    DWORD         slow_ms;                 /* time that Initialize takes */
+    double        speed;                   /* of its clock, 1 = ours */
+} Device;
+struct Stream {
+    IAudioClient       client;
+    IAudioRenderClient render;
+    Device*            device;
+    LONG               refs, generation, running;
+    UINT64             written;
+    double             since;
+    HANDLE             event;
+    float              buffer[FRAMES * 2];
+};
+static Device g_dev[DEVICES];
+static Device* volatile g_default;                       /* NULL: Windows has no device */
+static IMMNotificationClient* volatile g_client;
+static volatile LONG g_lookups, g_enumerators, g_last_block = -1, g_lost, g_writer;
+
+#define STREAM_OF_RENDER(r) ((Stream*)((char*)(r) - offsetof(Stream, render)))
+
+static UINT32 padding_of(Stream* s)
+{
+    const double played = s->running ? (now_ms() - s->since) * 48.0 * s->device->speed : 0;
+    return played >= (double)s->written ? 0 : (UINT32)(s->written - (UINT64)played);
+}
+static int gone(Stream* s) { return s->generation != s->device->generation; }
+
+static ULONG STDMETHODCALLTYPE client_ref(IAudioClient* c) { return InterlockedIncrement(&((Stream*)c)->refs); }
+static ULONG stream_release(Stream* s)
+{
+    const LONG left = InterlockedDecrement(&s->refs);
+    if (!left) { InterlockedDecrement(&s->device->streams); free(s); }
+    return left;
+}
+static ULONG STDMETHODCALLTYPE client_release(IAudioClient* c) { return stream_release((Stream*)c); }
+static HRESULT STDMETHODCALLTYPE client_init(IAudioClient* c, AUDCLNT_SHAREMODE mode, DWORD flags, REFERENCE_TIME length,
+                                             REFERENCE_TIME period, const WAVEFORMATEX* f, LPCGUID session)
+{
+    (void)mode; (void)length; (void)period; (void)session;
+    Device* d = ((Stream*)c)->device;
+    if (d->slow_ms) Sleep(d->slow_ms);
+    if (d->needs_convert && !(flags & AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM)) return AUDCLNT_E_UNSUPPORTED_FORMAT;
+    if (d->no_events && (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) return AUDCLNT_E_EVENTHANDLE_NOT_EXPECTED;
+    return f->nSamplesPerSec == 48000 && f->nChannels == 2 && f->wBitsPerSample == 32 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
+}
+static HRESULT STDMETHODCALLTYPE client_size(IAudioClient* c, UINT32* n) { (void)c; *n = FRAMES; return S_OK; }
+static HRESULT STDMETHODCALLTYPE client_padding(IAudioClient* c, UINT32* n)
+{
+    if (gone((Stream*)c)) return AUDCLNT_E_DEVICE_INVALIDATED;
+    *n = padding_of((Stream*)c);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE client_start(IAudioClient* c)
+{
+    ((Stream*)c)->since = now_ms();
+    ((Stream*)c)->running = 1;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE client_stop(IAudioClient* c) { ((Stream*)c)->running = 0; return S_OK; }
+static HRESULT STDMETHODCALLTYPE client_event(IAudioClient* c, HANDLE e) { ((Stream*)c)->event = e; return S_OK; }
+static HRESULT STDMETHODCALLTYPE client_service(IAudioClient* c, REFIID iid, void** out)
+{
+    if (!IsEqualIID(iid, &ps3r_IID_IAudioRenderClient)) return E_NOINTERFACE;
+    client_ref(c);
+    *out = &((Stream*)c)->render;
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE render_release(IAudioRenderClient* r) { return stream_release(STREAM_OF_RENDER(r)); }
+static HRESULT STDMETHODCALLTYPE render_get(IAudioRenderClient* r, UINT32 n, BYTE** out)
+{
+    Stream* s = STREAM_OF_RENDER(r);
+    if (gone(s)) return AUDCLNT_E_DEVICE_INVALIDATED;
+    if (n + padding_of(s) > FRAMES) return AUDCLNT_E_BUFFER_TOO_LARGE;
+    *out = (BYTE*)s->buffer;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE render_put(IAudioRenderClient* r, UINT32 n, DWORD flags)
+{
+    (void)flags;
+    Stream* s = STREAM_OF_RENDER(r);
+    if (!padding_of(s)) {                                 /* it ran dry: its clock starts here */
+        s->since = now_ms();
+        s->written = 0;
+    }
+    s->written += n;
+    InterlockedIncrement(&s->device->blocks);
+    InterlockedExchange(&g_writer, GetCurrentThreadId());
+    const LONG block = (LONG)(s->buffer[0] * 16384.0f + 0.5f) - 1;
+    if (block >= 0) {
+        if (g_last_block >= 0 && block != (g_last_block + 1) % 8192) InterlockedIncrement(&g_lost);
+        g_last_block = block;
+    }
+    return S_OK;
+}
+static IAudioClientVtbl g_client_vtbl = {
+    .AddRef = client_ref, .Release = client_release, .Initialize = client_init, .GetBufferSize = client_size,
+    .GetCurrentPadding = client_padding, .Start = client_start, .Stop = client_stop, .SetEventHandle = client_event,
+    .GetService = client_service
+};
+static IAudioRenderClientVtbl g_render_vtbl = { .Release = render_release, .GetBuffer = render_get, .ReleaseBuffer = render_put };
+
+static ULONG STDMETHODCALLTYPE device_keep(IMMDevice* d) { (void)d; return 1; }
+static HRESULT STDMETHODCALLTYPE device_activate(IMMDevice* self, REFIID iid, DWORD where, PROPVARIANT* how, void** out)
+{
+    (void)where; (void)how;
+    Device* d = (Device*)self;
+    if (!IsEqualIID(iid, &ps3r_IID_IAudioClient)) return E_NOINTERFACE;
+    if (d->broken) return AUDCLNT_E_DEVICE_IN_USE;
+    Stream* s = (Stream*)calloc(1, sizeof(*s));
+    EXPECT(s != NULL);
+    s->client.lpVtbl = &g_client_vtbl;
+    s->render.lpVtbl = &g_render_vtbl;
+    s->device = d;
+    s->generation = d->generation;
+    s->refs = 1;
+    InterlockedIncrement(&d->streams);
+    InterlockedIncrement(&d->opened);
+    *out = &s->client;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE device_id(IMMDevice* self, LPWSTR* out)
+{
+    const WCHAR* name = ((Device*)self)->name;
+    *out = (LPWSTR)CoTaskMemAlloc((wcslen(name) + 1) * sizeof(WCHAR));
+    wcscpy(*out, name);
+    return S_OK;
+}
+static IMMDeviceVtbl g_device_vtbl = { .AddRef = device_keep, .Release = device_keep, .Activate = device_activate, .GetId = device_id };
+
+/* The list of devices: with --devices it hands out the real ones instead. */
+static IMMDevice* volatile g_real;
+static ULONG STDMETHODCALLTYPE list_release(IMMDeviceEnumerator* e) { (void)e; InterlockedDecrement(&g_enumerators); return 0; }
+static HRESULT STDMETHODCALLTYPE list_default(IMMDeviceEnumerator* e, EDataFlow flow, ERole role, IMMDevice** out)
+{
+    (void)e; (void)role;
+    InterlockedIncrement(&g_lookups);
+    if (flow != eRender) return E_INVALIDARG;
+    if (g_real) { *out = g_real; (*out)->lpVtbl->AddRef(*out); return S_OK; }
+    if (!g_default) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    *out = &g_default->com;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE list_register(IMMDeviceEnumerator* e, IMMNotificationClient* c)
+{
+    IMMNotificationClient* again = NULL;
+    (void)e;
+    EXPECT(c->lpVtbl->QueryInterface(c, &ps3r_IID_IMMNotificationClient, (void**)&again) == S_OK && again == c);
+    EXPECT(c->lpVtbl->QueryInterface(c, &ps3r_IID_IAudioClient, (void**)&again) == E_NOINTERFACE && !again);
+    EXPECT(!g_client);
+    g_client = c;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE list_unregister(IMMDeviceEnumerator* e, IMMNotificationClient* c)
+{
+    (void)e;
+    EXPECT(g_client == c);
+    g_client = NULL;
+    return S_OK;
+}
+static IMMDeviceEnumeratorVtbl g_list_vtbl = {
+    .Release = list_release, .GetDefaultAudioEndpoint = list_default,
+    .RegisterEndpointNotificationCallback = list_register, .UnregisterEndpointNotificationCallback = list_unregister
+};
+static IMMDeviceEnumerator g_list = { &g_list_vtbl };
+
+static HRESULT make_devices(REFCLSID cls, IUnknown* outer, DWORD where, REFIID iid, void** out)
+{
+    (void)outer; (void)where;
+    EXPECT(IsEqualCLSID(cls, &ps3r_CLSID_MMDeviceEnumerator) && IsEqualIID(iid, &ps3r_IID_IMMDeviceEnumerator));
+    InterlockedIncrement(&g_enumerators);
+    *out = &g_list;
+    return S_OK;
+}
+
+/* What Windows does when the default device changes: one call for each role. */
+static void announce(EDataFlow flow, const WCHAR* id)
+{
+    IMMNotificationClient* c = g_client;
+    if (!c) return;
+    for (int role = eConsole; role <= eCommunications; role++) c->lpVtbl->OnDefaultDeviceChanged(c, flow, (ERole)role, id);
+}
+static void choose(Device* d) { g_default = d; announce(eRender, d ? d->name : NULL); }
+
+static LONG open_streams(void)
+{
+    LONG n = 0;
+    for (int i = 0; i < DEVICES; i++) n += g_dev[i].streams;
+    return n;
+}
+
+static void story(void)
+{
+    Device *a = &g_dev[0], *b = &g_dev[1], *c = &g_dev[2], *d = &g_dev[3];
+
+    /* 1. The device that is the default at the start. */
+    g_default = a;
+    start_guest();
+    UNTIL(a->blocks > 40, 1500);
+    EXPECT(a->streams == 1 && a->opened == 1 && open_streams() == 1);
+
+    /* 2. Another one is chosen; it opens slowly. The game's blocks go on on
+     *    the old one meanwhile, and none is lost, doubled or late. */
+    b->slow_ms = 400;
+    g_lost = 0; g_longest_gap = 0;
+    LONG before = a->blocks;
+    choose(b);
+    UNTIL(b->blocks > 0, 1500);
+    EXPECT(a->blocks - before > 40);
+    before = a->blocks;
+    UNTIL(b->blocks > 40 && a->streams == 0, 1500);
+    EXPECT(a->blocks == before && b->streams == 1 && b->opened == 1);
+    EXPECT(g_lost == 0);
+    EXPECT(g_longest_gap < 200);
+    b->slow_ms = 0;
+
+    /* 3. News that change nothing: same device, a microphone, a property. */
+    LONG looks = g_lookups;
+    announce(eRender, b->name);
+    UNTIL(g_lookups > looks, 500);
+    Sleep(60);
+    looks = g_lookups;
+    const PROPERTYKEY key = { { 0 }, 0 };
+    announce(eCapture, L"microphone");
+    g_client->lpVtbl->OnPropertyValueChanged(g_client, b->name, key);
+    g_client->lpVtbl->OnDeviceStateChanged(g_client, a->name, DEVICE_STATE_ACTIVE);
+    g_client->lpVtbl->OnDeviceAdded(g_client, a->name);
+    g_client->lpVtbl->OnDeviceRemoved(g_client, a->name);
+    Sleep(60);
+    EXPECT(g_lookups == looks && b->opened == 1 && b->streams == 1);
+
+    /* 4. Unplugged, and no other device there: the game's blocks go on by the
+     *    clock at the same rate, although the device's clock ran fast. */
+    b->speed = 1.5;
+    Sleep(800);
+    g_longest_gap = 0;
+    g_default = NULL;
+    InterlockedIncrement(&b->generation);
+    UNTIL(b->streams == 0, 500);
+    LONG   events = g_events;
+    double t = now_ms();
+    Sleep(1500);
+    const double rate = (g_events - events) * 1000.0 / (now_ms() - t);
+    EXPECT(rate > 150 && rate < 200);
+    EXPECT(g_longest_gap < 200);
+    EXPECT(open_streams() == 0);
+
+    /* 5. A device appears without news of it, at another format, and only
+     *    after it could not be opened at first. */
+    c->needs_convert = 1;
+    c->broken = 1;
+    g_default = c;
+    Sleep(1200);
+    EXPECT(c->blocks == 0);
+    c->broken = 0;
+    UNTIL(c->blocks > 40, 2500);
+    EXPECT(c->streams == 1);
+
+    /* 6. The same device gets another format: Windows ends the stream. */
+    before = c->opened;
+    InterlockedIncrement(&c->generation);
+    UNTIL(c->opened == before + 1 && c->streams == 1, 1500);
+    before = c->blocks;
+    UNTIL(c->blocks > before + 40, 1500);
+
+    /* 7. One that cannot wake us by event. */
+    d->no_events = 1;
+    choose(d);
+    UNTIL(d->blocks > 40 && c->streams == 0, 1500);
+    EXPECT(s_out->event == NULL);
+
+    /* 8. Back and forth faster than a device opens: the last choice counts. */
+    a->slow_ms = b->slow_ms = 40;
+    b->speed = 1;
+    for (int i = 0; i < 12; i++) { choose(i & 1 ? a : b); Sleep(i * 7); }
+    UNTIL(a->streams == 1 && open_streams() == 1, 2500);
+    a->slow_ms = b->slow_ms = 0;                /* and faster than a block is played */
+    for (int i = 0; i < 400; i++) { choose(i & 1 ? a : b); if (i % 8 == 7) Sleep(1); }
+    UNTIL(a->streams == 1 && open_streams() == 1, 2500);
+    before = a->blocks;
+    UNTIL(a->blocks > before + 40, 1500);
+
+    /* 9. The game closes its sound and opens it again. */
+    EXPECT(cellAudioQuit() == CELL_OK);
+    EXPECT(open_streams() == 0 && g_enumerators == 0 && !g_client);
+    before = a->blocks;
+    start_guest();
+    UNTIL(a->blocks > before + 40, 1500);
+    EXPECT(cellAudioQuit() == CELL_OK);
+    EXPECT(open_streams() == 0 && g_enumerators == 0 && !g_client);
+}
+
+/* The real devices of this PC, in silence. No setting is touched: only our
+ * list says which one is the default. */
+static int real_devices(void)
+{
+    IMMDeviceEnumerator* e = NULL;
+    IMMDeviceCollection* all = NULL;
+    UINT n = 0;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (FAILED(CoCreateInstance(&ps3r_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &ps3r_IID_IMMDeviceEnumerator, (void**)&e))) return 0;
+    e->lpVtbl->EnumAudioEndpoints(e, eRender, DEVICE_STATE_ACTIVE, &all);
+    all->lpVtbl->GetCount(all, &n);
+    printf("%u real output devices\n", n);
+    if (!n) return 0;
+    g_silent = 1;
+    all->lpVtbl->Item(all, 0, (IMMDevice**)&g_real);
+    start_guest();
+    UNTIL(s_out != NULL, 5000);
+    for (UINT i = 1; i <= 2 * n; i++) {
+        AudioOutput* volatile* const out = &s_out;
+        AudioOutput* const old = *out;
+        LONG   events = g_events;
+        double t = now_ms();
+        g_longest_gap = 0;
+        IMMDevice* next = NULL;
+        all->lpVtbl->Item(all, i % n, &next);
+        g_real = next;
+        announce(eRender, L"");
+        if (n > 1) UNTIL(*out != old, 5000);
+        const double over = now_ms() - t;
+        Sleep(1000);
+        printf("device %u: changed over after %.0f ms, %.1f blocks/s, longest gap %.1f ms\n",
+               i % n, over, (g_events - events) * 1000.0 / (now_ms() - t), g_longest_gap);
+        EXPECT((g_events - events) * 1000.0 / (now_ms() - t) > 175);
+    }
+    EXPECT(cellAudioQuit() == CELL_OK);
+    return 1;
+}
+
+int main(int argc, char** argv)
+{
+    static const WCHAR* const names[DEVICES] = { L"{speakers}", L"{headset}", L"{monitor}", L"{usb}" };
+    timeBeginPeriod(1);
+    for (int i = 0; i < DEVICES; i++) {
+        g_dev[i].com.lpVtbl = &g_device_vtbl;
+        g_dev[i].name = names[i];
+        g_dev[i].speed = 1;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--devices")) real_devices();
+    else story();
+    puts("PASS audio output follows the default device");
+    return 0;
+}

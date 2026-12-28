@@ -7205,3 +7205,39 @@ features too, all switched off), three races each on Coyote Rage with the car
 standing: 105.0, 106.9 and 107.5 fps before, 108.9, 111.2 and 113.8 fps after.
 The frames over 16.7 ms stay the same there (15, 14, 11 and 12, 18, 12): other
 work makes them.
+## The sound follows the output device chosen in Windows
+
+`libs/audio/cellAudio.c` opened the default output device of Windows once, at
+the first `cellAudioInit`, and kept it. When another output was chosen while the
+game ran, the sound stayed on the old one, and when the device was unplugged or
+changed its format, the game stayed silent until it started again.
+
+Now a thread of its own (`audio_device`) opens and closes the devices:
+
+- Windows tells it about another default output (`IMMNotificationClient`). It
+  compares the id of the device, so news about the same device, a microphone or
+  a property do nothing.
+- It opens the new device while the mixing thread still plays on the old one.
+  The mixing thread takes the new one between two blocks and gives the old one
+  back. No block of the game is lost, doubled or late.
+- A device that ends (unplugged, another format) is given back at once. The
+  clock then paces the mixing thread at the rate of the game, as it does without
+  a device, and the thread looks for an output again each second.
+- The stream asks Windows to convert (`AUTOCONVERTPCM` and
+  `SRC_DEFAULT_QUALITY`, as sp00nznet/ps3recomp#385 does), so an output with
+  another rate or number of channels works too.
+
+There is no switch: with one output nothing changes but the thread. The SDL2
+output is as it was. An output that was chosen for this program alone in the
+volume mixer of Windows is not tested.
+
+`scripts/check_audio_output_follow.py` (Windows) compiles `cellAudio.c` with
+devices made of memory. It chooses another one that opens slowly, unplugs it,
+leaves none, gives one that cannot be opened at first, changes a format, and
+changes back and forth faster than a device opens. It rejects 11 broken copies.
+With `--devices` it also changes between the real outputs of the PC, in silence.
+
+Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
+takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
+the longest gap between two blocks was 12 to 15 ms. The owner also changed the
+output during a race: the sound moved to the other device.
