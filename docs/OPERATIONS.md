@@ -1320,8 +1320,12 @@ The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
 with a draw that samples it (a textured draw without a vertex program), and
 for a batch with no atlas resource for the size of the bound texture.
 MotorStorm has no draw that samples it. `RSX_ATLAS_ALWAYS=1` uploads it for
-each batch with a new B8 bind, as before, for a comparison. Game-free
-coverage: [check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
+each batch with a new B8 bind, as before, for a comparison. The line
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>` counts
+the plan results of the process: batches that apply the plan, skips, uploads,
+and uploads made only because no atlas resource existed. It comes at the
+first skip or upload, then at each 4096th batch. Game-free coverage:
+[check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
 
 `RSX_CPU_SURFACE_FAST=1` lets a client thread serve reads of current surface
 copies when no recorded surface write waits for submission. The default uses
