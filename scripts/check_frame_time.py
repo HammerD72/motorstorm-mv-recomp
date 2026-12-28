@@ -3157,7 +3157,7 @@ def main():
                 ("t1-pace-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
                 ("substeps", dict(on, MS_VEHICLE_SUBSTEPS="8")),
                 ("substeps-all", dict(on, MS_VEHICLE_SUBSTEPS="all")),
-                ("substeps-all", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0")),
+                ("substeps-off", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0")),
                 ("substeps", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0", MS_VEHICLE_SUBSTEPS="8")),
                 ("substeps-off", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0", MS_VEHICLE_SUBSTEPS="0")),
                 ("smooth", dict(on, MS_SHORT_STEPS="1", MS_VEHICLE_SUBSTEPS="0")),
@@ -3640,10 +3640,10 @@ def main():
             "all ? 2.0f * kSubstepCap : 0.028f;",
             "all ? 60.0f * kSubstepCap : 0.028f;",
         ),
-        "short-steps-without-substeps": (
+        "short-steps-with-substeps": (
             "fake-clock",
-            'step_smooth::readSwitch("MS_SHORT_STEPS") ?',
-            'step_smooth::readSwitch("MS_STEP_SMOOTH") ?',
+            "return dynamicFps() ? Substeps::window",
+            'return step_smooth::readSwitch("MS_SHORT_STEPS") ? Substeps::all : dynamicFps() ? Substeps::window',
         ),
         "substep-all-is-the-window": (
             "fake-clock",
@@ -3687,8 +3687,8 @@ def main():
         ),
         "dynamic-fps-forgets-substep-word": (
             "fake-clock",
-            ": dynamicFps()                            ? Substeps::window",
-            ": dynamicFps()                            ? Substeps::off",
+            "return dynamicFps() ? Substeps::window",
+            "return dynamicFps() ? Substeps::off",
         ),
         "dynamic-fps-forgets-cap-word": (
             "fake-clock",

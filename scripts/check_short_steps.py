@@ -112,6 +112,7 @@ MUTANTS = {
     "path of another camera": ("camera_path.h", "entry.locator == locator && place ==", "(entry.locator || locator) && place =="),
     "path keeps the place of the game": ("short_steps.cpp", "if (place != before) writeFloat(", "if (place > before) writeFloat("),
     "path of each mode": ("short_steps.cpp", "vm_read32(locator) == pathMode", "vm_read32(locator) <= pathMode"),
+    "gravity as a part of the set": ("short_steps.cpp", 'readSwitch("MS_VEHICLE_GRAVITY_TIME")', 'readCorrection("MS_VEHICLE_GRAVITY_TIME")'),
     "set without its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) || true ? name : "MS_SHORT_STEPS"'),
     "set over its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) && !std::getenv("MS_SHORT_STEPS") ? name : "MS_SHORT_STEPS"'),
     "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
@@ -303,13 +304,15 @@ def main():
         code, text, log = run(exe, "crowd", MS_VEHICLE_GRAVITY_TIME="1", MS_RIDER_FALL_TIME="1")
         expect(code == 0 and text == "speed 1.0000\n", f"crowd: {code} {text}")
         expect(re.findall(r"more than (\d+ \w+)", log) == ["64 vehicles", "32 riders"], f"full tables: {log}")
-        # The switch of the set: each correction without a value of its own.
+        # The switch of the set: each correction without a value of its own, but not the forces on a vehicle.
         for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
-                           ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"), ("rest", "MS_VEHICLE_GRAVITY_TIME"),
+                           ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"),
                            ("ai", "MS_AI_TICK"), ("camera", "MS_CAMERA_FOLLOW_TIME"), ("path", "MS_CAMERA_PATH_TIME")):
             alone, both, none, off = (run(exe, mode, "175", **values)[1] for values in (
                 {name: "1"}, {"MS_SHORT_STEPS": "1"}, {}, {"MS_SHORT_STEPS": "1", name: "0"}))
             expect(alone == both != none == off, f"MS_SHORT_STEPS and {name}")
+        alone, both, none = (run(exe, "rest", "175", **values)[1] for values in ({"MS_VEHICLE_GRAVITY_TIME": "1"}, {"MS_SHORT_STEPS": "1"}, {}))
+        expect(alone != both == none, "MS_SHORT_STEPS changes a force")
         code, text, _ = run(exe, "smooth")
         largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
         # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.

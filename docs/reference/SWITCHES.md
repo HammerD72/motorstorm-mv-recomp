@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1126 switch names in 4 tables.
-425 rows have a complete mention. 701 rows have none.
+Scan result: 1125 switch names in 4 tables.
+424 rows have a complete mention. 701 rows have none.
 
 Exclusions of the scan:
 
@@ -570,7 +570,6 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_LEAN_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_NEXT_STEP` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
-| `MS_SHORT_STEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_STEP_SMOOTH` | env | src/motorstorm/step_smooth.h |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_GRAVITY_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |

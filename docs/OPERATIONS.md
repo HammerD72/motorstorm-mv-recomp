@@ -674,13 +674,14 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 
 ### One physics step per frame of any length
 
-Without `MS_PHYSICS_HZ` the game makes one Havok step per frame, and the step has
-the length of the frame before. Some code of the game assumes that a frame is
-1/30 s, or that two frames in a row have the same length. Nine switches correct
-that code. **`MS_SHORT_STEPS=1` turns on the whole set**, with
-`MS_VEHICLE_SUBSTEPS=all`; a switch with a value of its own keeps that value. Each
-switch is off by default (`0` or unset), takes `0` or `1`, and has no effect on
-the physics rate:
+The game makes one Havok step per frame, and the step has the length of the frame
+before. Some code of the game assumes that a frame is 1/30 s, or that two frames
+in a row have the same length. Ten switches correct that code. **`MS_SHORT_STEPS=1`
+turns on nine of them**; a switch with a value of its own keeps that value. The
+tenth, `MS_VEHICLE_GRAVITY_TIME`, and `MS_VEHICLE_SUBSTEPS=all` (above) change the
+forces on a vehicle at each rate but 30 frames per second, so the set leaves them
+off. Each switch is off by default (`0` or unset), takes `0` or `1`, and has no
+effect on the physics rate:
 
 | Switch | What it does |
 |---|---|
@@ -690,13 +691,14 @@ the physics rate:
 | `MS_RIDER_LEAN_TIME=1` | `Character::UpdateSteerWeights` `0x232BDC` moves the lean of the rider by the time of the frame. The game moves it by 5 % (6.5 %) of the way per frame, so at 175 frames per second riders throw their bodies from side to side almost six times faster, and that jolts them off. |
 | `MS_BIKE_FILTER_TIME=1` | Two filters of a bike keep the speed of the console: the steer (`Steering::setBikeSteering` `0x653AA8`, 0.9 / 0.1 per half step) and the weight shift of the rider (`Weightshift::CalculateNewCMPos` `0x656C00`, 0.8 / 0.2 per half step). The game has no time in them, so at 175 frames per second they run almost six times faster. |
 | `MS_CAMERA_SHAKE_TIME=1` | `CameraShake::Update` `0x1DDF7C` moves its phases, its strength and its decay by the step of T1. The game moves them by a fixed amount per frame. |
-| `MS_VEHICLE_GRAVITY_TIME=1` | The wheels see the vertical speed of the console (`GameVehicleAction::applyActionPhase3` `0x65495C` and `applyActionPhase7` `0x656ACC`). Havok adds the gravity of the whole step after the vehicle code, so inside a step a vehicle at rest seems to move up, and its dampers pull it down: 0.16 m/s at 30 frames per second and almost nothing at 175, where a parked bike stands 4.6 cm higher. Use it with `MS_VEHICLE_SUBSTEPS=all`. |
+| `MS_VEHICLE_GRAVITY_TIME=1` | The wheels see the vertical speed of the console (`GameVehicleAction::applyActionPhase3` `0x65495C` and `applyActionPhase7` `0x656ACC`). Havok adds the gravity of the whole step after the vehicle code, so inside a step a vehicle at rest seems to move up, and its dampers pull it down: 0.16 m/s at 30 frames per second and almost nothing at 175, where a parked bike stands 4.6 cm higher. Use it with `MS_VEHICLE_SUBSTEPS=all`. Not a part of `MS_SHORT_STEPS=1`, and not for a mode with a fixed number of ticks per frame. |
 | `MS_AI_TICK=1` | The AI drivers think once per 1/30 s of the race, as on the console: `AIRACEMANAGER::PreUpdate` `0x157C8C` and `Update` `0x15CDDC` rest in the frames between. Each vehicle keeps its inputs, and `Time::GetSeconds` `0x67173C` gives the AI the time since its last run. A press of SELECT (the reset to the track, one frame long) waits for the next run. Much of that code has no time in it: at 175 frames per second the drivers steer with a sixth of the damping (`FuzzyDriver_GetAction` `0x72A20`) and dodge six times faster (`DRIVER::GetAvoidanceForces` `0x8265C`). |
 | `MS_CAMERA_FOLLOW_TIME=1` | The race camera follows by the time of the frame. `UpdateFinalChaseCamera` `0x20AD84` moves its two springs by 1/60 s in each call and has no time input, but the vehicle moves by the time of the frame: with uneven frames the distance to it jumps, and at 120 frames per second the springs run four times too fast. The way in and out after a collision of the camera (0.1 m and 1 m per call), the filter of the speed and the camera of a crash (0.2 and 0.1 per call) are corrected too. In a pause, where T1 stands still, the camera moves by real time. The view from a bike or an ATV moves the eye forward by 0.43 x its way per call, 0.43 m at 30 m/s on the console and 0.09 m at 150 frames per second: the offset gets the way per 1/30 s. The wrappers of `UpdateCameraVehicle` `0x216F1C` and `UpdateFixedCamera` `0x20E808` write the numbers for the time of the frame and put the old ones back. |
 | `MS_CAMERA_PATH_TIME=1` | A camera on a path (the flight over the track before a race) keeps the speed of the console. `CameraSystem::Update` `0x217168` adds 1 to the place on the path in each call: 30 places per second on the console, 150 at 150 frames per second. The wrapper of `hkCamLocator::GetLocationAndOrientation` `0x202404` puts back the place for the step of this frame, the same even step that moves the vehicles. While the race stands still, the time that has passed counts. The game blends between two places. No step is longer than the 1 of the game. |
 
-`MS_VEHICLE_SUBSTEPS=all` (above) belongs to this set: it gives the vehicles the
-forces of the console at each frame rate.
+`MS_VEHICLE_SUBSTEPS=all` (above) and `MS_VEHICLE_GRAVITY_TIME=1` belong together:
+with both the vehicles get the forces of the console at each frame rate. They are
+for one step per displayed frame, for example without a limit of the frame rate.
 
 In the slow motion of a crash a frame of the console holds less time of the race
 (the time rate of T1). The switches count such frames there, as the console does.
@@ -815,8 +817,8 @@ The ramp calls `SetTimeRate` inside each frame of its 0.5 s, and
 `updateValues` then writes `rate x 1/60 s` over the step of the wrapper. T1
 stepped by 1/60 s per frame there, whatever the frame held: up to three times
 too fast at 175 frames per second. `src/motorstorm/chosen_step.cpp` runs after
-`updateValues` and writes `rate x` the step that the wrapper chose, on a fixed
-grid and with whole ticks (`MS_FRAME_TICKS=1`). The measured step stays.
+`updateValues` and writes `rate x` the step that the wrapper chose on a fixed
+grid. The measured step stays.
 `python scripts/check_chosen_step.py` checks it.
 
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of

@@ -96,8 +96,9 @@ bool shakeTime() {
 // almost gone, and a parked bike stands 4.6 cm higher. The vehicle code gets the
 // missing speed on top, and the velocity that it gives back loses it again. The
 // slow motion of a crash keeps the value, so the vehicles keep their height.
+// It changes the forces on the vehicle, so MS_SHORT_STEPS=1 does not turn it on.
 bool gravityTime() {
-    static const bool value = step_smooth::readCorrection("MS_VEHICLE_GRAVITY_TIME");
+    static const bool value = step_smooth::readSwitch("MS_VEHICLE_GRAVITY_TIME");
     return value;
 }
 
