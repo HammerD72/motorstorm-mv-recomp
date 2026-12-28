@@ -11,6 +11,12 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Pad file reads
+
+Fork `review/599-lead` at `3c915ea256` adds poll and file counters to
+`70bea1b2`. Port 0 waits at least 50 ms between file checks. Button holds
+still count pad reads. No game speed result for this change.
+
 ## Screen capture after a draw drain (#430)
 
 Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.

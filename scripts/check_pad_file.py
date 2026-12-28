@@ -55,6 +55,8 @@ int main(void) {
     for (int i = 0; i < 200; i++) CHECK(poll_buttons() == 0);   /* one second */
     if (!getenv("PAD_FILE")) { CHECK(g_opens == 0); printf("PASS off\n"); return 0; }
     CHECK(g_opens >= 19 && g_opens <= 21);
+    for (int i = 200; i < 512; i++) CHECK(poll_buttons() == 0);
+    CHECK(g_opens == 52);
     CHECK(put("0x4000 5"));
     CHECK(press(0x4000, &wait, &held)); CHECK(wait <= 10); CHECK(held == 5); CHECK(size_of() == 0);
     CHECK(put("0x0008 3"));                       /* the next command, right after the first */
@@ -66,6 +68,7 @@ int main(void) {
 }
 '''
 MUTANTS = (
+    ('atomic_fetch_add_explicit(&attempts, 1,', 'atomic_fetch_add_explicit(&attempts, 2,'),
     (" && pad_now_ms() >= next_look", ""),
     ("#define PAD_FILE_INTERVAL_MS 50", "#define PAD_FILE_INTERVAL_MS 500"),
     ("next_look = pad_now_ms() + PAD_FILE_INTERVAL_MS;", "next_look = ~0ull;"),
@@ -108,6 +111,13 @@ def run(exe, folder, on):
     return subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env)
 
 
+def passed(result, on):
+    reports = [line for line in result.stderr.splitlines() if line.startswith('[pad-file]')]
+    expected = ['[pad-file] polls=1 attempts=1', '[pad-file] polls=256 attempts=26',
+                '[pad-file] polls=512 attempts=52'] if on else []
+    return result.returncode == 0 and reports == expected
+
+
 def main():
     compiler = os.environ.get("MV_CLANG") or base.find_compiler()
     if not compiler:
@@ -119,13 +129,13 @@ def main():
         exe = build(compiler, td / "production", source, "production")
         for on in (False, True):
             result = run(exe, td / "production", on)
-            if result.returncode:
-                raise SystemExit(result.stdout + result.stderr)
+            if not passed(result, on):
+                raise SystemExit(f'PAD_FILE on={on}: unexpected poll report or exit\n{result.stdout}{result.stderr}')
         for number, (old, new) in enumerate(MUTANTS):
             assert source.count(old) == 1, old
             folder = td / f"mutant{number}"
             exe = build(compiler, folder, source.replace(old, new), f"mutant{number}")
-            if run(exe, folder, True).returncode == 0:
+            if passed(run(exe, folder, True), True):
                 raise SystemExit(f"mutant {number} passes: {old}")
     print(f"PASS PAD_FILE: 20 looks a second, holds and acknowledgement unchanged; {len(MUTANTS)} mutants fail")
     return 0
