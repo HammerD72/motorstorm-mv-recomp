@@ -48,6 +48,21 @@ static D3D12_CPU_DESCRIPTOR_HANDLE rsx_d3d12_depth_handle(
  * can then grow a surface without discarding commands or changing its slot.
  * width and height are pixels of the title. A surface has one scale: a request
  * with another one makes it again, without its contents, in the size asked for. */
+/* 1 when rsx_d3d12_depth_prepare_scaled will release the surface at `offset`,
+ * because it is smaller than the size asked for or has another scale. Keep the
+ * test the same as there. */
+static int rsx_d3d12_depth_replaces(const rsx_d3d12_depth_cache* cache, uint32_t offset,
+                                    uint32_t width, uint32_t height, rsx_res_scale scale)
+{
+    for (uint32_t index = 0; index < cache->count; ++index) {
+        if (cache->surfaces[index].offset != offset) continue;
+        return cache->surfaces[index].resource &&
+            (cache->surfaces[index].width < width || cache->surfaces[index].height < height ||
+             !rsx_res_scale_same(cache->surfaces[index].scale, scale));
+    }
+    return 0;
+}
+
 static HRESULT rsx_d3d12_depth_prepare_scaled(rsx_d3d12_depth_cache* cache,
     ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t step,
     uint32_t offset, uint32_t width, uint32_t height, rsx_res_scale scale, uint32_t* out_slot)
