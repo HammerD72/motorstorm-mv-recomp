@@ -229,6 +229,14 @@ static void finish_change(void)
     s_clock_tick = NULL;
 }
 
+/* The number of count lines of the row reads in the log. */
+static int row_lines(void)
+{
+    int lines = 0;
+    for (const char* p = log_text; (p = strstr(p, "[DEFORMROW]")) != NULL; p++) lines++;
+    return lines;
+}
+
 int main(void)
 {
     unsigned char out[4] = { 9, 9, 9, 9 };
@@ -328,8 +336,8 @@ int main(void)
     /* Row 1 of level 1 is not in the buffer. */
     CHECK(rsx_deform_sample(BASE, corner, out) == 3);
     /* The count line of the reads from there: rows counts the reads,
-     * from_cpu those with four bytes. It prints at the first read and at
-     * the end of the process. */
+     * from_cpu those of the buffer mode with four bytes. It prints at
+     * the first read and at the end of the process. */
     CHECK(atomic_load(&s_deform_row_reads) == 3 && atomic_load(&s_deform_row_from_cpu) == 2);
     CHECK(strstr(log_text, "[DEFORMROW] rows=1 from_cpu=1\n"));
     deform_row_stats_print();
@@ -361,6 +369,21 @@ int main(void)
     atomic_store(&s->sequence, 4);
     rsx_deform_wheel_log(BASE, 0, "point", out, other);
     CHECK(log_text[0] == 0);
+    /* The count line prints at the first read and then at each 1024th read:
+     * at read 1024, not one read later. A new process starts at the count 0. */
+    atomic_store(&s_deform_row_reads, 0);
+    atomic_store(&s_deform_row_from_cpu, 0);
+    log_text[0] = 0;
+    for (int read = 1; read <= 1024; read++) CHECK(rsx_deform_sample(BASE, padding, out) == 4);
+    CHECK(strstr(log_text, "[DEFORMROW] rows=1 from_cpu=1\n")
+          && strstr(log_text, "[DEFORMROW] rows=1024 from_cpu=1024\n") && row_lines() == 2);
+    CHECK(rsx_deform_sample(BASE, padding, out) == 4);     /* read 1025 prints no line */
+    CHECK(row_lines() == 2 && strstr(log_text, "rows=1025") == NULL);
+    for (int read = 1026; read <= 2048; read++) CHECK(rsx_deform_sample(BASE, padding, out) == 4);
+    CHECK(strstr(log_text, "[DEFORMROW] rows=2048 from_cpu=2048\n") && row_lines() == 3);
+    CHECK(atomic_load(&s_deform_row_reads) == 2048 && atomic_load(&s_deform_row_from_cpu) == 2048);
+    printf("PASS count line at reads 1, 1024 and 2048: [DEFORMROW] rows=1 from_cpu=1; "
+           "[DEFORMROW] rows=1024 from_cpu=1024; [DEFORMROW] rows=2048 from_cpu=2048\n");
     printf("PASS mode on: level 0 and row 0 of level 1 served, the count line of the row reads, "
            "a changing record ends the wait, the bound gives 0, no wheel line\n");
 
@@ -378,8 +401,16 @@ int main(void)
     CHECK(rsx_deform_sample(BASE, bottom, out) == 4);
     CHECK(out[0] == 0x5A && out[1] == 0x5A && out[2] == 0xC3 && out[3] == 0xC3);
     unsigned char rest[4];
+    /* A read of the shadow mode with four padding bytes counts in rows
+     * only. The game reads a snapshot there, so from_cpu stays at 0. */
+    atomic_store(&s_deform_row_reads, 0);
+    atomic_store(&s_deform_row_from_cpu, 0);
     CHECK(rsx_deform_sample(BASE, padding, rest) == 4);
     CHECK(rest[0] == 0x5A && rest[2] == memory[MIP + 40] && rest[3] == memory[MIP + 41]);
+    CHECK(atomic_load(&s_deform_row_reads) == 1 && atomic_load(&s_deform_row_from_cpu) == 0);
+    CHECK(strcmp(log_text, "[DEFORMROW] rows=1 from_cpu=0\n") == 0);
+    printf("PASS shadow mode: a read with four padding bytes counts in rows only: [DEFORMROW] rows=1 from_cpu=0\n");
+    log_text[0] = 0;                          /* the count line is checked above */
     rsx_deform_wheel_log(BASE, 0, "point", out, other);
     CHECK(log_text[0] == 0);      /* no compare found painted texels yet */
     atomic_store(&s->compared, 1);
@@ -580,10 +611,16 @@ RUNTIME_MUTANTS = [
     ("padding-into-row-1", "at < mip_begin + s->pitch)", "at < mip_begin + 2 * (u64)s->pitch)"),
     ("row-counts-every-read", "        if (from_row) {\n", "        if (from_row || 1) {\n"),
     ("row-four-bytes-not-counted",
-     "            if (count == 4) atomic_fetch_add_explicit(&s_deform_row_from_cpu, 1, memory_order_relaxed);\n", ""),
+     "            if (mode == 1 && count == 4)\n"
+     "                atomic_fetch_add_explicit(&s_deform_row_from_cpu, 1, memory_order_relaxed);\n", ""),
     ("row-line-not-at-the-first-read",
      "            u64 reads = atomic_fetch_add_explicit(&s_deform_row_reads, 1, memory_order_relaxed) + 1;\n",
      "            u64 reads = atomic_fetch_add_explicit(&s_deform_row_reads, 1, memory_order_relaxed);\n"),
+    ("row-counts-the-shadow-mode",
+     "            if (mode == 1 && count == 4)\n", "            if (count == 4)\n"),
+    ("row-line-one-read-late",
+     "            if (reads == 1 || reads % 1024 == 0) deform_row_stats_print();\n",
+     "            if ((reads & 1023) == 1) deform_row_stats_print();\n"),
     ("row-line-swaps-its-counts",
      "            (unsigned long long)atomic_load_explicit(&s_deform_row_reads, memory_order_relaxed),\n"
      "            (unsigned long long)atomic_load_explicit(&s_deform_row_from_cpu, memory_order_relaxed));",
