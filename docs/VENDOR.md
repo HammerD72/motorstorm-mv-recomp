@@ -6764,6 +6764,43 @@ Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
 
+## Batches in flight (#233)
+
+Game source commit: this branch. Not in the fork.
+
+With `RSX_DRAIN_OVERLAP=1` a batch is recorded while the last one runs, but
+its submission still waits for that one, because both use the same command
+allocator, descriptor windows and sampler tables. `RSX_BATCHES_IN_FLIGHT=2`
+or `3` (default 1, the old path) moves the wait to an older batch.
+
+`rsx_batch_ring.h` holds the rules and no D3D12: which batch has to be
+complete before the next submission, and which are complete. A depth of n
+needs n + 1 upload segments, because one more batch is recorded meanwhile.
+
+| Shared before | With the ring |
+|---|---|
+| Vertex and constant uploads in two halves | n + 1 segments; `rsx_upload_reserve` grows any number of them |
+| Command allocator of the swapchain buffer | One for each batch of the ring |
+| References of the recorded pipelines | One list for each batch, dropped when that batch is complete |
+| Descriptor windows (`RSX_SRV_REUSE`) | Only appended; a restart waits for every batch |
+| Sampler tables | Only appended; reclaimed behind a full wait when the base heap is full |
+| Texture slots | Not evicted while a batch uses them; a new upload waits while a copy still reads the staging buffer |
+| A depth surface that grows, the font atlas, the legacy vertex buffer | Rewritten behind a full wait |
+| Fence value | A new one for each batch. `wait_for_gpu` leaves a signalled value behind, so the old path signals a value that is complete already |
+
+Batch timing reads two timestamps per slot after the fence completes.
+`RSX_PHASE_GPU_DRAWS=1` still waits for each batch because draw records share one slot.
+CPU reads of surfaces wait as before. At shutdown the backend prints the
+number of batches, of waits and of full waits (`settles`).
+
+The idea to keep more batches in flight comes from the design notes of
+dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
+
+`scripts/check_rsx_batch_ring.py --mutants` runs the rules against a simulated
+GPU that completes batches at random times, grows upload buffers of 2 to 4
+segments, checks that each shared rewrite has its guard, and rejects 24 broken
+versions.
+
 ## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
 
 New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
@@ -6778,7 +6815,8 @@ give the size of the host resource.
   (`rsx_res_scale_picture`: both sides are sides of the display or twice that,
   and the target is no square), else 1. A colour target and its depth buffer
   always have the same scale. A depth buffer that is used with another scale is
-  made again and logged: `[D3D12DEPTH] ... scale 1/1 becomes 2/1`.
+  made again, in the size asked for, and logged: `[D3D12DEPTH] ... scale 1/1
+  becomes 2/1`.
 - The viewport is multiplied by the scale of the bound target, and the scissor
   covers every pixel that it touches.
 - Texture coordinates stay as they are: they are fractions, and the texel-space

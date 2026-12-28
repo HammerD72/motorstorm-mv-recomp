@@ -207,13 +207,23 @@ static void check_guest(const Pic* scene, const char* how)
     }
 }
 
+/* A scaled depth buffer has the size that its passes ask for, whatever it had before. */
+static void check_depth_size(void)
+{
+    for (u32 i = 0; i < s_d3d.depth_cache.count; i++) {
+        const rsx_d3d12_depth_surface* s = &s_d3d.depth_cache.surfaces[i];
+        if (rsx_res_scale_on(s->scale) && (s->width > 360 || s->height > 320))
+            FAIL("depth buffer 0x%08X: %ux%u pixels of the title at %u/%u", s->offset, s->width, s->height, s->scale.num, s->scale.den);
+    }
+}
+
 static void round_of(const char* name)
 {
     for (int f = 0; f < 2; f++) { frame(); bench_present(); }
     const Pic scene = grab_rt(T_SCENE), wpos = grab_rt(T_WPOS), wpos1 = grab_rt(T_WPOS1), little = grab_rt(T_SMALL), dep = grab_rt(T_DEPTH), alias = grab_rt(T_ALIAS),
               lit = grab_rt(T_LIT), resolve = grab_rt(T_RESOLVE), fill = grab_rt(T_FILL), back = grab_back();
     const rsx_res_scale one = {1, 1};
-    check_scene(&scene); check_wpos(&wpos, 360, 320, S); check_wpos(&wpos1, 200, 120, one); check_reads(&little, &dep, &alias, &lit, &scene); check_picture(&resolve, &back, &scene); check_fill(&fill);
+    check_scene(&scene); check_wpos(&wpos, 360, 320, S); check_wpos(&wpos1, 200, 120, one); check_reads(&little, &dep, &alias, &lit, &scene); check_picture(&resolve, &back, &scene); check_fill(&fill); check_depth_size();
     /* The CPU reads the scene. That read asks for a copy ahead of the next one
      * (RSX_CPU_SURFACE_PREFETCH). */
     memset(vm_base + LOCAL + T_SCENE, 0, 1440u * 320u);

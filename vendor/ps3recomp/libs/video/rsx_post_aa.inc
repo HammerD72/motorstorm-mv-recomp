@@ -178,7 +178,8 @@ static int post_aa_reads(const D3D12DrawRecord* dr, int rt)
 }
 
 /* Pre-pass: the smoothed copy of target rt, or NULL when there is none. The
- * GPU has passed every earlier use here (render_frame drains first). */
+ * GPU has passed every earlier use here: render_frame drains first, and with
+ * batches in flight the wait below covers all of them. */
 static ID3D12Resource* post_aa_res(int rt)
 {
     OffRT* r = &s_d3d.off_rt[rt];
