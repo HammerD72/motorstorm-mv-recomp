@@ -447,6 +447,7 @@ back button brings the menu back. A change acts on the running game at once.
 | FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
 | RESOLUTION | 720, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 1.5, 2, 3 |
 | SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
+| ANTI-ALIASING | OFF, FXAA | `RSX_POST_AA` = 0, fxaa |
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
@@ -481,6 +482,16 @@ of its pixels; in a small window it still smooths edges.
 Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
 drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
 "Render targets with a scale". Check: `scripts/check_rsx_res_scale.py`.
+
+### Smooth edges
+
+`RSX_POST_AA=fxaa` (off by default) smooths the edges of the finished picture on
+its way to the display. The game draws its HUD after that, so text and dials
+stay sharp. It costs one short compute pass per frame and works at each
+`RSX_RES_SCALE`. The game has two samples per pixel in one direction already;
+the filter helps most with the edges that lie across it. Details:
+[VENDOR.md](VENDOR.md), "Smooth edges in the finished picture". Check:
+`scripts/check_rsx_post_aa.py`.
 
 ### The AI drives your vehicle (test runs)
 
