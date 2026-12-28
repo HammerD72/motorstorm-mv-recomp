@@ -824,7 +824,9 @@ lines, the registration, the hook and the lifted body.
 
 ### Order of the Havok islands
 
-`MS_HAVOK_LARGE_FIRST=1` lets the SPU workers of the physics step begin with the largest simulation island.
+`MS_HAVOK_LARGE_FIRST=1` sends the first job of an island to the back of the queue
+if an earlier island in the step has more constraints. This does not guarantee start order.
+`[havok-queue]` logs the first job sent to the back and each 1024th such job.
 It is off by default and has no launcher flag; set it in the environment. Each build with the
 [native frame time](#native-frame-time) has it. See
 [the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).

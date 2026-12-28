@@ -31,8 +31,8 @@ void motorstorm_job_add(ppu_context* context) {
             const bool first = size >= seen;
             if (!first) context->gpr[5] = 1;
             const unsigned long long n = (first ? front : back).fetch_add(1, std::memory_order_relaxed) + 1;
-            if (first && (n == 1 || (n & 0xFFFF) == 0))
-                std::fprintf(stderr, "[havok-queue] front=%llu back=%llu\n", n, back.load());
+            if (!first && (n == 1 || n % 1024 == 0))
+                std::fprintf(stderr, "[havok-queue] front=%llu back=%llu\n", front.load(std::memory_order_relaxed), n);
         }
     }
     game_original_job_add(context);
