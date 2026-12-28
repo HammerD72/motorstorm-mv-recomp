@@ -26,8 +26,6 @@ jobs:
         run: python scripts/check_lift_manifest.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
-      - name: Camera on a path at the speed of the console
-        run: python scripts/check_camera_path.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -210,6 +208,8 @@ jobs:
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
@@ -506,8 +506,6 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
-      - name: Camera on a path at the speed of the console
-        run: python scripts/check_camera_path.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -554,6 +552,8 @@ jobs:
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
