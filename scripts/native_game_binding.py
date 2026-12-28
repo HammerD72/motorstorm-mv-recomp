@@ -101,6 +101,10 @@ BIND_AUTO = Contract(PRODUCTION.elf_sha256,
         ('func_007B86AC', '66984d6b98cb24fa4a0d4a3a9dbf8c8fb55a606e614989625e7877bd4bdcf408'),
         ('func_007B869C', 'cb4247a3a8d55cbb9099d94261b467f2b396c99bc211102046e41b2522509b21'),
     ))
+# CameraShake::Update 0x1DDF7C in unit 000 (MS_CAMERA_SHAKE_TIME, src/motorstorm/camera_shake.cpp).
+CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
+    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
+    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
@@ -109,10 +113,6 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
-# CameraShake::Update 0x1DDF7C in unit 000 (MS_CAMERA_SHAKE_TIME, src/motorstorm/camera_shake.cpp).
-CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
-    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
-    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
 # Each update of the race lets the game's AI take the player's vehicle (MS_AI_DRIVE).
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
@@ -374,13 +374,17 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, CAMERA_SHAKE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
         *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
     directories = {Path(entry.directory) for entry in known}
+    # The camera shake is known for the production ELF with and without its option. Its
+    # directory is the one of the frame time contracts, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CAMERA_SHAKE not in known:
+        known = (*known, CAMERA_SHAKE)
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
     files = {}
@@ -565,11 +569,13 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, CAMERA_SHAKE))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:
         selected.extend(VEHICLE_STEP_OBSERVERS)
+    if args.frame_time:
+        selected.append(CAMERA_SHAKE)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.native_bind_auto:
