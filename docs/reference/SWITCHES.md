@@ -64,7 +64,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--all` | flag | scripts/gen_hle_nids.py:65 | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
 | `--allow-stale-lift` | flag | scripts/project.py:119 | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py:156 |  | `docs/RUN_RETENTION.md` |
-| `--backend` | flag | scripts/check_rsx_vertex_continuation.py:135 |  |  |
+| `--backend` | flag | scripts/check_rsx_vertex_continuation.py:144 |  |  |
 | `--backend-file` | flag | scripts/check_rsx_surface_layout.py:16 |  |  |
 | `--base` | flag | scripts/spu/lift_flash_codec_at_base.py:93 | `staging base, e.g. 0x32880` | `docs/BUILDING.md` |
 | `--baseline` | flag | scripts/check_rsx_record_cb_extent.py:79 | `revision whose vp_record_cb is compiled for the digest comparison` | `docs/BUILDING.md` |
@@ -247,7 +247,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--pm-svc-verify` | flag | scripts/run.py:143 | `Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services` | `docs/OPERATIONS.md` |
 | `--polls` | flag | scripts/native_pad.py:267 |  |  |
 | `--ppu-fastmem3` | flag | scripts/project.py:74 | `1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build` | `docs/BUILDING.md` |
-| `--pr-head` | flag | scripts/check_rsx_vertex_continuation.py:137 |  |  |
+| `--pr-head` | flag | scripts/check_rsx_vertex_continuation.py:146 |  |  |
 | `--prefix` | flag | scripts/spu/lift_flash_codec_at_base.py:94 |  | `docs/BUILDING.md` |
 | `--preset` | flag | scripts/launch_preset.py:81 |  | `docs/BUILDING.md` |
 | `--production-only` | flag | scripts/check_spu_lane_trace.py:274 | `Skip the source mutants` |  |

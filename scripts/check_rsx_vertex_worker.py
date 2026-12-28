@@ -3,7 +3,7 @@
 
 The production file rsx_vertex_worker.inc runs with the production vertex fetch: queued array and quad draws must
 give the bytes of the direct path, and after a drain the guest arrays and the RSX state may change. Text checks hold
-the drain points: labels, reference count, GET, reports, 2D methods, submit and growth of the upload ring. Mutants of
+the drain points: labels, reference count, GET, reports, 2D methods, submit, growth of the upload ring and joined draws. Mutants of
 both must fail."""
 import os
 from pathlib import Path
@@ -39,6 +39,8 @@ DRAINS = [
     vertex_worker_drain(0);'''),
     ('rsx_d3d12_backend.c', '''    (void)context;
     vertex_worker_drain(1);   /* the caller copies the old buffer */'''),
+    ('rsx_d3d12_backend.c', '''    vp_upload_reserve_bytes(prior_bytes + (rec_buf ? cur_bytes : 0));
+    vertex_worker_drain(VW_READ);   /* a helper may still write the vertices of this draw */'''),
 ]
 MUTANTS = {
     'wrong-diagonal': ('{ 0, 1, 2, 0, 2, 3 }', '{ 0, 1, 2, 0, 1, 3 }'),
