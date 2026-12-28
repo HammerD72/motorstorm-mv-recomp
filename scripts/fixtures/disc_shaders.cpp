@@ -19,7 +19,10 @@ static thread_local int ahead;
 static std::string cache;
 static std::mutex mutex_;
 static std::vector<std::string> lines;
-extern "C" const char* ppu_vfs_root = nullptr;
+static std::atomic<bool> hold{false};   // "hold": the first program takes a while, and the other threads overtake
+extern "C" {
+const char* ppu_vfs_root = nullptr;
+}
 extern "C" int rsx_shader_prepare_ahead(int on) { const int before = ahead; ahead = on; return before; }
 extern "C" int rsx_shader_prepare_directory(wchar_t* out, unsigned capacity) {
     if (cache.empty() || cache.size() >= capacity) return 0;
@@ -28,6 +31,7 @@ extern "C" int rsx_shader_prepare_directory(wchar_t* out, unsigned capacity) {
     return 1;
 }
 void motorstorm_prepare_program(const std::uint8_t* blob, std::uint32_t size) {
+    if (hold.exchange(false)) std::this_thread::sleep_for(std::chrono::milliseconds(200));
     unsigned long long h = 14695981039346656037ull;
     for (std::uint32_t i = 0; i < size; ++i) h = (h ^ blob[i]) * 1099511628211ull;
     char line[80];
@@ -65,6 +69,7 @@ int main(int argc, char** argv) {
     if (argc != 4) return 2;
     if (std::strcmp(argv[1], "-")) ppu_vfs_root = argv[1];
     if (std::strcmp(argv[2], "-")) cache = argv[2];
+    hold = !std::strcmp(argv[3], "hold");
     motorstorm_disc_shaders_start();
     motorstorm_disc_shaders_start();
     // The scan ends with a line on stderr, which goes to a file. "short": there should be none.

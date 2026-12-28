@@ -354,7 +354,7 @@ class Test:
         wanted = sorted((f"{fnv(program):016x}", len(program)) for program in self.programs)
         in_order = [(f"{fnv(program):016x}", len(program)) for program in sorted(self.programs, key=self.places.get)]
         cache = folder / "cache"
-        found, calm, log = self.start(target, self.disc, cache)
+        found, calm, log = self.start(target, self.disc, cache, wait="hold")
         if sorted(found) != wanted or not calm or "from all blocks" not in log:
             return f"first start: {len(found)} programs, wanted {len(wanted)}; {calm} {log}"
         listed = cache / "disc-shaders.txt"
@@ -410,6 +410,9 @@ def main():
             raise SystemExit(wrong)
         print(f"{len(test.blocks)} blocks, {len(test.programs)} programs: passed")
         for number, (file, old, new) in enumerate(MUTANTS):
+            if old.startswith("std::sort(places_") and (os.cpu_count() or 1) < 4:   # one thread finds them in order
+                print(f"mutant {number} needs two threads: skipped")
+                continue
             if texts[file].count(old) != 1:
                 raise SystemExit(f"mutant {number}: {old!r} occurs {texts[file].count(old)} times in {file}")
             place = folder / f"m{number}"
