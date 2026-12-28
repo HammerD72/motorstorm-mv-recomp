@@ -3,10 +3,11 @@
 
 void motorstorm_steer_weights(ppu_context*);
 
-constexpr std::uint32_t kRider = 0x40001000, kAnimation = 0x40002000;
+constexpr std::uint32_t kRider = 0x40001000, kAnimation = 0x40002000, kPoseByte = 0x344;
 static float wanted[2] = {0.6f, 0.0f};
 
-// Character::UpdateSteerWeights: the animations get the result. It changes the registers of its caller.
+// Character::UpdateSteerWeights: the animations get the result, and a byte says that a pose has
+// weight (the game tests both weights against exact zero). It changes the registers of its caller.
 void game_original_steer_weights(ppu_context* context) {
     using race::get;
     using race::put;
@@ -17,13 +18,16 @@ void game_original_steer_weights(ppu_context* context) {
         put(self + 0x32C + 4 * i, part * (wanted[i] - old) + old);
         put(kAnimation + 4 * i, get(self + 0x32C + 4 * i));
     }
+    race::word(self + kPoseByte) = (get(self + 0x32C) != 0.0f || get(self + 0x330) != 0.0f) ? 0x01000000u : 0u;
     for (int r = 3; r <= 12; ++r) context->gpr[r] = 0;
 }
-static void lean() {
+// The byte of the pose of the rider, at +0x344.
+static std::uint8_t pose_byte() { return static_cast<std::uint8_t>(race::word(kRider + kPoseByte) >> 24); }
+static ppu_context lean() {
     ppu_context context{};
     context.gpr[3] = kRider;
     motorstorm_steer_weights(&context);
-    CHECK(context.gpr[3] == 0);
+    return context;
 }
 static void sit(std::uint32_t kind, double slow = 1.0) {
     race::begin(slow);
@@ -41,7 +45,7 @@ int main(int argc, char** argv) {
         for (const double slow : {1.0, 0.25}) {
             sit(kind, slow);
             unsigned calls = 0;
-            race::run(rate, 0.4, slow, [&](unsigned) { lean(); ++calls; });
+            race::run(rate, 0.4, slow, [&](unsigned) { CHECK(lean().gpr[3] == 0); ++calls; });
             const double kept = std::pow(kind == 1 ? 0.935 : 0.95, on ? 12.0 : calls);
             CHECK(near(get(kRider + 0x32C), 0.6 - 1.0 * kept, 2e-3) && near(get(kRider + 0x330), 0.8 * kept, 2e-3));
             CHECK(get(kAnimation) == get(kRider + 0x32C) && get(kAnimation + 4) == get(kRider + 0x330));
@@ -50,8 +54,8 @@ int main(int argc, char** argv) {
     sit(1);
     race::step(on ? 33333 : 5700);
     const unsigned stores = race::stores;
-    lean();
-    CHECK(race::stores == stores);              // the module itself writes nothing then
+    const ppu_context one = lean();
+    CHECK(race::stores == stores && one.gpr[3] == 0);   // the module itself writes nothing then
     const float mine[2] = {get(kRider + 0x32C), get(kRider + 0x330)};
     sit(1);
     ppu_context context{};
@@ -61,13 +65,33 @@ int main(int argc, char** argv) {
     // A stall of 2 s counts as three frames.
     sit(1);
     race::step(2000000);
-    lean();
+    CHECK(lean().gpr[3] == 0);
     if (on) CHECK(near(get(kRider + 0x32C), 0.6 - std::pow(0.935, 3.0), 2e-3));
     // A pause does not move the rider.
     race::step(0);
     const float held = get(kRider + 0x32C);
     lean();
     if (on) CHECK(near(get(kRider + 0x32C), held, 1e-6));
+    // A step of zero time keeps the pose exactly. The rider has no weight on either side and
+    // a new lean arrives. The game function would move the weights and set the byte of the
+    // pose; the hook does not run it, so the weights, the byte and the pose of the animations
+    // stay as they were, bit by bit.
+    sit(0);                                        // blend 0.05
+    race::put(kRider + 0x32C, 0.0);
+    race::put(kRider + 0x330, 0.0);
+    wanted[0] = 0.0f;                              // no lean before the step
+    context = ppu_context{};
+    context.gpr[3] = kRider;
+    game_original_steer_weights(&context);
+    CHECK(pose_byte() == 0);                        // a rider at rest has no pose byte
+    wanted[0] = 1.0f;                              // the new lean
+    race::step(0);
+    CHECK(lean().gpr[3] == (on ? kRider : 0));     // with the switch on the game function does not run
+    if (on) {
+        CHECK(get(kRider + 0x32C) == 0.0f && get(kRider + 0x330) == 0.0f);   // both weights stay at zero
+        CHECK(pose_byte() == 0);                                              // the byte of the pose does not change
+        CHECK(get(kAnimation) == 0.0f && get(kAnimation + 4) == 0.0f);        // the animations get the pose that stays
+    }
     if (race::bad) return 1;
     std::puts("rider lean: passed");
     return 0;

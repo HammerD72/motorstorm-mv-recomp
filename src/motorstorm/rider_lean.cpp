@@ -7,8 +7,8 @@
 //
 // The hook gives the weights the change that the last step of the race holds
 // (race_clock.h). A step of 1/30 s runs the game function as it is, so a game at 30
-// frames per second does what it did. Only the pose changes, no force. Guest addresses
-// are those of the debug ELF.
+// frames per second does what it did. A step without race time keeps the pose as it
+// is. Only the pose changes, no force. Guest addresses are those of the debug ELF.
 #include "race_clock.h"
 
 void game_original_steer_weights(ppu_context*);
@@ -31,6 +31,11 @@ void motorstorm_steer_weights(ppu_context* context) {
         game_original_steer_weights(context);
         return;
     }
+    // A step without race time keeps the pose as it is: the game function does not run.
+    // It tests both weights against exact zero to set the byte of the pose, and a second
+    // run on the weights that hold the lean leaves a rest in float rounding. That rest
+    // can set the byte with no race time.
+    if (frames == 0.0) return;
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
     const double part = vm_read32(self + kKind) == 1 ? 0.065 : 0.05;
     const double kept = std::pow(1.0 - part, frames);

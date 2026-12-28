@@ -24,6 +24,9 @@ MUTANTS = (
     (MODULE, "enabled() ? race_clock::frames() : 1.0", "race_clock::frames()"),
     (MODULE, "enabled() ? race_clock::frames() : 1.0", "1.0"),
     (MODULE, "    if (frames == 1.0) {", "    if (frames < 0.0) {"),
+    # The version before the fix of the pause: the game function runs twice at a step of zero time,
+    # and the rest in float rounding of the second run sets the byte of the pose.
+    (MODULE, "    if (frames == 0.0) return;\n", ""),
     ("race_clock.h", "kLongest = 0.1", "kLongest = 0.05"),
     ("race_clock.h", "kLongest = 0.1", "kLongest = 9.0"),
 )

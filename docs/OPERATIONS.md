@@ -835,12 +835,15 @@ constant is 650 ms at 30 FPS and 325 ms at 60 FPS. The wrapper in
 T1 holds, in frames of the console. The function hands its result to the
 animations, so the wrapper calls it twice: the first call shows the lean that the
 game wants. A step of 1/30 s calls the original once with no change, so nothing
-changes at 30 FPS. The weights choose the pose of the rider. No force on the
-vehicle reads them.
+changes at 30 FPS. A step without race time does not call it: the game tests both
+weights against exact zero to set the byte of the pose, and a second call on the
+weights that hold the lean can set that byte in float rounding. The weights choose
+the pose of the rider. No force on the vehicle reads them.
 
 `scripts/check_rider_lean.py` compares 0.4 s of a lean with 12 frames of the
 console at 15, 20, 30, 60 and 175 FPS and at uneven frame times, for each kind of
-vehicle. A stall counts as three frames.
+vehicle. A stall counts as three frames. A step of zero time keeps both weights,
+the byte of the pose and the pose of the animations bit by bit.
 
 ### Vehicle step log
 
