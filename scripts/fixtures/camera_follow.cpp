@@ -1,6 +1,8 @@
 // Fixture of scripts/check_camera_follow.py: a vehicle that weaves for 4 s, 120 frames of the console,
 // with the two springs of the chase camera behind it, and then the view from a bike.
 #include "ppu_recomp.h"
+#include <iostream>
+#include <stdexcept>
 
 void motorstorm_vehicle_camera(ppu_context*);
 void motorstorm_fixed_camera(ppu_context*);
@@ -21,7 +23,12 @@ struct Chase {
     unsigned calls = 0, activate = 5;
 };
 static Chase chase;
+struct GuestJump {};
+static bool jump = false;
+static double vehicle_step = 0;
 void game_original_vehicle_camera(ppu_context* context) {
+    vehicle_step = get(0x10007170);
+    if (jump) throw GuestJump{};
     chase.v += (900.0 * (chase.road - chase.x) + 80.0 * (chase.speed - chase.v)) * get(0x10007170);
     chase.x += chase.v * get(0x10007174);
     const double moved = (chase.x - chase.look) * get(0x10007180);
@@ -42,6 +49,7 @@ static bool on_bike = false;
 static std::uint32_t view = 0;   // another number: a look back
 void game_original_fixed_camera(ppu_context*) {
     fixed_step = get(0x10007170);
+    if (jump) throw GuestJump{};
     if (race::word(kView) != view) {
         race::word(kView) = view;
         race::word(kValid) = 0;
@@ -67,8 +75,10 @@ static void begin(double pace) {
     bike = 0;
 }
 static bool kept() {
-    for (const auto& [address, value] : numbers)
-        if (get(address) != static_cast<float>(value)) return false;
+    for (const auto& [address, value] : numbers) {
+        const float original = static_cast<float>(value);
+        if (std::memcmp(&race::word(address), &original, sizeof original)) return false;
+    }
     return true;
 }
 // 4 s and 3 s that hold a whole number of steps at 30 frames per second: 33333 us, or 8333 us in slow motion.
@@ -76,6 +86,25 @@ static double whole(double seconds, double pace) { return seconds * (pace == 1.0
 static void call(void (*camera)(ppu_context*)) {
     ppu_context context{};
     camera(&context);
+}
+
+static void check_jump(void (*camera)(ppu_context*), const double& step) {
+    begin(1.0);
+    race::step(16667);
+    jump = true;
+    bool caught = false;
+    try {
+        call(camera);
+    } catch (const GuestJump&) {
+        caught = true;
+    }
+    jump = false;
+    CHECK(caught && near(step, 0.016667 / 2));
+    CHECK(kept());
+    race::step(10000);
+    call(camera);
+    CHECK(near(step, 0.005));
+    CHECK(kept());
 }
 
 // The distance to the vehicle at each tenth of a second.
@@ -114,12 +143,16 @@ static std::vector<double> ride(const std::string& rate, double pace) {
 }
 static double apart(const std::vector<double>& a, const std::vector<double>& b) {
     double most = a.size() == b.size() && !a.empty() ? 0 : 1e9;
-    for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) most = std::max(most, std::fabs(a[i] - b[i]));
+    for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+        const bool finite_sample = std::isfinite(a[i]) && std::isfinite(b[i]);
+        CHECK(finite_sample);
+        if (!finite_sample) return most;
+        most = std::max(most, std::fabs(a[i] - b[i]));
+    }
     return most;
 }
 
-int main(int argc, char** argv) {
-    if (argc != 3) return 2;
+static void exercise(char** argv) {
     const std::string rate = argv[1];
     const bool on = !std::strcmp(argv[2], "on"), fast = rate != "30" && rate != "20" && rate != "15";
     const std::vector<double> console = weave("30", 1.0);
@@ -132,6 +165,10 @@ int main(int argc, char** argv) {
             const unsigned calls = rate == "30" ? 120 : rate == "20" ? 80 : 60;
             CHECK(seen.calls == calls && near(seen.way, 1.1 * calls, 1e-5) && fixed_step == static_cast<float>(1.0 / 60));
             CHECK(rate != "30" || gap < (pace == 1.0 ? 1e-9 : 1e-4));
+            if (calls < 120 && on) {
+                std::cout << rate << ' ' << pace << ' ' << gap << '\n';
+                CHECK(near(gap, calls == 60 ? 1.088 : 0.654, 0.0005));
+            }
         } else if (on) {
             CHECK(gap < 0.25);
             CHECK(near(chase.way, wanted.way));
@@ -144,9 +181,10 @@ int main(int argc, char** argv) {
         }
         // The view from a bike: 3 / 7 of the way per frame of the console.
         const std::vector<double> eye_wanted = ride("30", pace), eye = ride(rate, pace);
+        const double eye_gap = apart(eye, eye_wanted);
         CHECK(near(eye_wanted[13], pace * 3.0 / 7.0, 0.01));
         if (on && fast) {
-            CHECK(apart(eye, eye_wanted) < (rate == "uneven" ? 0.1 : 0.06) && near(eye[13], pace * 3.0 / 7.0, 0.01));
+            CHECK(eye_gap < (rate == "uneven" ? 0.1 : 0.06) && near(eye[13], pace * 3.0 / 7.0, 0.01));
             CHECK(near(get(kOffset + 4) / get(kOffset), 5, 0.05) && near(get(kOffset + 8) / get(kOffset), 9, 0.05));
         } else {
             CHECK(fast ? eye[13] < 0.6 * eye_wanted[13] : eye[13] > 0.99 * eye_wanted[13]);
@@ -180,6 +218,26 @@ int main(int argc, char** argv) {
     race::word(0x10138E40) = 0;
     call(motorstorm_fixed_camera);
     CHECK(fixed_step == static_cast<float>(1.0 / 60) && kept());
+    if (on) {
+        check_jump(motorstorm_vehicle_camera, vehicle_step);
+        check_jump(motorstorm_fixed_camera, fixed_step);
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc == 4) {
+        bool rejected = false;
+        try {
+            call(motorstorm_vehicle_camera);
+        } catch (const std::runtime_error& error) {
+            rejected = std::strcmp(error.what(), argv[3]) == 0;
+        }
+        CHECK(rejected);
+    } else if (argc == 3) {
+        exercise(argv);
+    } else {
+        return 2;
+    }
     if (race::bad) return 1;
     std::puts("camera follow: passed");
     return 0;

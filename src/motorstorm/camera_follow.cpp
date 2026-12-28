@@ -1,4 +1,4 @@
-// MS_CAMERA_FOLLOW_TIME=1: the race camera follows the vehicle at the speed of the console.
+// MS_CAMERA_FOLLOW_TIME=1 shortens the camera step above 30 FPS.
 //
 // CameraSystem::UpdateFinalChaseCamera (0x20AD84) hangs the camera on two springs and moves
 // them by 1/60 s in each call. It has no time in it, and the vehicle moves by the step of
@@ -66,10 +66,18 @@ void run(ppu_context* context, void (*original)(ppu_context*)) {
                                                                : 1.0 - std::pow(1.0 - value, frames);
         race_clock::write_float(kNumbers[i].address, static_cast<float>(now));
     }
+    const auto restore = [&] {
+        inside = false;
+        for (std::size_t i = 0; i < std::size(kNumbers); ++i) vm_write32(kNumbers[i].address, before[i]);
+    };
     inside = true;
-    original(context);
-    inside = false;
-    for (std::size_t i = 0; i < std::size(kNumbers); ++i) vm_write32(kNumbers[i].address, before[i]);
+    try {
+        original(context);
+    } catch (...) {
+        restore();
+        throw;
+    }
+    restore();
 }
 
 // The view from a bike or an ATV (UpdateFixedCamera). gBikeCamOffset moves the eye: each
