@@ -6817,3 +6817,13 @@ Coyote Rage, the game drives the car, 90 s from the race HUD): 39, 47
 and 3 frames of 12 ms or more were caused by such a read before, and 0, 1, 0
 and 4 after. The bytes were equal to those of the slow read in 48 of 48
 compared reads.
+
+Count line of these reads: `[DEFORMROW] rows=<n> from_cpu=<n>`. `rows` is the
+number of reads that take a byte from there. `from_cpu` is the number of
+those reads that give four bytes, so the game reads no GPU surface. The line
+prints at the first such read, then at each 1024th, and at the end of the
+process (`atexit` in `rsx_deform_init`). The ride harness ends the process
+with terminate, so a ride log holds the lines of the reads and no line of the
+process end. The count stays 0 when the deform mode is off (the default).
+Fork commit `768e82f5` on `review/deform-604`, a local continuation of
+`fork/review/deform-604` at `afe00713`, not pushed.
