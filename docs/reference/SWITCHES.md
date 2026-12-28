@@ -68,7 +68,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--backend-file` | flag | scripts/check_rsx_surface_layout.py:16 |  |  |
 | `--base` | flag | scripts/spu/lift_flash_codec_at_base.py:93 | `staging base, e.g. 0x32880` | `docs/BUILDING.md` |
 | `--baseline` | flag | scripts/check_rsx_record_cb_extent.py:79 | `revision whose vp_record_cb is compiled for the digest comparison` | `docs/BUILDING.md` |
-| `--bench` | flag | scripts/check_particle_bound_entries.py:338 | `measure lifted against native with this many passes` | `docs/VENDOR.md` |
+| `--bench` | flag | scripts/check_particle_bound_entries.py:339 | `measure lifted against native with this many passes` | `docs/VENDOR.md` |
 | `--benchmark` | flag | scripts/check_fp_snapshot.py:10 |  |  |
 | `--build` | flag | scripts/check_pvs_kernel.py:41 | `compile the engines before the check` |  |
 | `--build-dir` | flag | scripts/project.py:83 | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
