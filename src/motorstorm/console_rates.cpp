@@ -11,7 +11,8 @@
 //  - OsdSystemEntity::Update (0x4C1D50), GuiSystemComponent::UpdateAnims (0x4875F0): the
 //    animations of the HUD take 1/60 s per call from a time mode that no timer has in a
 //    race. The digits of the countdown, FINAL LAP and RACE OVER were gone too soon. The
-//    brightness of FINAL LAP goes up by 0.08 and down by 0.8.
+//    brightness of FINAL LAP goes up by 0.08 and down by 0.8. In the menus T1 has that
+//    time mode, and the animations get the measured step.
 //  - CameraSystem::PivotCamera (0x1F1A30): the look to the side with the right stick
 //    takes 0.2 of the way.
 //  - CameraSystem::UpdateVehicleViewerCamera (0x20447C): the camera of the vehicle
@@ -26,13 +27,15 @@
 //    0.0125 after a boost, the wheels of the others fade by 0.1.
 //  - VehicleSoundParams::Evaluate (0x8B4318): the engine of a bike or an ATV of the
 //    player loses 0.005 in the air.
-//  - AudioCallbacks::OnAudioPostUpdate (0x453588): a scraping sound fades by 0.05.
 //
 // And the other way round: the explosion of a vehicle makes its particles in one frame,
 // rate x step of them, so at 150 frames per second only a fifth came out.
 //  - ParticleEffects::Imp::Generate (0x3EE708) starts the four effects of
 //    VehicleComponent::DoDeathExplosion, and ParticleSystem::Source (0x70EB78) gets
-//    their rate / f, here with the step of the race (T1).
+//    their rate / f. The step is that of the particles, which is one frame old.
+//
+// AudioCallbacks::OnAudioPostUpdate (0x453588) stays as it is: a scraping sound rises by
+// 0.1 and falls by 0.05, and the 0.1 is also the threshold of another sound.
 //
 // MS_CONSOLE_FRAMES=0, or MS_FRAME_TIME=0, leaves all numbers alone. Guest addresses are
 // those of the debug ELF. The game calls all of them on its main thread.
@@ -51,7 +54,6 @@ void game_original_driving_state(ppu_context*);
 void game_original_continual_effects(ppu_context*);
 void game_original_audio_update(ppu_context*);
 void game_original_vehicle_sound(ppu_context*);
-void game_original_contact_sound(ppu_context*);
 void game_original_particle_generate(ppu_context*);
 void game_original_particle_source(ppu_context*);
 
@@ -83,17 +85,24 @@ private:
     unsigned count = 0;
 };
 
-// The step of the time mode at g_pConfig + 8, which the animations of the HUD read. In
-// the menus T1 has that mode. In a race it has the one at GlobalVars + 0.
-constexpr std::uint32_t kConfig = 0x10138D48, kConfigMode = 8;
+// The step of the time mode at g_pConfig + 8, which the animations of the HUD read:
+// 1/60 s. A race has 30 calls per second and T1 another mode (GlobalVars + 0), so there
+// the animations run at half their speed. In the menus T1 has this mode, and they go by
+// the clock. When T1 measures its time (step mode 1), nobody keeps the step up to date.
+constexpr std::uint32_t kConfig = 0x10138D48, kConfigMode = 8, kStepMode = 0x1C;
 class HudStep {
 public:
     explicit HudStep(double frames) {
         const std::uint32_t globals = load(console_pace::kGlobalVars), config = load(kConfig);
-        if (frames == 1.0 || !config || load(globals + console_pace::kRaceMode) != globals) return;
-        at = config + kConfigMode;
+        if (frames == 1.0 || !config) return;
+        const std::uint32_t mode = config + kConfigMode, race = load(globals + console_pace::kRaceMode);
+        double step = static_cast<double>(console_pace::load64(mode));
+        if (race == globals) step *= frames;
+        else if (race == mode && load(mode + kStepMode) == 1) step = std::fmin(step, frames * console_pace::kTick);
+        else return;
+        at = mode;
         kept = console_pace::load64(at);
-        console_pace::store64(at, static_cast<std::uint64_t>(static_cast<double>(kept) * frames + 0.5));
+        console_pace::store64(at, static_cast<std::uint64_t>(step + 0.5));
     }
     ~HudStep() { if (at) console_pace::store64(at, kept); }
     HudStep(const HudStep&) = delete;
@@ -107,6 +116,17 @@ private:
 std::uint32_t object(const ppu_context* context) { return static_cast<std::uint32_t>(context->gpr[3]); }
 
 double burst = 1.0; // on top of the rate of a particle source
+
+// ParticleSystem makes rate x step particles. The list of a frame got its step one frame
+// before (ParticleEffects::Update keeps it at + 0xC4, in seconds): that of T1, with the
+// time rate of a slow motion. The console had rate x 1/30 s x time rate.
+double burst_of_frame() {
+    const std::uint32_t globals = console_pace::enabled() ? load(console_pace::kGlobalVars) : 0, effects = globals ? load(0x10138D78) : 0;
+    const std::uint32_t mode = globals ? load(globals + console_pace::kRaceMode) : 0;
+    const double rate = mode ? console_pace::load_float(mode + 0x14) : 1.0, step = effects ? 1e6 * console_pace::load_float(effects + 0xC4) : 0.0;
+    const double frames = console_pace::frames_of(rate > 0.01 && rate < 1.0 ? step / rate : step);
+    return frames > 0 ? 1.0 / frames : 1.0;
+}
 }
 
 void motorstorm_osd_entity_update(ppu_context* context) {
@@ -147,14 +167,10 @@ void motorstorm_vehicle_sound(ppu_context* context) {
     const Numbers numbers(console_pace::frames(), {{0xE918A0, amount}});
     game_original_vehicle_sound(context);
 }
-void motorstorm_contact_sound(ppu_context* context) {
-    const Numbers numbers(console_pace::frames(), {{0xE8B310, amount}});
-    game_original_contact_sound(context);
-}
 void motorstorm_particle_generate(ppu_context* context) {
-    // The fireball, the sparks, the flash and the glow. Nothing else starts these four.
+    // The fireball, the sparks, the flash and the glow of a wreck, each for one frame.
     const std::int32_t effect = static_cast<std::int32_t>(context->gpr[4]);
-    if (effect == 11 || effect == 13 || effect == 18 || effect == 20) burst = 1.0 / console_pace::race_frames();
+    if (effect == 11 || effect == 13 || effect == 18 || effect == 20) burst = burst_of_frame();
     game_original_particle_generate(context);
     burst = 1.0;
 }

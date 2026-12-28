@@ -108,6 +108,7 @@ PART(bulb_state) {
 PART(boost_sound_fade) { real(self(context) + 0x54, std::fmax(real(self(context) + 0x54) - 0.05f, 0.0f)); }
 PART(exhaust_flame) {
     static std::uint32_t random = 1;
+    if (!memory[self(context) + 0xC]) { flameLength = real(kFlameMin) == 2 && real(kFlameMax) == 3 ? -1.0f : -2.0f; return; }
     random = random * 1103515245u + 12345u;
     flameLength = real(kFlameMin) + (real(kFlameMax) - real(kFlameMin)) * float(random >> 16) / 65536.0f;
 }
@@ -265,13 +266,16 @@ static int parts(int us, double rate) {
     NEAR(frames * frame, 20 / rate, slack);
     // The flames of two boosts: a new length per call, not the same for both.
     std::uint32_t flames[2] = {fresh(), fresh()};
+    memory[flames[0] + 0xC] = memory[flames[1] + 0xC] = 1;
     float lengths[2] = {}, shortest = 9, longest = 0;
     int moved = 0, same = 0;
+    double way = 0;
     for (frames = 0; frames * frame < 10; ++frames) {
         pass(us);
         for (int i = 0; i < 2; ++i) {
             call(motorstorm_exhaust_flame, flames[i]);
             CHECK(real(kFlameMin) == 2 && real(kFlameMax) == 3 && flameLength >= 2 && flameLength <= 3);
+            if (flameLength != lengths[i] && frames) way += std::fabs(flameLength - lengths[i]);
             moved += flameLength != lengths[i]; lengths[i] = flameLength;
             shortest = std::fmin(shortest, flameLength); longest = std::fmax(longest, flameLength);
         }
@@ -279,6 +283,9 @@ static int parts(int us, double rate) {
     }
     NEAR(moved, 20 * rate, 4);
     CHECK(shortest < 2.1f && longest > 2.9f && same < 3);
+    NEAR(way / moved, 1 / 3.0, 0.05);                                  // random numbers, not a slope
+    memory[flames[0] + 0xC] = 0; pass(us); call(motorstorm_exhaust_flame, flames[0]); CHECK(flameLength == -1);
+    memory[flames[0] + 0xC] = 1;
     memory[kGlobals + 0x6C] = 1;                                       // in a pause the game chooses
     for (int i = 0; i < 9; ++i) { pass(us); call(motorstorm_exhaust_flame, flames[0]); CHECK(flameLength != lengths[0]); lengths[0] = flameLength; }
     memory[kGlobals + 0x6C] = 0;
@@ -342,10 +349,23 @@ int main(int argc, char** argv) {
         call(motorstorm_gag_lock_wheels_update, object);
         CHECK(load(object + 0x74) == left - 1);
     }
-    // Objects at equal distances do not push each other out of the table.
-    for (int i = 0; i < 15; ++i) splats[(0x800000u + i * 0x1790u) >> 4 & 4095] = 0;
-    for (int frame = 0; frame < 1600; ++frame) { pass(6250); for (int i = 0; i < 15; ++i) call(motorstorm_ambient_splat, 0x800000u + i * 0x1790u); }
-    for (int i = 0; i < 15; ++i) NEAR(splats[(0x800000u + i * 0x1790u) >> 4 & 4095], 300, 3);
+    // Objects at equal distances do not push each other out of the table: all parts of 15
+    // vehicles, and 30 flames.
+    const auto vehicle = [](int i) { return 0x800000u + unsigned(i) * 0x1790u; };
+    const auto burner = [](int i) { return 0x900000u + unsigned(i) * 0xA0u; };
+    float last[30] = {};
+    int fluttered[30] = {};
+    for (int i = 0; i < 15; ++i) splats[vehicle(i) >> 4 & 4095] = draws[vehicle(i) >> 4 & 4095] = 0;
+    for (int i = 0; i < 30; ++i) memory[burner(i) + 0xC] = 1;
+    for (int frame = 0; frame < 1600; ++frame) {
+        pass(6250);
+        for (int i = 0; i < 15; ++i)
+            for (void (*part)(ppu_context*) : {motorstorm_ambient_splat, motorstorm_vehicle_mud_render, motorstorm_vehicle_update, motorstorm_ghosted_flash,
+                                               motorstorm_bulb_state, motorstorm_gag_rev_engine, motorstorm_gag_start_line_update}) call(part, vehicle(i));
+        for (int i = 0; i < 30; ++i) { call(motorstorm_exhaust_flame, burner(i)); fluttered[i] += flameLength != last[i]; last[i] = flameLength; }
+    }
+    for (int i = 0; i < 15; ++i) { NEAR(splats[vehicle(i) >> 4 & 4095], 300, 3); NEAR(draws[vehicle(i) >> 4 & 4095], 300, 3); }
+    for (int i = 0; i < 30; ++i) NEAR(fluttered[i], 300, 3);
     // More objects than the table holds: nothing is lost, and the last ones keep their pace.
     for (int i = 0; i < 3000; ++i) { pass(10); call(motorstorm_vehicle_mud_render, 0x4000000u + i * 0x40u); }
     object = fresh(); store(object + 0x74, 30);

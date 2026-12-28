@@ -20,13 +20,13 @@ static void real(std::uint32_t at, double wide) { const float f = float(wide); s
 
 // GlobalVars with the time mode of the race at + 0, the configuration with that of the
 // menus at + 8, and an object with a pointer to another one at + 8.
-static const std::uint32_t kGlobals = 0x1000, kConfig = 0x2000, kObject = 0x3000, kEffects = 0x4000;
-static const std::uint32_t kNumbers[] = {0xE8BAD4, 0xE8BAD8, 0xE8614C, 0xE85EB0, 0xE86154, 0x10063CA8, 0xE8762C, 0xE91278, 0xE9127C, 0xE918A0, 0xE8B310,
+static const std::uint32_t kGlobals = 0x1000, kConfig = 0x2000, kObject = 0x3000, kEffects = 0x4000, kParticles = 0x5000;
+static const std::uint32_t kNumbers[] = {0xE8BAD4, 0xE8BAD8, 0xE8614C, 0xE85EB0, 0xE86154, 0x10063CA8, 0xE8762C, 0xE91278, 0xE9127C, 0xE918A0,
                                          kObject + 0x6C8, kObject + 0x490, kObject + 0x494, kEffects + 0x190};
-static const double kValues[] = {0.08, 0.8, 0.1, 0.05, 0.01, 0.1, 0.0125, 0.1, -0.1, 0.005, 0.05, 0.2, 10, 20, 0.2};
+static const double kValues[] = {0.08, 0.8, 0.1, 0.05, 0.01, 0.1, 0.0125, 0.1, -0.1, 0.005, 0.2, 10, 20, 0.2};
 
 // What the functions move. The first call of each compares its numbers with those of the game.
-enum { hud, menus, up, down, look, stick, height, slow, light, hold, fall, wind, engine, wheels, quiet, air, scrape, values };
+enum { hud, menus, up, down, look, stick, height, slow, light, hold, fall, wind, engine, wheels, quiet, air, values };
 static double value[values];
 static bool same = true, intact = true;
 static double use(std::uint32_t at) {
@@ -46,9 +46,8 @@ PART(driving_state) { value[hold] += use(SELF + 0x490); value[fall] += use(SELF 
 PART(continual_effects) { (void)context; value[wind] += use(0x10063CA8); }
 PART(audio_update) { (void)context; value[engine] += use(0xE8762C); value[wheels] += use(0xE91278); value[quiet] += use(0xE9127C); }
 PART(vehicle_sound) { (void)context; value[air] += use(0xE918A0); }
-PART(contact_sound) { (void)context; value[scrape] += use(0xE8B310); }
-static double particles = 0;
-PART(particle_source) { particles += context->fpr[1] * double(load64(kGlobals + 0x60)) * 1e-6; }
+static double particles = 0, list = 0; // the step of the list: that of the frame before
+PART(particle_source) { particles += context->fpr[1] * list; }
 PART(particle_generate) { // two sources
     context->fpr[1] = 7000; motorstorm_particle_source(context);
     context->fpr[1] = 500; motorstorm_particle_source(context);
@@ -56,6 +55,8 @@ PART(particle_generate) { // two sources
 
 static double rate = 1; // the time rate of T1
 static void pass(int us, bool stands = false) {
+    list = double(load64(kGlobals + 0x60)) * 1e-6;
+    real(kParticles + 0xC4, list);
     store64(kGlobals + 0xA0, std::uint64_t(us));
     store64(kGlobals + 0x60, stands ? 0 : std::uint64_t(rate * us + 0.5));
     memory[kGlobals + 0x6C] = stands;
@@ -71,7 +72,7 @@ static void all() {
     call(motorstorm_pivot_camera, kObject); call(motorstorm_vehicle_viewer_camera, kObject);
     call(motorstorm_tone_map_setup, kObject); call(motorstorm_driving_state, kObject);
     call(motorstorm_continual_effects, kObject); call(motorstorm_audio_update, kObject);
-    call(motorstorm_vehicle_sound, kObject); call(motorstorm_contact_sound, kObject);
+    call(motorstorm_vehicle_sound, kObject);
 }
 #define CHECK(x) do { if (!(x)) { std::printf("%d us, line %d: %s\n", us, __LINE__, #x); return 1; } } while (0)
 #define NEAR(got, wanted) do { const double g = (got), w = (wanted); if (std::fabs(g - w) > 2e-3 * (1 + std::fabs(w))) { std::printf("%d us, line %d: %s = %.5f, wanted %.5f\n", us, __LINE__, #got, g, w); return 1; } } while (0)
@@ -89,7 +90,7 @@ static int second(int us, bool uneven, double steps) {
         CHECK(load64(kConfig + 8) == 16666);
     }
     NEAR(value[hud], steps * 0.016666); NEAR(value[menus], steps * 0.016666);
-    const double wanted[values] = {value[hud], value[menus], 0.08, 0.8, -0.2, -0.1, -0.05, -0.01, -0.2, 10, 20, 0.1, 0.0125, 0.1, -0.1, 0.005, 0.05};
+    const double wanted[values] = {value[hud], value[menus], 0.08, 0.8, -0.2, -0.1, -0.05, -0.01, -0.2, 10, 20, 0.1, 0.0125, 0.1, -0.1, 0.005};
     for (int i = up; i < values; ++i) {
         const bool part = i >= look && i <= light;
         // A part: the calls of the console that leave as much of the way as there is.
@@ -101,7 +102,7 @@ static int second(int us, bool uneven, double steps) {
 
 int main(int argc, char** argv) {
     const bool off = argc > 1 && !std::strcmp(argv[1], "off");
-    store(0x10138E40, kGlobals); store(0x10138D48, kConfig);
+    store(0x10138E40, kGlobals); store(0x10138D48, kConfig); store(0x10138D78, kParticles);
     store(kGlobals + 0x68, kGlobals); // T1 has the time mode of the race
     store64(kConfig + 8, 16666);
     store64(8, 12345); // not a time mode
@@ -113,10 +114,10 @@ int main(int argc, char** argv) {
         if (second(us, false, 160)) return 1;
         CHECK(same);
         value[wind] = 0; pass(us, true); call(motorstorm_continual_effects, kObject); NEAR(value[wind], 0.1);
-        pass(us); particles = 0; call(motorstorm_particle_generate, kObject, 11); NEAR(particles, 7500 * 0.00625);
+        pass(us); pass(us); particles = 0; call(motorstorm_particle_generate, kObject, 11); NEAR(particles, 7500 * 0.00625);
         std::puts("console rates: passed"); return 0;
     }
-    for (int length : {33333, 40000, 16667, 8333, 6250, 4000}) {
+    for (int length : {33333, 40000, 25000, 16667, 8333, 6250, 4000}) {
         us = length;
         if (second(us, false, us > 33333 ? 25 : 30)) return 1;
         CHECK(same == (us >= 33333)); // the bits of the game at 30 frames per second
@@ -124,7 +125,7 @@ int main(int argc, char** argv) {
         // The explosion of a vehicle: 250 particles, and a fifth of them in slow motion. The other effects go by the time.
         for (double motion : {1.0, 0.2}) {
             rate = motion; real(kGlobals + 0x14, motion);
-            pass(us);
+            pass(us); pass(us / 2 + 900); // the frame of the wreck has another length
             const double step = us * 1e-6, console = us > 33333 ? step : 0.033333;
             for (int effect : {11, 13, 18, 20}) { particles = 0; call(motorstorm_particle_generate, kObject, effect); NEAR(particles, 7500 * motion * console); }
             for (int effect : {4, 6, 7, 12, 14}) { particles = 0; call(motorstorm_particle_generate, kObject, effect); NEAR(particles, 7500 * motion * step); }
@@ -135,10 +136,18 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 20; ++i) { pass(us, true); call(motorstorm_continual_effects, kObject); call(motorstorm_audio_update, kObject); }
         NEAR(value[wind], 0); CHECK(value[engine] > 0);
         particles = 0; call(motorstorm_particle_generate, kObject, 11); NEAR(particles, 0);
-        // In the menus the animations go by the time mode of T1, which the game steps itself.
+        // In the menus T1 has the time mode of the animations. When it measures, they get the
+        // measured step, and else the one that the game or the wrapper of T1 keeps there.
         store(kGlobals + 0x68, kConfig + 8);
-        value[menus] = value[hud] = 0; pass(us); call(motorstorm_gui_anims_update, kObject); call(motorstorm_osd_entity_update, kObject);
-        NEAR(value[menus], 0.016666); NEAR(value[hud], 0.016666);
+        for (int measured : {0, 1}) {
+            store(kConfig + 0x24, unsigned(measured));
+            value[menus] = 0; pass(us); call(motorstorm_gui_anims_update, kObject);
+            NEAR(value[menus], measured && us < 16666 ? us * 1e-6 : 0.016666);
+            CHECK(load64(kConfig + 8) == 16666);
+        }
+        // Loading has a third time mode.
+        store(kGlobals + 0x68, kConfig + 0x30);
+        value[menus] = 0; pass(us); call(motorstorm_gui_anims_update, kObject); NEAR(value[menus], 0.016666);
         store(kGlobals + 0x68, kGlobals);
     }
     // A frame that is a little shorter than 1/30 s sees the bits of the game too.

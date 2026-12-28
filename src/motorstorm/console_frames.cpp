@@ -82,6 +82,7 @@ constexpr std::uint32_t kStrongBoost = 0x440;                       // of Vehicl
 constexpr std::uint32_t kRenderSystem = 0x68, kMudNumber = 0x64C;   // of VehicleMud
 constexpr std::uint32_t kPresented = 0x2B0;                         // of RenderSystem: frames
 constexpr std::uint32_t kFlameMin = 0x10063A2C, kFlameMax = 0x10063A30; // flame_min_size, flame_max_size
+constexpr std::uint32_t kBurns = 0xC;                               // of ExhaustFlame
 constexpr std::uint32_t kPlayer = 0x134, kBrakeCalls = 0x500;       // of VehicleComponent
 constexpr std::uint32_t kIdleCalls[] = {0x794, 0x798};              // of OsdSystemComponent: a list, the menu after a race
 
@@ -109,12 +110,12 @@ bool counted(Part part, const ppu_context* context, std::uint32_t* calls = nullp
     std::int64_t now;
     if (calls) *calls = 0;
     if (!enabled() || !console_pace::real_time(now)) return true;
-    static struct Entry { std::uint32_t object; Part part; std::uint32_t calls; console_pace::Pace pace; } entries[256];
+    static struct Entry { std::uint32_t object; Part part; std::uint32_t calls; console_pace::Pace pace; } entries[1024];
     const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]), mixed = (object >> 4) * 0x9E3779B1u + part * 0x61C88647u;
-    Entry* entry = &entries[mixed >> 24];
+    Entry* entry = &entries[mixed >> 22];
     bool known = false;
     for (std::uint32_t i = 0; i < 32 && !known; i++) { // no place: the entry that was not used for the longest time
-        Entry& e = entries[((mixed >> 24) + i) & 255u];
+        Entry& e = entries[((mixed >> 22) + i) & 1023u];
         known = e.object == object && e.part == part;
         if (known || e.pace.time < entry->pace.time) entry = &e;
     }
@@ -231,12 +232,17 @@ void motorstorm_boost_sound_fade(ppu_context* context) {
     if (counted(roar, context)) game_original_boost_sound_fade(context);
 }
 void motorstorm_exhaust_flame(ppu_context* context) {
-    std::uint32_t calls;
-    counted(flame, context, &calls);
-    if (!calls || console_pace::paused()) return game_original_exhaust_flame(context);
-    // The function draws a length between two numbers. Both get the length of this step.
+    const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]);
+    std::uint32_t calls = 0;
+    if (vm_base[object + kBurns] && !console_pace::paused()) counted(flame, context, &calls);
+    if (!calls) return game_original_exhaust_flame(context);
+    // The function draws a length between two numbers. Both get the length of this step,
+    // which is a random number made from the flame and the step.
     const std::uint32_t least = load(kFlameMin), most = load(kFlameMax);
-    const std::uint32_t mixed = ((static_cast<std::uint32_t>(context->gpr[3]) >> 4) + calls * 0x9E3779B1u) * 0x85EBCA77u;
+    std::uint32_t mixed = (object >> 4) * 0x9E3779B1u ^ calls * 0x85EBCA77u;
+    mixed = (mixed ^ mixed >> 15) * 0x2C1B3C6Du;
+    mixed = (mixed ^ mixed >> 12) * 0x297A2D39u;
+    mixed ^= mixed >> 15;
     const float from = console_pace::load_float(kFlameMin), to = console_pace::load_float(kFlameMax);
     const float length = from + (to - from) * (static_cast<float>(mixed >> 8) / 16777216.0f);
     console_pace::store_float(kFlameMin, length);

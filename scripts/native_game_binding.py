@@ -153,7 +153,6 @@ CONSOLE_RATES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('3e541103971e0f4f9d7bfe658222b59f77b35259f4abc3a84ef4b7b7005f093c', 'func_0032BA58', 'continual_effects'),
         ('d5fb6adc7b25e426aece574fbfa10172d85e36ac221a18bce1c9e1ea7ccd2933', 'func_00271168', 'audio_update'),
         ('12204c13caf74ebe7641b259631a255e5bbcedb862219722a5f1e8bcac231442', 'func_008B4318', 'vehicle_sound'),
-        ('5e1612fa81fe4d737447109305ffefb2f6b3340bd6137e6cec55497599547138', 'func_00453588', 'contact_sound'),
         ('f912fe1583b3e08d7ae08ccfc512e2a65746d4b01b42e41cb6ededb2435c24bf', 'func_003EE708', 'particle_generate'),
         ('b1e18c58055bbd553f86243e23aa5c28edc46493cdf3e7a65bff79284255d3b7', 'func_0070EB78', 'particle_source'),
     ))

@@ -49,7 +49,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, "        store(settings + kBlurFall, 0);\n", "", 0),
     (SOURCE, "        store(settings + kBlurRise, rise);\n", "", 0),
     (SOURCE, "        store(settings + kBlurFall, fall);\n", "", 0),
-    (SOURCE, "i < 32 && !known", "i < 8 && !known", 0),
+    (SOURCE, "i < 32 && !known", "i < 1 && !known", 0),
     (SOURCE, "    if (counted(damage, context)) game", "    counted(damage, context); if (1) game", 0),
     (SOURCE, "    else context->gpr[3] = 0; // it goes on\n", "    else context->gpr[3] = 1;\n", 0),
     (SOURCE, "    if (counted(constraints, context)) game", "    counted(constraints, context); game", 0),
@@ -84,8 +84,10 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, "    console_pace::store_float(kFlameMax, length);\n", "", 0),
     (SOURCE, "    store(kFlameMin, least);\n", "", 0),
     (SOURCE, "    store(kFlameMax, most);\n", "", 0),
-    (SOURCE, "(static_cast<std::uint32_t>(context->gpr[3]) >> 4) + calls", "calls", 0),
-    (SOURCE, " || console_pace::paused()", "", 0),
+    (SOURCE, "(object >> 4) * 0x9E3779B1u ^ calls", "calls", 0),
+    (SOURCE, " && !console_pace::paused()", "", 0),
+    (SOURCE, "    mixed = (mixed ^ mixed >> 15) * 0x2C1B3C6Du;\n    mixed = (mixed ^ mixed >> 12) * 0x297A2D39u;\n    mixed ^= mixed >> 15;\n", "", 0),
+    (SOURCE, "((mixed >> 22) + i) & 1023u", "((mixed >> 22) + i) & 127u", 0),
 )
 
 

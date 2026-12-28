@@ -599,12 +599,14 @@ executable then holds both arms of an A/B test.
   | `VehicleComponent::UpdateContinualEffects` (`0x32BA58`) | The wind on a loose part: a push of 0.1 x speed | Five times the drag, also for the vehicle. In a pause the pushes added up: none there now. |
   | `MotorStormRender::audioUpdate` (`0x271168`) | The engine comes back after a boost by 0.0125, the wheels of others fade by 0.1 | 0.4 s, not 2 s |
   | `VehicleSoundParams::Evaluate` (`0x8B4318`) | The engine of a bike in the air loses 0.005 | 1.3 s, not 6.7 s |
-  | `AudioCallbacks::OnAudioPostUpdate` (`0x453588`) | A scraping sound fades by 0.05 | 0.13 s, not 0.67 s |
 
   The explosion of a vehicle is the other way round. Its four effects make rate x
   step particles in one frame, so at 150 FPS a fifth of them came out.
   `ParticleEffects::Imp::Generate` (`0x3EE708`) marks the four, and
-  `ParticleSystem::Source` (`0x70EB78`) gets their rate / f.
+  `ParticleSystem::Source` (`0x70EB78`) gets their rate / f. The particles of a
+  frame have the step of the frame before, so f is that of the frame before.
+  In the menus T1 has the time mode at `g_pConfig` + 8. When it measures its time,
+  the animations get the measured step there.
   `python scripts/check_console_rates.py` checks all of these.
 
   `MS_CONSOLE_FRAMES=0` (launcher `--console-frames 0`) and `MS_FRAME_TIME=0`
