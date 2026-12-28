@@ -1254,10 +1254,14 @@ the three ways to end the comparison, the keep time (a page that is no longer
 written costs no fault after it), the full table, and ten wrong texts.
 
 The count line of the compared pages for the log of a run is
-`[VMWATCH] compared=<n> full=<n>`: one line at the end of a process that
-compared at least one page. `compared` counts the pages that moved to the
-comparison; `full` is 1 when the copy table was full once. The fixture of
-the check prints the line.
+`[VMWATCH] compared=<n> full=<n>`. A ride that is measured ends with a
+terminate, so the line must not wait for the end of the process: it prints
+during the run at the first compared page and then at each 1024th compared
+page. One last line prints at the end of a process that compared at least
+one page. `compared` counts the pages that moved to the comparison; `full`
+is 1 when the copy table was full once at that line. The fixture of the
+check reads the lines of the long run: at compared 1, at 1024, and the end
+line with the count of its last line.
 
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.

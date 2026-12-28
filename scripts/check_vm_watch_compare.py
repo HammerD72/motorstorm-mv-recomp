@@ -23,6 +23,10 @@ Compiles the vendored runtime/memory/vm_watch.c and drives it:
 - a concurrent writer is never missed (the loop runs until 1000 changes are
   seen, 15 seconds at most, so the writer's processor time on the host does not
   decide the result);
+- the count line of the compared pages prints during the run: at the first
+  compared page and at each 1024th compared page, and once more at the end of
+  the process with the count of the last line of the fixture (a ride that is
+  measured ends with a terminate, so the end line alone proves nothing);
 - without the switch nothing changes: every write after a watch faults.
 Mutants of the source must fail.
 
@@ -296,23 +300,55 @@ MUTANTS = {
     'the time in the comparison has no end': ('now_ms() - s_cmp_born[slot] > CMP_KEEP_MS', '0'),
     'the full copy table is not said': (
         'if (full) fprintf(stderr, "[vm-watch] compared page table full:', 'if (0 && full) fprintf(stderr, "[vm-watch] compared page table full:'),
+    'the count line waits for the end of the process': (
+        'line = count == 1 || !(count % CMP_LINE_PAGES);', 'line = 0;'),
+    'the count line prints at each compared page': (
+        'line = count == 1 || !(count % CMP_LINE_PAGES);', 'line = 1;'),
 }
+
+LINE = '[VMWATCH] compared={n} full={full}'
+
+
+def count_lines(short, extra, last):
+    '''The count lines of the compared pages of one run, in order.
+
+    During the run: at the first compared page and at each 1024th compared
+    page. Then one at the end of the process, with the count of the last line
+    of the fixture. The long run fills the copy table (more than 1024 compared
+    pages), the short run compares two pages, and without the switch no line
+    prints. A line during the run says full=0: the long run fills the table
+    after its 1024th compared page.
+    '''
+    if not extra:
+        return []
+    found = re.search(r' compared=(\d+)', last)
+    n = 2 if short else found and int(found.group(1))
+    if not n:
+        return None      # the process ended before its summary line: its exit code says it
+    during = [1] if short else [1, *range(1024, n + 1, 1024)]
+    return [LINE.format(n=k, full=0) for k in during] + [LINE.format(n=n, full=0 if short else 1)]
+
+
+def mutant(name, source):
+    '''The source with the wrong texts of mutant `name`. Each anchor must be
+    found once: a source that lost one is not the source the mutant is for.'''
+    text = source
+    for old, new in zip(MUTANTS[name][::2], MUTANTS[name][1::2]):
+        if text.count(old) != 1:
+            raise SystemExit(f'FAIL mutant anchor found {text.count(old)} times: {name}')
+        text = text.replace(old, new)
+    return text
 
 
 def main():
     source = (base.MEMORY / 'vm_watch.c').read_text(encoding='utf-8')
-    variants = {'production': source}
-    for name, edits in MUTANTS.items():
-        text = source
-        for old, new in zip(edits[::2], edits[1::2]):
-            if text.count(old) != 1:
-                raise SystemExit(f'FAIL mutant anchor found {text.count(old)} times: {name}')
-            text = text.replace(old, new)
-        variants[name] = text
     with tempfile.TemporaryDirectory(prefix='vm-watch-compare-', ignore_cleanup_errors=True) as tmp:
         cc = base.compiler()
-        for name, text in variants.items():
-            caught, lines = False, []
+        # The production source runs first: an old version of the source is refused by its
+        # own lines, before a mutant anchor says that its text is not there.
+        for name in ('production', *MUTANTS):
+            text = source if name == 'production' else mutant(name, source)
+            caught, lines, shown = False, [], []
             for short in (False, True):
                 d = Path(tmp) / f"{re.sub(r'[^a-z]+', '-', name.lower())}{'-keep' if short else ''}"
                 d.mkdir(parents=True)
@@ -337,18 +373,28 @@ def main():
                         caught = True
                         if name == 'production':
                             raise SystemExit(f'FAIL production (short={short}, {extra}): the full copy table is said {said} times, not once')
-                    # The count line of the compared pages prints at the end of a process that
-                    # compared pages, with the count of the last line of the fixture. Without the
-                    # switch there is no line.
-                    if name == 'production' and not short:
-                        counted = [l for l in out.splitlines() if l.startswith('[VMWATCH] compared=')]
-                        want = f"[VMWATCH] compared={re.search(r' compared=(\d+)', lines[-1]).group(1)} full=1" if extra else None
-                        if counted != ([want] if want else []):
-                            raise SystemExit(f'FAIL production ({extra}): count line of the compared pages {counted}, want {want}')
+                    # The count lines of the compared pages: during the run at the first compared
+                    # page and at each 1024th compared page, then at the end of the process with
+                    # the count of the last line of the fixture. Without the switch there is no
+                    # line. stderr keeps its order: the long run prints the line of the full
+                    # table in the middle of its last loop, so each line during the run comes
+                    # before it and the end line comes after it.
+                    err = r.stderr.splitlines()
+                    counted = [l for l in err if l.startswith('[VMWATCH] compared=')]
+                    want = count_lines(short, extra, lines[-1] if lines else '')
+                    where = [i for i, l in enumerate(err) if l.startswith('[VMWATCH] compared=')]
+                    full_at = next((i for i, l in enumerate(err) if 'compared page table full' in l), -1)
+                    ordered = short or not extra or bool(where) and all(i < full_at for i in where[:-1]) and where[-1] > full_at
+                    if (want is not None and counted != want) or not ordered:
+                        caught = True
+                        if name == 'production':
+                            raise SystemExit(f'FAIL production (short={short}, {extra}): count lines of the compared pages {counted}, want {want}, in order {ordered}')
+                    if name == 'production':
+                        shown += [' | '.join(counted) or '(no count line)']
                 if caught:
                     break
             if name == 'production':
-                print('ok   production:', '; '.join(lines))
+                print('ok   production:', '; '.join(lines), ';; count lines:', ' ;; '.join(shown))
             elif not caught:
                 raise SystemExit(f'FAIL mutant not exposed: {name}')
             else:
