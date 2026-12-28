@@ -256,10 +256,10 @@ jobs:
         run: python scripts/check_rsx_vertex.py
       - name: Actual fragment source modifier regression
         run: python scripts/check_rsx_fp_source.py
-      - name: Formatter of the fragment translator gives the text of snprintf
-        run: python scripts/check_rsx_fp_format.py
       - name: Typed guest surface readback regression
         run: python scripts/check_rsx_cpu_surface.py
+      - name: Formatter of the fragment translator gives the text of snprintf
+        run: python scripts/check_rsx_fp_format.py
       - name: CPU surface latency accounting regression
         run: python scripts/check_cpu_surface_profile.py
       - name: CPU surface prompt service regression
