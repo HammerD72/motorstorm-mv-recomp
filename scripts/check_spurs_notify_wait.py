@@ -266,6 +266,9 @@ int main(void)
     printf("[SPURS_NOTIFY_WAIT] thread created=%d\n", thread != NULL);
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);
+    /* That wait used up the kick: one kick ends one wait. The answer does not
+     * depend on the processor time that the two threads get. */
+    printf("[SPURS_NOTIFY_WAIT] used index=0 wait=%lu\n", (unsigned long)WaitForSingleObject(event, 0));
 
     /* A kick ends a wait at once, at each time inside the fallback period:
      * one kick after each new arm for a 20 ms deadline. `wait` is 1 when the
@@ -387,6 +390,9 @@ def verify(exe, environment):
     assert wake["wait"] == "1" and 15000 <= int(wake["elapsed"]) < 2500000, wake
     thread, = of_kind(records, "thread")
     assert thread["created"] == "1", thread
+    # One kick ends one wait: the event has no signal after it (WAIT_TIMEOUT).
+    used, = of_kind(records, "used")
+    assert used["wait"] == "258", used
 
     # A kick ends the wait at once. The median lies far below a system tick.
     # The timer path ends the wait at the next tick: a median near 5000 at a

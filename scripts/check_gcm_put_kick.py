@@ -30,10 +30,8 @@ MUTANTS = {  # name: (original, replacement, state that must fail)
 }
 LINES = {
     'src/motorstorm/frame_submit.cpp': ('    game_original_frame_submit(context);\n    cellGcm_put_kick();\n',),
-    'src/motorstorm/native_world.cmake': ('    if(PORT_NATIVE_FRAME_TIME)\n'
-        '        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp")\n'
-        '        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")\n',),
-    'scripts/native_game_binding.py': ('        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, FRAME_SUBMIT))\n',
+    'src/motorstorm/native_world.cmake': ('        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")\n',),
+    'scripts/native_game_binding.py': ('        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT))\n',
         ' VEHICLE_BATCH_WAIT, FRAME_SUBMIT) if '),
     'scripts/project.py': ("        identity['frame_submit']=frame_time\n",),
     'src/main.cpp': ('        if (cellGcm_fifo_ready()) {\n',),
