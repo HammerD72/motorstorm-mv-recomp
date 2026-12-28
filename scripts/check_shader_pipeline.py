@@ -61,7 +61,11 @@ def main():
  # Loaded programs compiled in the background, then read by the renderer as disk hits.
  def prepare(name,first=()):return build(fixtures/'shader_prepare.c',name,['d3dcompiler','bcrypt'],first=first,sources=[video/'rsx_fp_decompiler.c',video/'rsx_vp_decompiler.c'])
  exe=prepare('prepare')
- for mode in ('on','off','no-disk','keep'):run([exe,out/('prepare-cache-'+mode),mode])
+ for mode in ('on','off','no-disk','keep'):
+  q=run([exe,out/('prepare-cache-'+mode),mode])
+  assert q.stderr.count('[SHADERPREP] program limit=6144;')==int(mode=='on')
+  assert q.stderr.count('[FPTEXT] limits programs=')==int(mode=='keep')
+  assert q.stderr.count('[FPTEXT] programs=')==int(mode=='keep')
  h=(video/'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
  for number,(needle,broken_text) in enumerate((
    ('s_shader_prepare.compiling[slot]=hash;','s_shader_prepare.compiling[slot]=0;'),
@@ -73,6 +77,7 @@ def main():
    ('^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)',''),
    ('int fresh=!s_shader_prepare.stopping &&','int fresh='),
    ('if(*slot==id)return 0;','if(*slot==id)return 1;'),
+   ('if(s_shader_prepare.seen_count>=limit)return 0;',''),
    ('job->ucode[i]=in[i+3];','job->ucode[i]=in[i];'),
    ('job->vertex=1;job->slot=slot;','job->vertex=1;'),
    ('job->vertex?"guest_vp2":"guest_fp"','"guest_fp"'),
@@ -96,6 +101,8 @@ def main():
    ('rsx_fp_text_store.h','s->count==RSX_FP_TEXT_ENTRIES || ','s->count+1u==RSX_FP_TEXT_ENTRIES || '),
    ('rsx_fp_text_store.h','s->entries[found]->code_bytes=code_bytes;s->bytes+=code_bytes;','s->entries[found]->code_bytes=code_bytes;'),
    ('rsx_fp_text_store.h','|| length>=RSX_FP_TEXT_BYTES/4u',''),
+   ('rsx_fp_text_store.h','found>=0?s->bytes:','found>=0?0:'),
+   ('rsx_fp_text_store.h','code_bytes>RSX_FP_TEXT_BYTES-base','found>=0 && code_bytes>RSX_FP_TEXT_BYTES-base'),
    ('rsx_shader_prepare_backend.h','*depth_key=rsx_fp_text_depth_key(view);','*depth_key=0;'),
    ('rsx_shader_prepare_backend.h','text.ctrl=job->ctrl;',''),
    ('rsx_shader_prepare_backend.h','text.cube_mask=job->cube_mask;',''),

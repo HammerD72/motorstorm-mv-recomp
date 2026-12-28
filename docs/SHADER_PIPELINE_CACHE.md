@@ -55,7 +55,7 @@ stay valid but unused.
 
 RSX_SHADER_PREPARE=1 compiles fragment and vertex programs before their first
 draw. It is off by default, it needs the disk cache, and each build with the native frame
-time has it. No launcher flag sets it.
+ time has it. Use `scripts/run.py --rsx-switch RSX_SHADER_PREPARE=1`.
 
 The game reads all shaders of a track, a vehicle or a menu while it loads them
 (Shader::Variant::Program::Read, 0x7A8B58), in its own "SHO" format. The hook in
@@ -64,14 +64,18 @@ word of each loaded program. The format does not say which samplers are cube or
 volume textures, so the hook knows them by the hash of their names. With
 RSX_DEPTH_TEXTURE=1 it also passes the view of the shadow map (shadMap). All of
 this goes to rsx_shader_prepare_fragment(). Low-priority workers (the count of
-rsx_fxc_default_threads) translate and compile each different program once and
-store the bytecode in the disk cache. The workers never touch the bytecode
-cache of the renderer, a PSO or the device. At the first draw the renderer finds
-an ordinary, fully checked disk entry. If a worker is compiling that same text
-at that moment, the renderer waits for it instead of compiling it again.
+ rsx_fxc_default_threads) skip duplicate jobs and put compiled programs
+ in the disk cache. They do not use the renderer's bytecode cache, a PSO
+ or the device. At the first draw the renderer checks the disk entry as
+ usual. If a worker is compiling that same text
+at that moment, the renderer waits up to two seconds before it checks the
+cache again. After 6144 different programs, `[SHADERPREP] program limit=`
+reports that the queue accepts no new programs. The renderer can still
+compile at a draw. At shutdown the game drops queued work and waits up to
+five seconds for the workers.
 
 A vertex program goes to rsx_shader_prepare_vertex() with the store slot it is
-linked for. Its text depends on nothing else, so each loaded one is found. The
+ linked for. The renderer can reuse the result when it is ready. The
 renderer and the workers make the text with one function (vp_renderer_text), and
 the decompiler keeps its working state per thread.
 
@@ -86,7 +90,8 @@ appears each time the queue is empty.
 ## Translated texts kept in memory
 
 RSX_FP_TEXT_STORE=1 keeps the HLSL text and the bytecode of each translated fragment
-program in memory. It is off by default. A pipeline miss needs the text again: another
+ program in memory. It is off by default. Use `scripts/run.py --rsx-switch RSX_FP_TEXT_STORE=1`.
+ A pipeline miss needs the text again: another
 blend state, write mask or vertex program gives another pipeline, and the disk cache is
 keyed by the text. Translating a program takes milliseconds of the renderer thread, and a
 scene that shows many new surfaces at once has many misses in one frame.
@@ -98,7 +103,10 @@ control word, the cube and volume units and the depth view, and is used only if 
 instruction words are equal. The inline constants are not part of the text: the renderer
 reads them from the program of the draw. The kept bytecode is used only if nothing
 rewrites the text (alpha test, texel-space coordinates, aliases). The store holds at most
-2048 programs and 96 MiB; the oldest leave first.
+2048 programs and 96 MiB; the oldest leave first. If the bytecode of a
+stored text does not fit, the renderer keeps only the text. `[FPTEXT] limits`
+shows the first full store, eviction or refusal. `[FPTEXT] programs=` gives
+the counts once per second in the game window and at shutdown.
 
 RSX_FP_TEXT_STORE=verify translates each program anyway and compares text, constants and
 bytecode. The [FPTEXT] line gives the counts. With RSX_SHADER_CACHE_STATS=1 a

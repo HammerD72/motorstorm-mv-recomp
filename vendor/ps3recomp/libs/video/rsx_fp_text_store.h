@@ -81,6 +81,13 @@ static int rsx_fp_text_put(rsx_fp_text_store* s,const rsx_fp_text_key* key,const
     unsigned char* copy=NULL;
     if(!code)code_bytes=0;
     if(found>=0 && (!code_bytes || s->entries[found]->code_bytes))return 1;
+    /* A late bytecode copy must fit beside the text already in the store.
+     * Reject a single oversized entry before allocating or evicting anything. */
+    const size_t length=found>=0?0:strlen(text);
+    const size_t base=found>=0?s->bytes:sizeof(rsx_fp_text_entry)+bytes+length+1u;
+    if(base>RSX_FP_TEXT_BYTES || code_bytes>RSX_FP_TEXT_BYTES-base || length>=RSX_FP_TEXT_BYTES/4u){
+        s->refused++;return 0;
+    }
     if(code_bytes){
         copy=(unsigned char*)malloc(code_bytes);
         if(!copy){s->refused++;return 0;}
@@ -90,10 +97,9 @@ static int rsx_fp_text_put(rsx_fp_text_store* s,const rsx_fp_text_key* key,const
         s->entries[found]->code=copy;s->entries[found]->code_bytes=code_bytes;s->bytes+=code_bytes;
         return 1;
     }
-    const size_t length=strlen(text);
     rsx_fp_text_entry* e=(rsx_fp_text_entry*)calloc(1,sizeof(*e));
     unsigned char* block=(unsigned char*)malloc(bytes+length+1u);
-    if(!e || !block || length>=RSX_FP_TEXT_BYTES/4u){free(e);free(block);free(copy);s->refused++;return 0;}
+    if(!e || !block){free(e);free(block);free(copy);s->refused++;return 0;}
     e->key=*key;e->key.ctrl&=RSX_FP_TEXT_CTRL;e->program_bytes=bytes;e->text_bytes=(u32)length;
     e->instructions=instructions;e->sampler_mask=sampler_mask;e->code=copy;e->code_bytes=code_bytes;
     e->program=block;memcpy(block,program,bytes);

@@ -207,6 +207,12 @@ static void kept_texts(void)
  CHECK(s_fp_text.count==3 && s_fp_text.bytes==kept_bytes()); /* vertex programs are not kept */
  /* The renderer keeps its own: first the text, later the bytecode. */
  own_text(5,NULL,0);CHECK(kept_text(0x440u,0,NULL,0));CHECK(s_fp_text.count==4);
+ /* The text fits. Adding the bytecode would exceed the limit by one byte. */
+ {size_t saved=text_limit,used=s_fp_text.bytes;
+  unsigned long long refused=s_fp_text.refused;
+  text_limit=used+15;own_text(5,kept,16);
+  CHECK(s_fp_text.refused==refused+1 && s_fp_text.bytes==used && kept_text(0x440u,0,NULL,0));
+  text_limit=saved;}
  {ID3DBlob *blob=NULL,*error=NULL;const char* source=renderer_text();
   CHECK(SUCCEEDED(D3DCompile(source,strlen(source),"guest_fp",NULL,NULL,"main","ps_5_0",0,0,&blob,&error)));
   own_text(5,blob->lpVtbl->GetBufferPointer(blob),blob->lpVtbl->GetBufferSize(blob));blob->lpVtbl->Release(blob);}
@@ -226,6 +232,13 @@ static void kept_texts(void)
  CHECK(s_fp_text.bytes<=text_limit && s_fp_text.count<8 && s_fp_text.bytes==kept_bytes());
  program(30,1,1);CHECK(kept_text(0x440u,0,NULL,0));program(10,1,1);CHECK(!kept_text(0x440u,0,NULL,0));
  text_limit=400;{unsigned n=s_fp_text.count;own_text(31,NULL,0);CHECK(s_fp_text.count==n && s_fp_text.refused);}
+ while(s_fp_text.count)rsx_fp_text_drop(&s_fp_text,0);
+ unsigned long long refused=s_fp_text.refused;
+ text_limit=sizeof kept;own_text(31,kept,sizeof kept);
+ CHECK(!s_fp_text.count && !s_fp_text.bytes && s_fp_text.refused==refused+1);
+ /* Text alone takes one quarter of this store. The whole entry fits. */
+ text_limit=4*strlen(renderer_text());own_text(31,NULL,0);
+ CHECK(!s_fp_text.count && !s_fp_text.bytes && s_fp_text.refused==refused+2);
 }
 int main(int argc,char** argv)
 {
@@ -280,6 +293,14 @@ int main(int argc,char** argv)
  CHECK(!rsx_shader_prepare_fragment(NULL,16,0x440u,0,NULL));CHECK(!rsx_shader_prepare_fragment(code,0,0x440u,0,NULL));
  program(9,1,1);CHECK(!rsx_shader_prepare_fragment(code,32,0x440u,0,NULL));
  for(unsigned i=20;i<60;i++){bytes=program(i,1,1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));}
+ /* Fill the program table while workers finish the last batch. */
+ EnterCriticalSection(&s_shader_prepare.lock);
+ const unsigned limit=RSX_SHADER_PREPARE_SEEN*3u/4u;
+ for(unsigned i=1;s_shader_prepare.seen_count<limit && i<=RSX_SHADER_PREPARE_SEEN;i++)
+  shader_prepare_remember(i);
+ CHECK(s_shader_prepare.seen_count==limit && !shader_prepare_remember(UINT64_MAX));
+ --s_shader_prepare.seen_count; /* Leave room for the submission after stop. */
+ LeaveCriticalSection(&s_shader_prepare.lock);
  shader_prepare_finish();CHECK(!s_shader_prepare.head);CHECK(!s_fp_text.count);
  CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
  printf("PASS shader prepare on\n");return 0;

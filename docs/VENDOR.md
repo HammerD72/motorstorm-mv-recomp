@@ -6802,6 +6802,12 @@ segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
 
 ## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
++
++Fork `review/text-609` carries the load workers from #598 and the text
++store in `b44f5e35`. Commits `7533764e` and `c85f4297` set the worker
++count after startup and limit the renderer wait. Commit `14a4e216`
++keeps late bytecode inside the same 96 MiB limit as the text. No race
++time is available for this version.
 
 New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
 `rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and
