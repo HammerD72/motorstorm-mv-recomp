@@ -3,10 +3,14 @@
 
 void motorstorm_camera_shake(ppu_context*);
 
-constexpr std::uint32_t kShake = 0x40001500, kFade = 0x10062060;
+constexpr std::uint32_t kShake = 0x40001500, kConsole = 0x40001800, kFade = 0x10062060, kDrop = 0x1006205C;
 static bool vehicle = true;
 
-// CameraShake::Update without its cosines: +4 gets the strength that it shakes with.
+// A wave of the shake: one value for a phase.
+static float wave(float phase) { return std::cos(phase); }
+
+// CameraShake::Update without its polynomial: +4 gets the strength that it shakes with,
+// and +8 gets the waves at two phases as they are before the call.
 void game_original_camera_shake(ppu_context* context) {
     using race::get;
     using race::put;
@@ -14,9 +18,10 @@ void game_original_camera_shake(ppu_context* context) {
     if (!vehicle) return;
     put(self + 0x44, 0.7f * get(self + 0x44) + 0.3f * get(self + 0x48));
     put(self + 4, get(self + 0x44));
+    put(self + 8, get(self + 0x44) * wave(get(self + 0x18)) * wave(get(self + 0x20)));
     for (unsigned i = 0; i < 16; i += 4) put(self + 0x14 + i, get(self + 0x14 + i) + get(self + 0x34 + i));
     put(self + 0x48, get(self + 0x48) * get(kFade));
-    put(self + 0x4C, std::max(0.0f, get(self + 0x4C) - 0.8f));
+    put(self + 0x4C, std::max(0.0f, get(self + 0x4C) - get(kDrop)));
 }
 
 static void shake() {
@@ -27,9 +32,35 @@ static void shake() {
 static void crash(double slow, double fade = 0.85) {   // an impact of 100 and a daze of 60 at the start
     race::begin(slow);
     race::put(kFade, fade);
+    race::put(kDrop, 0.8);
     for (unsigned i = 0; i < 4; ++i) race::put(kShake + 0x34 + 4 * i, 0.5 + i);
     race::put(kShake + 0x48, 100.0);
     race::put(kShake + 0x4C, 60.0);
+}
+// The same crash on the object of the hook and on a second object: the console shakes that one.
+// The angles keep the two waves of +8 away from zero for the steps of the test.
+static void crash_pair(double slow, double daze) {
+    static const double angles[4] = {0.2, 0.3, 0.4, 0.7};
+    crash(slow);
+    for (const std::uint32_t object : {kShake, kConsole}) {
+        for (unsigned i = 0; i < 4; ++i) race::put(object + 0x34 + 4 * i, angles[i]);
+        race::put(object + 0x48, 100.0);
+        race::put(object + 0x4C, daze);
+    }
+}
+static void console_shakes(int calls) {
+    ppu_context game{};
+    game.gpr[3] = kConsole;
+    while (calls-- > 0) game_original_camera_shake(&game);
+}
+// The object of the hook and the object of the console agree: the picture (+4 and +8), the
+// four phases, the strength, the impact and the daze.
+static void agrees() {
+    using race::get;
+    CHECK(near(get(kShake + 4), get(kConsole + 4), 1e-6) && near(get(kShake + 8), get(kConsole + 8), 1e-6));   // the picture is the last sample of the step
+    for (unsigned i = 0; i < 4; ++i) CHECK(near(get(kShake + 0x14 + 4 * i), get(kConsole + 0x14 + 4 * i), 1e-6));
+    CHECK(near(get(kShake + 0x44), get(kConsole + 0x44), 1e-6) && near(get(kShake + 0x48), get(kConsole + 0x48), 1e-6));
+    CHECK(near(get(kShake + 0x4C), get(kConsole + 0x4C), 1e-6) && get(kShake + 0x4C) >= 0.0f);   // the daze ends where the console ends it
 }
 
 int main(int argc, char** argv) {
@@ -87,13 +118,38 @@ int main(int argc, char** argv) {
     shake();
     race::step(0);
     const float phase = get(kShake + 0x18), impact = get(kShake + 0x48);
+    const float picture4 = get(kShake + 4), picture8 = get(kShake + 8), strength = get(kShake + 0x44), daze = get(kShake + 0x4C);
     shake();
     if (on) CHECK(get(kShake + 0x18) == phase && get(kShake + 0x48) == impact);
+    // A step of zero time shows the picture that the step before showed, and it keeps the strength and the daze.
+    if (on) CHECK(near(get(kShake + 4), picture4, 1e-6) && near(get(kShake + 8), picture8, 1e-6));
+    if (on) CHECK(near(get(kShake + 0x44), strength, 1e-6) && near(get(kShake + 0x4C), daze, 1e-6));
     vehicle = false;
     race::step(5700);
     const auto before = race::words;
     for (int i = 0; i < 3; ++i) shake();
     CHECK(race::words == before);
+    vehicle = true;
+    // The picture is the last sample of the step of the console, and the parts of the drop of
+    // the daze sum to the drop of the step. The object of the console is the reference.
+    for (const double start : {60.0, 2.0, 0.8, 0.4}) {
+        // Three frames of the console in one picture: one call ends where three calls of the console end.
+        crash_pair(1.0, start);
+        race::step(100000);
+        shake();
+        console_shakes(3);
+        if (on) agrees();
+        // Two half steps make one frame of the console. Slow motion of 0.3 makes 5000 us half a frame.
+        crash_pair(0.3, start);
+        race::step(5000);
+        shake();
+        race::step(5000);
+        shake();
+        console_shakes(1);
+        if (on) agrees();
+        // A daze that the console uses up ends at zero, not at a rest above zero.
+        if (on && start <= 0.8) CHECK(get(kShake + 0x4C) == 0.0f);
+    }
     if (race::bad) return 1;
     std::puts("camera shake: passed");
     return 0;

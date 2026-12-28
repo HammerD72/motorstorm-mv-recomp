@@ -795,12 +795,18 @@ shakes twice as fast as at 30 FPS, and for half as long. The wrapper in
 of T1 holds, in frames of the console. In the slow motion of a crash a frame of the
 console holds less time of the race, and the shake goes on per frame, as on the
 console. A step of 1/30 s calls the original with no change, so nothing changes at
-30 FPS. The camera only draws: no force and no race result depends on it. A camera
-without a vehicle keeps all its numbers.
+30 FPS. The picture shows the last sample of the step of the console: the wrapper
+starts the four phases one angle before the ones that the step stores. The parts
+of a step of the drop of the daze sum to the drop of the step, so the daze ends at
+zero where the console ends it. A step without race time keeps the picture and the
+numbers of the step before. The camera only draws: no force and no race result
+depends on it. A camera without a vehicle keeps all its numbers.
 
 `scripts/check_camera_shake.py` compares 0.4 s of a crash with 12 frames of the
 console at 15, 20, 30, 60 and 175 FPS and at uneven frame times. A stall counts as
-three frames.
+three frames. It also compares one call that holds three frames of the console,
+and two half steps, with three calls and one call of the game on a second object:
+the picture, the four phases, the strength, the impact and the daze must agree.
 
 ### Havok worker threads
 

@@ -7,7 +7,9 @@
 //
 // The hook gives each of these numbers the change that the last step of the race holds
 // (race_clock.h). A step of 1/30 s runs the game function as it is, so a game at 30
-// frames per second does what it did. Guest addresses are those of the debug ELF.
+// frames per second does what it did. The picture shows the last sample of the step of
+// the console, and the daze ends at zero where the console ends it. Guest addresses are
+// those of the debug ELF.
 #include "race_clock.h"
 
 void game_original_camera_shake(ppu_context*);
@@ -22,6 +24,7 @@ bool enabled() {
 constexpr std::uint32_t kPhase = 0x14, kAngle = 0x34, kStrength = 0x44, kImpact = 0x48, kDaze = 0x4C;
 constexpr double kKept = 0.7;                   // of the way from the strength to the impact, per call
 constexpr std::uint32_t kFade = 0x10062060;     // g_impactDamping: 0.85 of the impact stays, per call
+constexpr std::uint32_t kDrop = 0x1006205C;     // g_groggynessDecay: 0.8 of the daze goes, per call
 }  // namespace
 
 void motorstorm_camera_shake(ppu_context* context) {
@@ -33,7 +36,7 @@ void motorstorm_camera_shake(ppu_context* context) {
         return;
     }
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
-    float phase[4];
+    float phase[4], shown[4];
     for (std::uint32_t i = 0; i < 4; ++i) phase[i] = read_float(self + kPhase + 4 * i);
     const double strength = read_float(self + kStrength), impact = read_float(self + kImpact), daze = read_float(self + kDaze);
     // The strength follows an impact that fades: after n calls of the game it holds
@@ -44,13 +47,38 @@ void motorstorm_camera_shake(ppu_context* context) {
     const double wanted = strength * kept + impact * (1.0 - kKept) * (std::pow(fade, frames) - kept) / (fade - kKept);
     const auto given = static_cast<float>((wanted - (1.0 - kKept) * impact) / kKept);
     write_float(self + kStrength, given);
+    // The offsets of the picture are the waves at the phases as the function reads them,
+    // and the function stores each phase one angle on. So the phases start one angle
+    // before the ones the step stores: the picture is the last sample of the step, and
+    // a step of zero time shows the sample that the step before showed.
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        shown[i] = static_cast<float>(phase[i] + (frames - 1.0) * read_float(self + kAngle + 4 * i));
+        write_float(self + kPhase + 4 * i, shown[i]);
+    }
+    // The function takes a fixed amount from the daze and stops at zero. A part of a step
+    // takes the same part of the amount: the daze starts by the rest of the amount higher,
+    // and the function stops at zero where the console stops. The start value is rounded
+    // down, so that no rest of the daze stays above zero at the end.
+    const double drop = read_float(kDrop);
+    const double ahead = std::max(0.0, daze + (1.0 - frames) * drop);
+    auto given_daze = static_cast<float>(ahead);
+    if (given_daze > ahead) given_daze = std::nextafter(given_daze, 0.0f);
+    write_float(self + kDaze, given_daze);
     game_original_camera_shake(context);
     // A camera without a vehicle returns before it reads the strength or moves a phase.
-    if (read_float(self + kStrength) == given) write_float(self + kStrength, static_cast<float>(strength));
+    // Then nothing of the object changed, and the numbers go back to what they were.
+    bool ran = read_float(self + kStrength) != given || read_float(self + kDaze) != given_daze;
+    for (std::uint32_t i = 0; i < 4; ++i) ran = ran || read_float(self + kPhase + 4 * i) != shown[i];
+    if (!ran) {
+        write_float(self + kStrength, static_cast<float>(strength));
+        write_float(self + kDaze, static_cast<float>(daze));
+        for (std::uint32_t i = 0; i < 4; ++i) write_float(self + kPhase + 4 * i, phase[i]);
+        return;
+    }
+    // The function moved each phase by one angle. The step moves it by its frames of the console.
     for (std::uint32_t i = 0; i < 4; ++i)
-        if (read_float(self + kPhase + 4 * i) != phase[i])
+        if (read_float(self + kPhase + 4 * i) != shown[i])
             write_float(self + kPhase + 4 * i, static_cast<float>(phase[i] + frames * read_float(self + kAngle + 4 * i)));
-    const double impact_after = read_float(self + kImpact), daze_after = read_float(self + kDaze);
+    const double impact_after = read_float(self + kImpact);
     if (impact > 0 && impact_after > 0) write_float(self + kImpact, static_cast<float>(impact * std::pow(impact_after / impact, frames)));
-    if (daze > daze_after) write_float(self + kDaze, static_cast<float>(std::max(0.0, daze - frames * (daze - daze_after))));
 }
