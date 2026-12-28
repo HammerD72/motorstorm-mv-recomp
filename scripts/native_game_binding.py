@@ -59,6 +59,15 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
         ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
         ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
     ))
+# A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
+PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('bf187f8e1b8974b22e3ccfe4f004af29e132da8772204c40a46134fb7faf35a4', 'func_00676E84', 'sys_aspect_ratio'),
+        ('3de2268cf6f2147f413f31db6f5e0f842d07e6f78b369dd367c20f01fab04aaf', 'func_00754C84', 'prim2d_point'),
+        ('9f8ff943b517f38a98e338ba5b1a835a455fab852a2bed4810ff9cb7365cb74d', 'func_0075C6BC', 'prim2d_rect'),
+        ('d13cb8eadbc2afa05cd6c641c39158a7d249517d7da21819436916019155e14a', 'func_0075C220', 'prim2d_scissor'),
+        ('ac75110565afa0c03576549e6842b223d3f4ef44a209fc00fea1988f35815e1d', 'func_0075D078', 'prim2d_corners'),
+    ))
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
@@ -378,7 +387,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, *PC_OPTIONS, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, *PC_OPTIONS, *PICTURE_SHAPE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -567,7 +576,7 @@ def main():
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *PC_OPTIONS))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *PC_OPTIONS, *PICTURE_SHAPE))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE))
     if args.havok_threads:

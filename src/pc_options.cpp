@@ -12,12 +12,18 @@ extern "C" void rsx_d3d12_set_vsync(int on);                // RSX_VSYNC while t
 extern "C" int rsx_d3d12_set_res_scale(const char* text);   // RSX_RES_SCALE, the same
 extern "C" int rsx_d3d12_set_shadow_scale(const char* text);   // RSX_SHADOW_SCALE
 extern "C" int rsx_d3d12_set_post_aa(const char* text);     // RSX_POST_AA
+extern "C" void rsx_d3d12_allow_window_change(void);        // before the backend starts
+extern "C" int rsx_d3d12_set_display_mode(const char* text);   // RSX_DISPLAY_MODE
+extern "C" int rsx_d3d12_set_aspect(const char* text);      // RSX_ASPECT
 #else
 static void rsx_d3d12_allow_vsync_change() {}               // the D3D12 backend is for Windows
 static void rsx_d3d12_set_vsync(int) {}
 static int rsx_d3d12_set_res_scale(const char*) { return 0; }
 static int rsx_d3d12_set_shadow_scale(const char*) { return 0; }
 static int rsx_d3d12_set_post_aa(const char*) { return 0; }
+static void rsx_d3d12_allow_window_change() {}
+static int rsx_d3d12_set_display_mode(const char*) { return 0; }
+static int rsx_d3d12_set_aspect(const char*) { return 0; }
 #endif
 
 namespace pc_options {
@@ -34,6 +40,9 @@ const char* const kShadowNames[] = {"NORMAL", "HIGH", "ULTRA"};
 const char* const kShadowValues[] = {"1", "2", "4"};
 const char* const kEdgeNames[] = {"OFF", "FXAA"};
 const char* const kEdgeValues[] = {"0", "fxaa"};
+const char* const kModeNames[] = {"WINDOWED", "BORDERLESS", "EXCLUSIVE"};
+const char* const kModeValues[] = {"windowed", "borderless", "exclusive"};
+const char* const kShapes[] = {"4:3", "16:10", "16:9", "21:9", "32:9"};
 
 const Option kOptions[] = {
     {"VSYNC", "vsync", "RSX_VSYNC", kSwitchNames, kSwitchValues, 2, 1,
@@ -46,6 +55,10 @@ const Option kOptions[] = {
      [](const char* value) { rsx_d3d12_set_shadow_scale(value); }},
     {"ANTI-ALIASING", "anti_aliasing", "RSX_POST_AA", kEdgeNames, kEdgeValues, 2, 0,
      [](const char* value) { rsx_d3d12_set_post_aa(value); }},
+    {"DISPLAY MODE", "display_mode", "RSX_DISPLAY_MODE", kModeNames, kModeValues, 3, 0,
+     [](const char* value) { rsx_d3d12_set_display_mode(value); }},
+    {"ASPECT RATIO", "aspect_ratio", "RSX_ASPECT", kShapes, kShapes, 5, 2,
+     [](const char* value) { rsx_d3d12_set_aspect(value); }},
 };
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 
@@ -109,6 +122,7 @@ void load() {
     file = path ? path : "";
     if (!enabled()) return;
     rsx_d3d12_allow_vsync_change();
+    rsx_d3d12_allow_window_change();
     for (int i = 0; i < kCount; ++i) chosen[i] = kOptions[i].preset;
     read_file();
     for (int i = 0; i < kCount; ++i) {

@@ -559,8 +559,8 @@ static void cpu_surface_stale_attach(void) {
 #ifndef CPU_SURFACE_SCALE
 #define CPU_SURFACE_SCALE(r) rsx_res_scale_one()
 #endif
-static u32 cpu_surface_host_w(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r),r->w);}
-static u32 cpu_surface_host_h(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r),r->h);}
+static u32 cpu_surface_host_w(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r).x,r->w);}
+static u32 cpu_surface_host_h(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r).y,r->h);}
 static int cpu_surface_pack_rows(const OffRT *r,const void *mapped,size_t bytes,u32 pitch,u32 width) {
     extern uint8_t *vm_base;
     const rsx_res_scale scale=CPU_SURFACE_SCALE(r);
@@ -571,7 +571,7 @@ static int cpu_surface_pack_rows(const OffRT *r,const void *mapped,size_t bytes,
     if((u64)pitch*cpu_surface_host_h(r)>bytes)return -1;
     unsigned char *one=(unsigned char *)malloc((size_t)row*r->h);
     if(!one)return -1;
-    const int failed=rsx_res_scale_pick_rows(one,row,mapped,pitch,width,r->h,bpp,scale) ||
+    const int failed=rsx_res_scale_pick_rows(one,row,mapped,pitch,r->w,width,r->h,bpp,scale) ||
         rsx_surface_readback_rows(vm_base+r->cpu_address,guest_bytes,r->cpu_pitch,one,(size_t)row*r->h,row,width,r->h,r->cpu_format);
     free(one);
     return failed;

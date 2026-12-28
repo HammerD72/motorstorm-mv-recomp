@@ -29,8 +29,9 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA")
-OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\nnothing\n"
+SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA",
+            "RSX_DISPLAY_MODE", "RSX_ASPECT")
+OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nnothing\n"
 # name, content of the file before the start, switches of the launcher
 STATES = {
     "off": (None, {}),
@@ -53,6 +54,8 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),
     (OPTIONS, "    if (!enabled()) return;\n", "", "off"),
     (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "menu"),
+    (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "menu"),
+    (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "menu"),
     (MENU, "    if (!pc_options::enabled()) return;\n", "", "off"),
     (MENU, "    page.own = items(menu);\n", "    page.own = 3;\n", "menu"),
     (MENU, " || load(state + kChoice) != 0xFFFFFFFFu", "", "menu"),

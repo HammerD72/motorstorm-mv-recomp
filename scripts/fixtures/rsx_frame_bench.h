@@ -157,6 +157,14 @@ static Pic grab(ID3D12Resource* res, D3D12_RESOURCE_STATES st)
 static Pic grab_rt(u32 off) { int i = off_rt_find(off); if (i < 0) { Pic z = {0}; return z; } return grab(s_d3d.off_rt[i].res, s_d3d.off_rt[i].st); }
 static Pic grab_back(void) { return grab(s_d3d.render_targets[(s_d3d.frame_index + FRAME_COUNT - 1u) % FRAME_COUNT], D3D12_RESOURCE_STATE_PRESENT); }
 
+/* The buffer that the window shows, when the picture is only a part of it. */
+static Pic grab_window(void)
+{
+    ID3D12Resource* const buffer = s_window.buffers[(s_d3d.frame_index + FRAME_COUNT - 1u) % FRAME_COUNT];
+    if (!buffer) { Pic none = {0}; return none; }
+    return grab(buffer, D3D12_RESOURCE_STATE_PRESENT);
+}
+
 /* Guest memory, the backend on a display of w x h, the programs. */
 static void bench_start(u32 w, u32 h)
 {

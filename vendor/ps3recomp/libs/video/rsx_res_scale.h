@@ -15,6 +15,9 @@
  * All others keep the size of the title: blur and exposure chains, whose
  * programs step in texels, and the surfaces that the title reads back.
  *
+ * A scale has a ratio for each axis, because the pixels of a display of
+ * another shape than the title's are not square for the title.
+ *
  * Pure arithmetic: no D3D12, no Win32, no clock. */
 #ifndef RSX_RES_SCALE_H
 #define RSX_RES_SCALE_H
@@ -22,26 +25,30 @@
 #include <stddef.h>
 #include <string.h>
 
-typedef struct { uint32_t num, den; } rsx_res_scale;   /* host pixels num for guest pixels den */
+typedef struct { uint32_t num, den; } rsx_res_ratio;    /* host pixels num for pixels den of the title; 0/0 counts as 1/1 */
+typedef struct { rsx_res_ratio x, y; } rsx_res_scale;   /* along a row, down a column */
 
-static inline rsx_res_scale rsx_res_scale_one(void) { rsx_res_scale s = {1u, 1u}; return s; }
-static inline int rsx_res_scale_on(rsx_res_scale s) { return s.num != s.den; }
-static inline int rsx_res_scale_same(rsx_res_scale a, rsx_res_scale b) { return a.num == b.num && a.den == b.den; }
-
-/* A scale of q / 4, reduced. */
-static inline rsx_res_scale rsx_res_scale_of(uint32_t q)
+static inline rsx_res_ratio rsx_res_ratio_of(uint64_t num, uint64_t den)   /* reduced */
 {
-    rsx_res_scale s = {q, 4u};
-    while (!(s.num & 1u) && !(s.den & 1u)) { s.num /= 2u; s.den /= 2u; }
-    return s;
+    uint64_t a = num, b = den;
+    while (b) { const uint64_t rest = a % b; a = b; b = rest; }
+    const rsx_res_ratio r = {(uint32_t)(a ? num / a : 1u), (uint32_t)(a ? den / a : 1u)};
+    return r;
 }
+static inline rsx_res_scale rsx_res_scale_even(rsx_res_ratio r) { const rsx_res_scale s = {r, r}; return s; }
+static inline rsx_res_scale rsx_res_scale_one(void) { return rsx_res_scale_even(rsx_res_ratio_of(1, 1)); }
+/* The scale of a target that lies on its side. */
+static inline rsx_res_scale rsx_res_scale_turned(rsx_res_scale s) { const rsx_res_scale t = {s.y, s.x}; return t; }
+static inline int rsx_res_scale_on(rsx_res_scale s) { return s.x.num != s.x.den || s.y.num != s.y.den; }
+static inline int rsx_res_scale_same(rsx_res_scale a, rsx_res_scale b)
+{ return a.x.num == b.x.num && a.x.den == b.x.den && a.y.num == b.y.num && a.y.den == b.y.den; }
 
 /* "1", "1.5", "2", "0.75": a multiple of 0.25 from 0.5 to 4, so that the sides
  * of a display (multiples of 4) stay whole. 1: *out holds it, reduced.
  * 0: unset or empty, *out is one. -1: anything else, *out is one. */
-static inline int rsx_res_scale_parse(const char* text, rsx_res_scale* out)
+static inline int rsx_res_scale_parse(const char* text, rsx_res_ratio* out)
 {
-    *out = rsx_res_scale_one();
+    *out = rsx_res_ratio_of(1, 1);
     if (!text || !*text) return 0;
     uint32_t hundredths = 0, digits = 0, decimals = 0;
     int point = 0;
@@ -55,16 +62,15 @@ static inline int rsx_res_scale_parse(const char* text, rsx_res_scale* out)
     if (!digits || (point && !decimals)) return -1;
     for (; decimals < 2; decimals++) hundredths *= 10u;
     if (hundredths < 50u || hundredths > 400u || hundredths % 25u) return -1;
-    *out = rsx_res_scale_of(hundredths / 25u);
+    *out = rsx_res_ratio_of(hundredths, 100u);
     return 1;
 }
 
-/* A size of the title in host pixels: to the nearest pixel, at least one. A
- * record that nobody has filled yet (0/0) counts as one. */
-static inline uint32_t rsx_res_scale_px(rsx_res_scale s, uint32_t v)
+/* A size of the title in host pixels: to the nearest pixel, at least one. */
+static inline uint32_t rsx_res_scale_px(rsx_res_ratio r, uint32_t v)
 {
-    if (!rsx_res_scale_on(s)) return v;
-    const uint64_t p = ((uint64_t)v * s.num * 2u + s.den) / ((uint64_t)s.den * 2u);
+    if (r.num == r.den) return v;
+    const uint64_t p = ((uint64_t)v * r.num * 2u + r.den) / ((uint64_t)r.den * 2u);
     return v && !p ? 1u : (uint32_t)p;
 }
 
@@ -72,58 +78,68 @@ static inline uint32_t rsx_res_scale_px(rsx_res_scale s, uint32_t v)
 static inline int32_t rsx_res_scale_floor(float edge) { const int32_t i = (int32_t)edge; return (float)i > edge ? i - 1 : i; }
 static inline int32_t rsx_res_scale_ceil(float edge) { const int32_t i = (int32_t)edge; return (float)i < edge ? i + 1 : i; }
 
-static inline float rsx_res_scale_factor(rsx_res_scale s) { return (float)s.num / (float)s.den; }
+static inline float rsx_res_scale_factor(rsx_res_ratio r) { return r.den ? (float)r.num / (float)r.den : 1.0f; }
 
-/* The scale in quarters, 2 to 16: a part of a pipeline key. */
-static inline uint32_t rsx_res_scale_quarters(rsx_res_scale s) { return s.num * 4u / s.den; }
+/* The scale in 24 bits, never 0: a part of a pipeline key. */
+static inline uint32_t rsx_res_scale_key(rsx_res_scale s)
+{
+    const uint32_t word[4] = {s.x.num, s.x.den, s.y.num, s.y.den};
+    uint32_t hash = 2166136261u;
+    for (int i = 0; i < 16; i++) hash = (hash ^ (word[i / 4] >> i % 4 * 8 & 255u)) * 16777619u;
+    hash = (hash >> 24 ^ hash) & 0xFFFFFFu;
+    return hash ? hash : 1u;
+}
 
-/* 1 for a target of the picture on a display of dw x dh. */
+/* A target of w x h on a display of dw x dh. 1: a part of the picture, as the
+ * display shows it. 2: the same on its side. 0: no part of it. */
 static inline int rsx_res_scale_picture(uint32_t w, uint32_t h, uint32_t dw, uint32_t dh)
 {
-    const int w_side = w == dw || w == dh || w == dw * 2u || w == dh * 2u;
-    const int h_side = h == dw || h == dh || h == dw * 2u || h == dh * 2u;
-    return w_side && h_side && w != h;
+    if ((w == dw || w == dw * 2u) && (h == dh || h == dh * 2u)) return 1;
+    if ((w == dh || w == dh * 2u) && (h == dw || h == dw * 2u)) return 2;
+    return 0;
 }
 
-/* The copy to guest memory takes, for each pixel of the title, the host pixel
- * at its centre. The first fill of a target gives each host pixel the pixel of
- * the title under its centre. A fill and a copy after it return the bytes. */
-static inline uint32_t rsx_res_scale_pick_at(rsx_res_scale s, uint32_t v)
+/* A side of size pixels of the title has host pixels. The copy to guest memory
+ * takes, for each pixel of the title, the host pixel at its centre. The first
+ * fill of a target gives each host pixel the pixel of the title under its
+ * centre. A fill and a copy after it return the bytes. */
+static inline uint32_t rsx_res_scale_pick_at(uint32_t size, uint32_t host, uint32_t v)
 {
-    return (uint32_t)(((uint64_t)v * 2u + 1u) * s.num / ((uint64_t)s.den * 2u));
+    return (uint32_t)(((uint64_t)v * 2u + 1u) * host / ((uint64_t)size * 2u));
 }
-static inline uint32_t rsx_res_scale_spread_at(rsx_res_scale s, uint32_t p, uint32_t size)
+static inline uint32_t rsx_res_scale_spread_at(uint32_t size, uint32_t host, uint32_t p)
 {
-    const uint64_t v = ((uint64_t)p * 2u + 1u) * s.den / ((uint64_t)s.num * 2u);
-    return v < size ? (uint32_t)v : size - 1u;
+    return (uint32_t)(((uint64_t)p * 2u + 1u) * size / ((uint64_t)host * 2u));
 }
 
-/* host: rsx_res_scale_px(w) x rsx_res_scale_px(h) pixels of bpp bytes.
- * guest: w x h pixels of the same bpp. 0, or -1 when a row does not fit. */
+/* host: the target of w x h pixels of the title at the scale s, bpp bytes a
+ * pixel. guest: the first copy_w pixels of each of its h rows, same bpp.
+ * 0, or -1 when a row does not fit. */
 static inline int rsx_res_scale_pick_rows(void* guest, size_t guest_pitch, const void* host, size_t host_pitch,
-                                          uint32_t w, uint32_t h, uint32_t bpp, rsx_res_scale s)
+                                          uint32_t w, uint32_t copy_w, uint32_t h, uint32_t bpp, rsx_res_scale s)
 {
-    if (!guest || !host || !w || !h || !bpp || guest_pitch < (size_t)w * bpp ||
-        host_pitch < (size_t)rsx_res_scale_px(s, w) * bpp) return -1;
+    const uint32_t pw = rsx_res_scale_px(s.x, w), ph = rsx_res_scale_px(s.y, h);
+    if (!guest || !host || !copy_w || copy_w > w || !h || !bpp || guest_pitch < (size_t)copy_w * bpp ||
+        host_pitch < (size_t)pw * bpp) return -1;
     for (uint32_t y = 0; y < h; y++) {
-        const unsigned char* from = (const unsigned char*)host + (size_t)rsx_res_scale_pick_at(s, y) * host_pitch;
+        const unsigned char* from = (const unsigned char*)host + (size_t)rsx_res_scale_pick_at(h, ph, y) * host_pitch;
         unsigned char* to = (unsigned char*)guest + (size_t)y * guest_pitch;
-        for (uint32_t x = 0; x < w; x++)
-            memcpy(to + (size_t)x * bpp, from + (size_t)rsx_res_scale_pick_at(s, x) * bpp, bpp);
+        for (uint32_t x = 0; x < copy_w; x++)
+            memcpy(to + (size_t)x * bpp, from + (size_t)rsx_res_scale_pick_at(w, pw, x) * bpp, bpp);
     }
     return 0;
 }
 static inline int rsx_res_scale_spread_rows(void* host, size_t host_pitch, const void* guest, size_t guest_pitch,
                                             uint32_t w, uint32_t h, uint32_t bpp, rsx_res_scale s)
 {
-    const uint32_t pw = rsx_res_scale_px(s, w), ph = rsx_res_scale_px(s, h);
+    const uint32_t pw = rsx_res_scale_px(s.x, w), ph = rsx_res_scale_px(s.y, h);
     if (!guest || !host || !w || !h || !bpp || guest_pitch < (size_t)w * bpp ||
         host_pitch < (size_t)pw * bpp) return -1;
     for (uint32_t y = 0; y < ph; y++) {
-        const unsigned char* from = (const unsigned char*)guest + (size_t)rsx_res_scale_spread_at(s, y, h) * guest_pitch;
+        const unsigned char* from = (const unsigned char*)guest + (size_t)rsx_res_scale_spread_at(h, ph, y) * guest_pitch;
         unsigned char* to = (unsigned char*)host + (size_t)y * host_pitch;
         for (uint32_t x = 0; x < pw; x++)
-            memcpy(to + (size_t)x * bpp, from + (size_t)rsx_res_scale_spread_at(s, x, w) * bpp, bpp);
+            memcpy(to + (size_t)x * bpp, from + (size_t)rsx_res_scale_spread_at(w, pw, x) * bpp, bpp);
     }
     return 0;
 }

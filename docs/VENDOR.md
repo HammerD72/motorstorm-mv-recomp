@@ -6807,16 +6807,19 @@ New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
 multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers.
 All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
 of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
-give the size of the host resource.
+give the size of the host resource. A scale has a ratio for each axis
+(`rsx_res_scale.x` and `.y`), because the pixels of a picture of another shape
+are not square for the title.
 
 - `dr_scale` chooses the scale of a draw or a clear: `RSX_SHADOW_SCALE` when the
   colour target and the depth buffer have one address (a depth-only pass),
-  `RSX_RES_SCALE` for the display buffer and for a target of the picture
-  (`rsx_res_scale_picture`: both sides are sides of the display or twice that,
-  and the target is no square), else 1. A colour target and its depth buffer
+  `display_scale` for the display buffer, `picture_scale` for a target of the
+  picture (`rsx_res_scale_picture`: one side is the width of the display or twice
+  that, the other its height or twice that; a target on its side gets the two
+  ratios the other way round), else 1. A colour target and its depth buffer
   always have the same scale. A depth buffer that is used with another scale is
-  made again, in the size asked for, and logged: `[D3D12DEPTH] ... scale 1/1
-  becomes 2/1`.
+  made again, in the size asked for, and logged: `[D3D12DEPTH] ... scale 1x1
+  becomes 2x2`.
 - The viewport is multiplied by the scale of the bound target, and the scissor
   covers every pixel that it touches.
 - Texture coordinates stay as they are: they are fractions, and the texel-space
@@ -6840,10 +6843,51 @@ give the size of the host resource.
 `scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
 on the software adapter (`scripts/fixtures/rsx_frame_bench.h`: the command
 registers, the translators and the backend are the real ones) and compares each
-target pixel by pixel with the authored geometry, at ten pairs of scales.
+target pixel by pixel with the authored geometry, at ten pairs of scales and in
+ten windows.
 
 Design ideas from sp00nznet#546 (the parts that a scale touches) and
 sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.
+
+## The window and the shape of the picture (`RSX_DISPLAY_MODE`, `RSX_ASPECT`)
+
+New files `rsx_window_fit.h` (pure arithmetic) and `rsx_d3d12_window.inc`. The
+two switches, or `rsx_d3d12_allow_window_change` before the start, make the
+window a "fitted" one. Without them nothing changes: the display buffer has the
+size that `RSX_RES_SCALE` gives, and DXGI stretches it over the window.
+
+- `rsx_window_fit` puts the picture into the client: the largest rectangle of its
+  shape, centred, or the whole client when it misses the shape by less than 3 %.
+  The display buffer has the size of that rectangle, so the last draws of the
+  title are drawn with the pixels of the screen and nothing scales them later.
+- When the rectangle fills the client, the display buffers are those of the swap
+  chain. Else they are textures, and `window_compose` clears the buffer of the
+  swap chain to black and copies the picture into its place, with the present.
+- `rsx_window_picture_scale` gives the targets of the picture the lines of
+  `RSX_RES_SCALE` and as many columns as make the pixels square on the screen,
+  an even number: `RSX_RES_SCALE=2` at 3440 x 1440 draws 3440 x 1440.
+- The title must draw for the shape: `rsx_d3d12_picture_aspect` tells it, 0 while
+  the picture has the shape of its display.
+- `borderless` is a popup window over the monitor. `exclusive` adds
+  `SetFullscreenState`. The rules of DXGI for it: only while the window is in
+  front (`window_wants_monitor`); new buffers after each change
+  (`window_take_monitor`, `s_window.stale`); DXGI can take the monitor away at any
+  time, so the state is read before each batch, and a Present that it refuses
+  loses one frame instead of the program; the monitor goes back before the window
+  or the swap chain does. After a no the next `WM_ACTIVATEAPP` asks again. The
+  swap chain has no `ALLOW_MODE_SWITCH`, so the monitor keeps its mode.
+- The thread that draws owns the window. Requests of the host are taken with the
+  window messages, new buffers are made at the start of the next batch.
+- A fitted window counts real pixels (`SetThreadDpiAwarenessContext`, Windows
+  10): on a screen of 150 % it starts larger instead of being stretched.
+
+`scripts/check_rsx_res_scale.py` draws its frames in ten windows, without a window
+and in real ones that stay hidden, and takes the real ones through the three
+modes. The monitor itself never changes there: stand-ins of `SetFullscreenState`,
+`GetFullscreenState` and `Present` keep the rules of DXGI.
+
+The idea of a picture that keeps its shape in a resizable window is
+sp00nznet#614 (Metal and Vulkan); no code of it is used.
 
 ## Smooth edges in the finished picture (`RSX_POST_AA=fxaa`)
 

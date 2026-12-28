@@ -56,10 +56,10 @@ static const char depth_alias_cs[] =
     "Texture2D<float> ztex : register(t0);\n"
     "Texture2D<uint2> stex : register(t1);\n"
     "RWTexture2D<unorm float4> outtex : register(u0);\n"
-    "cbuffer Scale : register(b0) { uint2 scale; };\n"
+    "cbuffer Scale : register(b0) { uint2 size; uint2 host; };\n"   /* of the attachment: pixels of the title, and of the resource */
     "[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID) {\n"
     " uint w,h; outtex.GetDimensions(w,h); if(p.x>=w || p.y>=h) return;\n"
-    " uint2 at=(p.xy*2+1)*scale.x/(scale.y*2);\n"   /* rsx_res_scale_pick_at */
+    " uint2 at=(p.xy*2+1)*host/(size*2);\n"   /* rsx_res_scale_pick_at */
     " uint z=(uint)round(saturate(ztex.Load(int3(at,0)))*16777215.0);\n"
     " uint s=stex.Load(int3(at,0)).y;\n"
     " outtex[p.xy]=float4((z>>8)&255,z&255,s,(z>>16)&255)/255.0;\n}\n";
@@ -98,8 +98,8 @@ static int depth_alias_pipeline(void)
     D3D12_ROOT_PARAMETER param[2]; memset(param, 0, sizeof(param));
     param[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     param[0].DescriptorTable.NumDescriptorRanges = 2; param[0].DescriptorTable.pDescriptorRanges = ranges;
-    param[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   /* the scale of the attachment */
-    param[1].Constants.Num32BitValues = 2;
+    param[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    param[1].Constants.Num32BitValues = 4;
     D3D12_ROOT_SIGNATURE_DESC rd; memset(&rd, 0, sizeof(rd));
     rd.NumParameters = 2; rd.pParameters = param;
     ID3DBlob *sig = NULL, *err = NULL, *cs = NULL;
@@ -194,9 +194,9 @@ static void depth_alias_convert(const D3D12DrawRecord* dr, ID3D12PipelineState* 
         s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, s_alias_pso);
         s_d3d.cmd_list->lpVtbl->SetComputeRootDescriptorTable(s_d3d.cmd_list, 0, g);
         /* The packed copy keeps the size of the title. */
-        const rsx_res_scale scale = s_d3d.depth_cache.surfaces[a->slot - 1].scale;
-        const UINT scale_words[2] = {scale.num, scale.den};
-        s_d3d.cmd_list->lpVtbl->SetComputeRoot32BitConstants(s_d3d.cmd_list, 1, 2, scale_words, 0);
+        const rsx_d3d12_depth_surface* const from = &s_d3d.depth_cache.surfaces[a->slot - 1];
+        const UINT sizes[4] = {from->width, from->height, rsx_res_scale_px(from->scale.x, from->width), rsx_res_scale_px(from->scale.y, from->height)};
+        s_d3d.cmd_list->lpVtbl->SetComputeRoot32BitConstants(s_d3d.cmd_list, 1, 4, sizes, 0);
         s_d3d.cmd_list->lpVtbl->Dispatch(s_d3d.cmd_list, (a->w + 7) / 8, (a->h + 7) / 8, 1);
         depth_alias_barrier(a->rgba, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         depth_alias_barrier(a->depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
