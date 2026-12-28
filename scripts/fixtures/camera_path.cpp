@@ -3,8 +3,9 @@
 
 void motorstorm_camera_location(ppu_context*);
 
-constexpr std::uint32_t kCamera = 0x40001000, kTarget = 0x40001100, kFixed = 0x40001200, kNew = 0x40001300;
+constexpr std::uint32_t kCamera = 0x40001000, kTarget = 0x40001100, kFixed = 0x40001200, kNew = 0x40001300, kNewTarget = 0x40001400;
 constexpr std::uint32_t kT3 = race::kGlobals + 0x98;
+constexpr std::uint32_t kSystem = 0x40002000;   // the camera system, with the mark of its time demo at +0x954
 static double seen = 0;
 void game_original_camera_location(ppu_context* context) { seen = race::get(context->gpr[3] + 0x20); }
 
@@ -23,8 +24,9 @@ static double locate(std::uint32_t camera, double by = 1) {   // the update of t
     CHECK(seen == race::get(camera + 0x20));
     return seen;
 }
-static void start(std::uint32_t camera, std::uint32_t mode, double place) {
+static void start(std::uint32_t camera, std::uint32_t mode, double place, std::uint32_t path = 0x40003000) {
     race::word(camera) = mode;
+    race::word(camera + 0x24) = path;
     race::put(camera + 0x20, place);
     locate(camera, 0);
 }
@@ -90,6 +92,38 @@ int main(int argc, char** argv) {
         start(kTarget, 2, 50);
         start(kNew, 2, 51);                     // another camera, one place further than both
         CHECK(seen == 51);
+        start(kNewTarget, 2, 70);               // two new cameras take the places of the two old ones
+        for (int i = 1; i < 4; ++i) CHECK(near(locate(kNew), 51 + 0.24 * i, 1e-5) && near(locate(kNewTarget), 70 + 0.24 * i, 1e-5));
+        start(kCamera, 2, 60);
+        start(kCamera, 2, 61, 0x40003100);      // another path in the same camera, one place further
+        CHECK(seen == 61);
+        start(kCamera, 0, 61);                  // a camera without a path in between
+        start(kCamera, 2, 62, 0x40003100);
+        CHECK(seen == 62);
+    }
+    // The time demo of the game: a table with one entry for each place of the path, and one time per frame.
+    for (const std::uint32_t demo : {1u, 2u}) {
+        constexpr unsigned kPlaces = 40;
+        race::begin();
+        race::word(0x10138E20) = kSystem;
+        wait(0);
+        start(kCamera, 2, 0);
+        start(kTarget, 2, 0);
+        race::word(kSystem + 0x954) = demo;
+        unsigned entries = 0;
+        race::run(rate, 10.0, 1.0, [&](unsigned) {
+            if (get(kCamera + 0x20) >= kPlaces) return;
+            wait(race::word(race::kGlobals + 0x64) * 1e-6);
+            locate(kCamera);
+            locate(kTarget);
+            CHECK(get(kTarget + 0x20) == get(kCamera + 0x20) && ++entries <= kPlaces);
+        });
+        CHECK(entries == kPlaces);
+        // After the demo the clock counts again, from the place where the camera is.
+        race::word(kSystem + 0x954) = 0;
+        race::step(8000);
+        const double here = locate(kCamera, 0);
+        CHECK(near(locate(kCamera), here + (on ? 0.24 : 1.0), 1e-5));
     }
     if (race::bad) return 1;
     std::puts("camera path: passed");

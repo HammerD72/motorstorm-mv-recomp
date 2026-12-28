@@ -888,7 +888,9 @@ place for the time of the frame there: by the last step of T1, and by the real-t
 timer T3 while the race stands still. It changes a step of exactly 1 only, so a cut,
 the first place of a path and a camera at rest stay as they are. No step is longer
 than that of the game: after a stall the camera goes on where it was. A step of
-1/30 s keeps the place of the game, so nothing changes at 30 FPS.
+1/30 s keeps the place of the game, so nothing changes at 30 FPS. The time demo of the
+game (`CameraSystem::DoAutomaticTimeDemo`, `0x21DF90`) keeps one place per frame: it
+stores one time per frame in a table with one entry for each place.
 
 `scripts/check_camera_path.py` moves two cameras for 10 s at 15, 20, 30, 60 and
 175 FPS and at uneven frame times. Below 30 FPS the camera moves one place per

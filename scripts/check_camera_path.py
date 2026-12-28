@@ -14,16 +14,20 @@ import race_clock_check  # noqa: E402
 
 MODULE = "camera_path.cpp"
 MUTANTS = (
-    (MODULE, "frames > 0 ? frames : (now - camera.seconds) / race_clock::kFrame", "frames"),
-    (MODULE, "frames > 0 ? frames : (now - camera.seconds) / race_clock::kFrame", "(now - camera.seconds) / race_clock::kFrame"),
-    (MODULE, "std::clamp(frames > 0 ? frames : (now - camera.seconds) / race_clock::kFrame, 0.0, 1.0)", "(frames > 0 ? frames : (now - camera.seconds) / race_clock::kFrame)"),
-    (MODULE, " && moved == camera.place + 1.0f", " && moved != camera.place"),
-    (MODULE, "camera.locator == locator && moved", "moved"),
-    (MODULE, "vm_read32(locator) == kOnPath", "vm_read32(locator)"),
+    (MODULE, "frames > 0 ? frames : (now - camera->seconds) / race_clock::kFrame", "frames"),
+    (MODULE, "frames > 0 ? frames : (now - camera->seconds) / race_clock::kFrame", "(now - camera->seconds) / race_clock::kFrame"),
+    (MODULE, "std::clamp(frames > 0 ? frames : (now - camera->seconds) / race_clock::kFrame, 0.0, 1.0)", "(frames > 0 ? frames : (now - camera->seconds) / race_clock::kFrame)"),
+    (MODULE, " && moved == camera->place + 1.0f", " && moved != camera->place"),
+    (MODULE, "camera->locator == locator && ", ""),
+    (MODULE, " && camera->path == path", ""),
+    (MODULE, "if (camera) *camera = {};", ""),
+    (MODULE, " || time_demo()", ""),
+    (MODULE, "return system && vm_read32(system + kTimeDemo);", "return system && vm_read32(system + kTimeDemo) == 1;"),
+    (MODULE, "vm_read32(locator) != kOnPath", "!vm_read32(locator)"),
     (MODULE, "cameras[next++ % 2]", "cameras[0]"),
     (MODULE, "kRealTime = 0x98", "kRealTime = 0xA0"),
-    (MODULE, "        if (place != moved) race_clock::write_float(locator + kPlace, place);\n", ""),
-    (MODULE, "if (enabled() && locator", "if (locator"),
+    (MODULE, "    if (place != moved) race_clock::write_float(locator + kPlace, place);\n", ""),
+    (MODULE, "if (enabled() && locator)", "if (locator)"),
 )
 
 if __name__ == "__main__":
