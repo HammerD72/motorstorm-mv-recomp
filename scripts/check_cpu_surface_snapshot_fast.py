@@ -2,8 +2,8 @@
 
 Checked: a client thread serves a snapshot request only when no recorded draw targets a range and
 each range lies in one current surface or in no surface, the second check after the read, the
-declined request on the boundary path, the profile record, the two-thread invariant, the wiring,
-and mutants."""
+repeated try after a change, targets side by side as one range, the declined request on the
+boundary path, the profile record, the two-thread invariant, the wiring, and mutants."""
 
 import argparse
 import hashlib
@@ -43,10 +43,10 @@ RESET = ("    cpu_surface_view_store(&s_cpu_surface_pending_count,count-split);\
 STEP = ("cpu_surface_view_store(&s_cpu_surface_pending_sequence,"
         "cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);")
 SWITCH_OFF = "    if(!s_cpu_surface_snapshot_fast)return 0;\n"
-CLEAR = "    if(!cpu_surface_snapshot_clear(ranges,count,seen))goto queued;\n"
-READ = ("    if(!ReadProcessMemory(GetCurrentProcess(),vm_base+ranges[i].address,bytes+ranges[i].output_offset,"
+CLEAR = "        clear=cpu_surface_snapshot_clear(ranges,count,seen);\n        if(!clear)goto queued;\n        if(clear<0)continue;\n"
+READ = ("            if(!ReadProcessMemory(GetCurrentProcess(),vm_base+ranges[i].address,bytes+ranges[i].output_offset,"
         "ranges[i].bytes,&copied) || copied!=ranges[i].bytes)goto queued;\n")
-RECHECK = "    if(!cpu_surface_snapshot_recheck(ranges,count,seen))goto queued;\n"
+RECHECK = "        clear=cpu_surface_snapshot_recheck(ranges,count,seen);\n        if(!clear)goto queued;\n    }\n"
 COMMIT = "    memcpy(staging,bytes,output_bytes);\n"
 RECORD = "cpu_surface_profile_emit(&fast);"
 FAST_LINE = re.compile(r"^FAST address=([0-9A-F]{8}) bytes=(\d+) hits=(\d+)$", re.M)
@@ -91,6 +91,8 @@ def wiring(source, fast, prompt, request, init, backend, capture):
     assert (clear.index("cpu_surface_view_load(&v->ready)") < clear.index("cpu_surface_pending_overlaps(")
             < clear.index("cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=pending")), (
         "the range check reads the surfaces, then the recorded draws with their sequence number")
+    assert "cpu_surface_view_load(&s_cpu_surface_extents)!=extents)return -1;" in clear, (
+        "a range change during the range check gives no answer")
     assert backend.count(BOUNDARY) == 1, "the pump keeps the FIFO boundary for queued snapshot requests"
     assert CAPTURE in capture and "cpu_surface_service_ready();" in capture, (
         "each recorded draw registers its targets before the prompt service")
@@ -123,30 +125,51 @@ def record_failure(run):
 # (name, where, [(before, after), ...])
 MUTANTS = [
     ("serves-pending-draw", "prompt",
-     [("    for(u32 j=0;j<count;j++)if(cpu_surface_pending_overlaps(ranges[j].address,ranges[j].bytes))return 0;\n", "")]),
+     [("    if(targeted)return 0;\n", "")]),
     ("serves-superseded-generation", "prompt",
-     [("if(!cpu_surface_view_load(&v->ready) || first<begin || last>end || owners[j]++)return 0;",
+     [("if(!ready || first<begin || last>end || owners[j]++)return 0;",
        "if(first<begin || last>end || owners[j]++)return 0;")]),
     ("serves-partial-range", "prompt",
-     [("if(!cpu_surface_view_load(&v->ready) || first<begin || last>end || owners[j]++)return 0;",
-       "if(!cpu_surface_view_load(&v->ready) || owners[j]++)return 0;")]),
+     [("if(!ready || first<begin || last>end || owners[j]++)return 0;",
+       "if(!ready || owners[j]++)return 0;")]),
     ("serves-two-surfaces", "prompt",
-     [("if(!cpu_surface_view_load(&v->ready) || first<begin || last>end || owners[j]++)return 0;",
-       "if(!cpu_surface_view_load(&v->ready) || first<begin || last>end)return 0;")]),
+     [("if(!ready || first<begin || last>end || owners[j]++)return 0;",
+       "if(!ready || first<begin || last>end)return 0;")]),
     ("serves-during-update", "prompt",
-     [("        if(sequence&1)return 0;\n        int holds=0;\n", "        int holds=0;\n")]),
-    ("serves-during-list-change", "prompt", [("    if(pending&1)return 0;\n", "")]),
+     [("        if(sequence&1)return -1;\n        u64 begin=", "        u64 begin=")]),
+    ("serves-during-list-change", "prompt", [("    if(pending&1)return -1;\n", "")]),
     ("adjacent-below-overlaps", "prompt", [("if(first>=end || last<=begin)continue;", "if(first>=end || last<begin)continue;")]),
     ("adjacent-above-overlaps", "prompt", [("if(first>=end || last<=begin)continue;", "if(first>end || last<=begin)continue;")]),
     ("ignores-view-change", "prompt",
-     [("now[CPU_SURFACE_SNAPSHOT_SEQUENCES]==seen[CPU_SURFACE_SNAPSHOT_SEQUENCES] && now[CPU_SURFACE_SNAPSHOT_PENDING]==seen[CPU_SURFACE_SNAPSHOT_PENDING];",
-       "now[CPU_SURFACE_SNAPSHOT_PENDING]==seen[CPU_SURFACE_SNAPSHOT_PENDING];")]),
-    ("ignores-draw-change", "prompt", [(" && now[CPU_SURFACE_SNAPSHOT_PENDING]==seen[CPU_SURFACE_SNAPSHOT_PENDING];", ";")]),
-    ("ignores-table-change", "prompt",
-     [("    return cpu_surface_snapshot_clear(ranges,count,now) && now[CPU_SURFACE_SNAPSHOT_TABLE]==seen[CPU_SURFACE_SNAPSHOT_TABLE] &&\n",
-       "    return cpu_surface_snapshot_clear(ranges,count,now) &&\n")]),
+     [(" && now[CPU_SURFACE_SNAPSHOT_SEQUENCES]==seen[CPU_SURFACE_SNAPSHOT_SEQUENCES] ? 1 : -1;", " ? 1 : -1;")]),
+    ("ignores-range-change", "prompt",
+     [("    return now[CPU_SURFACE_SNAPSHOT_EXTENTS]==seen[CPU_SURFACE_SNAPSHOT_EXTENTS] && ", "    return ")]),
+    ("range-change-unpublished", "views",
+     [("    if(cpu_surface_view_load(&v->begin)!=begin || cpu_surface_view_load(&v->end)!=end)cpu_surface_extents_step();\n", "")]),
+    ("size-change-unpublished", "views",
+     [("    if(cpu_surface_view_load(&v->begin)!=begin || cpu_surface_view_load(&v->end)!=end)cpu_surface_extents_step();\n",
+       "    if(cpu_surface_view_load(&v->begin)!=begin)cpu_surface_extents_step();\n")]),
+    ("every-surface-counts", "prompt", [("        if(holds){sequences+=sequence;matched++;}\n",
+                                         "        sequences+=sequence;matched+=holds;\n")]),
+    ("every-draw-counts", "prompt",
+     [("    if(targeted)return 0;\n", "    if(targeted)return 0;\n    sequences+=pending;\n")]),
+    ("joins-over-a-gap", "prompt", [("if(begin>last || end<first)continue;", "if(begin>last+0x40 || end<first)continue;")]),
+    ("joined-target-loses-its-start", "prompt",
+     [("        if(begin<first)cpu_surface_view_store(&s_cpu_surface_pending[i].begin,begin);\n", "")]),
+    ("joined-target-loses-its-end", "prompt",
+     [("        if(end>last)cpu_surface_view_store(&s_cpu_surface_pending[i].end,end);\n", "")]),
+    ("neighbours-stay-apart", "prompt", [("if(begin>last || end<first)continue;", "if(begin>=last || end<=first)continue;")]),
+    ("repeated-target-published", "prompt",
+     [("    if(height && cpu_surface_pending_holds(address,address+(u64)pitch*height))return;\n", "")]),
+    ("larger-target-unpublished", "prompt",
+     [("cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}",
+       "cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && begin<cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}")]),
+    ("one-try", "fast", [("#define CPU_SURFACE_SNAPSHOT_TRIES 16\n", "#define CPU_SURFACE_SNAPSHOT_TRIES 1\n")]),
+    ("keeps-bytes-of-a-changed-read", "fast",
+     [("        clear=cpu_surface_snapshot_recheck(ranges,count,seen);\n        if(!clear)goto queued;\n",
+       "        clear=cpu_surface_snapshot_recheck(ranges,count,seen);\n        if(!clear)goto queued;\n        clear=1;\n")]),
     ("ignores-switch", "fast", [(SWITCH_OFF, "")]),
-    ("no-recheck", "fast", [(RECHECK, "")]),
+    ("no-recheck", "fast", [(RECHECK, "    }\n")]),
     ("wrong-byte-range", "fast",
      [("vm_base+ranges[i].address,bytes+ranges[i].output_offset", "vm_base+ranges[i].address+1,bytes+ranges[i].output_offset")]),
     ("wrong-output-offset", "fast", [("bytes+ranges[i].output_offset,ranges[i].bytes,&copied)", "bytes+i,ranges[i].bytes,&copied)")]),
