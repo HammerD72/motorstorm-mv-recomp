@@ -47,7 +47,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE rsx_d3d12_depth_handle(
  * The caller prepares every draw first. A later size request in that batch
  * can then grow a surface without discarding commands or changing its slot.
  * width and height are pixels of the title. A surface has one scale: a request
- * with another one makes it again, without its contents. */
+ * with another one makes it again, without its contents, in the size asked for. */
 static HRESULT rsx_d3d12_depth_prepare_scaled(rsx_d3d12_depth_cache* cache,
     ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t step,
     uint32_t offset, uint32_t width, uint32_t height, rsx_res_scale scale, uint32_t* out_slot)
@@ -79,6 +79,7 @@ static HRESULT rsx_d3d12_depth_prepare_scaled(rsx_d3d12_depth_cache* cache,
         if (changes++ < 8)
             fprintf(stderr, "[D3D12DEPTH] offset=%08X %ux%u: scale %u/%u becomes %u/%u\n", offset,
                 surface->width, surface->height, surface->scale.num, surface->scale.den, scale.num, scale.den);
+        surface->width = surface->height = 0;   /* the room of an unscaled surface, times the scale, would only cost memory */
     }
     if (surface->width > width) width = surface->width;
     if (surface->height > height) height = surface->height;

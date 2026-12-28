@@ -6778,7 +6778,8 @@ give the size of the host resource.
   (`rsx_res_scale_picture`: both sides are sides of the display or twice that,
   and the target is no square), else 1. A colour target and its depth buffer
   always have the same scale. A depth buffer that is used with another scale is
-  made again and logged: `[D3D12DEPTH] ... scale 1/1 becomes 2/1`.
+  made again, in the size asked for, and logged: `[D3D12DEPTH] ... scale 1/1
+  becomes 2/1`.
 - The viewport is multiplied by the scale of the bound target, and the scissor
   covers every pixel that it touches.
 - Texture coordinates stay as they are: they are fractions, and the texel-space

@@ -164,6 +164,7 @@ FRAME_MUTANTS = {
     'window position of the host': ('rsx_d3d12_backend.c', 'if (wpos && rsx_fp_apply_wpos_scale(', 'if (0 && rsx_fp_apply_wpos_scale('),
     'one pipeline for both window positions': ('rsx_d3d12_backend.c', 'if (wpos) alpha_key |= rsx_res_scale_quarters(wpos_scale) << 8;', ''),
     'depth without the scale': ('rsx_d3d12_backend.c', 'const rsx_res_scale scale = dr_scale(dr);\n        if', 'const rsx_res_scale scale = rsx_res_scale_one();\n        if'),
+    'a depth buffer that keeps its old size': ('rsx_d3d12_depth.h', '        surface->width = surface->height = 0;', '        ;'),
     'shadow map without the scale': ('rsx_d3d12_backend.c', 'return s_d3d.shadow_scale;', 'return rsx_res_scale_one();'),
     'packed depth from the wrong pixel': ('rsx_d3d12_native_depth.inc', 'uint2 at=(p.xy*2+1)*scale.x/(scale.y*2);', 'uint2 at=p.xy;'),
     'first fill without the scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, scale))',
@@ -275,7 +276,7 @@ def main():
                     index, (name, edit) = item
                     work = root / f'mutant{index}'
                     mutant = build_frames(environment, work, overlay(work, edit))
-                    return name, any(run_frames(environment, mutant, work, scale) for scale in SCALES[2:3])
+                    return name, any(run_frames(environment, mutant, work, scale) for scale in (SCALES[2], SCALES[0]))
                 with ThreadPoolExecutor(4) as pool:
                     for name, caught in pool.map(one, enumerate(FRAME_MUTANTS.items())):
                         assert caught, 'accepted: ' + name
