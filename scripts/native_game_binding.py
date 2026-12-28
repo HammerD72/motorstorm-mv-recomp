@@ -128,16 +128,16 @@ TIME_MODE_VALUES = Contract(PRODUCTION.elf_sha256,
 # 0x1DDF7C, Steering::setBikeSteering 0x653AA8 and
 # Weightshift::CalculateNewCMPos 0x656C00 in unit 003.
 RIDER_APPLY_RAGDOLL = Contract(PRODUCTION.elf_sha256,
-    'dec07228dd1db8d44cd29972dcbf8e4f13014c43a254e52765be266b1b2cce3f',
+    '55db6d92668532fa6bc31f9d12e4bb24836425cc932a2725a524f9b797476b63',
     'func_00237FC4', 'game_original_rider_apply_ragdoll', 'motorstorm_rider_apply_ragdoll')
 RIDER_FALL = Contract(PRODUCTION.elf_sha256,
-    '552163e94f6712f415e332aa8d78d2777de9a3489d99e66620f8d5d6132b3511',
+    'e4ee58d54f3f5521cf2e1638ed1023c9641524b430aafa6402720140b0c29be5',
     'func_00240584', 'game_original_rider_fall', 'motorstorm_rider_fall')
 BIKE_STEERING = Contract(PRODUCTION.elf_sha256,
-    '3839ed74b4d21bbe57052cec0fd55082f657b0b51c6955eaf9af01cc2923a617',
+    '0fa07a21088a11a6531c28bd62a4e46ba3576003bc172efc2a874e4d26b8d74a',
     'func_00653AA8', 'game_original_bike_steering', 'motorstorm_bike_steering')
 WEIGHT_SHIFT = Contract(PRODUCTION.elf_sha256,
-    'c59aef73f17127ce2cb8713944ac3940ee757672dfb62c6ca7399cc672467e6c',
+    '21150cc8e9f53fbde4ec7b868120e65c155b665328560ac00c7fc0a432e504b8',
     'func_00656C00', 'game_original_weight_shift', 'motorstorm_weight_shift')
 STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
     'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
@@ -161,7 +161,7 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
     '43165da9c04798857b26a3e8b52dc6249413f9437651a2a64730662cbd8afa2a',
     'func_00216F1C', 'game_original_vehicle_camera', 'motorstorm_vehicle_camera')
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
-    '6455eea2787647c39c62e67af330ff92443fd83b7cfdd00f55fa18ee9a177681',
+    '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
 # hkCamLocator::GetLocationAndOrientation 0x202404 in unit 000.
 CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,

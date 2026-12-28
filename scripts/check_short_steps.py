@@ -22,6 +22,7 @@ std::uint8_t vm_read8(std::uint64_t address);
 std::uint32_t vm_read32(std::uint64_t address);
 std::uint64_t vm_read64(std::uint64_t address);
 void vm_write32(std::uint64_t address, std::uint32_t value);
+void vm_write8(std::uint64_t address, std::uint8_t value);
 """
 # The rates of the two filters of the console: ln 0.9 and ln 0.8 per 1/60 s.
 STEER, PULL = -6.32163, -13.38861
@@ -56,6 +57,11 @@ MUTANTS = {
     "shake impact per call": ("short_steps.cpp", "std::pow(impactAfter / impact, frames)", "(impactAfter / impact)"),
     "shake daze per call": ("short_steps.cpp", "daze - frames * (daze - dazeAfter)", "dazeAfter"),
     "shake strength per call": ("short_steps.cpp", "(strength - impact) * std::pow(part, frames)", "(strength - impact) * part"),
+    "shake strength without a vehicle": ("short_steps.cpp", "    if (readFloat(self + strengthOffset) == given) writeFloat(self + strengthOffset, static_cast<float>(strength));\n", ""),
+    "no line for a full table of vehicles": ("short_steps.cpp", 'if (turn == 64) warnFull("vehicles", 64);', ""),
+    "a line for each vehicle of a full table": ("short_steps.cpp", 'if (turn == 64) warnFull', 'if (turn >= 64) warnFull'),
+    "no line for a full table of riders": ("short_steps.cpp", 'if (used == maxRiders && !turn) warnFull', 'if (0) warnFull'),
+    "a line for each rider of a full table": ("short_steps.cpp", 'if (used == maxRiders && !turn) warnFull', 'if (used == maxRiders) warnFull'),
     "shake phase without a vehicle": ("short_steps.cpp", "        if (readFloat(self + phaseOffset + 4 * i) == phase[i]) continue;\n", ""),
     "gravity of the half step": ("short_steps.cpp", "const double step = 2.0 * ctx->fpr[1];", "const double step = ctx->fpr[1];"),
     "gravity of the whole frame": ("short_steps.cpp", "9.81 * (consoleFrame - step) / 2)", "9.81 * (consoleFrame - step))"),
@@ -70,7 +76,11 @@ MUTANTS = {
     "AI without the rest": ("short_steps.cpp", "step ? aiClock.owed - 1.0 : 0.0", "step ? 0.0 : 0.0"),
     "AI with the time of a frame": ("short_steps.cpp", "aiClock.stepUs = aiClock.elapsedUs", "aiClock.stepUs = step"),
     "AI in race time": ("short_steps.cpp", "aiClock.owed += consoleFrames()", "aiClock.owed += static_cast<double>(step) * 30e-6"),
-    "AI rests in one half": ("short_steps.cpp", "if (!aiClock.rests) runAi(ctx, game_original_ai_race_update)", "runAi(ctx, game_original_ai_race_update)"),
+    "AI rests in one half": ("short_steps.cpp", "        waits = waits || pressed;\n        return;\n", "        waits = waits || pressed;\n"),
+    "a press between two runs lost": ("short_steps.cpp", "waits = waits || pressed;", "waits = false;"),
+    "a press seen again": ("short_steps.cpp", "    waits = false;\n    if (gives)", "    if (gives)"),
+    "a press stays": ("short_steps.cpp", "    if (gives) vm_write8(press, 0);\n", ""),
+    "eye keeps the offset of another view": ("short_steps.cpp", "if (vm_read32(eyeMode) == mode) followEye", "if (vm_read32(eyeMode) == mode || true) followEye"),
     "AI rests in a pause": ("short_steps.cpp", "aiClock.rests = step && aiClock", "aiClock.rests = aiClock"),
     "AI time after the run": ("short_steps.cpp", "    original(ctx);\n    aiStepUs = 0;\n", "    original(ctx);\n"),
     "AI time of each clock": ("short_steps.cpp", "if (aiStepUs && static_cast<std::uint32_t>(ctx->gpr[3]) == mainStepAddress())", "if (aiStepUs)"),
@@ -78,8 +88,17 @@ MUTANTS = {
     "camera speed per call": ("short_steps.cpp", "? value / frames", "? value * 1.0"),
     "camera filter per call": ("short_steps.cpp", "1.0 - std::pow(1.0 - value, frames)", "value"),
     "camera numbers stay": ("short_steps.cpp", "vm_write32(cameraNumbers[i].address, before[i])", "if (i) vm_write32(cameraNumbers[i].address, before[i])"),
-    "camera numbers twice": ("short_steps.cpp", "cameraFollowTime() && !inside ?", "(static_cast<void>(inside), cameraFollowTime()) ?"),
-    "camera of a pause": ("short_steps.cpp", "frames == 1.0 || frames <= 0.0", "frames == 1.0"),
+    "camera numbers twice": ("short_steps.cpp", "= inside ? 1.0 : cameraFrames();", "= inside && !ctx ? 1.0 : cameraFrames();"),
+    "camera of a long frame": ("short_steps.cpp", "std::min(consoleFrames(), 1.0) : 1.0; }", "consoleFrames() : 1.0; }"),
+    "camera of a pause": ("short_steps.cpp", "frames = realFrames();", "frames = 0.0 * realFrames();"),
+    "camera of a pause without time": ("short_steps.cpp", "    if (frames == 1.0 || frames <= 0.0) {\n", "    if (frames == 1.0) {\n"),
+    "camera of a long pause frame": ("short_steps.cpp", "* 1e-6 / consoleFrame, 1.0)", "* 1e-6 / consoleFrame, 100.0)"),
+    "eye by the way per call": ("short_steps.cpp", " - floatOf(before.place[i])) / frames", " - floatOf(before.place[i])) / 1.0"),
+    "eye damped per call": ("short_steps.cpp", "kept = std::pow(damping, frames)", "kept = damping"),
+    "eye as in the game": ("short_steps.cpp", " == mode) followEye(before, valid);", " == mode && !ctx) followEye(before, valid);"),
+    "eye on one axis": ("short_steps.cpp", "writeFloat(eyeOffset + 4 * i,", "if (!i) writeFloat(eyeOffset + 4 * i,"),
+    "eye without a place before": ("short_steps.cpp", "const double way = valid ?", "const double way = valid || true ?"),
+    "eye of another view": ("short_steps.cpp", " || !std::memcmp(&before, &after, sizeof(after))) return;", ") return;"),
     "camera of one mode": ("short_steps.cpp", "runCamera(ctx, game_original_vehicle_camera)", "game_original_vehicle_camera(ctx)"),
     "camera without the way in": ("short_steps.cpp", ", {0x100622D8, CameraNumber::step}", ""),
     "camera without the crash": ("short_steps.cpp", ", {0x100622E0, CameraNumber::part}", ""),
@@ -94,6 +113,7 @@ MUTANTS = {
     "path of another camera": ("camera_path.h", "entry.locator == locator && place ==", "(entry.locator || locator) && place =="),
     "path keeps the place of the game": ("short_steps.cpp", "if (place != before) writeFloat(", "if (place > before) writeFloat("),
     "path of each mode": ("short_steps.cpp", "vm_read32(locator) == pathMode", "vm_read32(locator) <= pathMode"),
+    "gravity as a part of the set": ("short_steps.cpp", 'readSwitch("MS_VEHICLE_GRAVITY_TIME")', 'readCorrection("MS_VEHICLE_GRAVITY_TIME")'),
     "set without its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) || true ? name : "MS_SHORT_STEPS"'),
     "set over its members": ("step_smooth.h", 'std::getenv(name) ? name : "MS_SHORT_STEPS"', 'std::getenv(name) && !std::getenv("MS_SHORT_STEPS") ? name : "MS_SHORT_STEPS"'),
     "step is the frame": ("step_smooth.h", "const double step = meanUs +", "const double step = frame +"),
@@ -236,6 +256,8 @@ def main():
                        f"AI runs at {rate} {slow}: {text}")
                 expect(ai["swing"][0] < 0.12 or rate == "20", f"AI steering at {rate} {slow}: {text}")
                 expect(-1e-6 < ai["lag"][0] < 0.04 and ai["other"] == [1] and ai["pause"] == [5, 1], f"AI time at {rate} {slow}: {text}")
+                expect(ai["press"][0] > 4 and ai["press"][0] - 1 <= ai["press"][1] <= ai["press"][0] and ai["press"][2] == 1,
+                       f"presses of SELECT at {rate} {slow}: {text}")
         expect(float(run(exe, "ai", "175")[1].split()[1]) > 0.3, "the model of the AI swings without the switch")
         for rate in ("30", "20"):
             on, off = (run(exe, "ai", rate, MS_AI_TICK=switch)[1] for switch in "10")
@@ -245,7 +267,7 @@ def main():
         def camera(*arguments, **values):
             seen = {}
             for line in run(exe, "camera", *arguments, **values)[1].splitlines():
-                seen.setdefault(line.split()[0], []).append([float(v) for v in line.split()[1:]])
+                seen.setdefault(line.split()[0], []).append([float(v.replace("(ind)", "")) for v in line.split()[1:]])
             return seen
         console = camera("30")
         worst = lambda seen: max(abs(a[0] - b[0]) for a, b in zip(seen["gap"], console["gap"], strict=True))
@@ -256,10 +278,23 @@ def main():
                 expect(close(seen["way"][0][0], 132, 0.05), f"way of the camera at {rate} {slow}: {seen['way']}")
                 expect(all(close(a, b, 0.01 * b + 1e-4) for a, b in zip(seen["filters"][0], console["filters"][0])),
                        f"filters of the camera at {rate} {slow}: {seen['filters']} {console['filters']}")
-                expect(seen["kept"] == [[1]] and seen["pause"] == [[0.016667]], f"numbers of the camera at {rate} {slow}")
+                pause = {"60": 0.008333, "175": 0.002857}.get(rate)
+                expect(seen["kept"] == [[1]] and seen["pause"][1:] == [[0.016667], [0.016667]]
+                       and (pause is None or abs(seen["pause"][0][0] - pause) < 3e-6), f"numbers of the camera at {rate} {slow}: {seen['pause']}")
+                eye = max(abs(a[0] - b[0]) for a, b in zip(seen["eye"], camera("30", *slow)["eye"], strict=True))
+                expect(eye < (0.1 if rate == "uneven" else 0.06) and close(seen["eye"][13][0], 3 / 7 * (0.25 if slow else 1), 0.01)
+                       and all(close(a, b, 0.05) for a, b in zip(seen["axes"][0], (5, 9))),
+                       f"eye on a bike at {rate} {slow}: {eye:.3f} m {seen['eye'][13]} {seen['axes']}")
+                expect(seen["back"] == [[0], [0], [0]], f"eye after a look back at {rate} {slow}: {seen['back']}")
+                expect(seen["other"] == [[1]] and (rate == "uneven" or close(seen["start"][0][0], 0.3 ** (30 / int(rate)), 1e-3)),
+                       f"eye at the start at {rate} {slow}: {seen['start']} {seen['other']}")
                 expect(rate == "uneven" or abs(seen["fixed"][0][0] * int(rate) - 0.5) < 2e-3, f"fixed camera at {rate} {slow}: {seen['fixed']}")
         expect(worst(camera("175")) > 0.6, f"camera without the switch: {worst(camera('175')):.3f} m")
+        expect(camera("175")["eye"][13][0] < 0.1, "the eye on a bike stays back without the switch")
         expect(camera("30", MS_CAMERA_FOLLOW_TIME="1") == console, "camera at 30")
+        # Below 30 frames per second the camera is the one of the game: a longer step lets its first spring swing up.
+        for slow in ((), ("slow",)):
+            expect(camera("20", *slow, MS_CAMERA_FOLLOW_TIME="1") == camera("20", *slow), f"camera at 20 {slow}")
         # A camera on a path: 10 s are 300 places, and no step is longer than the 1 of
         # the game. At 20 frames per second and in a stall it stays behind, as in the game.
         for rate in ("30", "60", "175", "uneven", "20"):
@@ -269,13 +304,19 @@ def main():
             expect(all(abs(v - way) < 0.5 for v in path["way"]) and path["largest"][0] <= 1.001, f"path at {rate}: {text}")
             expect(path["stall"] == [1] and path["still"] == [0] and path["jump"] == [7] and path["rest"] == [7]
                    and path["other"] == [8] and path["even"] == [0.25] and path["hook2"] == [1, 0.24, 1] and path["hook1"] == [1, 1, 1], f"path at {rate}: {text}")
-        # The switch of the set: each correction without a value of its own.
+        # A full table tells it once, and the speed that a vehicle gets is taken back.
+        code, text, log = run(exe, "crowd", MS_VEHICLE_GRAVITY_TIME="1", MS_RIDER_FALL_TIME="1")
+        expect(code == 0 and text == "speed 1.0000\n", f"crowd: {code} {text}")
+        expect(re.findall(r"more than (\d+ \w+)", log) == ["64 vehicles", "32 riders"], f"full tables: {log}")
+        # The switch of the set: each correction without a value of its own, but not the forces on a vehicle.
         for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
-                           ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"), ("rest", "MS_VEHICLE_GRAVITY_TIME"),
+                           ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"),
                            ("ai", "MS_AI_TICK"), ("camera", "MS_CAMERA_FOLLOW_TIME"), ("path", "MS_CAMERA_PATH_TIME")):
             alone, both, none, off = (run(exe, mode, "175", **values)[1] for values in (
                 {name: "1"}, {"MS_SHORT_STEPS": "1"}, {}, {"MS_SHORT_STEPS": "1", name: "0"}))
             expect(alone == both != none == off, f"MS_SHORT_STEPS and {name}")
+        alone, both, none = (run(exe, "rest", "175", **values)[1] for values in ({"MS_VEHICLE_GRAVITY_TIME": "1"}, {"MS_SHORT_STEPS": "1"}, {}))
+        expect(alone != both == none, "MS_SHORT_STEPS changes a force")
         code, text, _ = run(exe, "smooth")
         largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
         # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.

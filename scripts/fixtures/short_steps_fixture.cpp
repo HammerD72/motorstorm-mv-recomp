@@ -36,16 +36,22 @@ static unsigned stores = 0;
 // The numbers of the cameras in the data of the ELF.
 static std::map<std::uint32_t, std::uint32_t> numbers;
 
-std::uint8_t vm_read8(std::uint64_t address) { return memory[address]; }
-// The step of T1, or the step in the time mode at 0x1400.
-static std::uint64_t mode_step = 0;
-std::uint64_t vm_read64(std::uint64_t address) { return address == 0x1400 ? mode_step : main_step; }
+std::uint8_t vm_read8(std::uint64_t address) {
+    return address >= 0x10000000 ? static_cast<std::uint8_t>(numbers.at(static_cast<std::uint32_t>(address))) : memory[address];
+}
+// The step of T1, that of T3 at 0x1EA0, or the step in the time mode at 0x1400.
+static std::uint64_t mode_step = 0, real_step = 0;
+std::uint64_t vm_read64(std::uint64_t address) { return address == 0x1400 ? mode_step : address == 0x1EA0 ? real_step : main_step; }
 std::uint32_t vm_read32(std::uint64_t address) {
     if (address == 0xE829CC) return 0x1F00;
     if (address >= 0x10000000) return numbers.at(static_cast<std::uint32_t>(address));
     std::uint32_t value = 0;
     std::memcpy(&value, memory + address, sizeof(value));
     return value;
+}
+void vm_write8(std::uint64_t address, std::uint8_t value) {
+    ++stores;
+    memory[address] = value;
 }
 void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++stores;
@@ -153,6 +159,8 @@ static double seconds_of(std::uint32_t address) {
 static double ai_seconds = 0;
 static unsigned ai_runs[2] = {};
 static bool ai_other = true;
+static unsigned ai_presses = 0; // runs that saw a press of SELECT
+static std::uint32_t select() { return vm_read32(0x1F00) + 0x1EC; }
 void game_original_ai_race_pre_update(ppu_context*) {
     ai_seconds += seconds_of(t1());
     ai_other = ai_other && seconds_of(0x80) == 7.0;
@@ -165,6 +173,7 @@ void game_original_ai_race_update(ppu_context* ctx) {
     put(self + 0x78, error);
     ai_seconds += seconds_of(t1());
     ++ai_runs[1];
+    ai_presses += memory[select()] != 0;
 }
 
 // The chase camera: the two springs of UpdateFinalChaseCamera on one axis, and the
@@ -200,7 +209,29 @@ void game_original_vehicle_camera(ppu_context* ctx) {
 static double seen_place = 0;
 void game_original_camera_location(ppu_context* ctx) { seen_place = get(ctx->gpr[3] + 0x20); }
 static double fixed_step = 0;
-void game_original_fixed_camera(ppu_context*) { fixed_step = number(0x10007170); }
+// The view from a bike: `eye_base` is the place of the bike, eye_place the place of the eye.
+static double eye_base = 0;
+static bool on_bike = false;
+static std::uint32_t view = 0; // another number: a look back
+static void number(std::uint32_t address, double wide) {
+    const float value = static_cast<float>(wide);
+    std::memcpy(&numbers.at(address), &value, sizeof(value));
+}
+void game_original_fixed_camera(ppu_context*) {
+    fixed_step = number(0x10007170);
+    if (numbers.at(0x10139A14) != view) { // ResetFixedCamera
+        numbers.at(0x10139A14) = view;
+        numbers.at(0x10139A10) = 0;
+        for (std::uint32_t i = 0; i < 12; i += 4) number(0x10139A00 + i, 0.0);
+    }
+    if (view) return;
+    for (std::uint32_t i = 0; on_bike && i < 12; i += 4) {
+        const double eye = (1 + i) * eye_base + number(0x10139A00 + i), offset = number(0x10139A00 + i);
+        number(0x10139A00 + i, number(0x1006225C) * (offset + (numbers.at(0x10139A10) ? eye - number(0x101399F0 + i) : 0.0)));
+        number(0x101399F0 + i, eye);
+    }
+    if (on_bike) numbers.at(0x10139A10) = 1;
+}
 
 // GameVehicleAction: the velocity of the body goes to the vehicle and back.
 constexpr std::uint32_t action = 0x2000, other = 0x2100, vehicle = 0x3000, body = 0x5000;
@@ -456,9 +487,12 @@ int main(int argc, char** argv) {
         put(target + 0x74, 0.0);
         put(target + 0x78, 1.0);
         double time = 0, speed = 0, swing = 0, race = 0;
-        bool outside = true;
+        bool outside = true, kept = true;
+        unsigned presses = 0;
         for (unsigned i = 0; time < 6.0; ++i) {
             const double wall = frame(rate, i);
+            memory[select()] = i % 23 == 4; // the pad update: 1 in the frame of a press
+            presses += memory[select()];
             main_step = static_cast<std::uint64_t>(1e6 * slow * wall + 0.5);
             // The vehicle keeps the last steering. The time of the test is the wall time.
             speed -= get(target + 0x74) * wall;
@@ -472,9 +506,11 @@ int main(int argc, char** argv) {
             outside = outside && std::fabs(seconds_of(t1()) - static_cast<double>(main_step) * 1e-6) < 1e-7;
             ctx.gpr[3] = target;
             motorstorm_ai_race_update(&ctx);
+            kept = kept && memory[select()] == (i % 23 == 4);
         }
         std::printf("swing %.4f\nlag %.4f\nruns %u %u\nother %d\n", swing, race - ai_seconds / 2, ai_runs[0], ai_runs[1],
                     ai_other && outside);
+        std::printf("press %u %u %d\n", presses, ai_presses, kept);
         // A pause: the AI runs in each frame, without time.
         const unsigned before = ai_runs[1];
         main_step = 0;
@@ -492,7 +528,9 @@ int main(int argc, char** argv) {
         const std::map<std::uint32_t, float> start = {
             {0x10007170, 1.0f / 60}, {0x10007174, 1.0f / 60}, {0x10007178, 1.0f / 60}, {0x1000717C, 1.0f / 60},
             {0x10007180, 60.0f}, {0x10007184, 60.0f}, {0x10007188, 60.0f}, {0x1000718C, 60.0f},
-            {0x100622D4, 0.1f}, {0x100622D8, 1.0f}, {0x100622DC, 0.2f}, {0x100622E0, 0.1f}, {0x101398C0, 0.05f}, {0x10139898, 0.05f}};
+            {0x100622D4, 0.1f}, {0x100622D8, 1.0f}, {0x100622DC, 0.2f}, {0x100622E0, 0.1f}, {0x101398C0, 0.05f}, {0x10139898, 0.05f},
+            {0x10139A00, 0.0f}, {0x10139A04, 0.0f}, {0x10139A08, 0.0f}, {0x101399F0, 0.0f}, {0x101399F4, 0.0f}, {0x101399F8, 0.0f},
+            {0x10139A10, 0.0f}, {0x10139A14, 0.0f}, {0x1006225C, 0.3f}};
         for (const auto& [address, value] : start) std::memcpy(&numbers[address], &value, sizeof(value));
         const auto first = numbers;
         // The vehicle weaves by 1.5 m to each side.
@@ -515,11 +553,47 @@ int main(int argc, char** argv) {
         }
         std::printf("way %.3f\nfilters %.5f %.5f %.5f %.5f\nkept %d\nfixed %.6f\n", chase.distance, chase.filter * 100, chase.bonnet * 100,
                     chase.crash * 1e12, chase.crash2 * 1e6, first == numbers, fixed_step);
-        // A pause runs with the numbers of the game.
+        // A pause: by real time, and by the numbers of the game without it.
         main_step = 0;
         ppu_context ctx{};
+        for (const double real : {frame(rate, 0), 1.0, 0.0}) {
+            real_step = static_cast<std::uint64_t>(1e6 * real + 0.5);
+            motorstorm_fixed_camera(&ctx);
+            std::printf("pause %.6f\n", fixed_step);
+        }
+        // The view from a bike: 1.5 s at 30 m/s, then 0.2 s to 5 m/s.
+        on_bike = true;
+        double last = 0;
+        time = 0, next = 0.1;
+        for (unsigned i = 0; time < 3.0 - 1e-9; ++i) {
+            const double wall = std::min(frame(rate, i), 3.0 - time);
+            main_step = static_cast<std::uint64_t>(1e6 * slow * wall + 0.5);
+            if (main_step < 100) break;
+            const double middle = time + wall / 2;
+            time += wall;
+            eye_base += slow * wall * (middle < 1.5 ? 30.0 : middle < 1.7 ? 30.0 - 125.0 * (middle - 1.5) : 5.0);
+            motorstorm_fixed_camera(&ctx);
+            const double offset = number(0x10139A00);
+            for (; next <= time + 1e-9 && next < 2.95; next += 0.1)
+                std::printf("eye %.4f\n", last + (offset - last) * (1.0 - (time - next) / wall));
+            last = offset;
+        }
+        std::printf("axes %.4f %.4f\n", number(0x10139A04) / number(0x10139A00), number(0x10139A08) / number(0x10139A00));
+        // A look back: the offset starts at 0 in both frames that change the view.
+        for (const std::uint32_t next_view : {1u, 1u, 0u}) {
+            view = next_view;
+            motorstorm_fixed_camera(&ctx);
+            std::printf("back %.4f\n", number(0x10139A00));
+        }
+        // The first call has no place before it. A view without the bike leaves the offset.
+        numbers.at(0x10139A10) = 0;
+        number(0x10139A00, 1.0);
         motorstorm_fixed_camera(&ctx);
-        std::printf("pause %.6f\n", fixed_step);
+        std::printf("start %.4f\n", number(0x10139A00));
+        on_bike = false;
+        number(0x10139A00, 1.0);
+        motorstorm_fixed_camera(&ctx);
+        std::printf("other %.4f\n", number(0x10139A00));
     } else if (mode == "path") {
         // Two cameras on a path: the update adds 1 per call. 10 s of the console are 300
         // places. The first gets the even step of the race, the second the time only.
@@ -589,8 +663,38 @@ int main(int argc, char** argv) {
         std::printf("pause %d\n", std::memcmp(kept.data() + 0x14, memory + shake + 0x14, 0x10) ? 1 : 0);
         shake_vehicle = false;
         main_step = 5700;
-        motorstorm_camera_shake(&ctx);
-        std::printf("none %d\n", std::memcmp(kept.data() + 0x14, memory + shake + 0x14, 0x10) ? 1 : 0);
+        // Phases, their steps, strength, impact and daze stay as they are.
+        const std::vector<std::uint8_t> rest(memory + shake, memory + shake + 0x60);
+        for (int i = 0; i < 3; ++i) motorstorm_camera_shake(&ctx);
+        std::printf("none %d\n", std::memcmp(rest.data() + 0x14, memory + shake + 0x14, 0x3C) ? 1 : 0);
+    } else if (mode == "crowd") {
+        // More vehicles than places, and more riders. A bike of the start is a new one then.
+        rider();
+        put(body + 0x184, 1.0);
+        for (int pass = 0; pass < 3; ++pass)
+            for (std::uint32_t i = 0; i < 70; ++i) {
+                const std::uint32_t self = 0x2000 + 0x10 * i;
+                word(self + 4, vehicle);
+                word(self + 8, body);
+                ppu_context ctx{};
+                ctx.gpr[3] = self;
+                ctx.fpr[1] = 0.003;
+                motorstorm_vehicle_phase3(&ctx);
+                motorstorm_vehicle_phase7(&ctx);
+            }
+        std::printf("speed %.4f\n", get(body + 0x184));
+        for (int pass = 0; pass < 3; ++pass)
+            for (std::uint32_t i = 0; i < 40; ++i) {
+                const std::uint32_t self = 0x3000 + 0x90 * i;
+                std::memcpy(memory + self, memory + controller, 0x90);
+                put(chest + 0x180, 5.0);
+                ppu_context ctx{};
+                ctx.gpr[3] = self;
+                ctx.gpr[5] = target;
+                ctx.fpr[1] = 0.006;
+                ctx.fpr[2] = 1e9;
+                motorstorm_rider_fall(&ctx);
+            }
     } else if (mode == "smooth") {
         // Uneven frames, three stalls of 40 ms, another rate, a pause.
         step_smooth::Smoother smoother;
