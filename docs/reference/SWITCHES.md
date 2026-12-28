@@ -809,7 +809,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_FP_DEPTH_EXPORT` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:467 |  | `docs/OPERATIONS.md` |
 | `RSX_FXC_THREADS` | env | vendor/ps3recomp/libs/video/rsx_shader_pool_backend.h:28 |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2192 |  | `docs/VENDOR.md` |
-| `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1204 |  | `docs/VENDOR.md` |
+| `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1212 |  | `docs/VENDOR.md` |
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1438 |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:1246 |  |  |
 | `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2031 |  |  |

@@ -1181,6 +1181,14 @@ static HWND create_window(u32 width, u32 height, const char* title)
  * D3D12 initialization
  * -----------------------------------------------------------------------*/
 
+/* The host can change vsync while the title runs. It says so before the
+ * backend starts, because only a new swap chain can allow tearing; the flag
+ * changes nothing while vsync is on. rsx_d3d12_set_vsync takes effect at the
+ * next Present. */
+static int s_vsync_can_change;
+void rsx_d3d12_allow_vsync_change(void) { s_vsync_can_change = 1; }
+void rsx_d3d12_set_vsync(int on) { s_d3d.vsync = on != 0; }
+
 /* RSX_HEADLESS: offscreen rendering without a Win32 window or DXGI swap chain.
  * Unset, empty, or "0" keeps the windowed default; exact "1" selects headless
  * offscreen mode; any other nonempty value is rejected during initialization. */
@@ -1214,14 +1222,6 @@ static int rsx_headless_read_once(int* out_headless)
     *out_headless = s_headless;
     return 0;
 }
-
-/* The host can change vsync while the title runs. It says so before the
- * backend starts, because only a new swap chain can allow tearing; the flag
- * changes nothing while vsync is on. rsx_d3d12_set_vsync takes effect at the
- * next Present. */
-static int s_vsync_can_change;
-void rsx_d3d12_allow_vsync_change(void) { s_vsync_can_change = 1; }
-void rsx_d3d12_set_vsync(int on) { s_d3d.vsync = on != 0; }
 
 /* RSX_VSYNC: host Present sync policy. Unset, empty, or "1" enables vsync
  * (default); exact "0" disables vsync and enables tearing when supported;
