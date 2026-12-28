@@ -21,6 +21,14 @@ repository has no licence file. Adapted here:
   float operations outside the host range, four lanes at a time in doubles
   (from `ext_fma` in `runtime/include/kz/spu_ops.h`, commit `f6c74677`).
 
+## Screen capture after a draw drain (#430)
+
+Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
+The Deck capture missed four presents when the last batch had no draws.
+Two new recordings each contained all 240 presents. One included two
+presents with draws only in earlier batches. This changes capture selection,
+not game speed.
+
 ## Sprint base of the frame-time work (2026-11-26)
 
 Each sprint branch of the frame-time work starts from fork branch
@@ -4508,7 +4516,11 @@ against 69.2 ms. No launch exited early (32 of 32).
 
 ## vsldoi without a store buffer stall in the curated lifter
 
-Game source commit: this branch. Not in the fork. `vsldoi` takes 16 bytes at
+Game source: HammerD72's #574 (`37f2be64`). The matching fork port is
+`robbe1912/ps3recomp` branch `perf/574-vsldoi`, commit
+`1e009966aa8c2a5bef43a9d179d645a254b6d517` on `combined` (`adbfef70`).
+The fork lacks the other whole-vector helpers. It uses a separate SIMD guard.
+The game version shares the guard with `ppu_vx_perm`. `vsldoi` takes 16 bytes at
 offset SH from `vA||vB`. The lifter wrote both sources to a 32-byte buffer and
 read 16 bytes across them. A load that needs bytes of two stores cannot take
 them from the store buffer: it waits until both stores are in the L1 cache.

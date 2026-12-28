@@ -14,7 +14,6 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
-#include <utility>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <tmmintrin.h>
 #endif
@@ -231,11 +230,10 @@ template<class T> void native_commit_array(std::uint32_t address,const Array<T>&
     static_assert(sizeof(T)%4==0);
     copy_words(reinterpret_cast<const unsigned char*>(values.data()),vm_base+address,values.size()*sizeof(T));
 }
-struct NativeWork {unsigned dirty=0;unsigned long long nodes=0;std::vector<Snapshot> pending;};
+struct NativeWork {unsigned dirty=0;unsigned long long nodes=0;};
 struct Guard{std::uint32_t object;unsigned char active,dirty,topology;};
 struct Span{std::uint64_t first,last;bool write;};
-// The working memory of native_scene. native_scene does not call guest code,
-// so a thread never has two calls in progress.
+// Each pending snapshot reads arrays in this workspace's scratch memory.
 struct Workspace {
     Scratch scratch;
     std::vector<Guard> guards;
@@ -243,13 +241,12 @@ struct Workspace {
     std::vector<Span> spans;
     std::vector<std::uint64_t> order;
 };
-NativeWork native_scene(std::uint32_t list,bool commit) {
+NativeWork native_scene(std::uint32_t list,Workspace& workspace,bool commit) {
     range(list,112);
     const auto first=vm_read32(list+20),end=vm_read32(list+92),table=vm_read32(list+96);
     if(first>=end)return {};
     if(end>262144)throw std::out_of_range("Native scene object budget");
     range(table,std::size_t(end)*4);
-    static thread_local Workspace workspace;
     auto& scratch=workspace.scratch;auto& guards=workspace.guards;auto& pending=workspace.pending;
     auto& spans=workspace.spans;auto& order=workspace.order;
     scratch.reset();guards.clear();pending.clear();spans.clear();order.clear();
@@ -307,7 +304,7 @@ NativeWork native_scene(std::uint32_t list,bool commit) {
         if(!h.stale_roots && different_words(h.before_root,h.expected_root))
             throw std::logic_error("Native clean topology changed roots");
     }
-    if(!commit) {work.pending=std::move(pending);return work;}
+    if(!commit)return work;
     for(const auto& h:pending) {
         native_commit_array(h.world_ea,h.expected_world);
         vm_base[h.hierarchy+28]=0;vm_base[h.hierarchy+29]=0;
@@ -316,7 +313,7 @@ NativeWork native_scene(std::uint32_t list,bool commit) {
     return work;
 }
 // MS_NATIVE_HIERARCHY=shadow: the original has run. Its worlds and flags must be the native ones.
-void compare_with_original(const NativeWork& work) {
+void compare_with_original(const Workspace& work) {
     static thread_local unsigned long long hierarchies=0,stale=0,different=0,moved=0;
     for(const auto& h:work.pending) {
         ++hierarchies;stale+=h.stale_roots;
@@ -358,14 +355,19 @@ void motorstorm_scene_evaluate(ppu_context* ctx) {
         auto& runtime=state();runtime_state=&runtime;
         if(runtime.enabled && runtime.host_supported) {
             if(vm_read8(vm_read32(ctx->gpr[2]+0x4A40))) {
-                const auto begin=std::chrono::steady_clock::now();
-                const auto work=native_scene(static_cast<std::uint32_t>(ctx->gpr[3]),!runtime.shadow);
+                const auto list=static_cast<std::uint32_t>(ctx->gpr[3]);
                 if(runtime.shadow) {
+                    // A nested guest call must not reset the outer comparison's arrays.
+                    Workspace shadow;
+                    native_scene(list,shadow,false);
                     original_started=true;
                     game_original_scene_list_evaluate(ctx);
-                    compare_with_original(work);
+                    compare_with_original(shadow);
                     return;
                 }
+                const auto begin=std::chrono::steady_clock::now();
+                static thread_local Workspace workspace;
+                const auto work=native_scene(list,workspace,true);
                 const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin).count();
                 const auto calls=++runtime.native_calls;
                 runtime.native_nodes+=work.nodes;runtime.native_ns+=ns;
