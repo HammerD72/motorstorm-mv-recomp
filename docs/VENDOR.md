@@ -6800,3 +6800,12 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
++
++## Compile shader programs during loading (#598)
++
++Fork `review/prepare-598` carries the shader workers in `659ab57c` and
++`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
++workers. With any setting, only sampled texture units affect the cube,
++volume, texel and alias inputs. `scripts/check_rsx_fp_unit_inputs.py` checks
++those inputs. `scripts/check_shader_pipeline.py` checks the workers and
++their disk output. No race time is available for this version.
