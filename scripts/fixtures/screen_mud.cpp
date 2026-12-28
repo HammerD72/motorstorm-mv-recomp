@@ -12,16 +12,43 @@ extern "C" { std::uint8_t* vm_base = memory.data(); }
 static const std::uint32_t kGlobals = 0x1000, kLens = 0x5000, kOtherLens = 0x6000;
 static int steps;
 static std::uint64_t seenLens, seenCut;
+// The views of the lens (an address each), and what the last call drew.
+static const std::uint32_t kDustView = 0x7000, kMud = 0x7400, kPicture = 0x7800, kMotion = 0x7C00;
+static struct { int dust, life, mud, picture, waiting; } drawn;
 static std::int64_t now = 5000000000; // more than 32 bits hold
 
 static void put32(std::uint32_t at, std::uint32_t v) {
     std::uint8_t* p = memory.data() + at;
     p[0] = std::uint8_t(v >> 24); p[1] = std::uint8_t(v >> 16); p[2] = std::uint8_t(v >> 8); p[3] = std::uint8_t(v);
 }
-// The game function may leave any value in r3 and r4.
+static std::uint32_t get32(std::uint32_t at) {
+    const std::uint8_t* p = memory.data() + at;
+    return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3];
+}
+static void draw(std::uint32_t view) { drawn.mud += view == kMud; drawn.picture += view == kPicture; }
+// What CameraSplats::Update does to its object, step by step. It may leave any value in
+// r3 and r4.
 void game_original_camera_splats_update(ppu_context* context) {
     ++steps;
     seenLens = context->gpr[3]; seenCut = context->gpr[4];
+    const std::uint32_t lens = std::uint32_t(seenLens);
+    drawn = {};
+    for (std::uint32_t at = 0x240; at < 0x280; at += 4) put32(lens + at, get32(lens + at) + 0x1111);
+    memory[lens + 0x280] = 1;
+    put32(lens + 0x298, get32(lens + 0x298) - 7);
+    draw(get32(lens + 0x30));
+    for (std::uint32_t i = 0; i < 12; ++i) {
+        const std::uint32_t life = lens + 0x68 + i * 0x1C + 0x10;
+        if (seenCut) put32(life, 0);
+        if (get32(life)) { ++drawn.dust; drawn.life += int(get32(life)); put32(life, get32(life) - 1); }
+    }
+    const std::uint32_t mud = get32(lens + 0x20);
+    if (get32(lens + 0x228)) { drawn.waiting = int(get32(lens + 0x228)); put32(lens + 0x228, 0); draw(mud); }
+    else if (get32(mud + 0x274)) draw(mud);
+    put32(mud + 0x274, 0);
+    put32(lens + 0x38, 1);
+    draw(mud);
+    draw(get32(lens + 0x24));
     context->gpr[3] = 0xDEAD; context->gpr[4] = 0xBEEF;
 }
 // One frame that comes `passed` microseconds after the last one. Returns the steps of the lens in it.
@@ -86,6 +113,40 @@ int main(int argc, char** argv) {
     // The timer starts again.
     CHECK(frame(-4000000000, false, kOtherLens) == 1);
     CHECK(frame(6000, false, kOtherLens) == 0);
+    // The spots of dust are drawn in each frame, and get older 30 times per second.
+    now = 5000000000; frame(0, true);
+    put32(kLens + 0x0C, kDustView); put32(kLens + 0x20, kMud); put32(kLens + 0x24, kPicture); put32(kLens + 0x30, kMotion);
+    put32(kPicture + 0x274, 1); put32(kMotion + 0x274, 0x5A5A5A5A);
+    for (const std::uint32_t i : {0u, 5u, 11u}) put32(kLens + 0x68 + i * 0x1C + 0x10, 150);
+    int aged = 0, frames = 0;
+    for (std::int64_t left = 5000000; left > 0; left -= 6250, ++frames) {
+        const std::vector<std::uint8_t> before(memory.begin() + kLens, memory.begin() + kLens + 0x300);
+        const int life = 150 - aged;
+        if (frames % 7 == 3) put32(kLens + 0x228, 3);                 // new spots of mud, they wait for a step
+        const std::uint32_t waiting = get32(kLens + 0x228);
+        if (!life) break;
+        CHECK(frame(6250) == 1 && drawn.dust == 3 && drawn.life == 3 * life);
+        if (get32(kLens + 0x68 + 0x10) == std::uint32_t(life)) {       // no step: only the dust was drawn
+            CHECK(!drawn.mud && !drawn.picture && !drawn.waiting && get32(kLens + 0x228) == waiting);
+            put32(kLens + 0x228, 0);
+            std::vector<std::uint8_t> after(memory.begin() + kLens, memory.begin() + kLens + 0x300);
+            std::memcpy(&after[0x228], &before[0x228], 4);
+            CHECK(after == before && get32(kMotion + 0x274) == 0x5A5A5A5A);
+            put32(kLens + 0x228, waiting);
+        } else {
+            ++aged;
+            CHECK(drawn.mud >= 1 && drawn.picture == 1 && std::uint32_t(drawn.waiting) == waiting && !get32(kLens + 0x228));
+        }
+    }
+    CHECK(aged >= 149 && aged <= 150 && frames >= 795);
+    run(0.1, {6250});
+    CHECK(get32(kLens + 0x68 + 5 * 0x1C + 0x10) == 0 && !drawn.dust);
+    NEAR(run(100, {6250}), 3000);                                     // a lens without dust: the steps only
+    // One spot is enough, also the last one.
+    put32(kLens + 0x68 + 11 * 0x1C + 0x10, 150);
+    CHECK(run(1, {6250}) == 160);
+    // A cut takes the dust away at once.
+    CHECK(frame(100, true) == 1 && !drawn.dust && frame(6250) == 0);
     // Without the variables of the game each frame runs it.
     put32(0x10138E40, 0);
     for (int i = 0; i < 10; ++i) CHECK(frame(6000, false, kOtherLens) == 1);

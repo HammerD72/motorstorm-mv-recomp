@@ -22,7 +22,8 @@ STATES = (("on", {}), ("on", {"MS_SCREEN_MUD": "1"}), ("on", {"MS_FRAME_TIME": "
           ("off", {"MS_SCREEN_MUD": "0"}), ("off", {"MS_FRAME_TIME": "0"}),
           ("off", {"MS_SCREEN_MUD": "1", "MS_FRAME_TIME": "0"}))
 MUTANTS = (  # file, original, replacement, state that must fail
-    (SOURCE, "    game_original_camera_splats_update(context);\n", "", 0),
+    (SOURCE, "    game_original_camera_splats_update(context);\n}", "}", 0),
+    (SOURCE, "    game_original_camera_splats_update(context);\n    std::memcpy", "    std::memcpy", 0),
     (PACE, "kTick = 33333;", "kTick = 16667;", 0),
     (PACE, "kSlack = 2000;", "kSlack = 0;", 0),
     (PACE, "kSlack = 2000;", "kSlack = 12000;", 0),
@@ -41,6 +42,16 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, "!(mode && !std::strcmp(mode, \"0\"))", "mode && !std::strcmp(mode, \"1\")", 0),
     (SOURCE, "!(mode && !std::strcmp(mode, \"0\")) && ", "", 3),
     (SOURCE, " && !(base && !std::strcmp(base, \"0\"))", "", 4),
+    (SOURCE, "            draw_dust(context);\n", "", 0),
+    (SOURCE, "i < kDustSpots; ++i", "i + 1 < kDustSpots; ++i", 0),
+    (SOURCE, "kDustLife = 0x10;", "kDustLife = 0x14;", 0),
+    (SOURCE, "    if (!dust) return;\n", "", 0),
+    (SOURCE, "    std::memcpy(at + kMudView, at + kMotionView, 4);\n", "", 0),
+    (SOURCE, "    std::memcpy(at + kPictureView, at + kMotionView, 4);\n", "", 0),
+    (SOURCE, "    std::memset(at + kWaiting, 0, 4);\n", "", 0),
+    (SOURCE, "    std::memcpy(at, kept, sizeof kept);\n", "", 0),
+    (SOURCE, "kLensBytes = 0x29C;", "kLensBytes = 0x298;", 0),
+    (SOURCE, "    std::memcpy(motion, clears, sizeof clears);\n", "", 0),
 )
 
 

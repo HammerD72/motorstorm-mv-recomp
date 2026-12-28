@@ -548,7 +548,10 @@ executable then holds both arms of an A/B test.
   wrapper in `src/motorstorm/screen_mud.cpp` calls the original 30 times per
   second, the rate of the console, on the real-time timer T3
   (`GlobalVars + 0x98`). A frame of 1/30 s or more calls it each time, so
-  nothing changes at 30 FPS. A camera cut calls it at once: that call empties the
+  nothing changes at 30 FPS. In the frames between two calls the pictures of the
+  mud stay. The spots of dust are drawn again, as old as they are: the game
+  paints them on the small picture of the particles, which each frame draws anew,
+  so they would flicker. A camera cut calls the function at once: that call empties the
   lens. `MS_SCREEN_MUD=0` (launcher `--screen-mud 0`) and `MS_FRAME_TIME=0` call
   it in each frame.
   - Measured in races on The Mudpool, from the full amount of mud (0.91) to
