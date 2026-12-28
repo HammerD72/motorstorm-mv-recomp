@@ -874,6 +874,26 @@ the measured table of `docs/research/FRAME_RATE.md`.
 `python scripts/check_vehicle_step_log.py` checks the launcher lines, the
 registration, the hook and the lifted bodies.
 
+### Camera on a path by time
+
+`python scripts/run.py --camera-path-time 1` (`MS_CAMERA_PATH_TIME=1`, off by
+default) lets a camera on a path move at the speed of the console at each frame
+rate. The flight over the track before a race is such a camera.
+
+`CameraSystem::Update` (`0x217168`) adds 1 to the place on the path in each call and
+has no time in it: 30 places per second at 30 FPS, 60 at 60 FPS. The game blends
+between two places. `hkCamLocator::GetLocationAndOrientation` (`0x202404`) reads the
+place right after that. The wrapper in `src/motorstorm/camera_path.cpp` writes the
+place for the time of the frame there: by the last step of T1, and by the real-time
+timer T3 while the race stands still. It changes a step of exactly 1 only, so a cut,
+the first place of a path and a camera at rest stay as they are. No step is longer
+than that of the game: after a stall the camera goes on where it was. A step of
+1/30 s keeps the place of the game, so nothing changes at 30 FPS.
+
+`scripts/check_camera_path.py` moves two cameras for 10 s at 15, 20, 30, 60 and
+175 FPS and at uneven frame times. Below 30 FPS the camera moves one place per
+frame, as in the game.
+
 ### Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main
