@@ -651,7 +651,7 @@ MUTANTS = (
      '', 'MRT entries are draw targets'),
     ('failed creation returns a resource', '        r->snap = NULL;\n', '        return r->snap;\n',
      'snapshot creation failed'),
-    ('memory of a shared heap without its new owner', 'if (placed) heap_pool_first_use(r->snap);', '',
+    ('memory of a shared heap without its new owner', 'if (placed) heap_pool_first_use(r->snap);', 'if (0 && placed) heap_pool_first_use(r->snap);',
      'snapshot in a shared heap'),
     ('copy count print rule off by one', '!(st->copies & 65535)', '!((st->copies - 1) & 65535)',
      'copy count print rule'),
