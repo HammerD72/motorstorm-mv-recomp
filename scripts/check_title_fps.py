@@ -70,7 +70,7 @@ MUTANTS = (
     ('batches not reset', 's_tframes = 0; s_tbatches = 0;', 's_tframes = 0;', 'split'),
     ('interval not reset', '            s_tt0 = tnow;\n        }', '        }', 'split'),
     ('rates swapped', 's_tframes * 1000.0', 's_tbatches * 1000.0', 'late window'),
-    ('size of the window', 'picture_w(), picture_h()', 's_d3d.host_w, s_d3d.host_h', 'late window'),
+    ('size of the window', 'picture_w(), picture_h()', 's_d3d.host_w + 0 * picture_w(), s_d3d.host_h + 0 * picture_h()', 'late window'),
 )
 
 
