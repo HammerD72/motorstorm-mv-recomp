@@ -1438,11 +1438,6 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     if(!height){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}   /* unknown extent: serve nothing early */
     u64 begin=address,end=begin+(u64)pitch*height;
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
-    /* Most draws repeat the target of the draw before: look at its range first. */
-    static u64 hit;
-    if(hit<count && hit>=s_cpu_surface_pending_split && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return;
-    for(u64 i=s_cpu_surface_pending_split;i<count;i++)
-        if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return;}
     /* A range that touches an entry of this batch extends it: together they are
      * one range of the same bytes. A title that clears many small targets side
      * by side (MotorStorm at a race start: the dirt maps of all vehicles, six
@@ -1467,10 +1462,9 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
  * list, so it reads it without the sequence number. */
 static int cpu_surface_pending_holds(u64 begin,u64 end) {
     static u64 hit;   /* most draws repeat the target of the draw before */
-    const u64 split=s_cpu_surface_pending_split;
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
-    if(hit>=split && hit<count && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return 1;
-    for(u64 i=split;i<count;i++)
+    if(hit<count && hit>=s_cpu_surface_pending_split && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return 1;
+    for(u64 i=s_cpu_surface_pending_split;i<count;i++)
         if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}
     return 0;
 }

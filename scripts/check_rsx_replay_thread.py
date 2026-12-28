@@ -128,7 +128,7 @@ MUTANTS = [
     ('overflow-not-noted', 's_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}\n',
      'cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}\n'),
     ('hint-in-the-other-batch', 'hit<count && hit>=s_cpu_surface_pending_split && ', 'hit<count && '),
-    ('held-by-the-batch-before', 'const u64 split=s_cpu_surface_pending_split;\n    u64 count', 'const u64 split=0;\n    u64 count'),
+    ('held-by-the-batch-before', 'for(u64 i=s_cpu_surface_pending_split;i<count;i++)\n        if(', 'for(u64 i=0;i<count;i++)\n        if('),
     ('split-stays', '    s_cpu_surface_pending_split=0;\n', ''),
     ('split-not-set', '    s_cpu_surface_pending_split=cpu_surface_view_load(&s_cpu_surface_pending_count);\n', ''),
     ('recorded-bit', 'cpu_surface_view_recorded(count>split || s_cpu_surface_pending_overflow_new);', 'cpu_surface_view_recorded(0);'),
