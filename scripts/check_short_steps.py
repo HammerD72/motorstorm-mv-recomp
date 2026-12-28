@@ -57,6 +57,11 @@ MUTANTS = {
     "shake impact per call": ("short_steps.cpp", "std::pow(impactAfter / impact, frames)", "(impactAfter / impact)"),
     "shake daze per call": ("short_steps.cpp", "daze - frames * (daze - dazeAfter)", "dazeAfter"),
     "shake strength per call": ("short_steps.cpp", "(strength - impact) * std::pow(part, frames)", "(strength - impact) * part"),
+    "shake strength without a vehicle": ("short_steps.cpp", "    if (readFloat(self + strengthOffset) == given) writeFloat(self + strengthOffset, static_cast<float>(strength));\n", ""),
+    "no line for a full table of vehicles": ("short_steps.cpp", 'if (turn == 64) warnFull("vehicles", 64);', ""),
+    "a line for each vehicle of a full table": ("short_steps.cpp", 'if (turn == 64) warnFull', 'if (turn >= 64) warnFull'),
+    "no line for a full table of riders": ("short_steps.cpp", 'if (used == maxRiders && !turn) warnFull', 'if (0) warnFull'),
+    "a line for each rider of a full table": ("short_steps.cpp", 'if (used == maxRiders && !turn) warnFull', 'if (used == maxRiders) warnFull'),
     "shake phase without a vehicle": ("short_steps.cpp", "        if (readFloat(self + phaseOffset + 4 * i) == phase[i]) continue;\n", ""),
     "gravity of the half step": ("short_steps.cpp", "const double step = 2.0 * ctx->fpr[1];", "const double step = ctx->fpr[1];"),
     "gravity of the whole frame": ("short_steps.cpp", "9.81 * (consoleFrame - step) / 2)", "9.81 * (consoleFrame - step))"),
@@ -294,6 +299,10 @@ def main():
             expect(all(abs(v - way) < 0.5 for v in path["way"]) and path["largest"][0] <= 1.001, f"path at {rate}: {text}")
             expect(path["stall"] == [1] and path["still"] == [0] and path["jump"] == [7] and path["rest"] == [7]
                    and path["other"] == [8] and path["even"] == [0.25] and path["hook2"] == [1, 0.24, 1] and path["hook1"] == [1, 1, 1], f"path at {rate}: {text}")
+        # A full table tells it once, and the speed that a vehicle gets is taken back.
+        code, text, log = run(exe, "crowd", MS_VEHICLE_GRAVITY_TIME="1", MS_RIDER_FALL_TIME="1")
+        expect(code == 0 and text == "speed 1.0000\n", f"crowd: {code} {text}")
+        expect(re.findall(r"more than (\d+ \w+)", log) == ["64 vehicles", "32 riders"], f"full tables: {log}")
         # The switch of the set: each correction without a value of its own.
         for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
                            ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"), ("rest", "MS_VEHICLE_GRAVITY_TIME"),

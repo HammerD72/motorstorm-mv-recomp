@@ -663,8 +663,38 @@ int main(int argc, char** argv) {
         std::printf("pause %d\n", std::memcmp(kept.data() + 0x14, memory + shake + 0x14, 0x10) ? 1 : 0);
         shake_vehicle = false;
         main_step = 5700;
-        motorstorm_camera_shake(&ctx);
-        std::printf("none %d\n", std::memcmp(kept.data() + 0x14, memory + shake + 0x14, 0x10) ? 1 : 0);
+        // Phases, their steps, strength, impact and daze stay as they are.
+        const std::vector<std::uint8_t> rest(memory + shake, memory + shake + 0x60);
+        for (int i = 0; i < 3; ++i) motorstorm_camera_shake(&ctx);
+        std::printf("none %d\n", std::memcmp(rest.data() + 0x14, memory + shake + 0x14, 0x3C) ? 1 : 0);
+    } else if (mode == "crowd") {
+        // More vehicles than places, and more riders. A bike of the start is a new one then.
+        rider();
+        put(body + 0x184, 1.0);
+        for (int pass = 0; pass < 3; ++pass)
+            for (std::uint32_t i = 0; i < 70; ++i) {
+                const std::uint32_t self = 0x2000 + 0x10 * i;
+                word(self + 4, vehicle);
+                word(self + 8, body);
+                ppu_context ctx{};
+                ctx.gpr[3] = self;
+                ctx.fpr[1] = 0.003;
+                motorstorm_vehicle_phase3(&ctx);
+                motorstorm_vehicle_phase7(&ctx);
+            }
+        std::printf("speed %.4f\n", get(body + 0x184));
+        for (int pass = 0; pass < 3; ++pass)
+            for (std::uint32_t i = 0; i < 40; ++i) {
+                const std::uint32_t self = 0x3000 + 0x90 * i;
+                std::memcpy(memory + self, memory + controller, 0x90);
+                put(chest + 0x180, 5.0);
+                ppu_context ctx{};
+                ctx.gpr[3] = self;
+                ctx.gpr[5] = target;
+                ctx.fpr[1] = 0.006;
+                ctx.fpr[2] = 1e9;
+                motorstorm_rider_fall(&ctx);
+            }
     } else if (mode == "smooth") {
         // Uneven frames, three stalls of 40 ms, another rate, a pause.
         step_smooth::Smoother smoother;

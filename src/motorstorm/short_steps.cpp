@@ -406,11 +406,18 @@ struct MissingSpeed {
     std::uint32_t action = 0;
     float speed = 0;
 };
+// A table with more owners than places gives the oldest place away: that owner
+// starts anew. One line tells it.
+void warnFull(const char* what, unsigned places) {
+    std::fprintf(stderr, "[short-steps] more than %u %s: the oldest entry starts anew\n", places, what);
+}
+
 MissingSpeed& missingSpeedOf(std::uint32_t action) {
     static thread_local MissingSpeed entries[64];
     static thread_local unsigned turn = 0;
     for (MissingSpeed& entry : entries)
         if (entry.action == action) return entry;
+    if (turn == 64) warnFull("vehicles", 64);
     MissingSpeed& entry = entries[turn++ % 64];
     entry = {action, 0};
     return entry;
@@ -422,6 +429,7 @@ Rider& riderOf(std::uint32_t self) {
     static thread_local unsigned used = 0, turn = 0;
     for (unsigned i = 0; i < used; ++i)
         if (riders[i].self == self) return riders[i];
+    if (used == maxRiders && !turn) warnFull("riders", maxRiders);
     Rider& rider = riders[used < maxRiders ? used++ : turn++ % maxRiders];
     rider.self = self;
     rider.count = 0;
@@ -572,8 +580,11 @@ void motorstorm_camera_shake(ppu_context* ctx) {
     // result. It gets the strength that makes this result the wanted one.
     constexpr double part = 0.7;
     const double wanted = impact + (strength - impact) * std::pow(part, frames);
-    writeFloat(self + strengthOffset, static_cast<float>((wanted - (1.0 - part) * impact) / part));
+    const auto given = static_cast<float>((wanted - (1.0 - part) * impact) / part);
+    writeFloat(self + strengthOffset, given);
     game_original_camera_shake(ctx);
+    // A camera without a vehicle returns before it reads the strength.
+    if (readFloat(self + strengthOffset) == given) writeFloat(self + strengthOffset, static_cast<float>(strength));
     for (std::uint32_t i = 0; i < 4; ++i) {
         // A camera without a vehicle returns before the phases move.
         if (readFloat(self + phaseOffset + 4 * i) == phase[i]) continue;
