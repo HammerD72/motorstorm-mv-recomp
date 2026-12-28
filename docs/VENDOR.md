@@ -2912,7 +2912,8 @@ The cause inside the change is open. Do not carry fork `b60101eb` again.
 
 ## Vertex helper thread
 
-Local to this vendor copy; there is no `combined` counterpart. Default off.
+Fork `review/593-lead` at `f2c4ce7b93` includes the wait before a vertex
+join and the upload ring changes from main. The default is off.
 With `RSX_VERTEX_WORKER=1` one helper thread converts the vertices of array
 draws (triangles and quads, from 48 vertices) into the upload ring
 (`libs/video/rsx_vertex_worker.inc`). The renderer thread builds the fetch
@@ -2926,7 +2927,7 @@ before the batch is submitted, before the upload ring moves and before
 `vc_join_run` moves the vertices of a joined draw. The hook
 `g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
 the renderer thread runs the jobs that the helper has not begun, so it waits
-for one job at most.
+for one job at most. The wait has no time limit.
 
 The helper polls for a short time before it sleeps
 (`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000). A `[VTXWORKER]` line each

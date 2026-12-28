@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1113 switch names in 4 tables.
-411 rows have a complete mention. 702 rows have none.
+Scan result: 1115 switch names in 4 tables.
+413 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -861,6 +861,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_VERTEX_PATH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7709 |  |  |
 | `RSX_VERTEX_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9673 |  | `docs/OPERATIONS.md` |
 | `RSX_VERTEX_STATE_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7994 |  |  |
+| `RSX_VERTEX_WORKER` | env | vendor/ps3recomp/libs/video/rsx_vertex_worker.inc:130 |  | `docs/OPERATIONS.md` |
+| `RSX_VERTEX_WORKER_SPIN` | env | vendor/ps3recomp/libs/video/rsx_vertex_worker.inc:131 |  | `docs/OPERATIONS.md` |
 | `RSX_VP_COMPACT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3027 |  | `docs/OPERATIONS.md` |
 | `RSX_VP_IDXBUF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2366 |  |  |
 | `RSX_VP_RAW` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2382 |  | `docs/OPERATIONS.md` |

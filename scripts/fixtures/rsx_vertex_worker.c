@@ -22,7 +22,6 @@ void (*g_rsx_before_progress)(int what);
 
 u32 cellGcmResolveLocated(int local, u32 offset) { (void)local; return offset & (GUEST_BYTES - 1u); }
 u32 cellGcmResolveOffset(u32 offset) { return cellGcmResolveLocated(0, offset); }
-static const char* rsx_env_once(const char* name) { return getenv(name); }
 static double perf_now(void)
 {
     LARGE_INTEGER t, f;
