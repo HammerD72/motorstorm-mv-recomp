@@ -84,7 +84,15 @@ MUTANTS = {
     "camera filter per call": ("short_steps.cpp", "1.0 - std::pow(1.0 - value, frames)", "value"),
     "camera numbers stay": ("short_steps.cpp", "vm_write32(cameraNumbers[i].address, before[i])", "if (i) vm_write32(cameraNumbers[i].address, before[i])"),
     "camera numbers twice": ("short_steps.cpp", "cameraFollowTime() && !inside ?", "(static_cast<void>(inside), cameraFollowTime()) ?"),
-    "camera of a pause": ("short_steps.cpp", "frames == 1.0 || frames <= 0.0", "frames == 1.0"),
+    "camera of a pause": ("short_steps.cpp", "frames = realFrames();", "frames = 0.0 * realFrames();"),
+    "camera of a pause without time": ("short_steps.cpp", "    if (frames == 1.0 || frames <= 0.0) {\n", "    if (frames == 1.0) {\n"),
+    "camera of a long pause frame": ("short_steps.cpp", "* 1e-6 / consoleFrame, 1.0)", "* 1e-6 / consoleFrame, 100.0)"),
+    "eye by the way per call": ("short_steps.cpp", " - floatOf(before.place[i])) / frames", " - floatOf(before.place[i])) / 1.0"),
+    "eye damped per call": ("short_steps.cpp", "kept = std::pow(damping, frames)", "kept = damping"),
+    "eye as in the game": ("short_steps.cpp", "    followEye(before, valid);\n", "    if (!ctx) followEye(before, valid);\n"),
+    "eye on one axis": ("short_steps.cpp", "writeFloat(eyeOffset + 4 * i,", "if (!i) writeFloat(eyeOffset + 4 * i,"),
+    "eye without a place before": ("short_steps.cpp", "const double way = valid ?", "const double way = valid || true ?"),
+    "eye of another view": ("short_steps.cpp", " || !std::memcmp(&before, &after, sizeof(after))) return;", ") return;"),
     "camera of one mode": ("short_steps.cpp", "runCamera(ctx, game_original_vehicle_camera)", "game_original_vehicle_camera(ctx)"),
     "camera without the way in": ("short_steps.cpp", ", {0x100622D8, CameraNumber::step}", ""),
     "camera without the crash": ("short_steps.cpp", ", {0x100622E0, CameraNumber::part}", ""),
@@ -252,7 +260,7 @@ def main():
         def camera(*arguments, **values):
             seen = {}
             for line in run(exe, "camera", *arguments, **values)[1].splitlines():
-                seen.setdefault(line.split()[0], []).append([float(v) for v in line.split()[1:]])
+                seen.setdefault(line.split()[0], []).append([float(v.replace("(ind)", "")) for v in line.split()[1:]])
             return seen
         console = camera("30")
         worst = lambda seen: max(abs(a[0] - b[0]) for a, b in zip(seen["gap"], console["gap"], strict=True))
@@ -263,9 +271,18 @@ def main():
                 expect(close(seen["way"][0][0], 132, 0.05), f"way of the camera at {rate} {slow}: {seen['way']}")
                 expect(all(close(a, b, 0.01 * b + 1e-4) for a, b in zip(seen["filters"][0], console["filters"][0])),
                        f"filters of the camera at {rate} {slow}: {seen['filters']} {console['filters']}")
-                expect(seen["kept"] == [[1]] and seen["pause"] == [[0.016667]], f"numbers of the camera at {rate} {slow}")
+                pause = {"60": 0.008333, "175": 0.002857}.get(rate)
+                expect(seen["kept"] == [[1]] and seen["pause"][1:] == [[0.016667], [0.016667]]
+                       and (pause is None or abs(seen["pause"][0][0] - pause) < 3e-6), f"numbers of the camera at {rate} {slow}: {seen['pause']}")
+                eye = max(abs(a[0] - b[0]) for a, b in zip(seen["eye"], camera("30", *slow)["eye"], strict=True))
+                expect(eye < (0.1 if rate == "uneven" else 0.06) and close(seen["eye"][13][0], 3 / 7 * (0.25 if slow else 1), 0.01)
+                       and all(close(a, b, 0.05) for a, b in zip(seen["axes"][0], (5, 9))),
+                       f"eye on a bike at {rate} {slow}: {eye:.3f} m {seen['eye'][13]} {seen['axes']}")
+                expect(seen["other"] == [[1]] and (rate == "uneven" or close(seen["start"][0][0], 0.3 ** (30 / int(rate)), 1e-3)),
+                       f"eye at the start at {rate} {slow}: {seen['start']} {seen['other']}")
                 expect(rate == "uneven" or abs(seen["fixed"][0][0] * int(rate) - 0.5) < 2e-3, f"fixed camera at {rate} {slow}: {seen['fixed']}")
         expect(worst(camera("175")) > 0.6, f"camera without the switch: {worst(camera('175')):.3f} m")
+        expect(camera("175")["eye"][13][0] < 0.1, "the eye on a bike stays back without the switch")
         expect(camera("30", MS_CAMERA_FOLLOW_TIME="1") == console, "camera at 30")
         # A camera on a path: 10 s are 300 places, and no step is longer than the 1 of
         # the game. At 20 frames per second and in a stall it stays behind, as in the game.
