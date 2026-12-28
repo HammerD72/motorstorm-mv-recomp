@@ -11,6 +11,14 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Screen capture after a draw drain (#430)
+
+Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
+The Deck capture missed four presents when the last batch had no draws.
+Two new recordings each contained all 240 presents. One included two
+presents with draws only in earlier batches. This changes capture selection,
+not game speed.
+
 ## Sprint base of the frame-time work (2026-11-26)
 
 Each sprint branch of the frame-time work starts from fork branch
@@ -4420,6 +4428,48 @@ is +0.68 +/- 0.30 fps (p = 0.015). The unnamed PPU thread used 11.58 ms of CPU
 per presented frame against 11.84 ms (-0.26 ms) and the SPU job threads 66.4
 against 69.2 ms. No launch exited early (32 of 32).
 
+## vsldoi without a store buffer stall in the curated lifter
+
+Game source: HammerD72's #574 (`37f2be64`). The matching fork port is
+`robbe1912/ps3recomp` branch `perf/574-vsldoi`, commit
+`1e009966aa8c2a5bef43a9d179d645a254b6d517` on `combined` (`adbfef70`).
+The fork lacks the other whole-vector helpers. It uses a separate SIMD guard.
+The game version shares the guard with `ppu_vx_perm`. `vsldoi` takes 16 bytes at
+offset SH from `vA||vB`. The lifter wrote both sources to a 32-byte buffer and
+read 16 bytes across them. A load that needs bytes of two stores cannot take
+them from the store buffer: it waits until both stores are in the L1 cache.
+Clang keeps this form at `-O2`. The guest uses `vsldoi` in each vector dot
+product and matrix product, so the wait is on the path of the result.
+
+`vsldoi` now calls `ppu_vx_sldoi` from the source preamble. With SSSE3 (the
+guest units of an optimized build have `/arch:AVX2`) it is `_mm_alignr_epi8`,
+with SSE2 it is two byte shifts and an OR. Without SSE2, or with
+`PPU_VX_SCALAR`, it is the old form. It is a macro because the intrinsics need
+a literal count.
+
+A lift has to be regenerated to use it. In the lift of this title 8,030 sites
+in 916 of 34,219 functions change, and no function changes in another way.
+Seven functions that `scripts/native_game_binding.py` pins by hash are among
+them. Their new hashes are the hashes of the same bodies with the new form.
+A build with a tree of the earlier lifter stops at the lift manifest or at the
+binding: run `python scripts/project.py generate --stage ppu`.
+
+`scripts/check_ppu_vmx_perm.py` compares the new and the previous output for
+each count from 0 to 15 with distinct and aliased registers. Four mutants must
+differ: a wrong SSE2 count, swapped SSSE3 sources, swapped operands and a
+wrong count in the emission.
+
+Measured result (23 Dec, i7-12700K + RTX 4070 SUPER, 1280x720, frame limit
+off, game window in front, race HUD+0..90 s, 8 v 8 interleaved). The two
+builds have the same source except for this form, the same profile data, and a
+lift of each lifter. They are local test builds that also hold open pull
+requests. Main thread CPU per frame: 6.28 to 5.76 ms (-8.4 percent,
+permutation p = 0.0001). Frame rate: 110.34 to 111.19 fps (+0.85 +/- 1.39,
+p = 0.54), which is not a proven gain: the render thread uses 7.3 to 7.4 ms
+per frame in both builds. A profile of the instruction addresses of the main
+thread (54,000 samples per build) has 4.9 percent of the samples directly after
+such a load in the earlier build and none in the new one.
+
 ## Whole-vector VMX float arithmetic in the curated lifter
 
 Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp`
@@ -4587,6 +4637,14 @@ Four changes reduce CPU work on `frame_clock`:
   against the scalar reference across all 256 byte values, all 65,536 16-bit
   values, `f32` edge values, `cmp`, unaligned strides, 1..4 components,
   page-crossing MAIN IO, frequency dividers, and six source mutants.
+- **Streams with a frequency divider (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)**:
+  a divide stream decodes each element once and copies it to the vertices that
+  share it. A modulo stream takes the linear path when the tile holds no
+  restart, and counts up instead of dividing when it does. The staging tile
+  keeps the constant slots from one tile to the next. A range whose index
+  wraps keeps the old path. The values are the same: `test_frequency_runs` of
+  the check above compares each type with 14 dividers, 13 start vertices and
+  7 counts against the reference fetch, with 11 more mutants. No switch.
 - **`vp_record_cb` and FP snapshot reuse (`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`, `rsx_fp_decompiler.c`)**:
   Reads `c00` in `vp_record_cb` from `st->vertex_constants[0][0]` instead of
   write-combined upload memory and caches `VP_NOFIXPROJ`, `VP_FIXPROJ`, and
@@ -6705,3 +6763,40 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Batches in flight (#233)
+
+Game source commit: this branch. Not in the fork.
+
+With `RSX_DRAIN_OVERLAP=1` a batch is recorded while the last one runs, but
+its submission still waits for that one, because both use the same command
+allocator, descriptor windows and sampler tables. `RSX_BATCHES_IN_FLIGHT=2`
+or `3` (default 1, the old path) moves the wait to an older batch.
+
+`rsx_batch_ring.h` holds the rules and no D3D12: which batch has to be
+complete before the next submission, and which are complete. A depth of n
+needs n + 1 upload segments, because one more batch is recorded meanwhile.
+
+| Shared before | With the ring |
+|---|---|
+| Vertex and constant uploads in two halves | n + 1 segments; `rsx_upload_reserve` grows any number of them |
+| Command allocator of the swapchain buffer | One for each batch of the ring |
+| References of the recorded pipelines | One list for each batch, dropped when that batch is complete |
+| Descriptor windows (`RSX_SRV_REUSE`) | Only appended; a restart waits for every batch |
+| Sampler tables | Only appended; reclaimed behind a full wait when the base heap is full |
+| Texture slots | Not evicted while a batch uses them; a new upload waits while a copy still reads the staging buffer |
+| A depth surface that grows, the font atlas, the legacy vertex buffer | Rewritten behind a full wait |
+| Fence value | A new one for each batch. `wait_for_gpu` leaves a signalled value behind, so the old path signals a value that is complete already |
+
+Batch timing reads two timestamps per slot after the fence completes.
+`RSX_PHASE_GPU_DRAWS=1` still waits for each batch because draw records share one slot.
+CPU reads of surfaces wait as before. At shutdown the backend prints the
+number of batches, of waits and of full waits (`settles`).
+
+The idea to keep more batches in flight comes from the design notes of
+dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
+
+`scripts/check_rsx_batch_ring.py --mutants` runs the rules against a simulated
+GPU that completes batches at random times, grows upload buffers of 2 to 4
+segments, checks that each shared rewrite has its guard, and rejects 24 broken
+versions.
