@@ -337,6 +337,14 @@ def main():
                         caught = True
                         if name == 'production':
                             raise SystemExit(f'FAIL production (short={short}, {extra}): the full copy table is said {said} times, not once')
+                    # The count line of the compared pages prints at the end of a process that
+                    # compared pages, with the count of the last line of the fixture. Without the
+                    # switch there is no line.
+                    if name == 'production' and not short:
+                        counted = [l for l in out.splitlines() if l.startswith('[VMWATCH] compared=')]
+                        want = f"[VMWATCH] compared={re.search(r' compared=(\d+)', lines[-1]).group(1)} full=1" if extra else None
+                        if counted != ([want] if want else []):
+                            raise SystemExit(f'FAIL production ({extra}): count line of the compared pages {counted}, want {want}')
                 if caught:
                     break
             if name == 'production':
