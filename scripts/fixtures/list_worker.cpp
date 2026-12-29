@@ -11,6 +11,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,7 +37,7 @@ void list_worker_frame_start();
 
 namespace {
 constexpr uint32_t kSystem = 0x408C3000u, kCommands = 0x10276F24u, kBuffer = 0x20000000u, kIo = 0x0A000000u;
-constexpr uint32_t kOcclusion = 0x101A9260u, kStack = 0x0FEFF000u, kArena = 0x70000000u;
+constexpr uint32_t kOcclusion = 0x101A9260u, kOcclusionManager = 0x101A9864u, kStack = 0x0FEFF000u, kArena = 0x70000000u;
 constexpr uint32_t kScene = 0x30000000u, kTechniques = 0x31000000u, kLate = 0x32000000u;
 uint32_t bufferOffset = 0x01000000u; /* IO offset of kBuffer */
 std::atomic<uint32_t> get{0}, put{0}, kicks{0}, steps{0};
@@ -236,6 +237,10 @@ void fixture_hold(void) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (!(steps.load() & 1u) && !starting.load() && std::chrono::steady_clock::now() < end) std::this_thread::yield();
 }
+/* An object of kind 4: a copy on a helper thread runs out of memory. */
+void fixture_error(void) {
+    if (getenv("FIXTURE_ERROR") && std::this_thread::get_id() != mainThread) throw std::bad_alloc();
+}
 /* PVSPPUThread::Wait on the main thread. */
 void fixture_wait(uint32_t thread) {
     if (std::this_thread::get_id() != mainThread) { fprintf(stderr, "[fixture] a helper waits as the game\n"); std::_Exit(4); }
@@ -264,6 +269,7 @@ int main() {
     for (uint32_t t = 0; t < 8; t++)
         for (uint32_t p = 0; p < 4; p++) store(kTechniques + t * 0x1000u + 0x10 + 4 * p, 0x100u * t + p);
     store(kSystem + 0x360, 0x404);
+    store(kOcclusionManager, kOcclusion);
     for (uint32_t frame = 0; frame < 4; frame++) {
         /* The command words of a frame start behind those of the frame before it. */
         const uint32_t begin = kBuffer + frame * 0x40000u;
@@ -361,8 +367,30 @@ int main() {
                 draw(a);
             }
         }
+        /* The end of a race. The game gives the table of the volumes up, draws the world once more, and makes a new
+         * table behind the lists. What the old table had and what these lists registered is gone with it.
+         * Round 0: the old table is empty. Round 1: it is not. Round 2: it goes and comes back behind the lists. */
+        call(motorstorm_occlusion_render, context(0, executor));
+        stencil(1);
+        for (uint32_t round = 0; round < 3; round++) {
+            const auto volume = [&](uint32_t word) {
+                const uint32_t at = load(kOcclusion + 0x5A4);
+                for (uint32_t w = 0; w < 3; w++) store(kOcclusion + 4 + 12 * at + 4 * w, word + w);
+                store(kOcclusion + 0x5A4, at + 1);
+            };
+            if (round) for (uint32_t i = 0; i < 3; i++) volume(0x1110u * (i + 1) + frame);
+            if (round < 2) store(kOcclusionManager, 0);
+            start(motorstorm_world_objects, {{1, 3, 0x404, 1, 0, 0}, {2, 3, 0x404, 1, 0, 0}});
+            start(motorstorm_shadow_objects, {{3, 3, 0x404, 1, 0, 0}, {4, 3, 0x405, 0, 0, 0}});
+            store(kOcclusion + 0x5A4, 0);
+            store(kOcclusionManager, kOcclusion);
+            volume(0x6660u + frame);
+            start(motorstorm_world_objects, {{5, 3, 0x404, 1, 0, 0}, {5, 3, 0x404, 0, 0, 0}});
+            call(motorstorm_occlusion_render, context(0, executor));
+            stencil(1);
+        }
         /* Every second frame has more lists than places. */
-        for (uint32_t i = 0; i < (frame & 1u ? 70u : 3u); i++) start(motorstorm_world_objects, {{i & 7u, i + 1, 0x404, i % 9 == 0, 0, 0}, {i & 3u, i + 1, 0x405, 0, 0, 0}});
+        for (uint32_t i = 0; i < (frame & 1u ? 70u : 3u); i++) start(motorstorm_world_objects, {{i & 7u, i + 1, 0x404, i % 9 == 0, i ? 0u : 4u, 0}, {i & 3u, i + 1, 0x405, 0, 0, 0}});
         emit(0x1808, frame);
         call(motorstorm_occlusion_render, context(0, executor));
         list_worker_join();

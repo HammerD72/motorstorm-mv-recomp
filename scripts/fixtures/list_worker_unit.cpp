@@ -74,6 +74,7 @@ void func_007B0000(ppu_context* ctx) {
     const uint32_t system = static_cast<uint32_t>(ctx->gpr[3]), object = static_cast<uint32_t>(ctx->gpr[4]);
     const uint32_t kind = vm_read32(object + 16), late = vm_read32(object + 20), stream = vm_read32(object + 4);
     if (kind == 1) fixture_hold();
+    if (kind == 4) fixture_error();
     ctx->gpr[4] = vm_read32(object);
     func_007B0300(ctx); DRAIN_TRAMPOLINE(ctx);
     if (vm_read32(system + 0x2C4) != stream) {

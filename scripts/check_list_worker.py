@@ -8,7 +8,8 @@
    the state of each draw. The draws must be the same with the switch off and in
    each mode, also with one helper thread, with a list that leaves the set, with
    more lists than places, while the main thread changes the parameters that a
-   waiting copy has still to read, and with pages that hold a surface of the RSX.
+   waiting copy has still to read, with pages that hold a surface of the RSX, and
+   when the game makes the table of the volumes anew in the middle of a frame.
    Mutants change one line; a run must fail.
 3. The lines that connect it: binding, build option, frame submit and launcher.
 No game runs.
@@ -78,6 +79,7 @@ void func_007B0400(ppu_context*);
 void func_00A00000(ppu_context*);
 void func_007C0000(ppu_context*);
 void fixture_hold(void);
+void fixture_error(void);
 void fixture_wait(uint32_t thread);
 uint32_t fixture_count(void);
 static inline void ps3_indirect_call(ppu_context* ctx) { if (ctx->ctr == 0x007B0000) func_007B0000(ctx); }
@@ -96,8 +98,12 @@ MUTANTS = {
     'the cull face of the copy stays': ('if (job.own(job.system + 0x360u) != job.cull)', 'if (job.own(job.system + 0x360u) == 1u)', {}),
     'volumes of the lists are lost': (
         '        all.insert(all.end(), job.occlusion.begin(), job.occlusion.end());\n', '', {}),
-    'volumes of the game are lost': (
-        '    all.insert(all.end(), entries + from * kOcclusionEntry, entries + have * kOcclusionEntry);\n', '    (void)have;\n', {}),
+    'volumes of the game are lost': ('    own(have);\n', '    (void)have;\n', {}),
+    'volumes of the game stand behind those of a list': ('        own(job.occlusion_from);\n', '', {}),
+    'a new table that is shorter is read backwards': ('        if (to < from) anew();\n', '', {}),
+    'a new table keeps the volumes of the lists before it': ('        if (job.old_table) {', '        if (false) {', {}),
+    'a new table keeps the volumes of the old one': ('        all.clear();\n        from = 0;', '        from = 0;', {}),
+    'an error in a copy ends the game': ('    } catch (const std::exception& error) {', '    } catch (const std::range_error& error) {', {'FIXTURE_ERROR': '1'}),
     'the table keeps its volumes': ('            store(vm_base, kOcclusion + kOcclusionCount, 0);\n', '', {}),
     'the stencil mode is not noted': ('            store(vm_base, system + 0x398u, 4);\n', '', {}),
     'a stopped copy is taken': (' run_original(job);\n', ' store(vm_base, job.slot, 0x20000000u | job.back);\n', {}),
@@ -263,10 +269,12 @@ def check_game(work):
     assert code == 0 and '[listw] WRONG world: command word' in log and not re.search(r'world runs=\d+ wrong=0 ', log), log
     code, draws, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_NO_IO': '1'})
     assert code == 0 and draws == reference and "no IO mapping, the game's lists stay" in log, log
+    code, draws, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_ERROR': '1'})
+    assert code == 0 and draws == reference and '[listw] a copy of the world list stopped: ' in log, (code, log[-800:])
     for name, value in (('MS_LIST_WORKER', '5'), ('MS_LIST_WORKER', 'on'), ('MS_LIST_WORKER_THREADS', '0'), ('MS_LIST_WORKER_LISTS', '8')):
         code, _, log = run(target, {'MS_LIST_WORKER': '3', name: value})
         assert code, f'{name}={value} was accepted'
-    print('PASS switch values, a wrong copy, and no IO mapping')
+    print('PASS switch values, a wrong copy, an error in a copy, and no IO mapping')
     source = WORKER.read_text(encoding='utf-8')
     for number, (name, (before, after, environment)) in enumerate(MUTANTS.items()):
         assert source.count(before) == 1, f'{name}: {source.count(before)} places'

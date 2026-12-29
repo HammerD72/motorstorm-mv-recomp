@@ -98,6 +98,9 @@ constexpr uint32_t kStatics[] = {0x101A9u, 0x1018Fu, 0x10068u};
 /* AmbOccVolRenderManager: the lists register the instances with an occlusion
  * volume (three words each, from +4), Render draws them and sets the count to 0. */
 constexpr uint32_t kOcclusion = 0x101A9260u, kOcclusionCount = 0x5A4u, kOcclusionMax = 0x78u, kOcclusionEntry = 12u;
+/* The pointer to it. At the end of a race the game gives the manager up (MotorStormRender::preUnLoad) and sets this to 0.
+ * GetRenderManager then makes a new one, with an empty table, in the same place: viewRenderWorld calls it behind the lists. */
+constexpr uint32_t kOcclusionManager = 0x101A9864u;
 struct Kind { const char* name; uint32_t address; void (*original)(ppu_context*); };
 constexpr uint32_t kLists = 2u, kOcclusionKind = 2u, kKindCount = 3u;
 const Kind kKinds[kKindCount] = {{"shadow", 0x006C379Cu, game_original_shadow_objects}, {"world", 0x006C6C5Cu, game_original_world_objects}, {"occlusion", 0x0074ED74u, game_original_occlusion_render}};
@@ -148,6 +151,7 @@ struct Job {
     Visible visible;                /* the copy waits for this job, when it has an owner */
     uint32_t objects = 0;           /* that it then found */
     uint32_t occlusion_from = 0;    /* the count at the start of the list */
+    bool old_table = false;         /* the game makes a new table behind the list */
     std::vector<uint8_t> occlusion; /* what the list registered */
     std::vector<uint8_t> table;     /* the game's table at the start, with the count */
     uint32_t first = 0, index = 0;  /* occlusion: its volumes come from the jobs first..index-1 */
@@ -324,13 +328,26 @@ std::vector<uint8_t> gather(const uint8_t* entries, uint32_t have, uint32_t firs
     State& s = state();
     std::vector<uint8_t> all;
     uint32_t from = 0;
+    /* A new table is empty: what the old one had, and what the lists before it registered, is gone with it. */
+    const auto anew = [&] {
+        all.clear();
+        from = 0;
+    };
+    const auto own = [&](uint32_t to) {
+        if (to < from) anew();
+        all.insert(all.end(), entries + from * kOcclusionEntry, entries + to * kOcclusionEntry);
+        from = to;
+    };
     for (uint32_t n = first; n < end; n++) {
         const Job& job = s.jobs[n];
-        all.insert(all.end(), entries + from * kOcclusionEntry, entries + job.occlusion_from * kOcclusionEntry);
+        if (job.old_table) {
+            anew();
+            continue;
+        }
+        own(job.occlusion_from);
         all.insert(all.end(), job.occlusion.begin(), job.occlusion.end());
-        from = job.occlusion_from;
     }
-    all.insert(all.end(), entries + from * kOcclusionEntry, entries + have * kOcclusionEntry);
+    own(have);
     if (all.size() > kOcclusionMax * kOcclusionEntry) all.resize(kOcclusionMax * kOcclusionEntry);
     return all;
 }
@@ -397,6 +414,11 @@ void run_copy(Job& job, bool unbind) {
         g_trampoline_fn = nullptr;
         job.missed = miss.address;
         result = 3;
+    } catch (const std::exception& error) { /* an error in a thread of its own would end the game: the main thread runs the list */
+        g_trampoline_fn = nullptr;
+        fprintf(stderr, "[listw] a copy of the %s list stopped: %s\n", kKinds[job.kind].name, error.what());
+        job.missed = 0;
+        result = 3;
     }
     _mm_setcsr(saved);
     job.time = micros(t0, Clock::now());
@@ -448,6 +470,7 @@ void prepare(Job& job, ppu_context* ctx, uint32_t kind, uint32_t region, uint32_
     job.first = s.merged;
     job.index = number;
     job.occlusion_from = load(vm_base, kOcclusion + kOcclusionCount);
+    job.old_table = !load(vm_base, kOcclusionManager);
     job.table.assign(vm_base + kOcclusion, vm_base + kOcclusion + kOcclusionCount + 4u);
     job.csr = _mm_getcsr();
     job.cull = load(vm_base, job.system + 0x360u);

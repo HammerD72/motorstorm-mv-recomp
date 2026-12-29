@@ -1188,6 +1188,13 @@ The volumes. A list registers its volumes in its own pages. The render call of
 the volumes goes to a helper thread as well. It waits for the lists before it and
 reads their entries in the order of the lists.
 
+The end of a race. The game gives the table of the volumes up
+(`MotorStormRender::preUnLoad`), draws the world once more, and makes a new, empty table
+behind the lists of that frame (`AmbOccVolRenderManager::GetRenderManager`). What the old
+table had, and what these lists registered, is gone with it, as in the game. A helper that
+runs into an error does not end the game: the main thread runs the list, and a `[listw]`
+line names the error.
+
 The stores of the main thread. The main thread continues with the next work of
 the frame, and it can change a technique that a running list has still to read.
 The `guard` lines of the function file name 99 functions: the storing members of
