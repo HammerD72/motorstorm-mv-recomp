@@ -1417,10 +1417,14 @@ in one current surface that holds it fully, or in no surface. The client
 repeats the check after the read. When the renderer changed a surface that
 holds the range in the meantime, or moved any surface to another range, the
 client starts again, up to 16 times. Changes of other surfaces do not disturb
-a read. Other requests take the FIFO boundary path. Measured in a race: it
-serves 95 percent of the requests and does not cut the frame time (#326). The
-frames that wait at the boundary are long ones; see "Fewer waits when the
-wheels read the mud map" in `docs/VENDOR.md`. Game-free coverage:
+a read. Other requests take the FIFO boundary path.
+With `--cpu-surface-snapshot-fast 1`, `[CPUSURFACE_SNAPSHOT_FAST]` reports
+the served and queued counts on the first served request and at each multiple
+of 256 served requests. This does not require `--profile-cpu-surfaces`.
+In one race the fast path served 95 percent of the requests without a drop
+in frame time (#326). Frames that wait at the boundary take longer. See
+"Fewer waits when the wheels read the mud map" in `docs/VENDOR.md`.
+Game-free coverage:
 [check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py).
 
 `--cpu-surface-stale OFFSETS` (comma-separated hex offsets, at most 4,
