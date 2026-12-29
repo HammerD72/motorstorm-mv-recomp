@@ -15,9 +15,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-static HRESULT make_devices(REFCLSID cls, IUnknown* outer, DWORD where, REFIID iid, void** out);
+typedef HRESULT (WINAPI *CreateInstanceFn)(REFCLSID, IUnknown*, DWORD, REFIID, void**);
+static HRESULT WINAPI make_devices(REFCLSID cls, IUnknown* outer, DWORD where, REFIID iid, void** out);
+static HANDLE make_event(LPSECURITY_ATTRIBUTES security, BOOL manual, BOOL initial, LPCWSTR name);
 #define CoCreateInstance make_devices
+#define CreateEventW make_event
 #include "cellAudio.c"
+#undef CreateEventW
 #undef CoCreateInstance
 
 #define EXPECT(what) do { if (!(what)) { printf("FAIL line %d: %s\n", __LINE__, #what); fflush(stdout); ExitProcess(1); } } while (0)
@@ -56,9 +60,11 @@ static volatile LONG g_events;            /* block events so far */
 static double        g_last_event, g_longest_gap;
 static int           g_silent;            /* --devices: play nothing */
 
+static float block_tag(LONG n) { return (float)(n % 8192 + 1) / 16384.0f; }
+
 static void put_block(LONG n)
 {
-    const float v = g_silent ? 0.0f : (float)(n % 8192 + 1) / 16384.0f;
+    const float v = g_silent ? 0.0f : block_tag(n);
     uint32_t    w;
     memcpy(&w, &v, 4);
     w = _byteswap_ulong(w);
@@ -70,6 +76,8 @@ uint32_t sys_event_find_queue_by_key(uint64_t key) { (void)key; return 1; }
 int sys_event_queue_push_by_id(uint32_t id, uint64_t s, uint64_t a, uint64_t b, uint64_t c)
 {
     (void)id; (void)s; (void)a; (void)b; (void)c;
+    /* The queue can become visible just after a mix that did not read the port. */
+    if (!s_ports[0].read_index) return 0;
     const double t = now_ms();
     if (g_last_event && t - g_last_event > g_longest_gap) g_longest_gap = t - g_last_event;
     g_last_event = t;
@@ -103,6 +111,7 @@ typedef struct {
     IMMDevice     com;                     /* first: a Device* is its IMMDevice* */
     const WCHAR*  name;
     volatile LONG streams, opened, blocks; /* open now, ever opened, blocks written */
+    volatile LONG tagged;                  /* full blocks checked in a fault case */
     volatile LONG generation;              /* a stream of an older one is invalid */
     volatile LONG broken;                  /* cannot be opened */
     int           needs_convert, no_events;
@@ -123,6 +132,29 @@ static Device g_dev[DEVICES];
 static Device* volatile g_default;                       /* NULL: Windows has no device */
 static IMMNotificationClient* volatile g_client;
 static volatile LONG g_lookups, g_enumerators, g_last_block = -1, g_lost, g_writer;
+static const char* volatile g_failure;
+static volatile LONG g_rejected;
+static int g_check_blocks;
+
+static int reject(const char* operation)
+{
+    const char* failure = g_failure;
+    if (!failure || strcmp(failure, operation)) return 0;
+    printf("INJECT %s\n", operation);
+    InterlockedIncrement(&g_rejected);
+    return 1;
+}
+
+static HANDLE make_event(LPSECURITY_ATTRIBUTES security, BOOL manual, BOOL initial, LPCWSTR name)
+{
+    /* Arm this fault only after the worker and device A have their events. */
+    if (reject("CreateEventW")) {
+        EXPECT(s_device_wake && g_dev[1].streams == 1);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    return CreateEventW(security, manual, initial, name);
+}
 
 #define STREAM_OF_RENDER(r) ((Stream*)((char*)(r) - offsetof(Stream, render)))
 
@@ -151,7 +183,13 @@ static HRESULT STDMETHODCALLTYPE client_init(IAudioClient* c, AUDCLNT_SHAREMODE 
     if (d->no_events && (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) return AUDCLNT_E_EVENTHANDLE_NOT_EXPECTED;
     return f->nSamplesPerSec == 48000 && f->nChannels == 2 && f->wBitsPerSample == 32 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
 }
-static HRESULT STDMETHODCALLTYPE client_size(IAudioClient* c, UINT32* n) { (void)c; *n = FRAMES; return S_OK; }
+static HRESULT STDMETHODCALLTYPE client_size(IAudioClient* c, UINT32* n)
+{
+    (void)c;
+    /* Even a plausible size is not valid if the call failed. */
+    *n = reject("short-buffer") ? CELL_AUDIO_BLOCK_SAMPLES - 1 : FRAMES;
+    return reject("GetBufferSize") ? E_FAIL : S_OK;
+}
 static HRESULT STDMETHODCALLTYPE client_padding(IAudioClient* c, UINT32* n)
 {
     if (gone((Stream*)c)) return AUDCLNT_E_DEVICE_INVALIDATED;
@@ -160,12 +198,18 @@ static HRESULT STDMETHODCALLTYPE client_padding(IAudioClient* c, UINT32* n)
 }
 static HRESULT STDMETHODCALLTYPE client_start(IAudioClient* c)
 {
+    if (reject("Start")) return E_FAIL;
     ((Stream*)c)->since = now_ms();
     ((Stream*)c)->running = 1;
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE client_stop(IAudioClient* c) { ((Stream*)c)->running = 0; return S_OK; }
-static HRESULT STDMETHODCALLTYPE client_event(IAudioClient* c, HANDLE e) { ((Stream*)c)->event = e; return S_OK; }
+static HRESULT STDMETHODCALLTYPE client_event(IAudioClient* c, HANDLE e)
+{
+    if (reject("SetEventHandle")) return E_FAIL;
+    ((Stream*)c)->event = e;
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE client_service(IAudioClient* c, REFIID iid, void** out)
 {
     if (!IsEqualIID(iid, &ps3r_IID_IAudioRenderClient)) return E_NOINTERFACE;
@@ -184,8 +228,17 @@ static HRESULT STDMETHODCALLTYPE render_get(IAudioRenderClient* r, UINT32 n, BYT
 }
 static HRESULT STDMETHODCALLTYPE render_put(IAudioRenderClient* r, UINT32 n, DWORD flags)
 {
-    (void)flags;
     Stream* s = STREAM_OF_RENDER(r);
+    if (g_check_blocks && s_ports[0].read_index) {
+        static double last;
+        const double now = now_ms();
+        if (last) EXPECT(now - last < 200);
+        last = now;
+        EXPECT(n == CELL_AUDIO_BLOCK_SAMPLES && flags == 0);
+        const float tag = block_tag((LONG)s_ports[0].read_index - 1);
+        for (UINT32 i = 0; i < n * 2; i++) EXPECT(s->buffer[i] == tag);
+        InterlockedIncrement(&s->device->tagged);
+    }
     if (!padding_of(s)) {                                 /* it ran dry: its clock starts here */
         s->since = now_ms();
         s->written = 0;
@@ -255,6 +308,7 @@ static HRESULT STDMETHODCALLTYPE list_register(IMMDeviceEnumerator* e, IMMNotifi
     EXPECT(c->lpVtbl->QueryInterface(c, &ps3r_IID_IMMNotificationClient, (void**)&again) == S_OK && again == c);
     EXPECT(c->lpVtbl->QueryInterface(c, &ps3r_IID_IAudioClient, (void**)&again) == E_NOINTERFACE && !again);
     EXPECT(!g_client);
+    if (reject("RegisterEndpointNotificationCallback")) return E_FAIL;
     g_client = c;
     return S_OK;
 }
@@ -265,16 +319,37 @@ static HRESULT STDMETHODCALLTYPE list_unregister(IMMDeviceEnumerator* e, IMMNoti
     g_client = NULL;
     return S_OK;
 }
+
+/* Only the enumeration probes use this collection. They never request a device. */
+static HRESULT STDMETHODCALLTYPE list_count(IMMDeviceCollection* all, UINT* n)
+{
+    (void)all;
+    if (reject("--count-failed")) return E_FAIL;
+    EXPECT(reject("--no-devices"));
+    *n = 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE list_active(IMMDeviceEnumerator* e, EDataFlow flow, DWORD state, IMMDeviceCollection** all)
+{
+    static IMMDeviceCollectionVtbl methods = { .GetCount = list_count };
+    static IMMDeviceCollection empty = { &methods };
+    (void)e;
+    EXPECT(flow == eRender && state == DEVICE_STATE_ACTIVE);
+    if (reject("--enum-failed")) return E_FAIL;
+    *all = &empty;
+    return S_OK;
+}
 static IMMDeviceEnumeratorVtbl g_list_vtbl = {
-    .Release = list_release, .GetDefaultAudioEndpoint = list_default,
+    .Release = list_release, .GetDefaultAudioEndpoint = list_default, .EnumAudioEndpoints = list_active,
     .RegisterEndpointNotificationCallback = list_register, .UnregisterEndpointNotificationCallback = list_unregister
 };
 static IMMDeviceEnumerator g_list = { &g_list_vtbl };
 
-static HRESULT make_devices(REFCLSID cls, IUnknown* outer, DWORD where, REFIID iid, void** out)
+static HRESULT WINAPI make_devices(REFCLSID cls, IUnknown* outer, DWORD where, REFIID iid, void** out)
 {
     (void)outer; (void)where;
     EXPECT(IsEqualCLSID(cls, &ps3r_CLSID_MMDeviceEnumerator) && IsEqualIID(iid, &ps3r_IID_IMMDeviceEnumerator));
+    if (reject("--no-enumerator")) return E_FAIL;
     InterlockedIncrement(&g_enumerators);
     *out = &g_list;
     return S_OK;
@@ -294,6 +369,63 @@ static LONG open_streams(void)
     LONG n = 0;
     for (int i = 0; i < DEVICES; i++) n += g_dev[i].streams;
     return n;
+}
+
+static void fault_case(const char* operation)
+{
+    Device *a = &g_dev[0], *b = &g_dev[1];
+    const int registration = !strcmp(operation, "RegisterEndpointNotificationCallback");
+    g_default = a;
+    g_check_blocks = 1;
+    if (registration) g_failure = operation;
+    start_guest();
+    UNTIL(a->tagged > 20, 1500);
+    EXPECT(a->opened == 1 && a->streams == 1);
+    if (registration) {
+        EXPECT(g_rejected == 1 && !g_client);
+        UNTIL(!g_enumerators, 500);
+
+        /* No callback is available. The next failed registration must still find B. */
+        const LONG before = a->tagged;
+        g_default = b;
+        UNTIL(g_rejected >= 2 && !g_enumerators, 2000);
+        EXPECT(b->opened == 1);
+        EXPECT(a->tagged > before + 20);
+        UNTIL(b->tagged > 20 && !a->streams && !g_enumerators, 1500);
+        EXPECT(!g_client && b->streams == 1);
+        g_failure = NULL;
+        UNTIL(g_client, 2000);
+        const LONG recovered = b->tagged;
+        UNTIL(b->tagged > recovered + 20, 1000);
+        EXPECT(g_enumerators == 1 && b->opened == 1 && a->opened == 1);
+
+        /* The recovered callback must also work. */
+        const LONG back = a->tagged;
+        g_default = a;
+        g_client->lpVtbl->OnDefaultDeviceChanged(g_client, eRender, eConsole, a->name);
+        UNTIL(a->tagged > back + 20 && !b->streams, 1500);
+        EXPECT(a->opened == 2 && a->streams == 1);
+    } else {
+        EXPECT(g_client);
+        g_failure = operation;
+        /* Send one message. No second message can help a failed open recover. */
+        g_default = b;
+        g_client->lpVtbl->OnDefaultDeviceChanged(g_client, eRender, eConsole, b->name);
+        /* Wait for cleanup of the failed open, or for a wrong handoff to close A. */
+        UNTIL(g_rejected && (!g_enumerators || !a->streams), 1500);
+        EXPECT(!b->streams);
+        EXPECT(!g_client && !b->blocks && b->opened == 1);
+        const LONG before = a->tagged;
+        UNTIL(a->tagged > before + 20, 1000);
+        EXPECT(a->opened == 1 && a->streams == 1);
+        g_failure = NULL;
+        UNTIL(b->tagged > 20 && !a->streams, 2500);
+        EXPECT(b->opened == 2 && b->streams == 1);
+    }
+    EXPECT(g_client && g_enumerators == 1);
+    EXPECT(cellAudioQuit() == CELL_OK);
+    EXPECT(!g_lost);
+    EXPECT(!open_streams() && !g_enumerators && !g_client);
 }
 
 static void story(void)
@@ -397,42 +529,52 @@ static void story(void)
     EXPECT(open_streams() == 0 && g_enumerators == 0 && !g_client);
 }
 
-/* The real devices of this PC, in silence. No setting is touched: only our
- * list says which one is the default. */
-static int real_devices(void)
+static HRESULT active_outputs(CreateInstanceFn create, IMMDeviceCollection** all, UINT* n)
 {
     IMMDeviceEnumerator* e = NULL;
-    IMMDeviceCollection* all = NULL;
-    UINT n = 0;
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    if (FAILED(CoCreateInstance(&ps3r_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &ps3r_IID_IMMDeviceEnumerator, (void**)&e))) return 0;
-    e->lpVtbl->EnumAudioEndpoints(e, eRender, DEVICE_STATE_ACTIVE, &all);
-    all->lpVtbl->GetCount(all, &n);
+    HRESULT hr = create(&ps3r_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
+                        &ps3r_IID_IMMDeviceEnumerator, (void**)&e);
+    if (FAILED(hr)) return hr;
+    hr = e->lpVtbl->EnumAudioEndpoints(e, eRender, DEVICE_STATE_ACTIVE, all);
+    e->lpVtbl->Release(e);
+    if (FAILED(hr)) return hr;
+    return (*all)->lpVtbl->GetCount(*all, n);
+}
+
+/* The real devices of this PC, in silence. No setting is touched: only our
+ * list says which one is the default. */
+static void real_devices(HRESULT status, IMMDeviceCollection* all, UINT n)
+{
+    EXPECT(SUCCEEDED(status));
     printf("%u real output devices\n", n);
-    if (!n) return 0;
+    EXPECT(n > 0);
+    IMMDevice** devices = calloc(n, sizeof(*devices));
+    EXPECT(devices);
+    for (UINT i = 0; i < n; i++)
+        EXPECT(SUCCEEDED(all->lpVtbl->Item(all, i, &devices[i])));
     g_silent = 1;
-    all->lpVtbl->Item(all, 0, (IMMDevice**)&g_real);
+    g_real = devices[0];
     start_guest();
-    UNTIL(s_out != NULL, 5000);
+    AudioOutput* volatile* const out = &s_out;
+    UNTIL(*out != NULL, 5000);
     for (UINT i = 1; i <= 2 * n; i++) {
-        AudioOutput* volatile* const out = &s_out;
         AudioOutput* const old = *out;
         LONG   events = g_events;
         double t = now_ms();
         g_longest_gap = 0;
-        IMMDevice* next = NULL;
-        all->lpVtbl->Item(all, i % n, &next);
-        g_real = next;
+        g_real = devices[i % n];
         announce(eRender, L"");
-        if (n > 1) UNTIL(*out != old, 5000);
+        if (n > 1) UNTIL(*out && *out != old, 5000);
         const double over = now_ms() - t;
         Sleep(1000);
         printf("device %u: changed over after %.0f ms, %.1f blocks/s, longest gap %.1f ms\n",
                i % n, over, (g_events - events) * 1000.0 / (now_ms() - t), g_longest_gap);
-        EXPECT((g_events - events) * 1000.0 / (now_ms() - t) > 175);
+        EXPECT(*out && (g_events - events) * 1000.0 / (now_ms() - t) > 175);
     }
     EXPECT(cellAudioQuit() == CELL_OK);
-    return 1;
+    g_real = NULL;
+    for (UINT i = 0; i < n; i++) devices[i]->lpVtbl->Release(devices[i]);
+    free(devices);
 }
 
 int main(int argc, char** argv)
@@ -444,8 +586,26 @@ int main(int argc, char** argv)
         g_dev[i].name = names[i];
         g_dev[i].speed = 1;
     }
-    if (argc > 1 && !strcmp(argv[1], "--devices")) real_devices();
-    else story();
+    if (argc == 1) {
+        story();
+    } else if (argc == 3 && !strcmp(argv[1], "--fault")) {
+        fault_case(argv[2]);
+    } else {
+        EXPECT(argc == 2);
+        const int real = !strcmp(argv[1], "--devices");
+        IMMDeviceCollection* all = NULL;
+        UINT n = 1;   /* An empty collection must overwrite this. */
+        if (real) EXPECT(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
+        else g_failure = argv[1];
+        const HRESULT status = active_outputs(real ? CoCreateInstance : make_devices, &all, &n);
+        if (!real) {
+            EXPECT(g_rejected == 1 && !g_enumerators);
+            EXPECT(status == (!strcmp(argv[1], "--no-devices") ? S_OK : E_FAIL));
+        }
+        real_devices(status, all, n);
+        all->lpVtbl->Release(all);
+        CoUninitialize();
+    }
     puts("PASS audio output follows the default device");
     return 0;
 }

@@ -5809,7 +5809,7 @@ Measured result: none. A/B pending.
 
 ## The sound follows the output device chosen in Windows
 
-Fork branch `review/617-lead` (`f463fed5`), game commit `5465f46e`.
+Fork branch `review/617-lead` (`f463fed5`, `504dfd62`).
 
 `libs/audio/cellAudio.c` opened the default output device of Windows once, at
 the first `cellAudioInit`, and kept it. When another output was chosen while the
@@ -5828,6 +5828,9 @@ Now a thread of its own (`audio_device`) opens and closes the devices:
 - A device that ends (unplugged, another format) is given back at once. The
   clock then paces the mixing thread at the rate of the game, as it does without
   a device, and the thread looks for an output again each second.
+- If the new stream cannot start or hold one block, the old output stays
+  active. If Windows refuses notifications, the thread checks the default
+  output each second until Windows accepts the callback.
 - The stream asks Windows to convert (`AUTOCONVERTPCM` and
   `SRC_DEFAULT_QUALITY`, as sp00nznet/ps3recomp#385 does), so an output with
   another rate or number of channels works too.
@@ -5838,8 +5841,10 @@ chosen for this program alone in the volume mixer of Windows is not tested.
 `scripts/check_audio_output_follow.py` (Windows) compiles `cellAudio.c` with
 devices made of memory. It chooses another one that opens slowly, unplugs it,
 leaves none, gives one that cannot be opened at first, changes a format, and
-changes back and forth faster than a device opens. It rejects 11 broken copies.
-With `--devices` it also changes between the real outputs of the PC, in silence.
+changes back and forth faster than a device opens. It checks numbered blocks
+during retries. It rejects 20 broken copies and four failed or empty device
+lists. With `--devices` it opens the real outputs in silence. The test selects
+the output for this process. It does not change the Windows default.
 
 Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
 takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
