@@ -2,7 +2,7 @@
 
 An authored main menu with the memory layout of the game goes through the new word: open, choose
 values, back, leave with the options open, and the other menus of the game. The settings part reads
-and writes its file; a switch of the launcher wins over the file. Each mutant changes one line, and
+and writes its file; a switch of the launcher wins over the file and never gets into it. Each mutant changes one line, and
 the check must fail with it. No game runs and no game file is read.
 
 Run: python scripts/check_pc_options.py
@@ -37,6 +37,7 @@ STATES = {
     "menu": (None, {}),
     "file": (OLD_FILE, {}),
     "launcher": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
+    "launcher-limit": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "read-only": (None, {}),
 }
 MUTANTS = (  # file, original, replacement, state that must fail
@@ -44,6 +45,10 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "        else set_variable(kOptions[i].variable, kOptions[i].values[chosen[i]]);\n", "", "menu"),
     (OPTIONS, "if (index >= 0) chosen[i] = index;", "if (true) chosen[i] = index;", "file"),
     (OPTIONS, "    read_file();\n", "", "file"),
+    (OPTIONS, "    std::memcpy(saved, chosen, sizeof saved);\n", "", "launcher"),
+    (OPTIONS, "values[saved[i]]", "values[chosen[i] < 0 ? 0 : chosen[i]]", "launcher"),
+    (OPTIONS, "values[saved[i]]", "values[chosen[i] < 0 ? 0 : chosen[i]]", "launcher-limit"),
+    (OPTIONS, "saved[option] = chosen[option] =", "chosen[option] =", "menu"),
     (OPTIONS, '"\\r\\n"', '"\\n"', "file"),
     (OPTIONS, "    write_file();\n", "", "menu"),
     (OPTIONS, "    o.apply(o.values[chosen[option]]);\n", "", "menu"),
