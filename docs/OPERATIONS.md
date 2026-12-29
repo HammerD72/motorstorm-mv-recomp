@@ -822,6 +822,15 @@ The hook does not change the step order, the substeps, or the stack size of a
 thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
 lines, the registration, the hook and the lifted body.
 
+### Order of the Havok islands
+
+`MS_HAVOK_LARGE_FIRST=1` sends the first job of an island to the back of the queue
+if an earlier island in the step has more constraints. This does not guarantee start order.
+`[havok-queue]` logs the first job sent to the back and each 1024th such job.
+It is off by default and has no launcher flag; set it in the environment. Each build with the
+[native frame time](#native-frame-time) has it. See
+[the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).
+
 ### Vehicle step log
 
 The game runs one Havok step for each frame. `HavokUpdate` (`0x4F0BF0`) takes
@@ -873,6 +882,33 @@ FPS: `n` is 8 on most frames and 6 or 10 on some frames. The eight runs are in
 the measured table of `docs/research/FRAME_RATE.md`.
 `python scripts/check_vehicle_step_log.py` checks the launcher lines, the
 registration, the hook and the lifted bodies.
+
+### Lean of the rider by the time of the race
+
+`python scripts/run.py --rider-lean-time 1` (`MS_RIDER_LEAN_TIME=1`, off by
+default) lets the rider lean at the speed of the console at each frame rate.
+The launcher requires a `--frame-time` build with a verified binding for
+`Character::UpdateSteerWeights`. Otherwise it stops before launch.
+
+`Character::UpdateSteerWeights` (`0x232BDC`) runs once per frame and has no time in
+it. Each call moves the two weights of the lean poses by 0.05 of the way to the
+wanted lean, and by 0.065 on a vehicle with a steering wheel or a bar. Without
+the wrapper, the time constants at 30 FPS are about 650 ms and 496 ms,
+respectively. At 60 FPS they drop to 325 ms and 248 ms. The wrapper in
+`src/motorstorm/rider_lean.cpp` gives the weights the change that the last step of
+T1 holds, in frames of the console. The function hands its result to the
+animations, so the wrapper calls it twice: the first call shows the lean that the
+game wants. A step of 1/30 s calls the original once with no change, so nothing
+changes at 30 FPS. A step without race time does not call it: the game tests both
+weights against exact zero to set the byte of the pose, and a second call on the
+weights that hold the lean can set that byte in float rounding. The weights choose
+the pose of the rider. No force on the vehicle reads them.
+
+`scripts/check_rider_lean.py` compares 0.4 s of a lean with 12 frames of the
+console at 15, 20, 30, 60 and 175 FPS and at uneven frame times, for each kind of
+vehicle. A stall counts as at most three console frames, even in slow motion.
+A step of zero time keeps both weights,
+the byte of the pose and the pose of the animations bit by bit.
 
 ### Native memory copy
 
@@ -996,6 +1032,32 @@ registration, companion body pinning, the adapter fixture, the expected native
 digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
 `--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
 present. The lifted part also compiles the adapter with the real header.
+
+### Camera on a path by time
+
+`python scripts/run.py --camera-path-time 1` (`MS_CAMERA_PATH_TIME=1`, off by
+default) adjusts the flight over the track before a race. The launcher requires a
+`--frame-time` build with the verified camera location binding. If you also use
+`--camera-follow-time 1`, the build needs both follow bindings too.
+Set `MS_FRAME_TIME_LOG=1` to see the first positive partial step that the hook
+reads back from the path. The `[camera-path]` line in `native.err` gives the
+clock (`T1` or `T3`), the original place (`moved`) and the new place (`applied`).
+
+`CameraSystem::Update` (`0x217168`) adds 1 to the place on the path in each call and
+has no time in it: 30 places per second at 30 FPS, 60 at 60 FPS. The game blends
+between two places. `hkCamLocator::GetLocationAndOrientation` (`0x202404`) reads the
+place right after that. The wrapper in `src/motorstorm/camera_path.cpp` writes the
+place for the time of the frame there: by the last step of T1, and by the real-time
+timer T3 while the race stands still. It changes a step of exactly 1 only, so a cut,
+the first place of a path and a camera at rest stay as they are. No step is longer
+than that of the game: after a stall the camera goes on where it was. A step of
+1/30 s keeps the place of the game, so nothing changes at 30 FPS. The time demo of the
+game (`CameraSystem::DoAutomaticTimeDemo`, `0x21DF90`) keeps one place per frame: it
+stores one time per frame in a table with one entry for each place.
+
+`scripts/check_camera_path.py` moves two cameras for 10 s at 15, 20, 30, 60 and
+175 FPS and at uneven frame times. Below 30 FPS the camera moves one place per
+frame, as in the game.
 
 ### Present limit (issue 481)
 
@@ -1344,6 +1406,20 @@ launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
 
+`--watch-compare <n>` selects `PS3RECOMP_VM_WATCH_COMPARE=<n>` (off by
+default; `8` is the tested value). The launcher clears an inherited value and
+records the selection. The switch serves both watches above. A page that is
+written `n` times within two seconds is not protected any more. The watch
+compares it with a copy, only in the bytes of the texture or vertex span that
+asks. Static data that shares its first or last 4 KiB page with a value of
+every frame then stays valid. At most 1024 pages hold a copy (about 10.25 MiB
+in total, with the epochs and the two counters of the guest pages). A hot page
+that finds the table full keeps the normal watch, and
+`[vm-watch] compared page table full` says it once. `[vm-watch] ... compared
+pages` in the log shows that it is on. Game-free coverage:
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py), which
+writes a texel in the first, the middle and the last 128 bytes of a span.
+
 `RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
 in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
 CPU-written and persistently mapped, but sit in video memory, so the GPU no
@@ -1378,6 +1454,17 @@ ordinary copy. The launcher clears an inherited list and records the
 selection. `RSX_CPU_SURFACE_PREFETCH_LOG=1` prints used, waited, missed and
 copy counts. Game-free coverage:
 [check_cpu_surface_prefetch.py](../scripts/check_cpu_surface_prefetch.py).
+
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it (a textured draw without a vertex program), and
+for a batch with no atlas resource for the size of the bound texture.
+MotorStorm has no draw that samples it. `RSX_ATLAS_ALWAYS=1` uploads it for
+each batch with a new B8 bind, as before, for a comparison. The line
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>` counts
+the plan results of the process: batches that apply the plan, skips, uploads,
+and uploads made only because no atlas resource existed. It comes at the
+first skip or upload, then at each 4096th batch. Game-free coverage:
+[check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
 
 `RSX_CPU_SURFACE_FAST=1` lets a client thread serve reads of current surface
 copies when no recorded surface write waits for submission. The default uses
@@ -1656,6 +1743,11 @@ reads per wait. Do not time a frame interval with it. Game-free coverage:
 that the vertex program reads when it can identify all of them. The default
 keeps all 16 slots so the fallback pipelines can still draw. See
 [Compact VP vertex layout](VENDOR.md#compact-vp-vertex-layout-339).
+
+`--rsx-switch RSX_VERTEX_WORKER=1` converts the vertices of larger array draws
+on a helper thread. The default is off. `RSX_VERTEX_WORKER_SPIN` sets the
+number of idle polls before the helper sleeps (default 2000). It does not
+limit the renderer wait. See [Vertex helper thread](VENDOR.md#vertex-helper-thread).
 
 `RSX_VP_RAW=1` turns on stage D0 of GPU-side vertex fetch. The default is
 off. An indexed strip or fan that passes the admission rule then also
