@@ -27,6 +27,10 @@ static BOOL bench_placement(HWND window, const WINDOWPLACEMENT* p) { WINDOWPLACE
 static HWND g_front;            /* the window that Windows calls the foreground */
 static HWND bench_foreground(void) { return g_front; }
 #define GetForegroundWindow bench_foreground
+static RECT g_screen;           /* the monitor and its work area, when it is not the real one; else empty */
+static BOOL bench_monitor(HMONITOR monitor, MONITORINFO* info)
+{ if (!GetMonitorInfoA(monitor, info)) return FALSE; if (g_screen.right) info->rcMonitor = info->rcWork = g_screen; return TRUE; }
+#define GetMonitorInfoA bench_monitor
 #include "rsx_frame_bench.h"
 
 #define DW 320u                 /* the display of the title */
@@ -455,6 +459,23 @@ static void shows(const char* what, unsigned shown, unsigned lost, int monitor)
     const Pic back = grab_back(), scene = grab_rt(T_SCENE);
     size(what, &back, R.w, R.h); size(what, &scene, 2 * P.h, P.w); check_depth_size();
 }
+/* A frame in a fullscreen window of w x h. */
+static void expect(u32 w, u32 h)
+{
+    W = (Size){ w, h };
+    if (s_window.client_w != W.w || s_window.client_h != W.h) FAIL("fullscreen: %ux%u on a monitor of %ux%u", s_window.client_w, s_window.client_h, W.w, W.h);
+    const rsx_window_rect r = rsx_window_fit(W.w, W.h, window_shape()); R = (Size){ r.w, r.h, r.x, r.y }; B = P;
+    const rsx_res_scale s = rsx_window_picture_scale(s_d3d.res_scale, DW, DH, r, rsx_window_shape_other(s_window.shape, DW, DH));
+    P.w = rsx_res_scale_px(s.x, DW); P.h = rsx_res_scale_px(s.y, DH);
+}
+static void screen(LONG x, LONG y, LONG w, LONG h) { g_screen = (RECT){ x, y, x + w, y + h }; }
+static void covers(const char* what)
+{
+    RECT window; window_service(); GetWindowRect(s_d3d.hwnd, &window);
+    if (!EqualRect(&window, &g_screen)) FAIL("%s: the window is at %ld,%ld to %ld,%ld", what, window.left, window.top, window.right, window.bottom);
+    window_service(); if (s_window.check) FAIL("%s: the window finds no rest", what);   /* its own move set the mark once more */
+    expect((u32)(g_screen.right - g_screen.left), (u32)(g_screen.bottom - g_screen.top)); shows(what, 1, 0, 0);
+}
 static void real_window(void)
 {
     const Size window = W; const HWND hwnd = s_d3d.hwnd; MONITORINFO monitor; monitor.cbSize = sizeof monitor;
@@ -466,19 +487,22 @@ static void real_window(void)
     if (rsx_d3d12_set_display_mode("fullscreen") != -1) FAIL("a bad mode is taken");
     /* borderless */
     mode("borderless");
-    W.w = (u32)(monitor.rcMonitor.right - monitor.rcMonitor.left); W.h = (u32)(monitor.rcMonitor.bottom - monitor.rcMonitor.top);
-    if (s_window.client_w != W.w || s_window.client_h != W.h) FAIL("borderless: %ux%u on a monitor of %ux%u", s_window.client_w, s_window.client_h, W.w, W.h);
+    const RECT real = monitor.rcMonitor;
+    expect((u32)(real.right - real.left), (u32)(real.bottom - real.top));
     if (GetWindowLongPtrA(hwnd, GWL_STYLE) & WS_CAPTION) FAIL("borderless: a window with a caption");
-    const rsx_window_rect r = rsx_window_fit(W.w, W.h, window_shape()); R = (Size){ r.w, r.h, r.x, r.y }; B = P;
-    const rsx_res_scale s = rsx_window_picture_scale(s_d3d.res_scale, DW, DH, r, rsx_window_shape_other(s_window.shape, DW, DH));
-    P.w = rsx_res_scale_px(s.x, DW); P.h = rsx_res_scale_px(s.y, DH);
     g_front = hwnd;
     shows("borderless", 1, 0, 0);
     { const Pic back = grab_back(), shown = grab_window(); check_window(&shown, &back); }
+    /* The monitor gets another resolution. The user moves the window to a second one. The first comes back. */
+    screen(0, 0, 1024, 576); SendMessageA(hwnd, WM_DISPLAYCHANGE, 32, MAKELPARAM(1024, 576)); covers("another resolution");
+    screen(200, 100, 800, 600); SetWindowPos(hwnd, NULL, 240, 120, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); covers("another monitor");
+    g_screen = real; SendMessageA(hwnd, WM_DISPLAYCHANGE, 32, 0); covers("the first monitor again"); g_screen = (RECT){0};
     if (g_asked) FAIL("a borderless window asks for the monitor");
     /* exclusive, given at once */
     mode("exclusive"); shows("exclusive", 1, 0, 1); shows("exclusive again", 1, 0, 1);
     if (g_asked != 1) FAIL("asked %d times for one monitor", g_asked);
+    screen(0, 0, 640, 480); SendMessageA(hwnd, WM_DISPLAYCHANGE, 32, 0); window_service(); g_screen = (RECT){0};
+    if (s_window.client_w != W.w || s_window.client_h != W.h) FAIL("exclusive: the window is changed to %ux%u", s_window.client_w, s_window.client_h);
     /* The user turns to another window, and comes back. */
     g_front = NULL; g_monitor = 0; g_old_buffers = 1; shows("another window", 1, 0, 0); shows("another window still", 1, 0, 0);
     g_front = hwnd; shows("back", 1, 0, 1);
@@ -505,6 +529,21 @@ static void real_window(void)
     if (s_window.client_w != W.w || s_window.client_h != W.h) FAIL("fullscreen in another shape: %ux%u", s_window.client_w, s_window.client_h);
     mode("windowed");
     if (s_window.client_w != 480 || s_window.client_h != 270) FAIL("back in another shape: %ux%u", s_window.client_w, s_window.client_h);
+    /* A monitor too narrow for a shape: fewer lines, and the next shape gets the chosen ones back, also when the
+     * window was maximised or fullscreen for a while. */
+    screen(0, 0, 700, 500); rsx_d3d12_set_aspect("32:9"); window_service();
+    const u32 less_w = s_window.client_w, less_h = s_window.client_h;
+    if (less_w > 700 || less_h > 197 || !NEAR(less_w * 9.0 / 32, less_h, 1)) FAIL("32:9 on a narrow monitor: %ux%u", less_w, less_h);
+    SendMessageA(hwnd, WM_SIZE, SIZE_MAXIMIZED, MAKELPARAM(700, 460)); SendMessageA(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(less_w, less_h));
+    mode("borderless"); mode("windowed");
+    if (s_window.client_w != less_w || s_window.client_h != less_h) FAIL("32:9 after fullscreen: %ux%u", s_window.client_w, s_window.client_h);
+    rsx_d3d12_set_aspect("16:9"); window_service();
+    if (s_window.client_w != 480 || s_window.client_h != 270) FAIL("the chosen lines are lost: %ux%u", s_window.client_w, s_window.client_h);
+    /* Lines that the user chose in the narrow shape hold. */
+    rsx_d3d12_set_aspect("32:9"); window_service(); client(600, 150);
+    rsx_d3d12_set_aspect("16:9"); window_service();
+    if (s_window.client_w != 267 || s_window.client_h != 150) FAIL("the new lines are lost: %ux%u", s_window.client_w, s_window.client_h);
+    g_screen = (RECT){0};
     /* The end, in exclusive fullscreen: the user closes the window, or the program ends. */
     mode("exclusive"); frame(); bench_present(); if (!g_monitor) FAIL("no monitor at the end");
     if (window.w == window.h * 16 / 9) {

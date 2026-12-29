@@ -1195,7 +1195,11 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * keyboard map); quit with the close button or Alt+F4 (WM_CLOSE). */
         return 0;
     case WM_SIZE:
-        if (wp != SIZE_MINIMIZED) { s_window.client_w = LOWORD(lp); s_window.client_h = HIWORD(lp); }
+        if (wp != SIZE_MINIMIZED) window_sized(LOWORD(lp), HIWORD(lp), wp == SIZE_MAXIMIZED);
+        break;
+    case WM_MOVE:
+    case WM_DISPLAYCHANGE:
+        s_window.check = 1;
         break;
     case WM_ACTIVATEAPP:
         if (wp) s_window.refused = 0;

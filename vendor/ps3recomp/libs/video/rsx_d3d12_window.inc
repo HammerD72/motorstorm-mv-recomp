@@ -33,7 +33,10 @@ static struct {
     int stale;                                /* the swap chain changed its state: it must get new buffers */
     WINDOWPLACEMENT before;                   /* of the window that fullscreen replaced, and its shape */
     rsx_window_shape before_shape;
+    int check;                                /* the window or a monitor changed: does fullscreen still cover it? */
     u32 client_w, client_h;                   /* the client of the window; 0: not known yet */
+    u32 lines;                                /* the lines that the user chose for a normal window */
+    u32 own_lines;                            /* what window_client made of them; 0: the user changed it since */
     rsx_window_shape shape;                   /* of the picture, chosen */
     rsx_window_rect picture;                  /* in the client; w is 0 before the first fit */
     u32 fitted_w, fitted_h;                   /* the client and the shape of that fit */
@@ -76,11 +79,25 @@ static rsx_window_shape window_shape(void)
     return s_window.shape.h ? s_window.shape : title;
 }
 
-/* A normal window gets the shape of the picture at `lines` lines, and is made
- * smaller when its monitor has less room. The middle of its upper edge stays. */
-static void window_client(u32 lines)
+/* The window has another client. The lines of a normal window are the choice of
+ * the user, unless window_client gave them. */
+static void window_sized(u32 w, u32 h, int zoomed)
+{
+    s_window.client_w = w;
+    s_window.client_h = h;
+    s_window.check = 1;
+    if (s_window.fullscreen || zoomed || !h || h == s_window.own_lines) return;
+    s_window.lines = h;
+    s_window.own_lines = 0;
+}
+
+/* A normal window gets the shape of the picture at the lines that the user
+ * chose, and is made smaller when its monitor has less room. The next shape
+ * starts from the chosen lines again. The middle of its upper edge stays. */
+static void window_client(void)
 {
     const HWND hwnd = s_d3d.hwnd;
+    const u32 lines = s_window.lines;
     MONITORINFO monitor;
     RECT window, client;
     monitor.cbSize = sizeof monitor;
@@ -98,6 +115,7 @@ static void window_client(u32 lines)
     if (y + h > room.bottom) y = room.bottom - h;
     if (x < room.left) x = room.left;
     if (y < room.top) y = room.top;
+    s_window.own_lines = want.h;
     SetWindowPos(hwnd, NULL, (int)x, (int)y, (int)w, (int)h, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
 }
 
@@ -119,13 +137,31 @@ static void window_fullscreen(int on)
                      monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
                      SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     } else {
-        s_window.fullscreen = 0;
         SetWindowLongPtrA(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | shown);
         SetWindowPlacement(hwnd, &s_window.before);
         SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        if (s_window.shape.w != s_window.before_shape.w || s_window.shape.h != s_window.before_shape.h) window_client(s_window.client_h);
+        s_window.fullscreen = 0;   /* now: its sizes on the way are no choice of the user */
+        if (s_window.shape.w != s_window.before_shape.w || s_window.shape.h != s_window.before_shape.h) window_client();
     }
     fprintf(stderr, "[WINDOW] %s, client %ux%u\n", on ? "fullscreen" : "normal window", s_window.client_w, s_window.client_h);
+}
+
+/* A fullscreen window covers its monitor: also after that got another
+ * resolution or went away, and on another monitor that the user moved the
+ * window to. In exclusive fullscreen the window belongs to DXGI. */
+static void window_cover(void)
+{
+    const HWND hwnd = s_d3d.hwnd;
+    MONITORINFO monitor;
+    RECT window;
+    monitor.cbSize = sizeof monitor;
+    if (!hwnd || !s_window.fullscreen || s_window.exclusive || IsIconic(hwnd) ||
+        !GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor) || !GetWindowRect(hwnd, &window) ||
+        EqualRect(&window, &monitor.rcMonitor)) return;
+    SetWindowPos(hwnd, NULL, monitor.rcMonitor.left, monitor.rcMonitor.top,
+                 monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+                 SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    fprintf(stderr, "[WINDOW] fullscreen on another monitor or resolution, client %ux%u\n", s_window.client_w, s_window.client_h);
 }
 
 /* May the swap chain have the monitor now? */
@@ -169,7 +205,7 @@ static void window_set_mode(rsx_window_mode mode)
 static int window_read_switches(rsx_window_mode* mode)
 {
     s_window.fullscreen = s_window.exclusive = s_window.refused = s_window.stale = 0;   /* of an earlier window */
-    s_window.client_w = s_window.client_h = s_window.picture.w = 0;
+    s_window.client_w = s_window.client_h = s_window.picture.w = s_window.lines = s_window.own_lines = 0;
     const int given = rsx_window_mode_parse(getenv("RSX_DISPLAY_MODE"), mode);
     if (given < 0) {
         fprintf(stderr, "[D3D12] ERROR: RSX_DISPLAY_MODE takes windowed, borderless or exclusive\n");
@@ -202,22 +238,29 @@ static void window_first_size(rsx_window_mode mode)
     const Dpi of_window = user ? (Dpi)(void*)GetProcAddress(user, "GetDpiForWindow") : NULL;
     const UINT dpi = of_window ? of_window(s_d3d.hwnd) : 96u;
     RECT client;
-    if (GetClientRect(s_d3d.hwnd, &client)) { s_window.client_w = (u32)client.right; s_window.client_h = (u32)client.bottom; }
-    if (dpi != 96u || rsx_window_shape_other(s_window.shape, s_d3d.width, s_d3d.height))
-        window_client(s_d3d.height * (dpi ? dpi : 96u) / 96u);
+    if (GetClientRect(s_d3d.hwnd, &client)) window_sized((u32)client.right, (u32)client.bottom, 0);
+    if (dpi != 96u || rsx_window_shape_other(s_window.shape, s_d3d.width, s_d3d.height)) {
+        s_window.lines = s_d3d.height * (dpi ? dpi : 96u) / 96u;
+        window_client();
+    }
     window_set_mode(mode);
 }
 
-/* With the window messages: what the host asked for. */
+/* With the window messages: what the host asked for, and a fullscreen window
+ * that lost its place. */
 static void window_service(void)
 {
     const LONG shape = InterlockedExchange(&s_window.shape_next, 0), mode = InterlockedExchange(&s_window.mode_next, 0);
     if (shape) {
         s_window.shape.w = (u32)shape >> 16;
         s_window.shape.h = (u32)shape & 0xFFFFu;
-        window_client(s_window.client_h);
+        window_client();
     }
     if (mode) window_set_mode((rsx_window_mode)(mode - 1));
+    if (s_window.check) {
+        s_window.check = 0;
+        window_cover();
+    }
 }
 
 /* 1 when the display buffers must be made again: another client, another

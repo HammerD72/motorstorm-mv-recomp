@@ -6888,13 +6888,20 @@ size that `RSX_RES_SCALE` gives, and DXGI stretches it over the window.
   swap chain has no `ALLOW_MODE_SWITCH`, so the monitor keeps its mode.
 - The thread that draws owns the window. Requests of the host are taken with the
   window messages, new buffers are made at the start of the next batch.
+- A fullscreen window covers its monitor again after `WM_DISPLAYCHANGE` and
+  `WM_MOVE` (`window_cover`): the monitor got another resolution or went away, or
+  the user moved the window to a second one. Not in exclusive fullscreen.
+- A normal window keeps the lines that the user chose (`s_window.lines`). A wide
+  shape can have room for fewer on its monitor; the next shape starts from the
+  chosen lines again (`own_lines` tells the two apart).
 - A fitted window counts real pixels (`SetThreadDpiAwarenessContext`, Windows
   10): on a screen of 150 % it starts larger instead of being stretched.
 
 `scripts/check_rsx_res_scale.py` draws its frames in ten windows, without a window
 and in real ones that stay hidden, and takes the real ones through the three
 modes. The monitor itself never changes there: stand-ins of `SetFullscreenState`,
-`GetFullscreenState` and `Present` keep the rules of DXGI.
+`GetFullscreenState` and `Present` keep the rules of DXGI, and one of
+`GetMonitorInfoA` gives the window another monitor.
 
 The idea of a picture that keeps its shape in a resizable window is
 sp00nznet#614 (Metal and Vulkan); no code of it is used.
