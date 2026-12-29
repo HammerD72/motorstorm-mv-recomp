@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rsx_fp_decompiler.h"
+#include "rsx_d3d12_guest_sampler.h"
 
 static volatile LONG compiles;
 static HRESULT authored_compile(LPCVOID source,SIZE_T bytes,LPCSTR name,const D3D_SHADER_MACRO* defines,
