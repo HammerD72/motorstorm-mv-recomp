@@ -212,6 +212,8 @@ jobs:
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
@@ -564,6 +566,8 @@ jobs:
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic

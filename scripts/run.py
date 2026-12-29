@@ -105,6 +105,7 @@ def main():
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-substeps',choices=('0','8'),default=None,help='8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
+    ap.add_argument('--camera-path-time',choices=('0','1'),default='0',help='1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
@@ -274,20 +275,19 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('frame_submit') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--put-kick requires a matching --frame-time build; no process launched')
-    if args.camera_follow_time=='1' or args.rider_lean_time=='1':
-        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, STEER_WEIGHTS
+    if args.camera_follow_time=='1' or args.camera_path_time=='1':
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION
         identity=admitted['build_identity']
         manifest=identity.get('native_world_binding')
         bindings=manifest.get('bindings') if isinstance(manifest,dict) else None
         def bound(contract):
-            return (isinstance(bindings,list) and
+            return (identity.get('frame_time') is True and isinstance(bindings,list) and
                     any(isinstance(entry,dict) and entry.get('symbol')==contract.symbol and
                         entry.get('reference_body_sha256')==contract.body_sha256 for entry in bindings))
-        if args.camera_follow_time=='1' and (not identity.get('frame_time') or
-                not bound(VEHICLE_CAMERA) or not bound(FIXED_CAMERA)):
+        if args.camera_follow_time=='1' and not (bound(VEHICLE_CAMERA) and bound(FIXED_CAMERA)):
             raise SystemExit('--camera-follow-time 1 requires a matching --frame-time build with both camera bindings; no process launched')
-        if args.rider_lean_time=='1' and (identity.get('frame_time') is not True or not bound(STEER_WEIGHTS)):
-            raise SystemExit('--rider-lean-time 1 requires a matching --frame-time build with the rider lean binding; no process launched')
+        if args.camera_path_time=='1' and not bound(CAMERA_LOCATION):
+            raise SystemExit('--camera-path-time 1 requires a matching --frame-time build with the camera path binding; no process launched')
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
@@ -441,6 +441,8 @@ def main():
     if args.spurs_lanes!='0':env['SPURS_LANES']=args.spurs_lanes
     env.pop('MS_VEHICLE_SUBSTEPS',None)
     if args.vehicle_substeps is not None:env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
+    env.pop('MS_CAMERA_PATH_TIME',None)
+    if args.camera_path_time=='1':env['MS_CAMERA_PATH_TIME']=args.camera_path_time
     env.pop('MS_VEHICLE_BATCH',None)
     if args.vehicle_batch!='0':env['MS_VEHICLE_BATCH']=args.vehicle_batch
     env.pop('MS_DYNAMIC_FPS',None)
@@ -524,6 +526,7 @@ def main():
     if 'SPURS_MARKER_WAKE' in env:record['environment']['SPURS_MARKER_WAKE']=env['SPURS_MARKER_WAKE']
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
     if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
+    if 'MS_CAMERA_PATH_TIME' in env:record['environment']['MS_CAMERA_PATH_TIME']=env['MS_CAMERA_PATH_TIME']
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
     if 'MS_CAMERA_FOLLOW_TIME' in env:record['environment']['MS_CAMERA_FOLLOW_TIME']=env['MS_CAMERA_FOLLOW_TIME']
