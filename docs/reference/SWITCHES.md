@@ -683,6 +683,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_CALLTRACE_R5` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_CALLTRACE_TO` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_CAMERA` | env | vendor/ps3recomp/libs/hardware/cellCamera.c |  |  |
+| `PS3_CLOSE_EXIT` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
 | `PS3_COND_PEEK` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c |  | `docs/VENDOR.md` |
 | `PS3_COND_SPURIOUS_MS` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c |  | `docs/VENDOR.md` |
 | `PS3_DEV_FLASH` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c |  |  |
