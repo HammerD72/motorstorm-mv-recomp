@@ -17,7 +17,7 @@ navigate. It can belong to another command that uses the same flag name, and it 
 not establish that the page documents the switch, its default, or its effect.
 
 Scan result: 1118 switch names in 4 tables.
-413 rows have a complete mention. 705 rows have none.
+417 rows have a complete mention. 701 rows have none.
 
 Exclusions of the scan:
 
@@ -224,7 +224,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-spu-simd` | flag | scripts/project.py:75 | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py:18 | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
 | `--observer-mutants` | flag | scripts/check_spurs_scheduler.py:19 | `Reject specific observer faults (requires --observe)` | `docs/VENDOR.md` |
-| `--only` | flag | scripts/check_lock_wait.py:664 | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` |  |
+| `--only` | flag | scripts/check_lock_wait.py:670 | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` | `docs/VENDOR.md` |
 | `--optimize` | flag | scripts/project.py:71 | `Enable native O1 optimization with symbols and assertions retained` | `docs/BUILDING.md` |
 | `--optimize-guest` | flag | scripts/project.py:73 | `Use checked O2/automatic inlining for the lifted guest units; requires --optimize` | `docs/BUILDING.md` |
 | `--optimize-native-game` | flag | scripts/project.py:78 | `Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize` | `docs/BUILDING.md` |
@@ -293,16 +293,16 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py:256 | `only the audit and the actual adapter` |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
-| `--source-root` | flag | scripts/check_lock_wait.py:663 | `read each production file below this directory when it exists there` |  |
+| `--source-root` | flag | scripts/check_lock_wait.py:669 | `read each production file below this directory when it exists there` | `docs/VENDOR.md` |
 | `--spu-dma-fast` | flag | scripts/run.py:148 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py:120 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py:557 | `Second generated tree that holds the lifted SPU images` |  |
-| `--spu-getllar-wait` | flag | scripts/run.py:106 | `1: an SPU task thread that reads one unchanged guest line 1024 times again parks until a writer wakes it, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop` |  |
+| `--spu-getllar-wait` | flag | scripts/run.py:106 | `1: an SPU task can wait after 1024 repeat reads at one address with the same first 16 bytes, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop` | `docs/VENDOR.md` |
 | `--spu-inplace-merge` | flag | scripts/run.py:119 | `Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.` | `docs/OPERATIONS.md` |
 | `--spu-interp-pc-hist` | flag | scripts/run.py:63 | `Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step` | `docs/OPERATIONS.md` |
 | `--spu-interp-pc-hist-write` | flag | scripts/run.py:64 | `Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist` | `docs/OPERATIONS.md` |
 | `--spu-interp-stats` | flag | scripts/run.py:62 | `Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread` | `docs/research/RIDE_FRAME_BUDGET.md` |
-| `--spu-lockline-wait` | flag | scripts/run.py:105 | `1: a host thread that waits for the SPU lock-line lock or for a cellSync mutex parks on WaitOnAddress after its spin budget, the default; 0: SPU_LOCKLINE_WAIT=0 keeps the spin and yield` |  |
+| `--spu-lockline-wait` | flag | scripts/run.py:105 | `1: a host thread that waits for the SPU lock-line lock or for a cellSync mutex parks on WaitOnAddress after its spin budget, the default; 0: SPU_LOCKLINE_WAIT=0 keeps the spin and yield` | `docs/VENDOR.md` |
 | `--spu-pm-home-pass` | flag | scripts/run.py:147 | `Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs` | `docs/VENDOR.md` |
 | `--spu-staged-miss-dir` | flag | scripts/run.py:65 | `Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory` | `docs/OPERATIONS.md` |
 | `--spu-task-pool` | flag | scripts/run.py:118 | `Run async SPU tasks on reused host threads instead of a new thread per task (default 0)` | `docs/OPERATIONS.md` |
@@ -959,7 +959,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_FINGERPRINT_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:164 |  | `docs/OPERATIONS.md` |
 | `SPU_FINGERPRINT_STATS` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:181 |  | `docs/VENDOR.md` |
 | `SPU_GETHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:413 |  |  |
-| `SPU_GETLLAR_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:220 |  | `docs/VENDOR.md` |
+| `SPU_GETLLAR_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:229 |  | `docs/VENDOR.md` |
 | `SPU_GREAD_RING` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:53 |  | `docs/VENDOR.md` |
 | `SPU_H2LSRC` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1475 |  |  |
 | `SPU_HOST_DEPTH_MAX` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:451 |  | `docs/VENDOR.md` |
@@ -988,7 +988,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_LAUNCH_QUIET_IMAGES` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:124 |  | `docs/VENDOR.md` |
 | `SPU_LLARWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1225 |  |  |
 | `SPU_LOCKGUARD` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2601 |  |  |
-| `SPU_LOCKLINE_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:91 |  | `docs/VENDOR.md` |
+| `SPU_LOCKLINE_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:99 |  | `docs/VENDOR.md` |
 | `SPU_LOCKSTEP` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:88 |  | `docs/VENDOR.md` |
 | `SPU_LOCKSTEP_QUANTUM` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:91 |  |  |
 | `SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1829 |  |  |
@@ -1069,7 +1069,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SUBVP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:670 |  |  |
 | `SUBVP_RTT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:623 |  |  |
 | `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:142 |  |  |
-| `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:476 |  |  |
+| `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:479 |  |  |
 | `SYNC_TRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:62 |  |  |
 | `SYNC_WATCH` | env | vendor/ps3recomp/libs/sync/cellSync.c:71 |  |  |
 | `SYS_HEAP_DBG` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:897 |  |  |
