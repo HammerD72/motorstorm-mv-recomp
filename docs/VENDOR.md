@@ -228,6 +228,33 @@ build `965b2b442d4a` with the change 46.40 +- 1.33 FPS, p50 21.14 +- 0.51
 ms, p99 30.84 ms, 1.0 %. p50 delta -1.15 ms, Welch t = -1.95. The pool
 file is `pool_w3_lwm.txt` of the private work log.
 
+## Waits for the lock-line lock and the cellSync mutex (#333)
+
+Source: commits `82db3678` and `5cda11c2` of draft pull request #535.
+Fork branch `review/622-lead` (`31a29a84`) includes the first wait messages.
+
+On Windows with the MSVC runtime build, `--spu-lockline-wait` and
+`--spu-getllar-wait` both default to `1`. The first lets a thread wait on an
+address after 4096 pauses on the lock-line lock or 256 on a cellSync mutex.
+`SPU_LOCKLINE_WAIT=0` keeps the spin and yield. The unlock uses a locked
+store in both cases. The second lets an SPU task wait after 1024 repeat reads
+at the same address with the same first 16 bytes. It checks those bytes again
+under the lock. `SPU_GETLLAR_WAIT=0` keeps the busy loop. Other builds keep
+the spins. Use the launcher options with `0` to disable these waits.
+
+`[LOCKWAIT] first park:` names the first wait attempt of each kind: `lockline`,
+`mutex` or `getllar`. A wake before the call can make the wait return at once.
+`scripts/check_lock_wait.py` checks the messages. With no options it uses the
+current sources and runs all cases. `--source-root` selects another source
+tree. `--only` selects a comma list of cases.
+
+Without these commits some races run slow from start to end. The Havok threads
+and the SPU task threads then use 3 to 4 times the processor time and spend 10 to
+15 % of their samples in `cellSyncMutexLock` and `spu_lockline_lock`. Measured on
+an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (72
+to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
+switches at 0. This test does not isolate the cause.
+
 ## Fast lock-line reservation directory and cellSyncMutex pause
 
 Carry from fork branch `perf/spu-coherency-fast`, commit `b3e5313543`
@@ -2941,6 +2968,33 @@ Measured result: the change is defective. The game tree reverts it.
   `20261124T122733`): 74 frames in 12 seconds (median 160.6 ms).
 
 The cause inside the change is open. Do not carry fork `b60101eb` again.
+
+## Vertex helper thread
+
+Fork `review/593-lead` at `d361b2006a76b7379f186b6015820b9e8974d92c` includes the
+wait before a vertex join and the upload ring changes from main. It also
+synchronizes the vertex and frame counters. The worker is off by default.
+With `RSX_VERTEX_WORKER=1` one helper thread converts the vertices of array
+draws (triangles and quads, from 48 vertices) into the upload ring
+(`libs/video/rsx_vertex_worker.inc`). The renderer thread builds the fetch
+plan, queues it in a ring of 64 jobs and goes on. A full ring, a vertex type
+that needs the live RSX state and a CPU without SSE4.1 take the direct path.
+
+The guest may write its arrays again when it sees that the RSX has passed the
+draw. So each queued job ends before a label, the reference count, GET or a
+report is written, before a 2D engine method (it can write guest memory),
+before the batch is submitted, before the upload ring moves and before
+`vc_join_run` moves the vertices of a joined draw. The hook
+`g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
+the renderer thread runs the jobs that the helper has not begun, so it waits
+for one job at most. The wait has no time limit.
+
+The helper polls for a short time before it sleeps
+(`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000). A `[VTXWORKER]` line each
+1000 presents counts the jobs, the vertices and the waits. A second
+`[VTXWORKER]` line each second of the process clock holds the jobs, the stolen
+jobs, the waits and the drains of that second. Check:
+`scripts/check_rsx_vertex_worker.py`.
 
 ## Raw vertex fetch region for indexed strips (stage D0)
 

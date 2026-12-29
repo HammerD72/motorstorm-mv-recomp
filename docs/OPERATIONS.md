@@ -1719,6 +1719,11 @@ that the vertex program reads when it can identify all of them. The default
 keeps all 16 slots so the fallback pipelines can still draw. See
 [Compact VP vertex layout](VENDOR.md#compact-vp-vertex-layout-339).
 
+`--rsx-switch RSX_VERTEX_WORKER=1` converts the vertices of larger array draws
+on a helper thread. The default is off. `RSX_VERTEX_WORKER_SPIN` sets the
+number of idle polls before the helper sleeps (default 2000). It does not
+limit the renderer wait. See [Vertex helper thread](VENDOR.md#vertex-helper-thread).
+
 `RSX_VP_RAW=1` turns on stage D0 of GPU-side vertex fetch. The default is
 off. An indexed strip or fan that passes the admission rule then also
 writes the raw bytes of its vertex arrays and a triangle index list next
