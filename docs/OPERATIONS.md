@@ -459,26 +459,15 @@ wall gives a much lower load than one that drives in the pack.
 Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
 build` binds the frame time natives. `--no-frame-time` builds the base arm
 without them. The build sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified
-production ELF. It binds three lifted functions through the existing native
-binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`),
-`ApplicationProcessing` (`0x11238`) and `VideoPlayer::Render` (`0x2644D0`). Build identity records the flag
+production ELF. It binds two lifted functions through the existing native
+binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`) and
+`ApplicationProcessing` (`0x11238`). Build identity records the flag
 `frame_time` and the binding manifest.
 
 The two wrappers are handwritten replacement code. They are not bit-identical
 to the guest code. The rule for such code is one tracked folder:
 `src/motorstorm/`, the folder of the menu boot native. The file is
 `src/motorstorm/frame_time.cpp`.
-
-`MS_VIDEO_PACE=1` is the default of that build
-(`src/motorstorm/video_pace.cpp`). `VideoPlayer::Render` shows a new picture
-of the menu and intro videos at every second call and reads no clock, so their
-speed is right at 60 fps only. Without the frame cap the videos run too fast:
-87.5 pictures a second at 175 fps. The wrapper sets the byte that
-selects a new picture by the clock, 29.97 times a second for each player, the
-picture rate of the videos. `0` leaves the byte to the title.
-`MS_VIDEO_PACE_LOG=1` prints the calls and the calls with a picture once per
-second. The switch does not depend on `MS_FRAME_TIME`.
-The PAL intro has 25 pictures a second and is held at 29.97.
 
 `MS_FRAME_TIME=1` is the default of that build. It enables the three changes.
 `MS_FRAME_TIME=0` calls only the original function in each wrapper. One
@@ -1433,6 +1422,11 @@ input, output and completion contract.
 Pass `--jobmod-dispatch-log` to select and record `SPU_JOBMOD_DISPATCH_LOG=1` (default off; diagnostic). `spu_indirect_branch` then logs the first 16 and every 64th transfer per worker into a claimed job span that a lift serves, as `[pm-jobmod] DISPATCH ... resolver=lift`. Transfers the resolver misses (`resolver=MISS->interp`) always log. With lift hits logged, a MotorStorm race writes about 875,000 of these lines, and the SPU threads wait on stderr and the C runtime's stream lock. Any value other than unset, `0` or `1` aborts. [check_spu_native_owned.py](../scripts/check_spu_native_owned.py) covers the switch.
 
 Pass `--jobmod-header-fnv` as well to select and record `SPU_JOBMOD_HEADER_FNV=1` (default off). The staging matcher then also identifies a job image by the span its C0DEC0DE header declares (image minus the 0x20 trailer), once per burst. Without it, a job the policy module loads with tail padding never matches its registered identity and runs interpreted; the MP3 job objects (ids 217/218) are loaded this way. A header match logs `[pm-jobmod] header identity`. [check_spu_jobmod_identity.py](../scripts/check_spu_jobmod_identity.py) covers the matcher with authored images.
+
+When the user closes the game window, the guest keeps 2 seconds to finish a
+write to its save files. Then the process ends with status 0. Before, a guest
+thread that waited for the renderer kept the process in the background.
+`PS3_CLOSE_EXIT=0` keeps the process alive after the window closed.
 
 Pass `--title TEXT` to set the base of the game window title (`PS3_TITLE`; default `ps3recomp`). The title then reads `TEXT | FPS: <n> | draws: <n> | <width>x<height>`. The base holds 127 characters. Name the arm and the switch under test, so a watcher can tie a visual fault to one run. The launcher replaces an inherited value and records the text.
 

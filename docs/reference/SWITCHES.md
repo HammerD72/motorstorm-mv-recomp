@@ -588,8 +588,6 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
-| `MS_VIDEO_PACE` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
-| `MS_VIDEO_PACE_LOG` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
@@ -691,6 +689,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_CALLTRACE_R5` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_CALLTRACE_TO` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_CAMERA` | env | vendor/ps3recomp/libs/hardware/cellCamera.c |  |  |
+| `PS3_CLOSE_EXIT` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
 | `PS3_COND_PEEK` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c |  | `docs/VENDOR.md` |
 | `PS3_COND_SPURIOUS_MS` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c |  | `docs/VENDOR.md` |
 | `PS3_DEV_FLASH` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c |  |  |

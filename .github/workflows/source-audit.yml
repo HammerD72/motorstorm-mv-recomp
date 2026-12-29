@@ -32,8 +32,6 @@ jobs:
         run: python scripts/check_havok_islands.py
       - name: Race camera follows at the speed of the console
         run: python scripts/check_camera_follow.py
-      - name: Menu and intro videos at their own rate
-        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -226,6 +224,7 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
           python scripts/check_rsx_atlas.py
@@ -547,8 +546,6 @@ jobs:
         run: python scripts/check_havok_islands.py
       - name: Race camera follows at the speed of the console
         run: python scripts/check_camera_follow.py
-      - name: Menu and intro videos at their own rate
-        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -599,6 +596,7 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
           python scripts/check_rsx_atlas.py

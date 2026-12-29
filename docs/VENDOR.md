@@ -7068,3 +7068,19 @@ The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
 `review/atlas-600-lead` at `0719f21a53d4d0f062880a04a937eff3a62e129a`
 (`libs/video/rsx_d3d12_atlas.h`, `libs/video/rsx_d3d12_backend.c`). The
 blob ids are equal in the game and in the fork at that commit.
+
+## Window menu key and close exit (#578)
+
+Game source commit: this branch. `DefWindowProc` opens the window menu for ALT
+and F10 and runs its own message loop until the next key. The render thread
+owns the window, so no frame was drawn. The window procedures of
+`rsx_d3d12_backend.c` and `rsx_null_backend.c` now return 0 for
+`WM_SYSCOMMAND` / `SC_KEYMENU`. Alt+F4 is `SC_CLOSE` and still closes.
+
+The fork `robbe1912/ps3recomp` carries the two window files on branch
+`review/close578-lead`. Commit `0b9aa4f3` is a copy of the two files of game
+`main` at `d58f45a97`. Commit
+[`464243ad803b`](https://github.com/robbe1912/ps3recomp/commit/464243ad803b)
+adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
+`libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
+the fork at that commit.
