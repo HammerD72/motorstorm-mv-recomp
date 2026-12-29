@@ -33,7 +33,10 @@ MUTANTS = (
     (MODULE, "kDrop = 0x1006205C", "kDrop = 0x10062060"),
     (MODULE, DAZE, DAZE_OLD),
     # Without the rounding down of the start value a rest of the daze stays above zero at the end.
-    (MODULE, "    if (given_daze > ahead) given_daze = std::nextafter(given_daze, 0.0f);\n", ""),
+    (MODULE, "    if (given_daze > ahead) given_daze = std::nextafter(given_daze, 0.0f);\n", "", "60", "final_daze =="),
+    (MODULE, "0.5e-6 / race_clock::kFrame", "0.0", "60", "split_daze =="),
+    (MODULE, "0.5e-6 / race_clock::kFrame", "2e-6 / race_clock::kFrame", "60", "near(short_daze,"),
+    (MODULE, "frames > 0.0 && given_daze", "given_daze", "60", "near(paused_daze,"),
     (MODULE, "std::pow(kKept, frames)", "kKept"),
     (MODULE, "std::pow(fade, frames)", "fade"),
     (MODULE, "fade = read_float(kFade)", "fade = 1.0"),
@@ -48,8 +51,9 @@ MUTANTS = (
     (MODULE, PHASES, "phase[i] + 0.0 * read_float(self + kAngle + 4 * i)"),
     # One sample too far: the picture shows the sample of the next step.
     (MODULE, PHASES, "phase[i] + frames * read_float(self + kAngle + 4 * i)"),
-    (MODULE, "enabled() ? race_clock::frames() : 1.0", "race_clock::frames()"),
-    (MODULE, "enabled() ? race_clock::frames() : 1.0", "1.0"),
+    (MODULE, "std::min(race_clock::frames(), maxFrames)", "race_clock::frames()", "60", "slow_phase =="),
+    (MODULE, "enabled() ?", "true ?"),
+    (MODULE, "enabled() ?", "false ?"),
     (MODULE, "    if (frames == 1.0) {", "    if (frames < 0.0) {"),
     ("race_clock.h", "kLongest = 0.1", "kLongest = 0.05"),
     ("race_clock.h", "kLongest = 0.1", "kLongest = 9.0"),

@@ -30,7 +30,9 @@ constexpr std::uint32_t kDrop = 0x1006205C;     // g_groggynessDecay: 0.8 of the
 void motorstorm_camera_shake(ppu_context* context) {
     using race_clock::read_float;
     using race_clock::write_float;
-    const double frames = enabled() ? race_clock::frames() : 1.0;
+    // T1 already includes slow motion. Limit the count after conversion to console frames.
+    constexpr double maxFrames = race_clock::kLongest / race_clock::kFrame;
+    const double frames = enabled() ? std::min(race_clock::frames(), maxFrames) : 1.0;
     if (frames == 1.0) {
         game_original_camera_shake(context);
         return;
@@ -63,6 +65,11 @@ void motorstorm_camera_shake(ppu_context* context) {
     const double ahead = std::max(0.0, daze + (1.0 - frames) * drop);
     auto given_daze = static_cast<float>(ahead);
     if (given_daze > ahead) given_daze = std::nextafter(given_daze, 0.0f);
+    // T1 stores whole microseconds. End the daze if less than half a microsecond
+    // of console time remains after a moving step. Do not change the other shake values.
+    constexpr double halfUs = 0.5e-6 / race_clock::kFrame;
+    if (frames > 0.0 && given_daze > drop && given_daze - drop < halfUs * drop)
+        given_daze = static_cast<float>(drop);
     write_float(self + kDaze, given_daze);
     game_original_camera_shake(context);
     // A camera without a vehicle returns before it reads the strength or moves a phase.

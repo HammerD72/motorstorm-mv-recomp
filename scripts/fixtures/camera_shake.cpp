@@ -112,6 +112,12 @@ int main(int argc, char** argv) {
     race::step(2000000);
     shake();
     if (on) CHECK(near(get(kShake + 0x18), 3 * 1.5));
+    // At quarter speed 100000 us of T1 spans twelve console frames before the limit.
+    crash(0.25);
+    race::step(100000);
+    shake();
+    const float slow_phase = get(kShake + 0x18);
+    CHECK(slow_phase == (on ? 4.5f : 1.5f));
     // A pause moves no phase, and a camera without a vehicle keeps everything.
     crash(1.0);
     race::step(5700);
@@ -134,11 +140,13 @@ int main(int argc, char** argv) {
     // the daze sum to the drop of the step. The object of the console is the reference.
     for (const double start : {60.0, 2.0, 0.8, 0.4}) {
         // Three frames of the console in one picture: one call ends where three calls of the console end.
-        crash_pair(1.0, start);
-        race::step(100000);
-        shake();
-        console_shakes(3);
-        if (on) agrees();
+        for (const double slow : {1.0, 0.25}) {
+            crash_pair(slow, start);
+            race::step(100000);
+            shake();
+            console_shakes(3);
+            if (on) agrees();
+        }
         // Two half steps make one frame of the console. Slow motion of 0.3 makes 5000 us half a frame.
         crash_pair(0.3, start);
         race::step(5000);
@@ -149,6 +157,38 @@ int main(int argc, char** argv) {
         if (on) agrees();
         // A daze that the console uses up ends at zero, not at a rest above zero.
         if (on && start <= 0.8) CHECK(get(kShake + 0x4C) == 0.0f);
+    }
+    if (on) {
+        // A 33333 us step runs the original once. Its two parts must also use up the daze.
+        crash_pair(1.0, 0.8);
+        race::step(16666);
+        shake();
+        CHECK(near(get(kShake + 0x4C), 0.400016, 1e-6));
+        race::step(16667);
+        shake();
+        console_shakes(1);
+        const float split_daze = get(kShake + 0x4C);
+        CHECK(split_daze == 0.0f && split_daze == get(kConsole + 0x4C));
+
+        // One microsecond less still leaves daze. A pause must not use up a small remainder.
+        crash_pair(1.0, 0.8);
+        race::step(16666);
+        shake();
+        shake();
+        const float short_daze = get(kShake + 0x4C);
+        CHECK(near(short_daze, 0.000032, 0.01));
+        race::put(kShake + 0x4C, 0.000008);
+        race::step(0);
+        shake();
+        const float paused_daze = get(kShake + 0x4C);
+        CHECK(near(paused_daze, 0.000008, 0.01));
+
+        // Rounding up on each half step can leave daze after all 75 drops.
+        crash(0.3);
+        race::step(5000);
+        for (int i = 0; i < 150; ++i) shake();
+        const float final_daze = get(kShake + 0x4C);
+        CHECK(final_daze == 0.0f);
     }
     if (race::bad) return 1;
     std::puts("camera shake: passed");
