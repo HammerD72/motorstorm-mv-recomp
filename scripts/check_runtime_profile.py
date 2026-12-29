@@ -120,21 +120,59 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(env['MS_CAMERA_FOLLOW_TIME'], '1')
         self.assertEqual(launch['environment']['MS_CAMERA_FOLLOW_TIME'], '1')
 
+    def test_camera_shake_requires_verified_hook(self):
+        from native_game_binding import CAMERA_SHAKE
+        shake = dict(symbol=CAMERA_SHAKE.symbol, reference_body_sha256=CAMERA_SHAKE.body_sha256)
+        option = ('--camera-shake-time', '1')
+        required = '--camera-shake-time 1 requires'
+        self.rejected(required, *option)
+        for frame_time, entries in ((False, [shake]), ('0', [shake]), (True, None),
+                                    (True, [dict(shake, symbol='other'),
+                                            dict(shake, reference_body_sha256='0' * 64)])):
+            self.record.update(frame_time=frame_time, native_world_binding={'bindings': entries})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(frame_time=True, native_world_binding={'bindings': [shake]})
+        self.save_record()
+        launch, env = self.launch(*option)
+        self.assertEqual(env['MS_CAMERA_SHAKE_TIME'], '1')
+        self.assertEqual(launch['environment']['MS_CAMERA_SHAKE_TIME'], '1')
+
+    def test_camera_modes_together_require_all_three_hooks(self):
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_SHAKE
+        vehicle, fixed, shake = [
+            dict(symbol=c.symbol, reference_body_sha256=c.body_sha256)
+            for c in (VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_SHAKE)]
+        options = ('--camera-follow-time', '1', '--camera-shake-time', '1')
+        for entries, missing in (([vehicle, fixed], '--camera-shake-time'),
+                                 ([vehicle, shake], '--camera-follow-time')):
+            self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+            self.save_record()
+            self.rejected(f'{missing} 1 requires', *options)
+        self.record.update(native_world_binding={'bindings': [vehicle, fixed, shake]})
+        self.save_record()
+        launch, env = self.launch(*options)
+        for key in ('MS_CAMERA_FOLLOW_TIME', 'MS_CAMERA_SHAKE_TIME'):
+            self.assertEqual(env[key], '1')
+            self.assertEqual(launch['environment'][key], '1')
+
     def test_camera_follow_rejects_stale_executable(self):
         self.exe.write_bytes(b'changed executable')
         self.rejected('executable does not match', '--camera-follow-time', '1')
 
-    def test_camera_follow_default_clears_inherited_setting(self):
-        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1'}):
+    def test_camera_defaults_clear_inherited_settings(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1', 'MS_CAMERA_SHAKE_TIME': '1'}):
             launch, env = self.launch()
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', env)
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', launch['environment'])
+        for key in ('MS_CAMERA_FOLLOW_TIME', 'MS_CAMERA_SHAKE_TIME'):
+            self.assertNotIn(key, env)
+            self.assertNotIn(key, launch['environment'])
 
-    def test_camera_follow_off_needs_no_hooks(self):
-        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1'}):
-            launch, env = self.launch('--camera-follow-time', '0')
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', env)
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', launch['environment'])
+    def test_camera_modes_off_need_no_hooks(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1', 'MS_CAMERA_SHAKE_TIME': '1'}):
+            launch, env = self.launch('--camera-follow-time', '0', '--camera-shake-time', '0')
+        for key in ('MS_CAMERA_FOLLOW_TIME', 'MS_CAMERA_SHAKE_TIME'):
+            self.assertNotIn(key, env)
+            self.assertNotIn(key, launch['environment'])
 
     def test_wait_profile_default_clears_inherited_selectors(self):
         with patch.dict(os.environ, {'MS_NATIVE_JOB_WAIT_PROFILE': '1',
