@@ -773,6 +773,64 @@ Checks: the vendor backend compiles syntax-only. No authored check yet.
 
 Measured result: none. No run yet.
 
+## Fewer waits when the wheels read the mud map
+
+The deformation query of a wheel asks the CPU deformation buffer first
+(`rsx_deform_sample`), then the snapshot fast path, and at last the FIFO
+boundary (`cellGcm_with_fifo_boundary`), where the game waits until the
+renderer consumed every published command. Some reads of a race went to the
+boundary without need, and each of them made a frame of 11 to 15 ms, or longer
+at the race start, where the others take 6 to 7 ms. There were four causes.
+
+- `rsx_deform_sample` searched for a finished record and then for a record that
+  the renderer paints now. When the paint ended between the two searches, both
+  missed it. `deform_surface_from` accepts both states in one search, and the
+  read then waits for the end of the paint as before.
+- `cpu_surface_snapshot_clear` answered no as soon as the renderer changed a
+  view or a recorded draw during the check. This is a matter of nanoseconds.
+  Now such a check has no answer (-1), and the client starts again, up to 16
+  times (`CPU_SURFACE_SNAPSHOT_TRIES`).
+- The check after the read compared the state of every surface and of every
+  recorded draw. At the race start the renderer changes some surface all the
+  time, and even 16 tries found no quiet moment for a read of 12 texels. The
+  check now compares what can change the bytes of the read: the sequence
+  numbers of the surfaces that hold the range, and `s_cpu_surface_extents`. This
+  counter steps when a surface or a CPU deformation buffer gets, changes or
+  leaves its guest range, so a surface that comes to the range is seen too. A
+  draw to the range itself changes the sequence number of its surface when it is
+  submitted.
+- `s_cpu_surface_pending` holds 64 ranges. At a race start the title clears the
+  dirt maps of all vehicles, six faces of 4 KiB each, side by side: the list
+  overflowed and refused every read until the submit. A range that touches an
+  entry now extends it. A draw to a range that the list holds already changes
+  nothing, so it does not disturb the clients.
+
+[check_deform_cpu_buffer.py](../scripts/check_deform_cpu_buffer.py) lets the
+paint end at each load of a read; the two searches fail it.
+[check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py)
+and [check_cpu_surface_prompt.py](../scripts/check_cpu_surface_prompt.py) cover
+the repeated tries, the range counter, the joined ranges and their mutants: a
+draw elsewhere, a submitted batch, another surface and a longer surface table
+must not repeat a read, and a surface that comes, goes or gets a new generation
+must.
+
+Waits at the boundary in one race (i7-12700K, RTX 4070 SUPER, the game drives
+the car, local build with other changes, `--cpu-surface-snapshot-fast 1` and
+the CPU deformation buffer on):
+
+| build | Coyote Rage | The Mudpool |
+|---|---|---|
+| before | 39 and 18 waits, 592 and 413 ms | 27 and 18 waits, 245 and 128 ms |
+| with the one search | 22 to 24 waits, 436 to 578 ms (4 races) | 7 to 16 waits, 53 to 115 ms (4 races) |
+| with all four parts | 0, 0, 0 and 1 wait, 5 ms (4 races) | 0, 1, 0 and 0 waits, 7 ms (4 races) |
+
+Of the two waits that are left, one used up its 16 tries and one read a range
+that a recorded draw targets. On `main` 01cc0cb7 (the builds hold other new
+features too, all switched off), three races each on Coyote Rage with the car
+standing: 105.0, 106.9 and 107.5 fps before, 108.9, 111.2 and 113.8 fps after.
+The frames over 16.7 ms stay the same there (15, 14, 11 and 12, 18, 12): other
+work makes them.
+
 ## CPU deformation buffer (#346)
 
 Fork branch `codex/frame60-deform-cpu-buffer` on the branch of PR #9:
@@ -920,6 +978,35 @@ byte before the draw, because the backend binds the OffRT of the target
 as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
+
+## Deformation reads at the edge of the map (#346, #350)
+
+`rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
+from guest memory. Level 1 of the deformation map has 2048 texels in a row and
+a pitch of 4096 bytes. The game blends a read of row 4095 with the bytes one
+pitch below, so for x from 2047 to 4095 it asks for these bytes. No draw and
+no surface copy writes them. The function returned fewer than four bytes for
+such a read, and the game then waited in `vm_read_snapshot` until the renderer
+ended the frame. Row 1 of level 1 (x = 4095, the right lower byte) is still
+not served.
+
+Measured with a recorder of the waits (local, not in the tree; i7-12700K,
+Coyote Rage, the game drives the car, 90 s from the race HUD): 39, 47
+and 3 frames of 12 ms or more were caused by such a read before, and 0, 1, 0
+and 4 after. The bytes were equal to those of the slow read in 48 of 48
+compared reads.
+
+Count line of these reads: `[DEFORMROW] rows=<n> from_cpu=<n>`. `rows` is the
+number of reads that take a byte from there. `from_cpu` is the number of
+those reads that give four bytes in the buffer mode (`RSX_DEFORM_SHADOW`
+off), so the game reads no GPU surface. A read of the shadow mode counts in
+`rows` only: the game reads a snapshot there. The line prints at the first
+such read, then at each 1024th (reads 1, 1024, 2048), and at the end of the
+process (`atexit` in `rsx_deform_init`). The ride harness ends the process
+with terminate, so a ride log holds the lines of the reads and no line of the
+process end. The count stays 0 when the deform mode is off (the default).
+Fork commit `961f7769` on `review/deform-604`, a local continuation of
+`fork/review/deform-604` at `afe00713`, not pushed.
 
 ## SPURS wait priority (#327)
 
@@ -7153,63 +7240,7 @@ text and the bytecode of its program from memory instead of translating it again
 `check_shader_pipeline.py` runs the store with its real worker and lookup code and
 rejects its mutants. `check_rsx_fp_format.py` compares the formatter with `snprintf`
 for each call shape and for the texts of random programs, and rejects eight mutants.
-## Fewer waits when the wheels read the mud map
 
-The deformation query of a wheel asks the CPU deformation buffer first
-(`rsx_deform_sample`), then the snapshot fast path, and at last the FIFO
-boundary (`cellGcm_with_fifo_boundary`), where the game waits until the
-renderer consumed every published command. Some reads of a race went to the
-boundary without need, and each of them made a frame of 11 to 15 ms, or longer
-at the race start, where the others take 6 to 7 ms. There were four causes.
-
-- `rsx_deform_sample` searched for a finished record and then for a record that
-  the renderer paints now. When the paint ended between the two searches, both
-  missed it. `deform_surface_from` accepts both states in one search, and the
-  read then waits for the end of the paint as before.
-- `cpu_surface_snapshot_clear` answered no as soon as the renderer changed a
-  view or a recorded draw during the check. This is a matter of nanoseconds.
-  Now such a check has no answer (-1), and the client starts again, up to 16
-  times (`CPU_SURFACE_SNAPSHOT_TRIES`).
-- The check after the read compared the state of every surface and of every
-  recorded draw. At the race start the renderer changes some surface all the
-  time, and even 16 tries found no quiet moment for a read of 12 texels. The
-  check now compares what can change the bytes of the read: the sequence
-  numbers of the surfaces that hold the range, and `s_cpu_surface_extents`. This
-  counter steps when a surface or a CPU deformation buffer gets, changes or
-  leaves its guest range, so a surface that comes to the range is seen too. A
-  draw to the range itself changes the sequence number of its surface when it is
-  submitted.
-- `s_cpu_surface_pending` holds 64 ranges. At a race start the title clears the
-  dirt maps of all vehicles, six faces of 4 KiB each, side by side: the list
-  overflowed and refused every read until the submit. A range that touches an
-  entry now extends it. A draw to a range that the list holds already changes
-  nothing, so it does not disturb the clients.
-
-[check_deform_cpu_buffer.py](../scripts/check_deform_cpu_buffer.py) lets the
-paint end at each load of a read; the two searches fail it.
-[check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py)
-and [check_cpu_surface_prompt.py](../scripts/check_cpu_surface_prompt.py) cover
-the repeated tries, the range counter, the joined ranges and their mutants: a
-draw elsewhere, a submitted batch, another surface and a longer surface table
-must not repeat a read, and a surface that comes, goes or gets a new generation
-must.
-
-Waits at the boundary in one race (i7-12700K, RTX 4070 SUPER, the game drives
-the car, local build with other changes, `--cpu-surface-snapshot-fast 1` and
-the CPU deformation buffer on):
-
-| build | Coyote Rage | The Mudpool |
-|---|---|---|
-| before | 39 and 18 waits, 592 and 413 ms | 27 and 18 waits, 245 and 128 ms |
-| with the one search | 22 to 24 waits, 436 to 578 ms (4 races) | 7 to 16 waits, 53 to 115 ms (4 races) |
-| with all four parts | 0, 0, 0 and 1 wait, 5 ms (4 races) | 0, 1, 0 and 0 waits, 7 ms (4 races) |
-
-Of the two waits that are left, one used up its 16 tries and one read a range
-that a recorded draw targets. On `main` 01cc0cb7 (the builds hold other new
-features too, all switched off), three races each on Coyote Rage with the car
-standing: 105.0, 106.9 and 107.5 fps before, 108.9, 111.2 and 113.8 fps after.
-The frames over 16.7 ms stay the same there (15, 14, 11 and 12, 18, 12): other
-work makes them.
 ## The sound follows the output device chosen in Windows
 
 `libs/audio/cellAudio.c` opened the default output device of Windows once, at
@@ -7246,13 +7277,6 @@ Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
 takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
 the longest gap between two blocks was 12 to 15 ms. The owner also changed the
 output during a race: the sound moved to the other device.
-Without these commits some races run slow from start to end. The Havok threads
-and the SPU task threads then use 3 to 4 times the processor time and spend 10 to
-15 % of their samples in `cellSyncMutexLock` and `spu_lockline_lock`. Measured on
-an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (72
-to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
-switches at 0. So a part that has no switch makes the difference. Which part was
-not tested.
 
 ## Compile shader programs during loading (#598)
 
