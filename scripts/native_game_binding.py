@@ -127,6 +127,10 @@ BIND_AUTO = Contract(PRODUCTION.elf_sha256,
         ('func_007B86AC', '66984d6b98cb24fa4a0d4a3a9dbf8c8fb55a606e614989625e7877bd4bdcf408'),
         ('func_007B869C', 'cb4247a3a8d55cbb9099d94261b467f2b396c99bc211102046e41b2522509b21'),
     ))
+# CameraShake::Update 0x1DDF7C in unit 000 (MS_CAMERA_SHAKE_TIME, src/motorstorm/camera_shake.cpp).
+CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
+    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
+    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
@@ -472,6 +476,10 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and STEER_WEIGHTS not in known:
         known = (*known, STEER_WEIGHTS)
     directories = {Path(entry.directory) for entry in known}
+    # The camera shake is known for the production ELF with and without its option. Its
+    # directory is the one of the frame time contracts, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CAMERA_SHAKE not in known:
+        known = (*known, CAMERA_SHAKE)
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
     # The island order is known for the production ELF with and without its option. Its
@@ -664,6 +672,8 @@ def main():
         selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
         selected.extend(VEHICLE_STEP_OBSERVERS)
+    if args.frame_time:
+        selected.append(CAMERA_SHAKE)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.frame_time:

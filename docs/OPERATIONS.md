@@ -782,6 +782,40 @@ The log reads guest memory and writes none.
 store rule of the full rate, the log lines with and without an action, and the
 switch values. Mutants of each rule must fail.
 
+### Camera shake by the time of the race
+
+`python scripts/run.py --camera-shake-time 1` (`MS_CAMERA_SHAKE_TIME=1`, off by
+default) lets the camera shake at the speed of the console at each frame rate.
+The launcher requires a matching `--frame-time` build with the camera shake binding.
+
+`CameraShake::Update` (`0x1DDF7C`) runs once per frame and has no time in it. Each
+call moves four phases by a fixed angle, takes 0.3 of the way from the strength to
+the impact, and lets the impact and the daze of a crash decay. At 60 FPS the camera
+shakes twice as fast as at 30 FPS, and for half as long. The wrapper in
+`src/motorstorm/camera_shake.cpp` gives each number the change that the last step
+of T1 holds, in frames of the console. In the slow motion of a crash a frame of the
+console holds less time of the race, and the shake goes on per frame, as on the
+console. The picture shows the last sample of the step. A pause keeps the last
+picture and all shake values. A camera without a vehicle keeps all its numbers.
+The camera only draws. No force or race result depends on it.
+
+Two rules apply when race time advances:
+
+- If the step differs from one console frame by less than 0.001 frame, the
+  original runs without changes. This includes a normal step at 30 FPS.
+- Other steps remove their share of the daze. T1 counts whole microseconds of
+  race time. If less than one T1 microsecond of daze remains, the daze ends.
+
+For example, at one fifth speed, a single 6,665 microsecond step counts as one
+frame. Two steps of 3,333 and 3,332 microseconds do not round to a full frame.
+For a daze that lasts one frame, these two steps leave some daze.
+
+`scripts/check_camera_shake.py` compares 0.4 s of a crash with 12 frames of the
+console at 15, 20, 30, 60 and 175 FPS and at uneven frame times. A stall counts as
+three frames. It also compares one call that holds three frames of the console,
+and two half steps, with three calls and one call of the game on a second object:
+the picture, the four phases, the strength, the impact and the daze must agree.
+
 ### Havok worker threads
 
 The game starts two PPU threads for the Havok step. Each thread name is

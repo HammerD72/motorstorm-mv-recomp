@@ -112,6 +112,7 @@ def main():
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
+    ap.add_argument('--camera-shake-time',choices=('0','1'),default='0',help='1: MS_CAMERA_SHAKE_TIME=1 lets the camera shake at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
@@ -279,8 +280,8 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('frame_submit') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--put-kick requires a matching --frame-time build; no process launched')
-    if args.camera_follow_time=='1' or args.camera_path_time=='1' or args.rider_lean_time=='1':
-        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, STEER_WEIGHTS
+    if args.camera_follow_time=='1' or args.camera_path_time=='1' or args.camera_shake_time=='1' or args.rider_lean_time=='1':
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, CAMERA_SHAKE, STEER_WEIGHTS
         identity=admitted['build_identity']
         manifest=identity.get('native_world_binding')
         bindings=manifest.get('bindings') if isinstance(manifest,dict) else None
@@ -294,6 +295,8 @@ def main():
             raise SystemExit('--camera-follow-time 1 requires a matching --frame-time build with both camera bindings; no process launched')
         if args.camera_path_time=='1' and not bound(CAMERA_LOCATION):
             raise SystemExit('--camera-path-time 1 requires a matching --frame-time build with the camera path binding; no process launched')
+        if args.camera_shake_time=='1' and not bound(CAMERA_SHAKE):
+            raise SystemExit('--camera-shake-time 1 requires a matching --frame-time build with the camera shake binding; no process launched')
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
@@ -462,6 +465,8 @@ def main():
     if args.camera_follow_time=='1':env['MS_CAMERA_FOLLOW_TIME']=args.camera_follow_time
     env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
     if args.vehicle_substep_uncap is not None:env['MS_VEHICLE_SUBSTEP_UNCAP']=args.vehicle_substep_uncap
+    env.pop('MS_CAMERA_SHAKE_TIME',None)
+    if args.camera_shake_time=='1':env['MS_CAMERA_SHAKE_TIME']=args.camera_shake_time
     env.pop('MS_AI_DRIVE',None)
     if args.ai_drive=='1':env['MS_AI_DRIVE']='1'
     env.pop('PPU_WAIT_PROFILE',None)
@@ -544,6 +549,7 @@ def main():
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
     if 'MS_CAMERA_FOLLOW_TIME' in env:record['environment']['MS_CAMERA_FOLLOW_TIME']=env['MS_CAMERA_FOLLOW_TIME']
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
+    if 'MS_CAMERA_SHAKE_TIME' in env:record['environment']['MS_CAMERA_SHAKE_TIME']=env['MS_CAMERA_SHAKE_TIME']
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']

@@ -207,6 +207,67 @@ class ExecutionProfileTests(unittest.TestCase):
             self.assertEqual(settings['MS_CAMERA_PATH_TIME'], '1')
             self.assertEqual(settings['MS_CAMERA_FOLLOW_TIME'], '1')
 
+    def test_camera_shake_requires_verified_hook(self):
+        from native_game_binding import CAMERA_SHAKE
+        shake, = self.camera_bindings(CAMERA_SHAKE)
+        option = ('--camera-shake-time', '1')
+        required = '--camera-shake-time 1 requires'
+        self.record.update(frame_time=True)
+        self.save_record()
+        self.rejected(required, *option)
+        wrong_body = dict(shake, reference_body_sha256='0' * 64)
+        wrong_symbol = dict(shake, symbol='other')
+        for entries in (None, [], [None], [wrong_body], [wrong_symbol], [wrong_body, wrong_symbol]):
+            with self.subTest(entries=entries):
+                self.record.update(native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(required, *option)
+        for frame_time in (False, '0'):
+            self.record.update(frame_time=frame_time, native_world_binding={'bindings': [shake]})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_SHAKE_TIME'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+            self.assertNotIn('MS_CAMERA_PATH_TIME', settings)
+
+    def test_camera_shake_and_follow_require_all_three_hooks(self):
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_SHAKE
+        vehicle, fixed, shake = self.camera_bindings(VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_SHAKE)
+        options = ('--camera-follow-time', '1', '--camera-shake-time', '1')
+        for entries, missing in (([vehicle, fixed], 'shake'), ([vehicle, shake], 'follow'),
+                                 ([fixed, shake], 'follow')):
+            with self.subTest(entries=entries):
+                self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(f'--camera-{missing}-time 1 requires', *options)
+        self.record.update(native_world_binding={'bindings': [vehicle, fixed, shake]})
+        self.save_record()
+        self.rejected('--camera-path-time 1 requires', *options, '--camera-path-time', '1')
+        launch, env = self.launch(*options)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_FOLLOW_TIME'], '1')
+            self.assertEqual(settings['MS_CAMERA_SHAKE_TIME'], '1')
+
+    def test_camera_shake_rejects_stale_executable(self):
+        self.exe.write_bytes(b'changed executable')
+        self.rejected('executable does not match', '--camera-shake-time', '1')
+
+    def test_camera_shake_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_CAMERA_SHAKE_TIME': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_SHAKE_TIME', settings)
+
+    def test_camera_shake_off_needs_no_hooks(self):
+        with patch.dict(os.environ, {'MS_CAMERA_SHAKE_TIME': '1'}):
+            launch, env = self.launch('--camera-shake-time', '0')
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_SHAKE_TIME', settings)
+
     def test_camera_follow_requires_both_verified_hooks(self):
         from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
         vehicle, fixed = self.camera_bindings(VEHICLE_CAMERA, FIXED_CAMERA)
