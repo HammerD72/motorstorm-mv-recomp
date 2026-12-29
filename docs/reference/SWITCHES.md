@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1114 switch names in 4 tables.
-413 rows have a complete mention. 701 rows have none.
+Scan result: 1116 switch names in 4 tables.
+416 rows have a complete mention. 700 rows have none.
 
 Exclusions of the scan:
 
@@ -134,7 +134,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--format` | flag | scripts/analysis/cpu_surface_report.py |  | `docs/CPU_SURFACE_REPORT.md` |
 | `--fps-limit` | flag | scripts/run.py | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
 | `--fps-limit-grid` | flag | scripts/run.py | `With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)` | `docs/OPERATIONS.md` |
-| `--frame-time` | flag | scripts/native_game_binding.py | `Bind the measured game step, race countdown and UI step` |  |
+| `--frame-time` | flag | scripts/native_game_binding.py | `Bind the measured game step, race countdown and UI step` | `docs/OPERATIONS.md` |
 | `--functions` | flag | scripts/check_ppu_jumptables.py | `function list of the lift (named.functions.json); default: the header` |  |
 | `--generated` | flag | scripts/check_havok_threads.py | `lifted tree, the directory that holds ppu_recomp.h` |  |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py |  | `docs/NATIVE_GAME.md` |
@@ -266,6 +266,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--profile-textures` | flag | scripts/run.py | `Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead` | `docs/OPERATIONS.md` |
 | `--prompt-flip` | flag | scripts/run.py | `Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit` | `docs/OPERATIONS.md` |
 | `--ps3recomp-dir` | flag | scripts/project.py | `Selected toolkit source (default: curated vendor runtime)` | `docs/BUILDING.md` |
+| `--put-kick` | flag | scripts/run.py | `Wake the FIFO walker when the title submits a frame (GCM_PUT_KICK=1); requires a build with --frame-time` | `docs/OPERATIONS.md` |
 | `--queue-call-observation` | flag | scripts/native_game_binding.py | `Observe verified queue reset/init/publication calls` |  |
 | `--quick` | flag | scripts/check_spu_csflt.py | `main run: the four scales 0, 5, 155 and 255 at WIDTH in every environment, and fewer random inputs (WIDTH 32 is the complete sweep at each scale)` | `docs/VENDOR.md` |
 | `--ra-tool` | flag | scripts/analysis/audit_ms1_asset_names.py |  | `docs/BUILDING.md` |
@@ -456,6 +457,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `GCM_PUT_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
