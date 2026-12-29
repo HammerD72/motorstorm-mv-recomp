@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1114 switch names in 4 tables.
-413 rows have a complete mention. 701 rows have none.
+Scan result: 1115 switch names in 4 tables.
+414 rows have a complete mention. 701 rows have none.
 
 Exclusions of the scan:
 
@@ -574,6 +574,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
 | `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
 | `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c |  | `docs/NATIVE_GAME.md` |
+| `PAD_FILE_LOOK_MS` | env | vendor/ps3recomp/libs/input/cellPad.c |  | `docs/OPERATIONS.md` |
 | `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
 | `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
 | `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PAD_FILE: the production cellPad.c looks at the file 20 times a second, not at every read.
+"""PAD_FILE: the production cellPad.c looks at the file at every poll, or 20 times a second with PAD_FILE_LOOK_MS=50.
 
 Uses the fake clock and XInput layer of check_pad_xinput_backoff.py.
 """
@@ -43,10 +43,12 @@ static unsigned poll_buttons(void) {
 static int press(unsigned mask, int* wait, int* held) {
     unsigned b = 0; *held = 0;
     for (*wait = 0; *wait < 200 && !((b = poll_buttons()) & mask); ++*wait) {}
-    while (b & mask) { ++*held; b = poll_buttons(); }
+    while ((b & mask) && *held < 1000) { ++*held; b = poll_buttons(); }
     return *held > 0;
 }
 int main(void) {
+    const char* look = getenv("PAD_FILE_LOOK_MS");
+    const int slow = look && !strcmp(look, "50"), most = slow ? 10 : 0;   /* polls of 5 ms until a press shows */
     int wait, held;
     CHECK(sizeof(pad_vendor_hook_sink) / sizeof(pad_vendor_hook_sink[0]) == 3);
     g_connected[0] = 1;
@@ -54,26 +56,31 @@ int main(void) {
     CHECK(cellPadInit(7) == CELL_OK);
     for (int i = 0; i < 200; i++) CHECK(poll_buttons() == 0);   /* one second */
     if (!getenv("PAD_FILE")) { CHECK(g_opens == 0); printf("PASS off\n"); return 0; }
-    CHECK(g_opens >= 19 && g_opens <= 21);
+    CHECK(g_opens == (slow ? 20 : 200));
     for (int i = 200; i < 512; i++) CHECK(poll_buttons() == 0);
-    CHECK(g_opens == 52);
+    CHECK(g_opens == (slow ? 52 : 512));
     CHECK(put("0x4000 5"));
-    CHECK(press(0x4000, &wait, &held)); CHECK(wait <= 10); CHECK(held == 5); CHECK(size_of() == 0);
+    CHECK(press(0x4000, &wait, &held)); CHECK(wait <= most); CHECK(held == 5); CHECK(size_of() == 0);
     CHECK(put("0x0008 3"));                       /* the next command, right after the first */
-    CHECK(press(0x0008, &wait, &held)); CHECK(wait <= 10); CHECK(held == 3); CHECK(size_of() == 0);
+    CHECK(press(0x0008, &wait, &held)); CHECK(wait <= most); CHECK(held == 3); CHECK(size_of() == 0);
     CHECK(put("0x0040"));                         /* the default hold */
     CHECK(press(0x0040, &wait, &held)); CHECK(held == 40);
     printf("PASS on\n");
     return 0;
 }
 '''
-MUTANTS = (
-    ('atomic_fetch_add_explicit(&attempts, 1,', 'atomic_fetch_add_explicit(&attempts, 2,'),
-    (" && pad_now_ms() >= next_look", ""),
-    ("#define PAD_FILE_INTERVAL_MS 50", "#define PAD_FILE_INTERVAL_MS 500"),
-    ("next_look = pad_now_ms() + PAD_FILE_INTERVAL_MS;", "next_look = ~0ull;"),
-    ("if (held_n > 0) { held_n--;", "if (held_n > 0 && pad_now_ms() >= next_look) { held_n--;"),
-    ('fopen(pf_path, "wb"); if (w) fclose(w);', "0; (void)w;"),
+# The time between two looks: None = PAD_FILE_LOOK_MS not set. Only the text "50" of these asks for the slower look.
+LOOKS = (None, "50", "", "0", "-50", "50ms", "1001")
+MUTANTS = (   # production text, broken text, a look time that shows it
+    ('atomic_fetch_add_explicit(&attempts, 1,', 'atomic_fetch_add_explicit(&attempts, 2,', None),
+    ('? (unsigned)ms : 0;', '? (unsigned)ms : 50;', None),
+    ('!*rest && ', '', "50ms"),
+    ('ms <= 1000', '1', "1001"),
+    (" && (!look_ms || pad_now_ms() >= next_look)", "", "50"),
+    ("if (look_ms) next_look = pad_now_ms() + look_ms;", "if (look_ms) next_look = pad_now_ms() + 500;", "50"),
+    ("if (look_ms) next_look = pad_now_ms() + look_ms;", "next_look = ~0ull;", "50"),
+    ("if (held_n > 0) { held_n--;", "if (held_n > 0 && pad_now_ms() >= next_look) { held_n--;", "50"),
+    ('fopen(pf_path, "wb"); if (w) fclose(w);', "0; (void)w;", None),
 )
 SKIP = ("<windows.h>", "<xinput.h>", "win32_compat.h", "ppu_memory.h", "rsx_capture_event.h",
         "loadtime_trace.h", "#pragma comment(lib")
@@ -102,19 +109,21 @@ def build(compiler, folder, source, name):
     return exe
 
 
-def run(exe, folder, on):
+def run(exe, folder, on, look=None):
     path = folder / "pad.txt"
     env = {k: v for k, v in os.environ.items() if not k.startswith("PAD_")}
     env["PAD_FILE_TEST"] = str(path)
     if on:
         env["PAD_FILE"] = str(path)
+    if look is not None:
+        env["PAD_FILE_LOOK_MS"] = look
     return subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env)
 
 
-def passed(result, on):
+def passed(result, on, look=None):
     reports = [line for line in result.stderr.splitlines() if line.startswith('[pad-file]')]
-    expected = ['[pad-file] polls=1 attempts=1', '[pad-file] polls=256 attempts=26',
-                '[pad-file] polls=512 attempts=52'] if on else []
+    expected = [f'[pad-file] polls={polls} attempts={(polls + 9) // 10 if look == "50" else polls}'
+                for polls in (1, 256, 512)] if on else []
     return result.returncode == 0 and reports == expected
 
 
@@ -127,17 +136,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pad-file-") as td:
         td = Path(td)
         exe = build(compiler, td / "production", source, "production")
-        for on in (False, True):
-            result = run(exe, td / "production", on)
-            if not passed(result, on):
-                raise SystemExit(f'PAD_FILE on={on}: unexpected poll report or exit\n{result.stdout}{result.stderr}')
-        for number, (old, new) in enumerate(MUTANTS):
+        for on, look in ((False, None), (False, "50"), *((True, look) for look in LOOKS)):
+            result = run(exe, td / "production", on, look)
+            if not passed(result, on, look):
+                raise SystemExit(f'PAD_FILE on={on} PAD_FILE_LOOK_MS={look}: unexpected poll report or exit\n{result.stdout}{result.stderr}')
+        for number, (old, new, look) in enumerate(MUTANTS):
             assert source.count(old) == 1, old
             folder = td / f"mutant{number}"
             exe = build(compiler, folder, source.replace(old, new), f"mutant{number}")
-            if passed(run(exe, folder, True), True):
+            if passed(run(exe, folder, True, look), True, look):
                 raise SystemExit(f"mutant {number} passes: {old}")
-    print(f"PASS PAD_FILE: 20 looks a second, holds and acknowledgement unchanged; {len(MUTANTS)} mutants fail")
+    print(f"PASS PAD_FILE: a look at every poll, 20 a second with PAD_FILE_LOOK_MS=50, holds and acknowledgement unchanged; "
+          f"{len(MUTANTS)} mutants fail")
     return 0
 
 

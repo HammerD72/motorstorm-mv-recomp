@@ -14,8 +14,9 @@ record of both hashes and the measured result of each change.
 ## Pad file reads
 
 Fork `review/599-lead` at `3c915ea256` adds poll and file counters to
-`70bea1b2`. Port 0 waits at least 50 ms between file checks. Button holds
-still count pad reads. No game speed result for this change.
+`70bea1b2`. Button holds still count pad reads. This repository then made the
+wait between two file checks a switch: `PAD_FILE_LOOK_MS`, not set by default,
+so port 0 checks the file at every read. No game speed result for this change.
 
 ## Screen capture after a draw drain (#430)
 

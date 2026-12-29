@@ -30,7 +30,7 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
         run: python scripts/check_ai_drive.py
-      - name: Input file looked at 20 times a second
+      - name: Input file read at every poll or 20 times a second
         run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
@@ -512,7 +512,7 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
         run: python scripts/check_ai_drive.py
-      - name: Input file looked at 20 times a second
+      - name: Input file read at every poll or 20 times a second
         run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
