@@ -111,6 +111,11 @@ static void cpu_surface_read(u32 address, u32 bytes) {
   fixture_scalar_reads++;
   (void)address;
 }
+static void cpu_surface_write(u32 address, u32 bytes) {
+  (void)address;
+  (void)bytes;
+  fail("no client of this model stores");
+}
 /* PRODUCTION_HELPERS */
 /* PRODUCTION_VIEWS */
 /* PRODUCTION_HOOKS */

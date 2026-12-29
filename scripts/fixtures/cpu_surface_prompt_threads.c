@@ -64,6 +64,11 @@ static void cpu_surface_read(u32 address, u32 bytes) {
         cpu_surface_fail("read before pending write submission", 0);
     ++reads;
 }
+static void cpu_surface_write(u32 address, u32 bytes) {
+    (void)address;
+    (void)bytes;
+    cpu_surface_fail("the clients of this model make no store", 0);
+}
 /* PRODUCTION_PROMPT */
 
 enum { WORKERS = 4, REQUESTS = 64 };

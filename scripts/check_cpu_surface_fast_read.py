@@ -28,7 +28,8 @@ STORE_INSTALL = "    if(s_cpu_surface_write_sync)vm_write_sync_set_handler(cpu_s
 STORE_ROUTE = "    if(write){if(cpu_surface_write_clear(address,bytes))return;}\n"
 STORE_SCAN = "        if(state!=CPU_SURFACE_VIEW_CLEAR && state!=CPU_SURFACE_VIEW_READY)return 0;\n"
 STORE_RANGE = "        if(address>=stop || (u64)address+bytes<=first)continue;\n"
-STORE_COPY = "            address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);\n        cpu_surface_copy(r);\n"
+STORE_MATCHED = "        if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->matched++;\n        cpu_surface_copy(r);\n"
+STORE_COPY = "            address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);\n" + STORE_MATCHED
 STORE_RECORDED = "        if((recorded&1) || cpu_surface_pending_overlaps(address,bytes) || "
 NOTE = "            if(!cpu_surface_view_load(&v->noted))cpu_surface_view_store(&v->noted,1);\n"
 REFRESH_NOTE = "if(view && cpu_surface_view_exchange(&view->noted,0))e->wanted=1;"
@@ -73,7 +74,8 @@ def wiring(source, region, request, init, backend):
     assert request.count(STORE_ROUTE) == 1 and request.count("request.write=write;") == 1, (
         "a store that is not clear queues as a store"
     )
-    assert function(source, "cpu_surface_service").count("else if(request->write)cpu_surface_write(") == 1, (
+    assert function(source, "cpu_surface_service").count("else if(request->write)cpu_surface_write(") == 1 and function(
+        source, "cpu_surface_service_ready").count("if(ready->write)cpu_surface_write(") == 1, (
         "the renderer serves a queued store as a store"
     )
     body = function(source, "cpu_surface_write_request")
@@ -134,6 +136,7 @@ def record_failure(run):
 # (name, where, [(before, after), ...])
 MUTANTS = [
     ("store-copies-nothing", "region", [(STORE_COPY, STORE_COPY.replace("        cpu_surface_copy(r);\n", ""))]),
+    ("store-counts-no-match", "region", [(STORE_MATCHED, "        cpu_surface_copy(r);\n")]),
     ("store-copies-every-surface", "region", [(STORE_RANGE, "        if(stop<first)continue;\n")]),
     ("store-ignores-a-pending-surface", "region", [(STORE_SCAN + "    }\n    return cpu_surface_view_load", "        (void)state;\n    }\n    return cpu_surface_view_load")]),
     ("store-ignores-recorded-draws", "region", [(STORE_RECORDED, "        if((recorded&1) || ")]),
@@ -216,6 +219,8 @@ WIRING_MUTANTS = [
         "    cpu_surface_view_update(r);\n    D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;\n")}),
     ("store-handler-missing", {"init": lambda text: text.replace(STORE_INSTALL, "")}),
     ("store-queues-as-a-read", {"request": lambda text: text.replace("request.write=write;", "")}),
+    ("prompt-service-reads-for-a-store", {"source": lambda text: text.replace(
+        "if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(", "cpu_surface_read(")}),
     ("pending-change-served", {"region": lambda text: text.replace(PENDING_RECHECK, "")}),
 ]
 

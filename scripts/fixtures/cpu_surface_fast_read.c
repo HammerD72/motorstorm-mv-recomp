@@ -274,9 +274,15 @@ static void stores(void) {
   REQUIRE(r->cpu_generation != r->gpu_generation, "a store beside a surface copies nothing");
   /* The store: the GPU bytes land, then the guest writes. */
   u64 noted = cpu_surface_view_load(&cpu_surface_view_entry(0)->noted);
+  RsxCpuSurfaceProfile record = {0};
+  s_cpu_surface_profile_active = &record;
   cpu_surface_write(at, 4);
+  s_cpu_surface_profile_active = NULL;
   REQUIRE(vm_base[at] == 0x66 && vm_base[0x1000] == 0x66, "the pending bytes land before the store");
   REQUIRE(cpu_surface_view_load(&cpu_surface_view_entry(0)->noted) == noted, "a store asks for no prefetch");
+  /* Without the match, the record of the copy is not valid and ends the process. */
+  REQUIRE(record.copies == 1 && record.matched == 1 && rsx_cpu_surface_profile_valid(&record),
+          "the profile record of a store counts its surface");
   memset(vm_base + at, 0xEE, 4);
   REQUIRE(cpu_surface_write_clear(at + 4, 4), "the next store of the surface is clear");
   serve(at, 4);
@@ -287,7 +293,7 @@ static void stores(void) {
   cpu_surface_pending_add(0x1000, 32, 2);
   REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits for a recorded draw to its surface");
   REQUIRE(cpu_surface_write_clear(0x8000, 4), "a store beside the recorded targets is clear");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   u64 state = cpu_surface_view_load(&s_cpu_surface_view_state);
   cpu_surface_view_store(&s_cpu_surface_view_state, state | CPU_SURFACE_VIEW_UPDATING);
   REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits while the renderer changes the views");

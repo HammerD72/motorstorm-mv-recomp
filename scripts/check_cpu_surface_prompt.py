@@ -231,6 +231,11 @@ def main():
                 "        if(request->snapshot_ranges)break;",
                 "",
             ),
+            (
+                "store-served-as-a-read",
+                "if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(",
+                "cpu_surface_read(",
+            ),
         ]
     )
     # The byte-only main transport and snapshot-enabled native branch share this checker.

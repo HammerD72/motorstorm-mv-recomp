@@ -7072,8 +7072,8 @@ The rules:
 
 - One batch at most is with the helper. `replay_join` ends it first wherever
   the batch has to be submitted: the next `render_frame`, a present, a wait
-  for the GPU, a wait for a batch of the ring, a copy or read of a surface by
-  the CPU, a queued read, the shutdown.
+  for the GPU, a wait for a batch of the ring, a copy, read or store of a
+  surface by the CPU, a queued request, the shutdown.
 - The helper takes a batch only when part 1 resolved a pipeline for each draw.
   It compiles nothing, evicts nothing and reads no guest memory. Batches of
   fewer than 64 records stay inline, because a wake costs about as much.
@@ -7082,6 +7082,11 @@ The rules:
   compare a counter of their own (`replay_writes`), which moves in draw order.
 - The list of pending targets (`cpu_surface_pending_overlaps`) holds two
   batches. The entries of the submitted one leave it, the others stay.
+- Part 3 can find draws of the next batch. It then serves only the queued
+  requests that none of these draws touch (`cpu_surface_service_ready`). A
+  queued store is served as a store there too: a read keeps the older copy of
+  a surface of `RSX_CPU_SURFACE_STALE`, and a later copy would then go over the
+  stored bytes.
 - The per-draw statistics, the capture switches and `RSX_GPU_SCALE` keep the
   old path, and the log says so once.
 
@@ -7090,7 +7095,7 @@ inline batches and the time that joins waited.
 
 `scripts/check_rsx_replay_thread.py --mutants` runs the pending list against a
 model with random draws, reads and hand-overs, checks that each path that
-needs the batch submitted joins first, and rejects 26 broken versions.
+needs the batch submitted joins first, and rejects 28 broken versions.
 
 ## Wake the FIFO walker at frame submit (#571)
 

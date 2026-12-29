@@ -33,6 +33,12 @@ static void cpu_surface_read(u32 address,u32 bytes){
     if(s_cpu_surface_recording)cpu_surface_fail("surface copy during replay",0);
     reads++;if(served_count<16)served[served_count++]=address;
 }
+static unsigned stores;static u32 stored;
+static void cpu_surface_write(u32 address,u32 bytes){
+    (void)bytes;if(locks_held)cpu_surface_fail("surface copy for a store under the request lock",0);
+    if(s_cpu_surface_recording)cpu_surface_fail("surface copy for a store during replay",0);
+    stores++;stored=address;
+}
 /* Instrument renderer-owned reads without changing their value. */
 static int recording_for_owner(void) {
     if (GetCurrentThreadId() != InterlockedCompareExchange(&s_cpu_surface_thread, 0, 0))
@@ -72,7 +78,7 @@ static void queue(unsigned i,u32 address,u32 bytes){
 }
 static unsigned queued(void){unsigned n=0;for(CpuSurfaceRequest *r=s_cpu_surface_head;r;r=r->next)n++;return n;}
 static void reset(void){
-    s_cpu_surface_head=s_cpu_surface_tail=NULL;served_count=reads=0;s_cpu_surface_recording=0;
+    s_cpu_surface_head=s_cpu_surface_tail=NULL;served_count=reads=stores=0;stored=0;s_cpu_surface_recording=0;
     current_thread=2;s_cpu_surface_thread=2;s_cpu_surface_prompt=1;s_cpu_surface_flush=1;cpu_surface_batch_closed();cpu_surface_batch_submitted();
 }
 int main(void){
@@ -165,6 +171,16 @@ int main(void){
     queue(0,0x10000,2);cpu_surface_pending_add(0x10000,0x100,4);eager_asks=0;cpu_surface_flush_recorded(0);
     REQUIRE(forced_submits==3 && !eager_asks,"a pending read submits without asking the eager decision");
     eager_answer=0;
-    puts("PASS: prompt CPU surface service: disjoint reads early, overlapping reads queued in order, submit reset, guards");
+    /* 6. A queued store has the rules of a read, but it is served as a store: a read of a stale-listed surface can keep an older copy. */
+    reset();cpu_surface_pending_add(0x10000,0x100,4);
+    queue(0,0x10010,4);queue(1,0x20000,4);queue(2,0x21000,4);requests[0].write=requests[1].write=1;
+    cpu_surface_service_ready();
+    REQUIRE(stores==1 && stored==0x20000 && reads==1 && served[0]==0x21000,"a store is served as a store, beside a read");
+    REQUIRE(requests[1].status==0 && events[1].signaled,"the waiter of a store is released");
+    REQUIRE(queued()==1 && s_cpu_surface_tail==&requests[0] && !events[0].signaled,"a store of a recorded target waits");
+    REQUIRE(cpu_surface_flush_wanted(0),"a store that needs a pending write asks for submission");
+    cpu_surface_batch_closed();cpu_surface_batch_submitted();cpu_surface_service_ready();
+    REQUIRE(stores==2 && stored==0x10010 && reads==1 && !queued(),"the submitted batch releases the store");
+    puts("PASS: prompt CPU surface service: disjoint reads early, overlapping reads queued in order, submit reset, guards, stores");
     return 0;
 }

@@ -126,6 +126,7 @@ MUTANTS = [
     ('overflow-stays', '    s_cpu_surface_pending_overflow_new=0;\n', ''),
     ('overflow-not-noted', 's_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}\n',
      'cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}\n'),
+    ('hint-in-the-other-batch', 'hit<count && hit>=s_cpu_surface_pending_split && ', 'hit<count && '),
     ('split-stays', '    s_cpu_surface_pending_split=0;\n', ''),
     ('split-not-set', '    s_cpu_surface_pending_split=cpu_surface_view_load(&s_cpu_surface_pending_count);\n', ''),
     ('recorded-bit', 'cpu_surface_view_recorded(count>split || s_cpu_surface_pending_overflow_new);', 'cpu_surface_view_recorded(0);'),
@@ -137,6 +138,8 @@ GUARDS = [
     (BACKEND, 'static void batch_ring_wait(u64 batch)\n{', 'replay_join();', 'rsx_batch_ring_poll('),
     (BACKEND, 'static void batch_ring_settle(void)\n{', 'replay_join();', 's_ring.submitted'),
     (BACKEND, 'static void render_frame(void)\n{', 'replay_join();', 's_d3d.draw_count'),
+    # The end of a batch takes only the closed entries out of the list.
+    (BACKEND, 'static void render_frame(void)\n{', 'cpu_surface_batch_closed();', 'render_frame_finish();'),
     (BACKEND, 'static void cpu_surface_flush_recorded(int at_pump)\n{', 'replay_poll(s_cpu_surface_head != NULL);', 'cpu_surface_flush_wanted('),
     # Only the render thread ends a batch.
     (BACKEND, 'static void replay_join(void)\n{', 'GetCurrentThreadId() != s_replay.owner', 'replay_end();'),

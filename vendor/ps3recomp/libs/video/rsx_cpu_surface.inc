@@ -954,6 +954,7 @@ static void cpu_surface_write(u32 address,u32 bytes) {
         if(address>=stop || (u64)address+bytes<=first)continue;
         if(s_cpu_surface_write_copies++<8)fprintf(stderr,"[CPUSURFACE_WRITE] ea=%08X bytes=%u surface=%08X offset=%08X pitch=%u size=%ux%u generation=%llu\n",
             address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);
+        if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->matched++;
         cpu_surface_copy(r);
     }
 }
@@ -1355,7 +1356,7 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
     /* Most draws repeat the target of the draw before: look at its range first. */
     static u64 hit;
-    if(hit>=s_cpu_surface_pending_split && hit<count && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return;
+    if(hit<count && hit>=s_cpu_surface_pending_split && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return;
     for(u64 i=s_cpu_surface_pending_split;i<count;i++)
         if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return;}
     if(count==CPU_SURFACE_PENDING_MAX){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}
@@ -1463,7 +1464,8 @@ static void cpu_surface_service_ready(void) {
         CpuSurfaceRequest *next=ready->next;
         ready->profile.started=cpu_surface_tick();
         s_cpu_surface_profile_active=s_cpu_surface_profile?&ready->profile:NULL;
-        cpu_surface_read(ready->address,ready->bytes);ready->status=0;
+        if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(ready->address,ready->bytes);
+        ready->status=0;
         s_cpu_surface_profile_active=NULL;
         ready->profile.finished=cpu_surface_tick();
         if(!SetEvent(ready->done))cpu_surface_fail("CPU completion event",E_FAIL);
