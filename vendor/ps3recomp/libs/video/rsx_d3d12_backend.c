@@ -12666,7 +12666,8 @@ static void vc_arena_grow(vc_arena* a)
     s_vca_next.state = VC_NEXT_NONE;
     if (got != s_vca_heap) {
         if (got) res->lpVtbl->Release(res);
-        fprintf(stderr, "[VCACHE] arena stays at %u MiB: no %u MiB\n", a->bytes >> 20, bytes >> 20);
+        fprintf(stderr, "[VCACHE] arena stays at %u MiB: no memory for %u MiB, and no more growth in this run\n",
+                a->bytes >> 20, bytes >> 20);
         s_vca_max = 0;
         return;
     }
@@ -12677,6 +12678,16 @@ static void vc_arena_grow(vc_arena* a)
     a->bytes = bytes;
     fprintf(stderr, "[VCACHE] arena grown to %u MiB\n", bytes >> 20);
 }
+/* RSX_VC_CACHE_MB: one size for both arenas, in MiB. 0: they start at 256 MiB and grow. */
+static u32 vc_fixed_mib(const char* text)
+{
+    char* end = NULL;
+    const unsigned long mib = text ? strtoul(text, &end, 10) : 0ul;
+    if (!text) return 0;
+    if (*text >= '1' && *text <= '9' && !*end && mib >= 16ul && mib <= 1024ul) return (u32)mib;
+    fprintf(stderr, "[VCACHE] RSX_VC_CACHE_MB=%s is not 16 to 1024: the arenas start at 256 MiB and grow\n", text);
+    return 0;
+}
 static int vc_enabled(void)
 {
     if (s_vc_on >= 0) return s_vc_on;
@@ -12684,12 +12695,10 @@ static int vc_enabled(void)
     const char* e = getenv("RSX_VC_CACHE");
     if (!e || e[0] != '1') return 0;
     if (!vm_watch_enable()) { fprintf(stderr, "[VCACHE] off: needs PS3RECOMP_VM_WRITE_WATCH=1\n"); return 0; }
-    const char* m = getenv("RSX_VC_CACHE_MB");
-    u32 mb = m ? (u32)atoi(m) : 256u;
-    if (mb < 16) mb = 16;
-    if (mb > 1024) mb = 1024;
+    const u32 fixed = vc_fixed_mib(getenv("RSX_VC_CACHE_MB"));
+    const u32 mb = fixed ? fixed : 256u;
     s_vca_bytes = mb << 20;
-    s_vca_max = m ? 0 : 1024u << 20;
+    s_vca_max = fixed ? 0 : 1024u << 20;
     s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
     if (!s_vc) return 0;
     int heap = 1;

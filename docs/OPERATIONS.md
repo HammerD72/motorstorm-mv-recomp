@@ -1524,8 +1524,11 @@ finds no room, the next arena gets twice the size, up to 1024 MiB, as long as
 Windows leaves the process 1 GiB of memory of that kind to spare. A thread
 allocates it, because 1 GiB takes about 70 ms, and until it is there such
 conversions go to the ring. A `[VCACHE] arena grown to` line on stderr gives the
-size.
-`RSX_VC_CACHE_MB` sets one fixed size for both (16 to 1024) instead.
+size. When Windows has no memory to spare, a `[VCACHE] arena stays at` line says so,
+and the arenas grow no further in that run. Two arenas of 1024 MiB take 1536 MiB more
+than two of 256 MiB. For the moment of the last growth it is 2560 MiB in all.
+`RSX_VC_CACHE_MB` sets one fixed size for both (16 to 1024) instead. Another value
+gives an error line and no fixed size.
 `verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
 and compared, and a difference is counted as `BAD=` in the stats line.
 `RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents. The
