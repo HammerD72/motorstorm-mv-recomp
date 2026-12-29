@@ -507,14 +507,20 @@ has both, and a change there acts at once.
 
 The game draws each shape itself, nothing is stretched. On a wider picture the
 camera sees more at both sides, and the HUD and the menus keep their size in the
-middle. On a narrower one the game does what it does on a television of 4:3: the
+middle. The game keeps beside the 16:9 page of a menu or of the HUD what waits
+for its turn (tickets, medals, lists, numbers). A wider picture would show it, so
+an object or a text that lies beside the page as a whole is not drawn. The dark
+bars of the menus reach the edges of the picture.
+On a narrower one the game does what it does on a television of 4:3: the
 menus stay 16:9 between black bars, the race fills the picture, and below 1.4
 the HUD has a layout of its own, chosen when the race loads. RESOLUTION counts
 the lines of the picture, so 1440 at 21:9 is 3440 x 1440 on such a screen.
 
 Log lines: `[WINDOW] client 3440x1440: picture 2560x1440 at 440,0` and
 `[WINDOW] exclusive fullscreen: on`. `src/motorstorm/picture_shape.cpp` binds
-`GetSysAspectRatio` and four functions of the flat interface layer; it belongs to
+`GetSysAspectRatio`, four functions of the flat interface layer and the two that
+draw the objects and the texts of the menu scenes and of the HUD
+(`GuiSceneMeshRenderable::Render`, `FontRenderable::pushCommands`); it belongs to
 the menu boot group. Details: [VENDOR.md](VENDOR.md), "The window and the shape
 of the picture". Checks: `scripts/check_picture_shape.py` and
 `scripts/check_rsx_res_scale.py`.

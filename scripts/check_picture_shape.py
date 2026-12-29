@@ -1,9 +1,12 @@
 """Check the picture with another shape than 16:9 in the game (RSX_ASPECT, src/motorstorm/picture_shape.cpp)
 
-An authored flat layer goes through the five functions of the module at five shapes: the camera gets the shape of the
+An authored flat layer goes through five functions of the module at five shapes: the camera gets the shape of the
 picture; texts, boxes and videos keep their shape in the middle of a wider one; a box over the whole width stays whole;
-the drawings into textures, and a narrower picture, stay as they are. Each mutant changes one line, and the check must fail with it. With a lifted
-tree the bodies of the five functions are compared with the ones that the module was written for. No game runs.
+the drawings into textures, and a narrower picture, stay as they are. Authored scenes go through the other two, on a
+target that is upright and on one that lies on its side: what lies beside the 16:9 page is not drawn, what crosses its
+edge is drawn whole, and a bar of one colour reaches the edges of the picture with each column drawn once. Each mutant
+changes one line, and the check must fail with it. With a lifted tree the bodies of the seven functions are compared
+with the ones that the module was written for. No game runs.
 
 Run: python scripts/check_picture_shape.py [--generated <lifted tree>/ppu]
 """
@@ -28,6 +31,7 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; std::uint64_t lr; };
+#define PPU_THREAD_LOCAL thread_local
 """
 MUTANTS = (
     ("if (aspect > 0.0f) context->fpr[1] = aspect;", ";"),
@@ -52,6 +56,54 @@ MUTANTS = (
     ("store_float(corner[i], x[i] * part);", "store_float(corner[i], x[i]);"),
     ("    complete_calls(context);\n    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n", "    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n"),
     ("    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n", ""),
+    ("return to <= -1.0f || from >= 1.0f;", "return false;"),
+    ("return to <= -1.0f || from >= 1.0f;", "return to <= -1.0f;"),
+    ("return to <= -1.0f || from >= 1.0f;", "return from >= 1.0f;"),
+    ("return to <= -1.0f || from >= 1.0f;", "return from <= -1.0f || to >= 1.0f;"),
+    ("constexpr float kHalfPage = 0.28755433f * kScreen;", "constexpr float kHalfPage = 0.28755433f * 4.0f / 3.0f;"),
+    ("        if (!(distance > 0.0f)) return false;\n", ""),
+    ("    if (!camera) return false;\n", ""),
+    ("(x - load_float(camera + kGuiEye))", "x"),
+    ("float x = load_float(world + 0x30), z = load_float(world + 0x38);", "float x = load_float(world + 0x30), z = 0.0f;"),
+    ("            z += value * load_float(world + 0x10 * i + 8);\n", ""),
+    ("            x += value * load_float(world + 0x10 * i);\n", "            x += value * load_float(world + 4 * i);\n"),
+    ("corner < 8", "corner < 1"),
+    ("box = mesh ? load(mesh + kMeshBox) : 0;", "box = load(mesh + kMeshBox);"),
+    ("        low[i] = centre - extent;\n        high[i] = centre + extent;\n", "        low[i] = -extent;\n        high[i] = extent;\n"),
+    ("return from <= -1.0f && to >= 1.0f;", "return from <= -1.0f || to >= 1.0f;"),
+    ("return technique && load(technique + kSamplers) == load(technique + kSamplersEnd);", "return technique != 0;"),
+    ("return technique && load(technique + kSamplers) == load(technique + kSamplersEnd);", "return load(technique + kSamplers) == load(technique + kSamplersEnd);"),
+    ("(reach.whole_page() && one_colour(object))", "one_colour(object)"),
+    ("if (part == 1.0f || !object_on_page(object, reach)", "if (!object_on_page(object, reach)"),
+    ("        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;\n", ""),
+    ("word_[0] = view_ + (turned ? kViewY : kViewX);", "word_[0] = view_ + kViewX;"),
+    ("        for (int i = 0; i < 4; ++i) store(word_[i], before_[i]);\n", ""),
+    ("        if (!std::uncaught_exceptions()) set();", "        "),
+    ("        if (!std::uncaught_exceptions()) set();", "        set();"),
+    ("        store_float(word_[3], (from + to) / 2.0f / half);\n", ""),
+    ("        store_float(word_[3], (from + to) / 2.0f / half);\n", "        store_float(word_[3], -(from + to) / 2.0f / half);\n"),
+    ("store_float(word_[2], load_float(view_ + kViewMatrix + 0x14) / (kScreen * half));", "store_float(word_[2], load_float(view_ + kViewMatrix) / half);"),
+    ("        function(&c);\n        complete_calls(&c);\n", "        function(&c);\n"),
+    ("            call(func_007BC87C, technique);\n            store(system_ + kSystemTechnique, 0);\n", ""),
+    ("            store(system_ + kSystemTechnique, 0);\n", ""),
+    ("        function(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n", "        function(&c);\n        complete_calls(&c);\n"),
+    ("        game_original_scene_object(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n", "        game_original_scene_object(&c);\n        complete_calls(&c);\n"),
+    ("        c.gpr[1] = frame;\n", ""),
+    ("    draw(0, side, -1.0f, -0.9f);", "    draw(0, side, -0.9f, -0.8f);"),
+    ("    draw(0, side, -1.0f, -0.9f);", "    draw(0, side, -1.0f, -0.3f);"),
+    ("    draw(columns - side, columns, 0.9f, 1.0f);\n", ""),
+    ("    draw(side, columns - side, -edge, edge);\n", ""),
+    ("    draw(side, columns - side, -edge, edge);\n", "    draw(side, columns - side, -1.1f, 1.1f);\n"),
+    ("    draw(side, columns - side, -edge, edge);\n", "    draw(side - 1, columns - side, -edge, edge);\n"),
+    ("        ppu_context c = *context;\n        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(&c);\n        complete_calls(&c);\n", "        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(context);\n        complete_calls(context);\n"),
+    ("    if (reach.beside_page()) return;\n", ""),
+    ("            store(font + kFontGlyphs, first);   // the next text takes the place of its glyphs\n", ""),
+    ("technique == font + kFontScene && middle() < 1.0f", "middle() < 1.0f"),
+    ("technique == font + kFontScene && middle() < 1.0f", "technique == font + kFontScene"),
+    ("i < 2 * glyphs", "i < 2"),
+    ("(i & 1 ? kGlyphLast : 0)", "0"),
+    ("load_float(corner + 4 * axis) * scale", "load_float(corner + 4 * axis)"),
+    ("static_cast<std::uint32_t>(context->gpr[8]), reach", "static_cast<std::uint32_t>(context->gpr[4]), reach"),
 )
 
 

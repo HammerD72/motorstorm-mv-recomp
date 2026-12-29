@@ -67,6 +67,8 @@ PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('9f8ff943b517f38a98e338ba5b1a835a455fab852a2bed4810ff9cb7365cb74d', 'func_0075C6BC', 'prim2d_rect'),
         ('d13cb8eadbc2afa05cd6c641c39158a7d249517d7da21819436916019155e14a', 'func_0075C220', 'prim2d_scissor'),
         ('ac75110565afa0c03576549e6842b223d3f4ef44a209fc00fea1988f35815e1d', 'func_0075D078', 'prim2d_corners'),
+        ('3a630464ddd111a5c6274a61cde503dc88620daa8727d02ce539e41034d4dd3f', 'func_00858BD0', 'scene_object'),
+        ('8a61cf0f320ae5e84192b1f0b06e74c284c37fbf1484cddda7442545834d89e5', 'func_008521FC', 'scene_text'),
     ))
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
