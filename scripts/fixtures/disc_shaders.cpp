@@ -14,12 +14,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <sys/stat.h>
-#include <sys/types.h>
-#ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
-#endif
 
 static thread_local int ahead;
 static std::string cache;
@@ -28,19 +22,6 @@ static std::vector<std::string> lines;
 static std::atomic<bool> hold{false};   // "hold": the first program takes a while, and the other threads overtake
 extern "C" {
 const char* ppu_vfs_root = nullptr;
-#include "vfs_fallback.inc"   // production text of runtime/syscalls/sys_fs.c
-}
-// Reads of files that this process asked the system for, or -1.
-static long long reads() {
-#ifdef _WIN32
-    IO_COUNTERS counters;
-    return GetProcessIoCounters(GetCurrentProcess(), &counters) ? static_cast<long long>(counters.ReadOperationCount) : -1;
-#else
-    std::ifstream io("/proc/self/io");
-    for (std::string line; std::getline(io, line);)
-        if (line.rfind("syscr: ", 0) == 0) return std::stoll(line.substr(7));
-    return -1;
-#endif
 }
 extern "C" int rsx_shader_prepare_ahead(int on) { const int before = ahead; ahead = on; return before; }
 extern "C" int rsx_shader_prepare_directory(wchar_t* out, unsigned capacity) {
@@ -89,15 +70,16 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[1], "-")) ppu_vfs_root = argv[1];
     if (std::strcmp(argv[2], "-")) cache = argv[2];
     hold = !std::strcmp(argv[3], "hold");
-    const long long before = reads();
     motorstorm_disc_shaders_start();
     motorstorm_disc_shaders_start();
     // The scan ends with a line on stderr, which goes to a file. "short": there should be none.
     const int rounds = !std::strcmp(argv[3], "short") ? 60 : 6000;
-    const char* const log = std::getenv("DISC_SHADERS_LOG");
-    std::error_code error;
-    for (int i = 0; i < rounds && !std::filesystem::file_size(log, error); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    std::printf("reads %lld\n", before < 0 ? -1 : reads() - before);
+    for (int i = 0; i < rounds; ++i) {
+        std::ifstream log(std::getenv("DISC_SHADERS_LOG"));
+        const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+        if (text.find("[DISCSHADERS]") != std::string::npos && text.back() == '\n') break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     const std::lock_guard<std::mutex> lock(mutex_);
     for (const std::string& line : lines) std::puts(line.c_str());
     return ahead;

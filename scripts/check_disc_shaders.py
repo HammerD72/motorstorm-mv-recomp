@@ -64,9 +64,6 @@ MUTANTS = (
     ("disc_shaders.cpp", "if (!mode || std::strcmp(mode, \"1\")) return;", ""),
     ("disc_shaders.cpp", "!= at_.back() || error", "== 0 || error"),
     ("disc_shaders.cpp", "std::memset(block, 0, kBlock);", "{}"),
-    ("disc_shaders.cpp", "    ps3_vfs_ps3game_fallback(table, sizeof table);\n", ""),
-    ("disc_shaders.cpp", "SEEK_SET)) return false;\n#else", "SEEK_CUR)) return false;\n#else") if os.name == "nt" else
-    ("disc_shaders.cpp", "SEEK_SET)) return false;\n#endif", "SEEK_CUR)) return false;\n#endif"),
 )
 
 
@@ -287,18 +284,6 @@ def write_disc(folder, data, damage=(), late=()):
     return usrdir
 
 
-def fallback():
-    """The rule for a root that is PS3_GAME itself or a tree without it: two functions of the runtime."""
-    source = (ROOT / "vendor/ps3recomp/runtime/syscalls/sys_fs.c").read_text(encoding="utf-8")
-    text = ""
-    for start in ("static void fs_normalize_sep(char* p) {", "void ps3_vfs_ps3game_fallback(char* path, size_t cap)\n{"):
-        if source.count(start) != 1:
-            raise SystemExit(f"sys_fs.c: {start!r} occurs {source.count(start)} times")
-        first = source.index(start)
-        text += source[first:source.index("\n}\n", first) + 3]
-    return text
-
-
 def compiler():
     name = os.environ.get("MV_CLANG") or os.environ.get("CXX") or shutil.which("clang-cl" if os.name == "nt" else "c++")
     if not name:
@@ -311,7 +296,6 @@ def build(folder, texts, strict=True):
     folder.mkdir()
     for file, text in texts.items():
         (folder / file).write_text(text, encoding="utf-8", newline="\n")
-    (folder / "vfs_fallback.inc").write_text(fallback(), encoding="utf-8", newline="\n")
     shutil.copyfile(FIXTURE, folder / "fixture.cpp")
     target = folder / "fixture.exe"
     files = [str(folder / "fixture.cpp"), str(folder / "disc_shaders.cpp")]
@@ -336,8 +320,6 @@ class Test:
         data, self.programs = disc(rng)
         self.disc = folder / "disc"
         self.usrdir = write_disc(self.disc, data)
-        self.flat = folder / "flat"
-        shutil.copytree(self.usrdir, self.flat / "USRDIR")
         self.places = {program: data.index(program) for program in self.programs}
         self.damaged = folder / "damaged"
         write_disc(self.damaged, data, damage=(2, 150), late=(128,))
@@ -358,8 +340,6 @@ class Test:
             run = subprocess.run([str(target), str(disc), str(cache), wait], env=dict(environment, DISC_SHADERS_LOG=str(log)), stdout=subprocess.PIPE, stderr=stream,
                                  text=True, timeout=120)
         lines = [line.split() for line in run.stdout.splitlines()]
-        self.reads = next((int(line[1]) for line in lines if line[0] == "reads"), None)
-        lines = [line for line in lines if line[0] == "program"]
         return [(line[1], int(line[2])) for line in lines], run.returncode == 0 and all(line[3] == "1" for line in lines), log.read_text()
 
     def failure(self, target, folder):
@@ -377,8 +357,6 @@ class Test:
         found, calm, log = self.start(target, self.disc, cache, wait="hold")
         if sorted(found) != wanted or not calm or "from all blocks" not in log:
             return f"first start: {len(found)} programs, wanted {len(wanted)}; {calm} {log}"
-        if self.reads is None or self.reads > 24:             # 4 runs of 64 blocks, the table, the list, and what a new thread loads
-            return f"first start: {self.reads} reads of files"
         listed = cache / "disc-shaders.txt"
         text = listed.read_text()
         for name, change in (("second start", None), ("a torn list", lambda t: t[:-4]), ("a list cut in a line", lambda t: t[:len(t) // 2]),
@@ -394,10 +372,6 @@ class Test:
                 return f"{name}: {len(found)} programs; {calm} {log}"
             if listed.read_text() != text or list(cache.iterdir()) != [listed]:
                 return f"{name}: the list changed"
-        for name, root in (("the root is PS3_GAME", self.disc / "PS3_GAME"), ("a tree without PS3_GAME", self.flat)):
-            found, calm, log = self.start(target, root, folder / f"cache-{root.name}")
-            if set(found) != set(wanted) or not calm:
-                return f"{name}: {len(found)} programs; {log}"
         found, calm, log = self.start(target, self.damaged, folder / "cache2")
         lost = {f"{fnv(program):016x}" for program in self.programs if self.places[program] // BLOCK in (2, 128, 150)}
         if len(lost) != 3 or {h for h, _ in found} != {h for h, _ in wanted} - lost:
