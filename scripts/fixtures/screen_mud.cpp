@@ -2,6 +2,7 @@
 // argv[1] = off: the game function runs in each frame. on: 30 times per second.
 #include "ppu_recomp.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -78,6 +79,15 @@ int main(int argc, char** argv) {
     CHECK(frame(0) == 1 && seenLens == kLens && seenCut == 0);        // the first frame of a lens
     if (argc > 1 && !std::strcmp(argv[1], "off")) {
         for (int i = 0; i < 100; ++i) CHECK(frame(6250) == 1);
+        std::puts("screen mud: passed"); return 0;
+    }
+    if (argc > 2 && !std::strcmp(argv[1], "log")) {
+        // Frames of the given length for three seconds, then the timer starts again for one
+        // second more. The hook prints one line each second; scripts/check_screen_mud.py reads them.
+        const int length = std::atoi(argv[2]);
+        for (int second = 0; second < 3; ++second) for (int left = 1000000; left > 0; left -= length) frame(length);
+        now -= 4000000000; frame(length);
+        for (int left = 1000000; left > 0; left -= length) frame(length);
         std::puts("screen mud: passed"); return 0;
     }
     // A game at 30 frames per second takes one step per frame, also with uneven frames.

@@ -16,9 +16,11 @@
 //
 // A frame of 1/30 s or more runs the function each time, so a game at 30 frames per
 // second does what it did. MS_SCREEN_MUD=0, or MS_FRAME_TIME=0, runs it each frame.
+// MS_SCREEN_MUD_LOG=1 prints the steps of each second of that timer: [screen-mud] steps=<n> ms=<n>.
 // Guest addresses are those of the debug ELF.
 #include "ppu_recomp.h"
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -31,6 +33,7 @@ constexpr std::uint32_t kGlobalVars = 0x10138E40;   // g_pGlobalVars
 constexpr std::uint32_t kRealTime = 0x98;           // T3 (+0x90): its time in microseconds
 constexpr std::int64_t kTick = 33333;               // a frame of the console
 constexpr std::int64_t kSlack = 2000;               // the frames of a game at 30 per second are not all equal
+constexpr std::int64_t kLogUs = 1000000;            // a line of the log each second of the timer
 
 bool enabled() {
     static const bool value = [] {
@@ -39,6 +42,17 @@ bool enabled() {
             throw std::runtime_error("MS_SCREEN_MUD must be 0 or 1");
         const char* base = std::getenv("MS_FRAME_TIME");
         return !(mode && !std::strcmp(mode, "0")) && !(base && !std::strcmp(base, "0"));
+    }();
+    return value;
+}
+
+// MS_SCREEN_MUD_LOG=1 prints the steps of the lens once per second of the real-time timer.
+bool logged() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_SCREEN_MUD_LOG");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_SCREEN_MUD_LOG must be 0 or 1");
+        return mode && !std::strcmp(mode, "1");
     }();
     return value;
 }
@@ -69,6 +83,25 @@ bool step(std::uint32_t object, bool cut, std::int64_t now) {
     lens.owed -= kTick;
     if (lens.owed > kTick) lens.owed = 0; // a frame of the console that took longer was one step too
     return true;
+}
+
+// The steps of the lens in one second of the timer, as a line in the log. The hook runs once
+// per frame, so the line comes while the race draws. With the hook off (MS_SCREEN_MUD=0) each
+// frame is a step, and the line shows the frames per second.
+void report(std::int64_t now, bool stepped) {
+    static bool running = false;
+    static std::int64_t start = 0;
+    static unsigned steps = 0;
+    if (!running || now < start) { // the timer starts again
+        running = true;
+        start = now;
+        steps = 0;
+    }
+    steps += stepped;
+    if (now - start < kLogUs) return;
+    std::fprintf(stderr, "[screen-mud] steps=%u ms=%lld\n", steps, static_cast<long long>((now - start) / 1000));
+    start = now;
+    steps = 0;
 }
 
 // The parts of CameraSplats that a frame between two steps needs.
@@ -103,14 +136,17 @@ void draw_dust(ppu_context* context) {
 }
 
 void motorstorm_camera_splats_update(ppu_context* context) {
-    if (enabled()) {
+    const bool on = enabled(), logging = logged();
+    if (on || logging) {
         const std::uint32_t globals = word(kGlobalVars);
         if (globals) {
             const std::int64_t now = std::int64_t(std::uint64_t(word(globals + kRealTime)) << 32 | word(globals + kRealTime + 4));
-            if (!step(std::uint32_t(context->gpr[3]), context->gpr[4] != 0, now)) {
+            if (on && !step(std::uint32_t(context->gpr[3]), context->gpr[4] != 0, now)) {
+                if (logging) report(now, false);
                 draw_dust(context);
                 return;
             }
+            if (logging) report(now, true);
         }
     }
     game_original_camera_splats_update(context);

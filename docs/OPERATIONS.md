@@ -553,7 +553,10 @@ executable then holds both arms of an A/B test.
   paints them on the small picture of the particles, which each frame draws anew,
   so they would flicker. A camera cut calls the function at once: that call empties the
   lens. `MS_SCREEN_MUD=0` (launcher `--screen-mud 0`) and `MS_FRAME_TIME=0` call
-  it in each frame.
+  it in each frame. `MS_SCREEN_MUD_LOG=1` prints `[screen-mud] steps=<n> ms=<n>`
+  once per second of that timer while the race draws: the steps of the lens in
+  that second and its length in milliseconds. The steps are 30 at each frame
+  rate. With the wrapper off they are the frames.
   - Measured in races on The Mudpool, from the full amount of mud (0.91) to
     none: 1.00 s (132 frames) without the wrapper, 4.33 s and 4.34 s (563 and
     560 frames) with it, and 4.38 s (130 frames) in a race at 30 FPS.

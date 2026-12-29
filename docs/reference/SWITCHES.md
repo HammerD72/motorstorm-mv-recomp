@@ -578,6 +578,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_LEAN_TIME` | env | src/motorstorm/rider_lean.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SCREEN_MUD_LOG` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |

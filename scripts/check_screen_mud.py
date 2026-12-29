@@ -2,13 +2,16 @@
 
 Authored frames of many lengths go through src/motorstorm/screen_mud.cpp, with the switch on and
 off. Each mutant changes one line of the hook, and the check must fail with it. The launch option
-is read from scripts/run.py. No game runs and no game file is read.
+is read from scripts/run.py. With MS_SCREEN_MUD_LOG=1 the fixture runs three seconds and one
+second after the timer starts again: the check reads the four [screen-mud] lines of the log.
+No game runs and no game file is read.
 
 Run: python scripts/check_screen_mud.py
 """
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -17,9 +20,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/motorstorm/screen_mud.cpp"
 FIXTURES = ROOT / "scripts/fixtures"
+SWITCHES = ("MS_SCREEN_MUD", "MS_FRAME_TIME", "MS_SCREEN_MUD_LOG")
 STATES = (("on", {}), ("on", {"MS_SCREEN_MUD": "1"}), ("on", {"MS_FRAME_TIME": "1"}),
           ("off", {"MS_SCREEN_MUD": "0"}), ("off", {"MS_FRAME_TIME": "0"}),
-          ("off", {"MS_SCREEN_MUD": "1", "MS_FRAME_TIME": "0"}))
+          ("off", {"MS_SCREEN_MUD": "1", "MS_FRAME_TIME": "0"}),
+          # the log line: mode, switches, what a line counts, the length of a frame in microseconds
+          ("log", {}, "steps", 16667), ("log", {"MS_SCREEN_MUD": "0"}, "frames", 16667),
+          ("log", {}, "steps", 12000))
 MUTANTS = (  # original, replacement, state that must fail
     ("    game_original_camera_splats_update(context);\n}", "}", 0),
     ("    game_original_camera_splats_update(context);\n    std::memcpy", "    std::memcpy", 0),
@@ -51,6 +58,15 @@ MUTANTS = (  # original, replacement, state that must fail
     ("    std::memcpy(at, kept, sizeof kept);\n", "", 0),
     ("kLensBytes = 0x29C;", "kLensBytes = 0x298;", 0),
     ("    std::memcpy(motion, clears, sizeof clears);\n", "", 0),
+    ("    std::fprintf(stderr, \"[screen-mud] steps=%u ms=%lld\\n\", steps, static_cast<long long>((now - start) / 1000));\n", "", 6),
+    ("steps += stepped;", "steps += 1;", 6),
+    ("kLogUs = 1000000;", "kLogUs = 500000;", 6),
+    ("    if (!running || now < start) {", "    if (!running) {", 6),
+    ("(now - start) / 1000));", "(now - start) / 2000));", 6),
+    ("return mode && !std::strcmp(mode, \"1\");", "return true;", 0),
+    ("    if (on || logging) {", "    if (on) {", 7),
+    ("            if (logging) report(now, true);\n", "", 6),
+    ("                if (logging) report(now, false);\n", "", 8),
 )
 
 
@@ -74,11 +90,38 @@ def build(source, target):
         raise SystemExit(f"build failed\n{built.stdout}{built.stderr}")
 
 
+def once(target, state, values):
+    """One run of the fixture: it passed, its [screen-mud] lines, and its output."""
+    environment = {key: text for key, text in os.environ.items() if key not in SWITCHES}
+    command = [str(target), state[0], *map(str, state[3:])]
+    run = subprocess.run(command, env={**environment, **values}, capture_output=True, text=True, timeout=120)
+    passed = run.returncode == 0 and "screen mud: passed" in run.stdout
+    return passed, [line for line in run.stderr.splitlines() if line.startswith("[screen-mud]")], run.stdout + run.stderr
+
+
 def passes(target, state):
-    mode, values = state
-    environment = {key: text for key, text in os.environ.items() if key not in ("MS_SCREEN_MUD", "MS_FRAME_TIME")}
-    run = subprocess.run([str(target), mode], env={**environment, **values}, capture_output=True, text=True, timeout=120)
-    return run.returncode == 0 and "screen mud: passed" in run.stdout, run.stdout + run.stderr
+    good, lines, output = once(target, state, state[1])
+    if not good or lines:  # the log switch is off: no line
+        return False, output
+    if len(state) == 2:
+        return True, output
+    good, lines, output = once(target, state, {**state[1], "MS_SCREEN_MUD_LOG": "1"})
+    frames = -(-1000000 // state[3])  # the frames of one second
+    output = f"{len(lines)} lines of the log, 4 are wanted\n" + "\n".join(lines) + "\n" + output
+    if not good or len(lines) != 4:  # three seconds, then one second after the timer starts again
+        return False, output
+    for line in lines:
+        found = re.fullmatch(r"\[screen-mud\] steps=(\d+) ms=(\d+)", line)
+        if not found:
+            return False, output
+        steps, ms = int(found[1]), int(found[2])
+        if state[2] == "steps" and not 28 <= steps <= 31:  # 30 steps, one more or less at the ends
+            return False, output
+        if state[2] == "frames" and not frames - 1 <= steps <= frames + 1:
+            return False, output
+        if ms != frames * state[3] // 1000:
+            return False, output
+    return True, output
 
 
 def main():
@@ -99,9 +142,10 @@ def main():
             if not good:
                 raise SystemExit(f"{state}: failed\n{output}")
             print(f"{state[0]}, {state[1] or 'no switch'}: passed")
-        for value in ("2", "on"):
-            if passes(target, ("on", {"MS_SCREEN_MUD": value}))[0]:
-                raise SystemExit(f"MS_SCREEN_MUD={value!r} was accepted")
+        for name in ("MS_SCREEN_MUD", "MS_SCREEN_MUD_LOG"):  # each must be 0 or 1
+            for value in ("2", "on"):
+                if passes(target, ("on", {name: value}))[0]:
+                    raise SystemExit(f"{name}={value!r} was accepted")
         for number, (old, new, state) in enumerate(MUTANTS):
             if text.count(old) != 1:
                 raise SystemExit(f"mutant {number}: {old!r} occurs {text.count(old)} times")
