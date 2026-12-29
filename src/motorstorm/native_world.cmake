@@ -211,7 +211,8 @@ function(motorstorm_configure_world_transforms target)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/fragment_prepare.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp"
-            "${MOTORSTORM_NATIVE_SOURCE_DIR}/screen_mud.cpp")
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/screen_mud.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/console_frames.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/video_pace.cpp")
     endif()

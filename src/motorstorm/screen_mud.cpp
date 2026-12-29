@@ -19,6 +19,7 @@
 // MS_SCREEN_MUD_LOG=1 prints the steps of each second of that timer: [screen-mud] steps=<n> ms=<n>.
 // Guest addresses are those of the debug ELF.
 #include "ppu_recomp.h"
+#include "console_pace.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -26,15 +27,8 @@
 #include <stdexcept>
 
 void game_original_camera_splats_update(ppu_context*);
-extern "C" uint8_t* vm_base;
 
 namespace {
-constexpr std::uint32_t kGlobalVars = 0x10138E40;   // g_pGlobalVars
-constexpr std::uint32_t kRealTime = 0x98;           // T3 (+0x90): its time in microseconds
-constexpr std::int64_t kTick = 33333;               // a frame of the console
-constexpr std::int64_t kSlack = 2000;               // the frames of a game at 30 per second are not all equal
-constexpr std::int64_t kLogUs = 1000000;            // a line of the log each second of the timer
-
 bool enabled() {
     static const bool value = [] {
         const char* mode = std::getenv("MS_SCREEN_MUD");
@@ -57,33 +51,18 @@ bool logged() {
     return value;
 }
 
+// One lens exists, and one thread draws it.
+struct {
+    std::uint32_t object = 0;
+    console_pace::Pace pace;
+} lens;
+
 std::uint32_t word(std::uint32_t address) {
     const std::uint8_t* p = vm_base + address;
     return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3];
 }
 
-// One lens exists, and one thread draws it.
-struct Lens {
-    std::uint32_t object = 0;
-    std::int64_t time = 0; // of the last frame
-    std::int64_t owed = 0; // the time that has no step yet
-} lens;
-
-// True when this frame is a step of the lens.
-bool step(std::uint32_t object, bool cut, std::int64_t now) {
-    const std::int64_t passed = now - lens.time;
-    lens.time = now;
-    if (cut || object != lens.object || passed < 0) {
-        lens.object = object;
-        lens.owed = 0;
-        return true;
-    }
-    lens.owed += passed;
-    if (lens.owed < kTick - kSlack) return false;
-    lens.owed -= kTick;
-    if (lens.owed > kTick) lens.owed = 0; // a frame of the console that took longer was one step too
-    return true;
-}
+constexpr std::int64_t kLogUs = 1000000;            // a line of the log each second of the timer
 
 // The steps of the lens in one second of the timer, as a line in the log. The hook runs once
 // per frame, so the line comes while the race draws. With the hook off (MS_SCREEN_MUD=0) each
@@ -137,17 +116,17 @@ void draw_dust(ppu_context* context) {
 
 void motorstorm_camera_splats_update(ppu_context* context) {
     const bool on = enabled(), logging = logged();
-    if (on || logging) {
-        const std::uint32_t globals = word(kGlobalVars);
-        if (globals) {
-            const std::int64_t now = std::int64_t(std::uint64_t(word(globals + kRealTime)) << 32 | word(globals + kRealTime + 4));
-            if (on && !step(std::uint32_t(context->gpr[3]), context->gpr[4] != 0, now)) {
-                if (logging) report(now, false);
-                draw_dust(context);
-                return;
-            }
-            if (logging) report(now, true);
+    std::int64_t now;
+    if ((on || logging) && console_pace::real_time(now)) {
+        const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]);
+        const bool cut = context->gpr[4] != 0, restart = cut || object != lens.object;
+        lens.object = object;
+        if (on && !lens.pace.step(restart, now)) {
+            if (logging) report(now, false);
+            draw_dust(context);
+            return;
         }
+        if (logging) report(now, true);
     }
     game_original_camera_splats_update(context);
 }
