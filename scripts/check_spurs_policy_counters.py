@@ -56,6 +56,7 @@ def build_and_run(runtime, out, expected_failure=None):
             print(ran.stdout+ran.stderr);return ran.returncode
         for marker in ['PASS actual concurrent policy exit/poll/DMA isolation',
                        'PASS actual persistent scheduler worker productivity and idle rounds',
+                       'PASS actual repeat guard: idle runs do not add up, endless reads in one run are halted',
                        f'PASS actual {mode} kernel intercepts']:
             if marker not in ran.stdout:raise RuntimeError(f'Missing execution marker: {marker}')
             print(marker)
@@ -84,7 +85,9 @@ def main():
     for name,failure in [
         ('global-counters','per-run stop versus kernel-exit classification'),
         ('dropped-worker-polls','persistent worker productivity accounting'),
-        ('stale-rejected-run','rejected run inherited stale productivity')]:
+        ('stale-rejected-run','rejected run inherited stale productivity'),
+        ('repeats-add-up','idle runs add up to a halt'),
+        ('no-repeat-guard','endless reads in one run go on')]:
         mutant_out=out/name
         mutant=mutant_out/'runtime-copy'
         def source_only(directory,names):
@@ -101,6 +104,12 @@ def main():
         elif name=='dropped-worker-polls':
             replace_once(mutant/'libs/spurs/cellSpurs.c',
                          'unsigned polls = g_spurs_pm_polls;','unsigned polls = 0;')
+        elif name=='repeats-add-up':
+            replace_once(mutant/'runtime/spu/spu_channels.c',
+                         '    memset(ctx->dma_rep, 0, sizeof ctx->dma_rep);\n','')
+        elif name=='no-repeat-guard':
+            replace_once(mutant/'runtime/spu/spu_dma.h',
+                         'halt_limit = valid_get_poll ? (s_limit * 256u) : s_limit;','halt_limit = 0xFFFFFFFFu;')
         else:
             path=mutant/'runtime/spu/spurs_policy.c'
             replace_once(path,RESET,'')
