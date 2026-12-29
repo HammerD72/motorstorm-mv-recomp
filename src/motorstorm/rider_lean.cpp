@@ -2,8 +2,8 @@
 //
 // Character::UpdateSteerWeights (0x232BDC) runs once per frame and moves the two weights
 // of the lean poses by 0.05 of the way to the wanted lean, and by 0.065 on a vehicle with
-// a steering wheel or a bar. There is no time in it: the lean takes 650 ms on the console
-// and 325 ms at 60 frames per second.
+// a steering wheel or a bar. Without the hook, doubling the frame rate halves
+// the time constant for both kinds of vehicle.
 //
 // The hook gives the weights the change that the last step of the race holds
 // (race_clock.h). A step of 1/30 s runs the game function as it is, so a game at 30
@@ -26,7 +26,9 @@ constexpr std::uint32_t kLean = 0x32C, kKind = 0x368;
 void motorstorm_steer_weights(ppu_context* context) {
     using race_clock::read_float;
     using race_clock::write_float;
-    const double frames = enabled() ? race_clock::frames() : 1.0;
+    // A stall counts as at most three console frames, also during a slow-motion crash.
+    constexpr double maxFrames = race_clock::kLongest / race_clock::kFrame;
+    const double frames = enabled() ? std::min(race_clock::frames(), maxFrames) : 1.0;
     if (frames == 1.0) {
         game_original_steer_weights(context);
         return;

@@ -883,8 +883,9 @@ The launcher requires a `--frame-time` build with a verified binding for
 
 `Character::UpdateSteerWeights` (`0x232BDC`) runs once per frame and has no time in
 it. Each call moves the two weights of the lean poses by 0.05 of the way to the
-wanted lean, and by 0.065 on a vehicle with a steering wheel or a bar. The time
-constant is 650 ms at 30 FPS and 325 ms at 60 FPS. The wrapper in
+wanted lean, and by 0.065 on a vehicle with a steering wheel or a bar. Without
+the wrapper, the time constants at 30 FPS are about 650 ms and 496 ms,
+respectively. At 60 FPS they drop to 325 ms and 248 ms. The wrapper in
 `src/motorstorm/rider_lean.cpp` gives the weights the change that the last step of
 T1 holds, in frames of the console. The function hands its result to the
 animations, so the wrapper calls it twice: the first call shows the lean that the
@@ -896,7 +897,8 @@ the pose of the rider. No force on the vehicle reads them.
 
 `scripts/check_rider_lean.py` compares 0.4 s of a lean with 12 frames of the
 console at 15, 20, 30, 60 and 175 FPS and at uneven frame times, for each kind of
-vehicle. A stall counts as three frames. A step of zero time keeps both weights,
+vehicle. A stall counts as at most three console frames, even in slow motion.
+A step of zero time keeps both weights,
 the byte of the pose and the pose of the animations bit by bit.
 
 ### Native memory copy
