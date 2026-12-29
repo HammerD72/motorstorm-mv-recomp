@@ -221,6 +221,13 @@ static void exercise(char** argv) {
     if (on) {
         check_jump(motorstorm_vehicle_camera, vehicle_step);
         check_jump(motorstorm_fixed_camera, fixed_step);
+    } else {
+        // A nested camera off the bike needs no eye data. A read would insert the missing word.
+        begin(1.0);
+        race::words.erase(kOffset / 4);
+        chase.activate = 1;
+        call(motorstorm_vehicle_camera);
+        CHECK(race::words.count(kOffset / 4) == 0);
     }
 }
 

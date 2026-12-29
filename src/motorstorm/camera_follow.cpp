@@ -111,6 +111,7 @@ void follow(const Eye& before, bool valid) {
 void motorstorm_vehicle_camera(ppu_context* context) { run(context, game_original_vehicle_camera); }
 
 void motorstorm_fixed_camera(ppu_context* context) {
+    if (!enabled()) return game_original_fixed_camera(context);
     const Eye before = eye_now();
     const bool valid = vm_read8(kPlaceValid) != 0;
     const std::uint32_t view = vm_read32(kView);
