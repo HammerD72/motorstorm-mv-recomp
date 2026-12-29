@@ -1298,6 +1298,35 @@ An upload that races a tracked write must upload again at the next
 validation. If the watch refuses a span, the renderer uses the hash. Verify mode
 hashes clean spans too and reports `[TEXWATCH] MISSED` on a difference.
 
+`PS3RECOMP_VM_WATCH_COMPARE=<n>` is an addition of this repository (not in
+sp00nznet/ps3recomp `e85647a3`). A page that faults `n` times within two
+seconds stays writable. The watch keeps a copy of it with one epoch for each
+128 bytes, and `vm_clean_since` compares the bytes of the asking span. After
+16 seconds the page returns to the normal watch. A protection change, an
+announced OS write or a preserving watch ends the comparison at once.
+At most 1024 pages hold a copy: about 10.25 MiB in total at a 4 KiB page,
+allocated when the switch is on. A hot page that finds the table full keeps
+the normal watch; `[vm-watch] compared page table full` says it once.
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py) covers it:
+a changed texel in the first, the middle and the last 128 bytes of a span,
+the three ways to end the comparison, the keep time (a page that is no longer
+written costs no fault after it), the full table, and ten wrong texts.
+
+The count line of the compared pages for the log of a run is
+`[VMWATCH] compared=<n> full=<n>`. A ride that is measured ends with a
+terminate, so the line must not wait for the end of the process: it prints
+during the run at the first compared page and then at each 1024th compared
+page. One last line prints at the end of a process that compared at least
+one page. `compared` counts the pages that moved to the comparison; `full`
+is 1 when the copy table was full once at that line. The fixture of the
+check reads the lines of the long run: at compared 1, at 1024, and the end
+line with the count of its last line.
+
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/watch-590` at `9a9ea053e1c86f747423d1113e2eaa48004e0713`
+(`runtime/memory/vm_watch.c`, `runtime/memory/vm_watch.h`). The blob ids
+are equal in the game and in the fork at that commit.
+
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.
 It uses no game data. The author reported race results on the original
