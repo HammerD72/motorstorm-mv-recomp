@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1117 switch names in 4 tables.
-417 rows have a complete mention. 700 rows have none.
+Scan result: 1119 switch names in 4 tables.
+419 rows have a complete mention. 700 rows have none.
 
 Exclusions of the scan:
 
