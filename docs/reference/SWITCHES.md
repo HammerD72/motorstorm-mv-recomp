@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1120 switch names in 4 tables.
-420 rows have a complete mention. 700 rows have none.
+Scan result: 1123 switch names in 4 tables.
+424 rows have a complete mention. 699 rows have none.
 
 Exclusions of the scan:
 
@@ -79,6 +79,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--build-dir` | flag | scripts/project.py | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
 | `--cache` | flag | scripts/bench_spu_call_path.py | `measure the admission cache fixture of scripts/fixtures/spu_owned_cache.h in the gate of the hop loop against the worktree` |  |
 | `--camera-follow-time` | flag | scripts/run.py | `1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)` | `docs/OPERATIONS.md` |
+| `--camera-log` | flag | scripts/run.py | `1: MS_CAMERA_LOG=1 writes a line [camera] to native.err for each picture of a race: number, clock, step of the race, place of the vehicle and of the camera. scripts/analysis/camera_report.py measures the jumps of the view. Not for speed ...` | `docs/OPERATIONS.md` |
 | `--camera-path-time` | flag | scripts/run.py | `1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)` | `docs/OPERATIONS.md` |
 | `--capture-bike` | flag | scripts/run.py | `Prepare bike observer; arm with the owned bike/arm.txt before observed input` | `docs/OPERATIONS.md` |
 | `--capture-burst-frames` | flag | scripts/run.py | `Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm` | `docs/OPERATIONS.md` |
@@ -166,7 +167,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--jobmod-header-fnv` | flag | scripts/run.py | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
 | `--jobs` | flag | scripts/check_pvs_kernel.py | `number of complete jobs (default: all)` | `docs/BUILDING.md` |
-| `--json` | flag | scripts/spu/lift_coverage.py | `also write the full result to this file` |  |
+| `--json` | flag | scripts/analysis/camera_report.py | `write a list of results` | `docs/OPERATIONS.md` |
 | `--keep` | flag | scripts/prune_latest_runs.py |  |  |
 | `--keys-dir` | flag | scripts/project.py | `Private headers and optional keys.json` | `docs/BUILDING.md` |
 | `--label` | flag | scripts/native_pad.py |  |  |
@@ -301,6 +302,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py | `only the audit and the actual adapter` |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
+| `--speed` | flag | scripts/analysis/camera_report.py | `least speed of the vehicle in metres per second (default 12)` | `docs/OPERATIONS.md` |
 | `--spu-dma-fast` | flag | scripts/run.py | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py | `Second generated tree that holds the lifted SPU images` |  |
@@ -353,7 +355,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--warp` | flag | scripts/check_rsx_headless.py | `Use the D3D12 WARP software adapter (default on Windows).` | `docs/VENDOR.md` |
 | `--warp-only` | flag | scripts/check_rsx_depth_admission.py |  |  |
 | `--width` | flag | scripts/check_spu_csflt.py | `width of the exhaustive sweeps: every magnitude below 2^width (default 32, every int32 value; without --quick the complete sweep runs at the scales 155 and 255)` | `docs/VENDOR.md` |
-| `--window` | flag | scripts/analysis/cpu_surface_report.py | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
+| `--window` | flag | scripts/analysis/camera_report.py | `seconds of the host clock since the first line` | `docs/CPU_SURFACE_REPORT.md` |
 | `--window-state` | flag | scripts/run.py | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
 | `--without-world-transforms` | flag | scripts/native_game_binding.py |  |  |
 | `--write-expected` | flag | scripts/check_native_bind_auto.py | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
@@ -535,6 +537,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_AI_DRIVE` | env | src/motorstorm/ai_drive.cpp |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_FOLLOW_TIME` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CAMERA_LOG` | env | src/motorstorm/camera_log.h |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_PATH_TIME` | env | src/motorstorm/camera_path.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
