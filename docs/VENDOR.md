@@ -7134,6 +7134,14 @@ in `rsx_cpu_surface.inc`:
   proved free, one for loads and one for stores, with the version of the table.
   A change of the table or a recorded draw ends the range.
 
+The fork `robbe1912/ps3recomp` carries the two vendor files on branch
+`review/ready89-576-lead`. Commit
+`b11c23575e154b0aef918407027462d77c80c696` holds `libs/video/rsx_cpu_surface.inc`
+with the blob id `5276467f289fc79b125c953c17262e340a707ee3` and
+`libs/video/rsx_d3d12_backend.c` with the blob id
+`46198c71ff0f7318610ebedb489b1f32948fd4f5`, equal to the blobs of the game
+files on this branch.
+
 No switch. The checks are `check_cpu_surface_display_rows.py` and
 `check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
 the vehicle selection screen after a race runs at 175 fps.
