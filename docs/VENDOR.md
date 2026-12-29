@@ -895,6 +895,35 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## Deformation reads at the edge of the map (#346, #350)
+
+`rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
+from guest memory. Level 1 of the deformation map has 2048 texels in a row and
+a pitch of 4096 bytes. The game blends a read of row 4095 with the bytes one
+pitch below, so for x from 2047 to 4095 it asks for these bytes. No draw and
+no surface copy writes them. The function returned fewer than four bytes for
+such a read, and the game then waited in `vm_read_snapshot` until the renderer
+ended the frame. Row 1 of level 1 (x = 4095, the right lower byte) is still
+not served.
+
+Measured with a recorder of the waits (local, not in the tree; i7-12700K,
+Coyote Rage, the game drives the car, 90 s from the race HUD): 39, 47
+and 3 frames of 12 ms or more were caused by such a read before, and 0, 1, 0
+and 4 after. The bytes were equal to those of the slow read in 48 of 48
+compared reads.
+
+Count line of these reads: `[DEFORMROW] rows=<n> from_cpu=<n>`. `rows` is the
+number of reads that take a byte from there. `from_cpu` is the number of
+those reads that give four bytes in the buffer mode (`RSX_DEFORM_SHADOW`
+off), so the game reads no GPU surface. A read of the shadow mode counts in
+`rows` only: the game reads a snapshot there. The line prints at the first
+such read, then at each 1024th (reads 1, 1024, 2048), and at the end of the
+process (`atexit` in `rsx_deform_init`). The ride harness ends the process
+with terminate, so a ride log holds the lines of the reads and no line of the
+process end. The count stays 0 when the deform mode is off (the default).
+Fork commit `961f7769` on `review/deform-604`, a local continuation of
+`fork/review/deform-604` at `afe00713`, not pushed.
+
 ## SPURS wait priority (#327)
 
 Fork branch `codex/spurs-wait-priority` on `combined` `79e7bb4c`: `a84237da`
@@ -3122,14 +3151,16 @@ all such consumers without weakening checks or changing execution semantics;
 the original failed audit is retained. The same one-line change is curated here.
 
 
-+## Compile shader programs during loading (#598)
-+
-+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
-+`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
-+workers. With any setting, only sampled texture units affect the cube,
-+volume, texel and alias inputs. `scripts/check_rsx_fp_unit_inputs.py` checks
-+those inputs. `scripts/check_shader_pipeline.py` checks the workers and
-+their disk output. No race time is available for this version.
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. The key of a pipeline names the units whose
+texel coordinates are scaled, because two units can hold textures of one size.
+`scripts/check_rsx_fp_unit_inputs.py` checks those inputs and the key.
+`scripts/check_shader_pipeline.py` checks the workers and their disk output. No
+race time is available for this version.
 
 ## Checked shader disk cache (#137)
 
@@ -3259,6 +3290,25 @@ per WARP/hardware adapter. The unchanged legacy-expression control reproduces
 the invalid-bytecode error. CI runs WARP; the portable third-source modifier
 check also remains in source audit. These tests do not prove that source
 negation caused the separate device hang or that a race reaches 30 FPS.
+
+### Fragment register copies keep packed halves
+
+A fragment program may write one half of an fp32 lane, copy the register (often
+onto itself) and write the other half afterwards. While the high half is still
+0, the copied lane read as one float is a denormal, which FXC folds to 0
+together with the half in it. An unmodified MOV between R registers now copies
+the raw bits (`uint4 _b = rb[n]`); every other instruction is emitted as before.
+
+Two of 120 MotorStorm programs change behaviour, the simple prop program and
+its alpha-tested twin: N.L was lost, and with it the sun term and three or four
+of the shadow samples. The other 118 compile to the same constants and lookups.
+
+`scripts/check_rsx_fp_raw_move.py` checks the text of the four authored
+programs (copy onto itself, to another register, swizzled, predicated) and of
+twelve other instructions against the production decompiler on every system.
+Six changed decompiler sources fail it. On Windows the four programs also draw
+with six inputs each on WARP/hardware. The control with the previous text
+fails 19 of the 24 checks.
 
 ### Fragment color input clamp (sp00nznet/ps3recomp#303)
 
@@ -6823,3 +6873,11 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
++
++## Wake the FIFO walker at frame submit (#571)
++
++Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
++and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
++event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
++checks the wake, the idle wait and the submit counters. No race time is
++available for this version.
