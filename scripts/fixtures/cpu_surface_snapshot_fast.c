@@ -372,6 +372,22 @@ static void hook_table_growth(void) {
   REQUIRE(cpu_surface_view_slot(16) == cpu_surface_view_entry(16) && view_count() == 32, "the view table grew");
 }
 
+/* The deformation buffer: the next deform_changes range checks meet a paint or a
+ * rebind that runs, the others get the sum of the paint numbers. */
+static unsigned deform_changes;
+static u64 deform_paints = 2;
+static int deform_sequence(u32 address, u32 bytes, u64 *sum) {
+  REQUIRE(address >= 0x1000 && bytes, "the range check of the deformation buffer gets the ranges of the client");
+  if (deform_changes) {
+    deform_changes--;
+    return 0;
+  }
+  *sum += deform_paints;
+  return 1;
+}
+static void hook_deform_change(void) { deform_changes = 1; }
+static void hook_deform_paint(void) { deform_paints += 2; }
+
 /* ---- Two threads: the renderer changes a surface and the recorded draws ---- */
 #ifdef _WIN32
 static unsigned long thread_entry(void *body) {
@@ -675,6 +691,27 @@ int main(void) {
   fixture_hook_each = NULL;
   REQUIRE(fixture_reads == reads + 12, "two changes require three attempts");
   REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 4, "count the request once, not each extra attempt");
+  /* A paint or a rebind of the deformation buffer runs at the first check, at the check
+   * after the read, ends between both, or never ends. */
+  s_cpu_surface_deform.sequence = deform_sequence;
+  reads = fixture_reads;
+  deform_changes = 1;
+  served(four, BYTES(4, 4), "a deformation record changed at the first check");
+  REQUIRE(fixture_reads == reads + 4, "the client reads no byte before the check has an answer");
+  reads = fixture_reads;
+  fixture_hook = hook_deform_change;
+  served(four, BYTES(4, 4), "a deformation record changed at the check after the read");
+  REQUIRE(fixture_reads == reads + 8, "the client read every range again after that change");
+  reads = fixture_reads;
+  fixture_hook = hook_deform_paint;
+  served(four, BYTES(4, 4), "a paint of the deformation buffer ended during the read");
+  REQUIRE(fixture_reads == reads + 8, "the client read every range again after the paint");
+  reads = fixture_reads;
+  deform_changes = 1000000;
+  queued(four, BYTES(4, 4), UNAVAILABLE, "a deformation record that changes at every check");
+  REQUIRE(fixture_reads == reads && deform_changes == 1000000 - CPU_SURFACE_SNAPSHOT_TRIES, "the number of tries is bounded");
+  deform_changes = 0;
+  s_cpu_surface_deform.sequence = NULL;
   /* The boundary path still answers a request that the fast path declines. */
   fixture_boundary = boundary_bytes;
   record_draw(0x1000, 0x40, 1);

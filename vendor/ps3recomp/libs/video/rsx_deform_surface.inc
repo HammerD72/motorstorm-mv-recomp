@@ -651,6 +651,7 @@ typedef struct RsxDeformSurface {
     u32        width, height;  /* texels per row and rows of level 0                       */
     u32        mip_address;    /* guest address of texel (0, 0) of level 1                 */
     u32        mip_width;      /* texels of row 0 of level 1 that the painter holds        */
+    _Atomic u64 place[2];      /* level 0 and row 0 of level 1 for rsx_deform_sequence: count << 32 | first byte */
     /* Shadow mode only. A reader of the game thread reads ops and mip. */
     u8*        ops[RSX_DEFORM_OP_COUNT]; /* level 0 as each operation paints it; all 0 else */
     u8*        retired[RSX_DEFORM_OP_COUNT + 1]; /* ops and mip of the last binding */
@@ -807,23 +808,56 @@ static int rsx_deform_true_size(u32 offset)
     return deform_on() && s_deform.buffer && deform_listed(offset);
 }
 
-/* The sum of the paint sequence numbers of the records whose painted bytes
- * meet the guest range. A snapshot path adds it to its check words: a paint of
- * one of them between two checks makes the words differ. A paint of another
- * record does not matter for the range. deform_surface_get steps
- * s_cpu_surface_extents when a record gets another place. */
-static u64 rsx_deform_sequence(u32 address, u32 bytes)
+/* Renderer thread. The record gets another place or size between these two
+ * calls: its sequence number is odd there. The place words tell the other
+ * threads where bytes can change. During the change they say: anywhere. */
+#define DEFORM_PLACE_ANY ((u64)0xffffffffu << 32)
+static u64 deform_rebind_begin(RsxDeformSurface* s)
 {
-    u64 sum = 0;
-    if (!deform_buffer_on()) return 0;
+    u64 sequence = atomic_load_explicit(&s->sequence, memory_order_relaxed);
+    atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);
+    /* A reader that sees one of the new words also sees the odd number. */
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&s->place[0], DEFORM_PLACE_ANY, memory_order_relaxed);
+    cpu_surface_extents_step();
+    return sequence;
+}
+static void deform_rebind_end(RsxDeformSurface* s, u64 sequence)
+{
+    atomic_store_explicit(&s->place[0], (u64)(s->pitch * s->height) << 32 | s->guest_address, memory_order_relaxed);
+    atomic_store_explicit(&s->place[1], (u64)s->mip_width << 32 | s->mip_address, memory_order_relaxed);
+    atomic_store_explicit(&s->sequence, sequence + 2, memory_order_release);
+}
+
+/* Any thread. Adds the paint sequence numbers of the records whose painted
+ * bytes meet the guest range to *sum. A snapshot path adds them to its check
+ * words: a paint of one of them between two checks makes the words differ. A
+ * paint of another record does not matter for the range. deform_surface_get
+ * steps s_cpu_surface_extents when a record gets another place.
+ * Nothing keeps the renderer from a paint or a rebind during this call. So it
+ * reads the place as atomic words between two loads of the sequence number,
+ * and returns 0 when the number changed, or when it is odd and bytes of the
+ * range can change now: the caller asks again. An odd number with old place
+ * words is a rebind that wrote no byte of the new place yet. */
+static int rsx_deform_sequence(u32 address, u32 bytes, u64* sum)
+{
+    const u64 last = (u64)address + bytes;
+    if (!deform_buffer_on()) return 1;
     for (int i = 0; i < s_deform.n_offsets; i++) {
         const RsxDeformSurface* s = &s_deform_surface[i];
         u64 sequence = atomic_load_explicit(&s->sequence, memory_order_acquire);
-        u64 begin = s->guest_address, end = begin + (u64)s->pitch * s->height, last = (u64)address + bytes;
-        u64 mip = s->mip_address, mip_end = mip + s->mip_width;
-        if ((address < end && last > begin) || (address < mip_end && last > mip)) sum += sequence;
+        int meets = 0;
+        for (int k = 0; k < 2; k++) {
+            u64 place = atomic_load_explicit(&s->place[k], memory_order_relaxed), begin = (u32)place;
+            if (address < begin + (place >> 32) && last > begin) meets = 1;
+        }
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&s->sequence, memory_order_relaxed) != sequence) return 0;
+        if (!meets) continue;
+        if (sequence & 1) return 0;
+        *sum += sequence;
     }
-    return sum;
+    return 1;
 }
 
 /* The image the painter paints and rsx_deform_sample reads: the private copy
@@ -924,9 +958,7 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
     if (s->guest_address == address && s->pitch == pitch && s->width == dr->rt_w
         && s->height == dr->rt_h)
         return s;
-    u64 sequence = atomic_load_explicit(&s->sequence, memory_order_relaxed);
-    atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);
-    cpu_surface_extents_step();
+    u64 sequence = deform_rebind_begin(s);
     /* A reader of the game thread can still hold the private copies of the
      * last binding. They are released at this binding, one binding later. */
     int resized = sequence && (s->pitch != pitch || s->width != dr->rt_w || s->height != dr->rt_h);
@@ -963,7 +995,7 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
     s->noted_state = s->noted_bad = 0;
     s->noted_skip = 0;
     if (s_deform.shadow && !s->ops[0]) deform_shadow_allocate(s, (size_t)pitch * dr->rt_h);
-    atomic_store_explicit(&s->sequence, sequence + 2, memory_order_release);
+    deform_rebind_end(s, sequence);
     fprintf(stderr, "[DEFORM] target address=%08X offset=%08X: %ux%u, pitch %u, level 1 row 0 at %08X"
                     " (%u texels), mode %s\n",
             s->guest_address, s->offset, s->width, s->height, s->pitch, s->mip_address,
@@ -1382,6 +1414,7 @@ static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int in
     if (!s || (s_deform.shadow && !s->ops[0])) return;
     u64 sequence = atomic_load_explicit(&s->sequence, memory_order_relaxed);
     atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);   /* before the first byte */
     u8* image = deform_image(s);
     if (dr->is_clear) {
         u32 value = dr->cc[2] <= 0.0f ? 0 : dr->cc[2] >= 1.0f ? 255 : (u32)(dr->cc[2] * 255.0f + 0.5f);

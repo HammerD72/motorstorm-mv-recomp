@@ -169,7 +169,7 @@ static int cpu_surface_view_probe(const CpuSurfaceView *v,u32 address,u32 bytes)
 static struct {
     int (*serve)(u32 address,u32 bytes);   /* 1: the CPU buffer holds every byte of the range */
     int (*owned)(u32 rsx_offset);          /* 1: level 0 of a listed surface, buffer mode on   */
-    u64 (*sequence)(u32 address,u32 bytes);   /* sum of the paint sequence numbers of the buffers that hold a byte of the range */
+    int (*sequence)(u32 address,u32 bytes,u64 *sum);   /* adds the paint sequence numbers of the buffers that hold a byte of the range; 0: one changes now */
 } s_cpu_surface_deform;
 /* Defined with the prompt service: the recorded draws of the current batch. */
 static _Atomic u64 s_cpu_surface_pending_sequence;
@@ -1377,7 +1377,7 @@ static int cpu_surface_pending_overlaps(u32 address,u32 bytes) {
 static int cpu_surface_snapshot_clear(const VmReadSnapshotRange *ranges,u32 count,u64 *seen) {
     u64 table=cpu_surface_view_load(&s_cpu_surface_views),extents=cpu_surface_view_load(&s_cpu_surface_extents),sequences=0,matched=0;
     if(s_cpu_surface_deform.sequence)
-        for(u32 j=0;j<count;j++)sequences+=s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes);
+        for(u32 j=0;j<count;j++)if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return -1;
     CpuSurfaceView *v=(CpuSurfaceView *)(uintptr_t)(table&CPU_SURFACE_VIEW_ADDRESS);
     u32 owners[VM_READ_SNAPSHOT_MAX_RANGES]={0};
     for(u64 i=table>>CPU_SURFACE_VIEW_COUNT;i;i--,v++) {
