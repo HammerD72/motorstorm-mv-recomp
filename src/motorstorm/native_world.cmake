@@ -208,6 +208,7 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_follow.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/fragment_prepare.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")

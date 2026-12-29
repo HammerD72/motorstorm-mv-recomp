@@ -143,6 +143,10 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# The shader loader hands fragment programs to the renderer before their first draw.
+PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
+    'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
+    'func_007A8B58', 'game_original_program_read', 'motorstorm_program_read')
 # Each update of the race lets the game's AI take the player's vehicle (MS_AI_DRIVE).
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
@@ -458,6 +462,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        + (PROGRAM_READ,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
     known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
     # Older observer copies used the same verified body without byte tracing.
@@ -655,6 +660,8 @@ def main():
         selected.extend((VEHICLE_CAMERA, FIXED_CAMERA))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
+    if args.frame_time:
+        selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
