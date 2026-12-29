@@ -6759,6 +6759,24 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Vsync and the frame limit change while the title runs (#625)
+
+Game source commit: this branch. The PC OPTIONS menu of the game changes both
+in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
+values at the start, as before.
+
+- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
+  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
+  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
+  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
+  next Present. Only a new swap chain can allow tearing, so the host calls
+  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
+  these calls gets the same swap chain as before.
+
+Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
+[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
@@ -7085,20 +7103,33 @@ adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
 
-## Vsync and the frame limit change while the title runs (#625)
+## A guest store lands the pending bytes of its render target first (#572)
 
-Game source commit: this branch. The PC OPTIONS menu of the game changes both
-in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
-values at the start, as before.
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
 
-- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
-  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
-  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
-  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
-- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
-  next Present. Only a new swap chain can allow tearing, so the host calls
-  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
-  these calls gets the same swap chain as before.
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
 
-Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
-[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
+
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
