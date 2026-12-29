@@ -6759,6 +6759,154 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Vsync and the frame limit change while the title runs (#625)
+
+Game source commit: this branch. The PC OPTIONS menu of the game changes both
+in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
+values at the start, as before.
+
+- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
+  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
+  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
+  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
+  next Present. Only a new swap chain can allow tearing, so the host calls
+  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
+  these calls gets the same swap chain as before.
+
+Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
+[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+
+## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
+
+New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
+multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers.
+All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
+of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
+give the size of the host resource. A scale has a ratio for each axis
+(`rsx_res_scale.x` and `.y`), because the pixels of a picture of another shape
+are not square for the title.
+
+- `dr_scale` chooses the scale of a draw or a clear: `display_scale` for the
+  display buffer, `picture_scale` for a target of the picture
+  (`rsx_res_scale_picture`: one side is the width of the display or twice that,
+  the other its height or twice that; a target on its side gets the two ratios
+  the other way round), `RSX_SHADOW_SCALE` for a shadow map
+  (`rsx_res_scale_shadow`), else 1.
+- One address for the colour target and the depth buffer does not make a shadow
+  map. In a race of MotorStorm the depth passes before and after the main scene
+  have it too (0x01480000, the depth buffer of the scene), and so have the
+  resolve of the picture, the blur and exposure chains and the height maps of
+  the mud (B8, up to 4096 x 4096), which use no depth buffer. The size of the
+  picture decides first, and a shadow map is also a square of at least 512
+  pixels with four bytes a pixel: 0x02B90000, 1024 x 1024.
+- A colour target and its depth buffer always have the same scale. A depth
+  buffer that is used with another scale is made again, in the size asked for,
+  and logged: `[D3D12DEPTH] ... scale 1x1 becomes 2x2`. That happens after a
+  change of the scale only, never within a frame: the contents are lost.
+- The depth buffer of a shadow map has 2048 x 2048 pixels of the title at each
+  scale (64 MiB at 2, 256 MiB at 4), so the programs that read it do not change.
+- The viewport is multiplied by the scale of the bound target, and the scissor
+  covers every pixel that it touches.
+- Texture coordinates stay as they are: they are fractions, and the texel-space
+  units (`dr_unnorm`) divide by the size of the title. The view of a depth
+  buffer uses the sizes of the title too, and its ratio is the same.
+- A fragment program that reads WPOS divides the position by the scale. Only
+  such a program has the scale in its pipeline key; the text and the key of all
+  others do not change. 1 of 482 cached MotorStorm programs reads WPOS.
+- The first fill of a target spreads the guest picture over the host pixels. The
+  copy to guest memory (`cpu_surface_pack_rows`) takes the host pixel at the
+  centre of each guest pixel, so a fill and a copy give the same bytes back. The
+  packed depth copy (`RSX_DEPTH_ALIAS`) keeps the size of the title.
+- `rsx_d3d12_set_res_scale` and `rsx_d3d12_set_shadow_scale` change the scale
+  while the title runs. The renderer takes it at the start of its next batch:
+  it waits for the GPU and resizes the display buffers; each other target is
+  made again at its next use and keeps its picture by way of guest memory.
+- Not for a title that shows its picture with `GCM_COMPOSITE_RT` or
+  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line. Lines
+  and points stay one host pixel wide.
+
+`scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
+on the software adapter (`scripts/fixtures/rsx_frame_bench.h`: the command
+registers, the translators and the backend are the real ones) and compares each
+target pixel by pixel with the authored geometry, at ten pairs of scales and in
+ten windows.
+
+Design ideas from sp00nznet#546 (the parts that a scale touches) and
+sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.
+
+## The window and the shape of the picture (`RSX_DISPLAY_MODE`, `RSX_ASPECT`)
+
+New files `rsx_window_fit.h` (pure arithmetic) and `rsx_d3d12_window.inc`. The
+two switches, or `rsx_d3d12_allow_window_change` before the start, make the
+window a "fitted" one. Without them nothing changes: the display buffer has the
+size that `RSX_RES_SCALE` gives, and DXGI stretches it over the window.
+
+- `rsx_window_fit` puts the picture into the client: the largest rectangle of its
+  shape, centred, or the whole client when it misses the shape by less than 3 %.
+  The display buffer has the size of that rectangle, so the last draws of the
+  title are drawn with the pixels of the screen and nothing scales them later.
+- When the rectangle fills the client, the display buffers are those of the swap
+  chain. Else they are textures, and `window_compose` clears the buffer of the
+  swap chain to black and copies the picture into its place, with the present.
+- `rsx_window_picture_scale` gives the targets of the picture the lines of
+  `RSX_RES_SCALE` and as many columns as make the pixels square on the screen,
+  an even number: `RSX_RES_SCALE=2` at 3440 x 1440 draws 3440 x 1440.
+- The title must draw for the shape: `rsx_d3d12_picture_aspect` tells it, 0 while
+  the picture has the shape of its display.
+- `borderless` is a popup window over the monitor. `exclusive` adds
+  `SetFullscreenState`. The rules of DXGI for it: only while the window is in
+  front (`window_wants_monitor`); new buffers after each change
+  (`window_take_monitor`, `s_window.stale`); DXGI can take the monitor away at any
+  time, so the state is read before each batch, and a Present that it refuses
+  loses one frame instead of the program; the monitor goes back before the window
+  or the swap chain does. After a no the next `WM_ACTIVATEAPP` asks again. The
+  swap chain has no `ALLOW_MODE_SWITCH`, so the monitor keeps its mode.
+- The thread that draws owns the window. Requests of the host are taken with the
+  window messages, new buffers are made at the start of the next batch.
+- A fullscreen window covers its monitor again after `WM_DISPLAYCHANGE` and
+  `WM_MOVE` (`window_cover`): the monitor got another resolution or went away, or
+  the user moved the window to a second one. Not in exclusive fullscreen.
+- A normal window keeps the lines that the user chose (`s_window.lines`). A wide
+  shape can have room for fewer on its monitor; the next shape starts from the
+  chosen lines again (`own_lines` tells the two apart).
+- A fitted window counts real pixels (`SetThreadDpiAwarenessContext`, Windows
+  10): on a screen of 150 % it starts larger instead of being stretched.
+
+`scripts/check_rsx_res_scale.py` draws its frames in ten windows, without a window
+and in real ones that stay hidden, and takes the real ones through the three
+modes. The monitor itself never changes there: stand-ins of `SetFullscreenState`,
+`GetFullscreenState` and `Present` keep the rules of DXGI, and one of
+`GetMonitorInfoA` gives the window another monitor.
+
+The idea of a picture that keeps its shape in a resizable window is
+sp00nznet#614 (Metal and Vulkan); no code of it is used.
+
+## Smooth edges in the finished picture (`RSX_POST_AA=fxaa`)
+
+New file `rsx_post_aa.inc`. A draw to the display buffer that reads an RGBA8
+target of the size of the display (also on its side) reads a smoothed copy of it.
+
+- `post_aa_reads` and `post_aa_res` choose the copy in the pre-pass, where the
+  views of a draw are resolved; `D3D12DrawRecord.aa_mask` names the units.
+  `srv_draw_tex_equal` keeps the tables of such a draw apart from those of a draw
+  to another target with the same textures.
+- `post_aa_take` runs the compute pass just before the draw, when the
+  `gpu_generation` of the target moved since the last pass: one pass for each
+  state of the picture. It puts the pipeline of the draw back.
+- The target keeps its own pixels: other passes read them. `off_rt_get` calls
+  `post_aa_forget` before it releases a target, because the views of the copy
+  name that resource.
+- `rsx_d3d12_set_post_aa` changes the switch while the title runs.
+
+The filter is adapted from sp00nznet/ps3recomp#938 (`rsx_vk_post_aa.comp`, MIT
+License): the same steps in HLSL; the neighbours of a pixel are loaded instead of
+sampled with an offset.
+
+`scripts/check_rsx_post_aa.py` draws frames with the complete backend on the
+software adapter. At the edges the squared distance to the true coverage falls by
+at least 70 %; flat pixels, the HUD and the reads of other passes stay exact.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
@@ -7085,150 +7233,33 @@ adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
 
-## Vsync and the frame limit change while the title runs (#625)
+## A guest store lands the pending bytes of its render target first (#572)
 
-Game source commit: this branch. The PC OPTIONS menu of the game changes both
-in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
-values at the start, as before.
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
 
-- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
-  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
-  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
-  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
-- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
-  next Present. Only a new swap chain can allow tearing, so the host calls
-  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
-  these calls gets the same swap chain as before.
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
 
-Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
-[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
 
-## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
-
-New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
-multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers.
-All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
-of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
-give the size of the host resource. A scale has a ratio for each axis
-(`rsx_res_scale.x` and `.y`), because the pixels of a picture of another shape
-are not square for the title.
-
-- `dr_scale` chooses the scale of a draw or a clear: `display_scale` for the
-  display buffer, `picture_scale` for a target of the picture
-  (`rsx_res_scale_picture`: one side is the width of the display or twice that,
-  the other its height or twice that; a target on its side gets the two ratios
-  the other way round), `RSX_SHADOW_SCALE` for a shadow map
-  (`rsx_res_scale_shadow`), else 1.
-- One address for the colour target and the depth buffer does not make a shadow
-  map. In a race of MotorStorm the depth passes before and after the main scene
-  have it too (0x01480000, the depth buffer of the scene), and so have the
-  resolve of the picture, the blur and exposure chains and the height maps of
-  the mud (B8, up to 4096 x 4096), which use no depth buffer. The size of the
-  picture decides first, and a shadow map is also a square of at least 512
-  pixels with four bytes a pixel: 0x02B90000, 1024 x 1024.
-- A colour target and its depth buffer always have the same scale. A depth
-  buffer that is used with another scale is made again, in the size asked for,
-  and logged: `[D3D12DEPTH] ... scale 1x1 becomes 2x2`. That happens after a
-  change of the scale only, never within a frame: the contents are lost.
-- The depth buffer of a shadow map has 2048 x 2048 pixels of the title at each
-  scale (64 MiB at 2, 256 MiB at 4), so the programs that read it do not change.
-- The viewport is multiplied by the scale of the bound target, and the scissor
-  covers every pixel that it touches.
-- Texture coordinates stay as they are: they are fractions, and the texel-space
-  units (`dr_unnorm`) divide by the size of the title. The view of a depth
-  buffer uses the sizes of the title too, and its ratio is the same.
-- A fragment program that reads WPOS divides the position by the scale. Only
-  such a program has the scale in its pipeline key; the text and the key of all
-  others do not change. 1 of 482 cached MotorStorm programs reads WPOS.
-- The first fill of a target spreads the guest picture over the host pixels. The
-  copy to guest memory (`cpu_surface_pack_rows`) takes the host pixel at the
-  centre of each guest pixel, so a fill and a copy give the same bytes back. The
-  packed depth copy (`RSX_DEPTH_ALIAS`) keeps the size of the title.
-- `rsx_d3d12_set_res_scale` and `rsx_d3d12_set_shadow_scale` change the scale
-  while the title runs. The renderer takes it at the start of its next batch:
-  it waits for the GPU and resizes the display buffers; each other target is
-  made again at its next use and keeps its picture by way of guest memory.
-- Not for a title that shows its picture with `GCM_COMPOSITE_RT` or
-  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line. Lines
-  and points stay one host pixel wide.
-
-`scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
-on the software adapter (`scripts/fixtures/rsx_frame_bench.h`: the command
-registers, the translators and the backend are the real ones) and compares each
-target pixel by pixel with the authored geometry, at ten pairs of scales and in
-ten windows.
-
-Design ideas from sp00nznet#546 (the parts that a scale touches) and
-sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.
-
-## The window and the shape of the picture (`RSX_DISPLAY_MODE`, `RSX_ASPECT`)
-
-New files `rsx_window_fit.h` (pure arithmetic) and `rsx_d3d12_window.inc`. The
-two switches, or `rsx_d3d12_allow_window_change` before the start, make the
-window a "fitted" one. Without them nothing changes: the display buffer has the
-size that `RSX_RES_SCALE` gives, and DXGI stretches it over the window.
-
-- `rsx_window_fit` puts the picture into the client: the largest rectangle of its
-  shape, centred, or the whole client when it misses the shape by less than 3 %.
-  The display buffer has the size of that rectangle, so the last draws of the
-  title are drawn with the pixels of the screen and nothing scales them later.
-- When the rectangle fills the client, the display buffers are those of the swap
-  chain. Else they are textures, and `window_compose` clears the buffer of the
-  swap chain to black and copies the picture into its place, with the present.
-- `rsx_window_picture_scale` gives the targets of the picture the lines of
-  `RSX_RES_SCALE` and as many columns as make the pixels square on the screen,
-  an even number: `RSX_RES_SCALE=2` at 3440 x 1440 draws 3440 x 1440.
-- The title must draw for the shape: `rsx_d3d12_picture_aspect` tells it, 0 while
-  the picture has the shape of its display.
-- `borderless` is a popup window over the monitor. `exclusive` adds
-  `SetFullscreenState`. The rules of DXGI for it: only while the window is in
-  front (`window_wants_monitor`); new buffers after each change
-  (`window_take_monitor`, `s_window.stale`); DXGI can take the monitor away at any
-  time, so the state is read before each batch, and a Present that it refuses
-  loses one frame instead of the program; the monitor goes back before the window
-  or the swap chain does. After a no the next `WM_ACTIVATEAPP` asks again. The
-  swap chain has no `ALLOW_MODE_SWITCH`, so the monitor keeps its mode.
-- The thread that draws owns the window. Requests of the host are taken with the
-  window messages, new buffers are made at the start of the next batch.
-- A fullscreen window covers its monitor again after `WM_DISPLAYCHANGE` and
-  `WM_MOVE` (`window_cover`): the monitor got another resolution or went away, or
-  the user moved the window to a second one. Not in exclusive fullscreen.
-- A normal window keeps the lines that the user chose (`s_window.lines`). A wide
-  shape can have room for fewer on its monitor; the next shape starts from the
-  chosen lines again (`own_lines` tells the two apart).
-- A fitted window counts real pixels (`SetThreadDpiAwarenessContext`, Windows
-  10): on a screen of 150 % it starts larger instead of being stretched.
-
-`scripts/check_rsx_res_scale.py` draws its frames in ten windows, without a window
-and in real ones that stay hidden, and takes the real ones through the three
-modes. The monitor itself never changes there: stand-ins of `SetFullscreenState`,
-`GetFullscreenState` and `Present` keep the rules of DXGI, and one of
-`GetMonitorInfoA` gives the window another monitor.
-
-The idea of a picture that keeps its shape in a resizable window is
-sp00nznet#614 (Metal and Vulkan); no code of it is used.
-
-## Smooth edges in the finished picture (`RSX_POST_AA=fxaa`)
-
-New file `rsx_post_aa.inc`. A draw to the display buffer that reads an RGBA8
-target of the size of the display (also on its side) reads a smoothed copy of it.
-
-- `post_aa_reads` and `post_aa_res` choose the copy in the pre-pass, where the
-  views of a draw are resolved; `D3D12DrawRecord.aa_mask` names the units.
-  `srv_draw_tex_equal` keeps the tables of such a draw apart from those of a draw
-  to another target with the same textures.
-- `post_aa_take` runs the compute pass just before the draw, when the
-  `gpu_generation` of the target moved since the last pass: one pass for each
-  state of the picture. It puts the pipeline of the draw back.
-- The target keeps its own pixels: other passes read them. `off_rt_get` calls
-  `post_aa_forget` before it releases a target, because the views of the copy
-  name that resource.
-- `rsx_d3d12_set_post_aa` changes the switch while the title runs.
-
-The filter is adapted from sp00nznet/ps3recomp#938 (`rsx_vk_post_aa.comp`, MIT
-License): the same steps in HLSL; the neighbours of a pixel are loaded instead of
-sampled with an offset.
-
-`scripts/check_rsx_post_aa.py` draws frames with the complete backend on the
-software adapter. At the edges the squared distance to the true coverage falls by
-at least 70 %; flat pixels, the HUD and the reads of other passes stay exact.
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
