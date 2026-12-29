@@ -133,6 +133,23 @@ static void paired(unsigned which) {
         require(batches[0]==7 && batches[1]==0,"per-run DMA diagnostic isolation");
     }
 }
+/* The repeat guard of mfc_submit halts an SPU that issues one transfer 65536 times. It counts one run: the context
+ * of a policy module stays, and an idle job manager reads its empty job list twice in each of its runs. */
+static void read_job_list(spu_context* c,unsigned times) {
+    mfc_engine engine;mfc_engine_init(&engine);
+    c->mfc_lsa=0xD00;c->mfc_eah=0;c->mfc_eal=0x10000;c->mfc_size=128;c->mfc_tag=0;
+    for (unsigned i=0;i<times;i++) require(mfc_submit(&engine,c,0x40)==0,"job list GET");
+    mfc_engine_destroy(&engine);
+}
+static void idle_policy(spu_context* c) { read_job_list(c,2);kernel_exit(c); }
+static void endless_policy(spu_context* c) { read_job_list(c,70000);kernel_exit(c); }
+static void repeat_guard(void) {
+    for (unsigned i=0;i<40000;i++)
+        require(spu_run_policy_module(idle_policy,79,image,sizeof image,0,3,0x1000,0)==0,"idle runs add up to a halt");
+    require(spu_run_policy_module(endless_policy,79,image,sizeof image,0,3,0x1000,0)==-2,"endless reads in one run go on");
+    require(spu_run_policy_module(idle_policy,79,image,sizeof image,0,3,0x1000,0)==0,"run after a halt");
+    puts("PASS actual repeat guard: idle runs do not add up, endless reads in one run are halted");
+}
 static void persistent_rounds(void) {
     phase=3;
     memcpy(vm_base+0x9000,image,sizeof image);
@@ -178,6 +195,7 @@ int main(int argc,char** argv) {
     phase=2;atomic_store(&other_done,1);
     require(spu_run_policy_module(policy,79,image,sizeof image,0,3,0x1000,1)==0,"warm policy");
     paired(0);paired(1);
+    repeat_guard();
     persistent_rounds();
     puts("PASS actual concurrent policy exit/poll/DMA isolation");
     printf("PASS actual %s kernel intercepts\n",interpreted?"interpreted":"compiled");

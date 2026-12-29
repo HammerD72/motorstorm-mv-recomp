@@ -290,10 +290,11 @@ typedef struct spu_context {
      * context's most recent DMA transfers. Was function-local statics there --
      * one pair per translation unit shared by every SPU compiling it in, so
      * one context's repeated transfer could halt a DIFFERENT SPU, and another
-     * context's traffic reset the poll count. Per-context, the count survives
-     * SPU quanta and dies with the context: spu_context_init's memset re-arms
-     * both slots, and a zeroed slot matches only a zero transfer, which
-     * counts as a fresh tuple (rep 0 -> 1), never a spurious halt. */
+     * context's traffic reset the poll count. The count belongs to one run:
+     * spu_run_with_halt clears both slots at its start, because the context of
+     * a policy module lives for many runs. A zeroed slot matches only a zero
+     * transfer, which counts as a fresh tuple (rep 0 -> 1), never a spurious
+     * halt. */
     dma_rep_slot dma_rep[2];
 
     /* Atomic reservation state (GETLLAR/PUTLLC lock-line semantics). Multiple
