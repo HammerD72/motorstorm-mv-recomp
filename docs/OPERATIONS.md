@@ -454,26 +454,28 @@ wall gives a much lower load than one that drives in the pack.
   develops in its own way. Compare several runs of each arm.
 - The build needs the native frame time, which is on by default.
 
-### AI drivers at 30 calls per second
+### Steering of the AI by the time of the race
 
-`python scripts/run.py --ai-tick 1` (`MS_AI_TICK=1`, off by default) runs the AI
-drivers once per 1/30 s of the race at each frame rate.
+`python scripts/run.py --ai-steer-time 1` (`MS_AI_STEER_TIME=1`, off by default)
+lets the AI drivers steer at the pace of the console at each frame rate.
 
-`AIRACEMANAGER::PreUpdate` (`0x157C8C`) and `Update` (`0x15CDDC`) run once per
-frame, and much of their code has no time in it. The damping of the steering
-(`FuzzyDriver_GetAction`, `0x72A20`) uses the change of the error since the last
-call. The avoidance adds its force to the distance to the line in each call
-(`DRIVER::GetAvoidanceForces`, `0x8265C`), and the way back to the line is 0.994 per
-call. At 60 FPS the drivers steer with half of the damping and dodge twice as fast.
-The wrappers in `src/motorstorm/ai_tick.cpp` skip the calls between two frames of
-the console. The vehicles keep their inputs meanwhile, and `Time::GetSeconds`
-(`0x67173C`) gives the code of the AI the time since its last run. A press of SELECT
-(put the player back on the track) in a skipped frame waits for the next run. A step
-of 1/30 s calls both originals in each frame, so nothing changes at 30 FPS.
+Three numbers of their steering count per call. `FuzzyDriver_GetAction` (`0x72A20`)
+steers by the error, by its change since the last call and by the change of that
+change. `DRIVER::GetAvoidanceForces` (`0x8265C`) adds the avoidance to the distance to
+the line in each call, and `DRIVER::Update` (`0x85EEC`) keeps 0.994 of that distance.
+At 60 FPS the drivers steer with half of the damping and dodge twice as fast. The
+wrappers in `src/motorstorm/ai_steering.cpp` give the controller the error and the
+change of one frame of the console ago, and the two others the time of the last step
+of T1.
 
-`scripts/check_ai_tick.py` lets an authored driver find its line for 6 s at 15, 20,
-30, 60 and 175 FPS and at uneven frame times. Below 30 FPS the AI runs once per
-frame, as in the game.
+All other code of the AI runs once per frame as before. Each function runs in the same
+calls, so the AI draws its random numbers when it did. No step is longer than that of
+the game: at 30 FPS and below the wrappers write nothing.
+
+`scripts/check_ai_steering.py` lets three authored drivers find their line, dodge for a
+second and come back at 15, 20, 30, 60, 175 and 1500 FPS and at uneven frame times. At
+60 and 175 FPS they stay within 5 cm of the way at 30 FPS. Without the switch they are
+up to 1.6 m and 5.9 m away.
 
 ### Native frame time
 

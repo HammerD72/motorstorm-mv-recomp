@@ -78,6 +78,17 @@ VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
 VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
     VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
     VEHICLE_STEP_BIKE_ACTION)
+# FuzzyDriver_GetAction 0x72A20, DRIVER::GetAvoidanceForces 0x8265C and DRIVER::Update 0x85EEC in unit 000
+# (MS_AI_STEER_TIME, src/motorstorm/ai_steering.cpp).
+AI_ACTION = Contract(PRODUCTION.elf_sha256,
+    '2d9aba5a5ad18e86a5959d5dcd813ce93f36d596ddd8b922f59d181a5f8dbff6',
+    'func_00072A20', 'game_original_ai_action', 'motorstorm_ai_action')
+AI_AVOIDANCE = Contract(PRODUCTION.elf_sha256,
+    '51b825763c183a2950988988694c0773c1564f9701e38371c8141fd61a500169',
+    'func_0008265C', 'game_original_ai_avoidance', 'motorstorm_ai_avoidance')
+AI_DRIVER_UPDATE = Contract(PRODUCTION.elf_sha256,
+    'dc4ff45c55dd95d91a1d4da3141a9119fec17237b4afb6f13bf3cefa4f2f9957',
+    'func_00085EEC', 'game_original_ai_driver_update', 'motorstorm_ai_driver_update')
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
@@ -109,17 +120,6 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
-# AIRACEMANAGER::PreUpdate 0x157C8C and Update 0x15CDDC in unit 000, Time::GetSeconds 0x67173C in unit 003
-# (MS_AI_TICK, src/motorstorm/ai_tick.cpp).
-AI_RACE_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
-    '44cb7fee692f962a5001e834adf413525ec566a6d50701b3c9519344a2b1f7d9',
-    'func_00157C8C', 'game_original_ai_race_pre_update', 'motorstorm_ai_race_pre_update')
-AI_RACE_UPDATE = Contract(PRODUCTION.elf_sha256,
-    '60e1e82514713696256e45769f0e74009a01ed3ac9bf9de37a25ba010f88e501',
-    'func_0015CDDC', 'game_original_ai_race_update', 'motorstorm_ai_race_update')
-TIME_SECONDS = Contract(PRODUCTION.elf_sha256,
-    '96fec0bd7545fdb138f2dc5b10e49a36fba2bfb3a145ea98e1a223e041013564',
-    'func_0067173C', 'game_original_time_seconds', 'motorstorm_time_seconds')
 # Each update of the race lets the game's AI take the player's vehicle (MS_AI_DRIVE).
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
@@ -381,7 +381,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, AI_RACE_PRE_UPDATE, AI_RACE_UPDATE, TIME_SECONDS, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -401,6 +401,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 relative = path.relative_to(root)
                 if source_root(roots, relative) is root:
                     files[relative] = digest(path)
+    # The steering of the AI is known for the production ELF with and without its option.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE)))
     if not files or not (generated/'ppu/ppu_recomp.h').is_file():
         raise ValueError('Expected the selected generated tree with ppu/ppu_recomp.h')
     companion_targets = {(Path(entry.directory), entry.context, symbol)
@@ -572,7 +575,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, AI_RACE_PRE_UPDATE, AI_RACE_UPDATE, TIME_SECONDS))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:
@@ -583,6 +586,8 @@ def main():
         selected.append(BIND_AUTO)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
+    if args.frame_time:
+        selected.extend((AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE))
     if args.queue_call_observation:
         selected.extend((QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB))
     if args.particle_random:
