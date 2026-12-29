@@ -895,6 +895,35 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## Deformation reads at the edge of the map (#346, #350)
+
+`rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
+from guest memory. Level 1 of the deformation map has 2048 texels in a row and
+a pitch of 4096 bytes. The game blends a read of row 4095 with the bytes one
+pitch below, so for x from 2047 to 4095 it asks for these bytes. No draw and
+no surface copy writes them. The function returned fewer than four bytes for
+such a read, and the game then waited in `vm_read_snapshot` until the renderer
+ended the frame. Row 1 of level 1 (x = 4095, the right lower byte) is still
+not served.
+
+Measured with a recorder of the waits (local, not in the tree; i7-12700K,
+Coyote Rage, the game drives the car, 90 s from the race HUD): 39, 47
+and 3 frames of 12 ms or more were caused by such a read before, and 0, 1, 0
+and 4 after. The bytes were equal to those of the slow read in 48 of 48
+compared reads.
+
+Count line of these reads: `[DEFORMROW] rows=<n> from_cpu=<n>`. `rows` is the
+number of reads that take a byte from there. `from_cpu` is the number of
+those reads that give four bytes in the buffer mode (`RSX_DEFORM_SHADOW`
+off), so the game reads no GPU surface. A read of the shadow mode counts in
+`rows` only: the game reads a snapshot there. The line prints at the first
+such read, then at each 1024th (reads 1, 1024, 2048), and at the end of the
+process (`atexit` in `rsx_deform_init`). The ride harness ends the process
+with terminate, so a ride log holds the lines of the reads and no line of the
+process end. The count stays 0 when the deform mode is off (the default).
+Fork commit `961f7769` on `review/deform-604`, a local continuation of
+`fork/review/deform-604` at `afe00713`, not pushed.
+
 ## SPURS wait priority (#327)
 
 Fork branch `codex/spurs-wait-priority` on `combined` `79e7bb4c`: `a84237da`
@@ -940,8 +969,8 @@ keeps the lines of the job list that a marker wait waits on, and signals an
 event when one of these lines commits. The wait blocks on the event and on
 the timer, so a lost wake-up cannot hang. The runtime calls the hook only
 after a successful PUTLLC or PUTLLUC, after the coherence lock is released.
-The line filter and the event are shared by all threads. A second waiting
-thread gets the wake-ups of the first and the timer as its fallback.
+Only one waiting thread owns the line filter and event at a time. It clears
+the filter when its wait ends. Other waiting threads use the timer.
 
 `SPURS_MARKER_WAKE=2` adds a filter on the committing thread. The wait
 publishes its marker with the lines of its job list. The hook reads taken
@@ -958,6 +987,9 @@ mutants of `spu_channels.c`, 2 adapter audit mutants, 12 adapter mutants and
 5 launcher mutants. It builds the adapter with the wait core and compiles
 `spu_channels.c` syntax-only. `scripts/check_native_job_wait.py` passes with
 the changed adapter. Both pass.
+
+The timings in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)
+cover the original path, not the reviewed version.
 
 Measured result for value `1` alone (second host, exe `af9167f5`, run
 `20261129T211942` against control `20261129T203206`, Session Y options): no
@@ -3275,6 +3307,25 @@ the invalid-bytecode error. CI runs WARP; the portable third-source modifier
 check also remains in source audit. These tests do not prove that source
 negation caused the separate device hang or that a race reaches 30 FPS.
 
+### Fragment register copies keep packed halves
+
+A fragment program may write one half of an fp32 lane, copy the register (often
+onto itself) and write the other half afterwards. While the high half is still
+0, the copied lane read as one float is a denormal, which FXC folds to 0
+together with the half in it. An unmodified MOV between R registers now copies
+the raw bits (`uint4 _b = rb[n]`); every other instruction is emitted as before.
+
+Two of 120 MotorStorm programs change behaviour, the simple prop program and
+its alpha-tested twin: N.L was lost, and with it the sun term and three or four
+of the shadow samples. The other 118 compile to the same constants and lookups.
+
+`scripts/check_rsx_fp_raw_move.py` checks the text of the four authored
+programs (copy onto itself, to another register, swizzled, predicated) and of
+twelve other instructions against the production decompiler on every system.
+Six changed decompiler sources fail it. On Windows the four programs also draw
+with six inputs each on WARP/hardware. The control with the previous text
+fails 19 of the 24 checks.
+
 ### Fragment color input clamp (sp00nznet/ps3recomp#303)
 
 Fragment reads of COL0 and COL1 clamp every component to 0..1 before swizzle,
@@ -4177,24 +4228,6 @@ job dump. It rejects 10 mutants, among them a wrong image size field, a header
 of another link base, a sort before the header lands, a byte order that is
 turned, and a mode that is ignored. `python scripts/check_spu_jobmod_identity.py`
 passes on the new block.
-
-## SPURS marker wake (#327)
-
-Own-fork `combined` commit `79e7bb4c` includes the host line commit
-hook from `ab8da921`. The game uses the same hook without a fork change.
-
-`SPURS_MARKER_WAKE=1` lets a successful PUTLLC or PUTLLUC signal
-the waiting thread after it releases the coherence lock. One waiting
-thread owns the line filter and event. Other threads use the timer.
-The owner clears the filter when its wait ends. The timer remains
-active if an event does not arrive. `SPURS_MARKER_WAKE=2` signals only when
-the committing thread reads the waited marker complete. The switch is off by
-default.
-
-`python scripts/check_spurs_marker_wake.py` compiles the adapter and
-checks the runtime hook, wait behavior, and launcher. The author
-reported timings for the original path in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327).
-Those timings do not measure the reviewed version.
 
 ## Async SPU task thread pool
 
@@ -6838,3 +6871,11 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
++
++## Wake the FIFO walker at frame submit (#571)
++
++Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
++and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
++event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
++checks the wake, the idle wait and the submit counters. No race time is
++available for this version.
