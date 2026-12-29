@@ -3275,6 +3275,28 @@ headers stay byte-identical; each backend retains its existing shader ABI,
 texture state and draw ordering. Local own-fork pool component a9f79d8307ce3840beb226890bd25e2a7f4e2c41 contains this integration. The existing view-resolution pass queues work, then an owner
 walk creates PSOs before command replay. Real FXC/worker tests and an authored
 owner/device spy cover the coordinator; native acceptance remains separate.
+
+## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
+
+Fork `review/text-609-join` at `d090a7c684205e9fe06503dc92ec193de999a19e`
+combines the load workers from #598 (`3a30732c`) with HammerD72's text store
+from #609 (`04113a3c9`), joined in `c4839af9`. The workers publish their count
+after startup. The renderer limits its wait. Late bytecode shares the 96 MiB
+limit with the text. A draw that uses saved bytecode does not count as a
+compiler call. A refused fragment program leaves the text store, the shader
+cache and the disk file.
+
+New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
+`rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and
+`rsx_fp_decompiler.c`. With `RSX_FP_TEXT_STORE=1` a pipeline miss takes the HLSL
+text and the bytecode of its program from memory instead of translating it again;
+`docs/SHADER_PIPELINE_CACHE.md` describes it. The decompiler writes its text with
+`rsx_fp_format`, which replaces `snprintf` and gives the same bytes.
+
+`check_shader_pipeline.py` runs the store with its real worker and lookup code and
+rejects its mutants. `check_rsx_fp_format.py` compares the formatter with `snprintf`
+for each call shape and for the texts of random programs, and rejects eight mutants.
+
 ## Exact SPU float values and scoped SIMD
 
 This selective vendor sync ports runtime `057c56c` and `daeb1575`, preserving
