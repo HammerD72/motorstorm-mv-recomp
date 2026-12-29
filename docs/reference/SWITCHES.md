@@ -110,6 +110,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--days` | flag | scripts/prune_runs.py |  |  |
 | `--depth-observer` | flag | scripts/native_game_binding.py |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
+| `--devices` | flag | scripts/check_audio_output_follow.py | `also use the real output devices of this PC (silent)` | `docs/VENDOR.md` |
 | `--disc` | flag | scripts/project.py |  | `docs/BUILDING.md` |
 | `--dma` | flag | scripts/spu_job_dump.py | `list the DMA records of each job` | `docs/OPERATIONS.md` |
 | `--drain-overlap` | flag | scripts/run.py | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
