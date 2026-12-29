@@ -6981,3 +6981,16 @@ versions.
 +event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
 +checks the wake, the idle wait and the submit counters. No race time is
 +available for this version.
+
+## Legacy atlas upload per batch (#600)
+
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it and for a batch with no atlas resource for the
+size of the bound texture. `RSX_ATLAS_ALWAYS=1` uploads it for each batch
+with a new B8 bind, as before. The count line of a run is
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>`.
+Game-free coverage: [check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/atlas-600-lead` at `0719f21a53d4d0f062880a04a937eff3a62e129a`
+(`libs/video/rsx_d3d12_atlas.h`, `libs/video/rsx_d3d12_backend.c`). The
+blob ids are equal in the game and in the fork at that commit.
