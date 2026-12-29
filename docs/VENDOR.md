@@ -18,6 +18,14 @@ Fork `review/599-lead` at `3c915ea256` adds poll and file counters to
 wait between two file checks a switch: `PAD_FILE_LOOK_MS`, not set by default,
 so port 0 checks the file at every read. No game speed result for this change.
 
+The fork carries the file of this change on branch `review/pad599-lead`.
+Commit `51402102bc` is `libs/input/cellPad.c` as game `main` `98b0749ff` has
+it. Commit
+[`ca747384cf`](https://github.com/robbe1912/ps3recomp/commit/ca747384cfee09466577f5407463978e9484f498)
+holds the file with this change. The blob id of that commit
+(`3c4370134882879c63f21fdf6892bca30baebeb9`) is equal to the blob of the game
+at the head of #599.
+
 ## Screen capture after a draw drain (#430)
 
 Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
