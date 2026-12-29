@@ -6643,7 +6643,11 @@ consumed GET returning an error.
 
 ## DMA repeat guard: one run
 
-Game source commit: this branch. Not in the fork.
+Game source commit: this branch. The fork carries the two vendor files of
+this change on `robbe1912/ps3recomp`, branch `review/dma642-lead`, commit
+`db5ed8bd4209d5eada7049f1b845734e7f34d7b3` (`runtime/spu/spu_channels.c`,
+`runtime/spu/spu_context.h`). The blob ids are equal in the game and in the
+fork at that commit.
 
 `mfc_submit` halts an SPU that issues one transfer again and again: 256 times,
 or 65536 times for a GET of committed memory. The two counters (`dma_rep`) are
