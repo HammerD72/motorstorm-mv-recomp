@@ -37,11 +37,12 @@ class Errors {
 public:
     std::uint32_t control = 0;   // its PDControl
 
-    // Another race or a reset wrote the control: the game goes on from those numbers. A reset writes two zeros.
-    // A call that leaves two zeros marks them (add), so two plain zeros always are a start.
+    // Another race or a reset wrote the control: the game goes on from those numbers. A reset writes two zeros, and
+    // a call can leave two zeros as well. After a short step they are marked (add), and the errors stay. After a whole
+    // step two zeros say what the game knows: no error in the last two frames. Their signs do not matter.
     bool fresh() const {
         const std::uint32_t error = vm_read32(control), change = vm_read32(control + kChange);
-        return error != last_ || change != change_ || (!error && !change);
+        return error != last_ || change != change_ || (zeros(error, change) && !marked_);
     }
     void start() {
         const double error = race_clock::read_float(control);
@@ -62,10 +63,11 @@ public:
         return a.error + (b.error - a.error) * (when - a.time) / (b.time - a.time);
     }
     void add(double frames, double error) {
-        // The mark is the sign of the zero, which no sum of the game shows. At 30 frames per second nothing is written.
-        if (frames != 1.0 && !vm_read32(control) && !vm_read32(control + kChange)) vm_write32(control + kChange, 0x80000000u);
         last_ = vm_read32(control);
         change_ = vm_read32(control + kChange);
+        // The mark is the sign of the second zero, which no sum of the game shows. A whole step writes nothing.
+        marked_ = frames != 1.0 && zeros(last_, change_);
+        if (marked_ && change_ != kMark) vm_write32(control + kChange, change_ = kMark);
         now_ += frames;
         if (now_ - at(count_ - 1).time <= kSame) {   // a pause
             sample_[(first_ + count_ - 1) % kSize].error = error;
@@ -83,6 +85,9 @@ public:
     }
 
 private:
+    static constexpr std::uint32_t kMark = 0x80000000u;
+    static bool zeros(std::uint32_t error, std::uint32_t change) { return !((error | change) << 1); }
+
     static constexpr unsigned kSize = 64;
     static constexpr double kSame = 1e-6;
     struct Sample {
@@ -94,6 +99,7 @@ private:
     unsigned first_ = 0, count_ = 0;
     double now_ = 0;
     std::uint32_t last_ = 0, change_ = 0;   // the words that the last call left
+    bool marked_ = false;                   // two zeros of a short step
 };
 
 Errors& errors_of(std::uint32_t control) {

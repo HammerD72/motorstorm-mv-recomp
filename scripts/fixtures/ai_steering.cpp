@@ -210,13 +210,39 @@ int main(int argc, char** argv) {
             else if (micros == 16666) CHECK(held < -0.9);  // the error of 0.01 was there one frame of the console ago
         }
     }
-    put(even, 0);
-    put(even + 4, 0);
-    race::step(33333);
-    for (const double error : {1.0, 0.0, 0.0}) steer(even, error);
-    CHECK(word(even) == 0 && word(even + 4) == 0);         // the zeros of the game: they can be those of a reset
-    race::step(16666);
-    CHECK(steer(even, 0.0) == 0.0);
+    // Two whole steps without an error leave two zeros of the game, of either sign. They can be those of a reset, and
+    // the error before them is over: the next short step starts from them.
+    for (const double zero : {0.0, -0.0}) {
+        for (const double first : {1.0, 0.01}) {
+            put(even, 0);
+            put(even + 4, 0);
+            race::step(first == 1.0 ? 33333 : 16667);
+            steer(even, first);
+            race::step(33333);
+            steer(even, zero);
+            steer(even, zero);
+            CHECK(!(word(even) << 1) && !(word(even + 4) << 1));
+            race::step(16667);
+            CHECK(steer(even, 0.0) == 0.0);
+        }
+    }
+    // The mark of a short step holds for zeros of either sign, and a reset after it is still a start.
+    for (const double zero : {0.0, -0.0}) {
+        for (const bool reset : {false, true}) {
+            put(even, 0);
+            put(even + 4, 0);
+            race::step(16666);
+            steer(even, 0.01);
+            steer(even, zero);
+            if (on) CHECK(word(even + 4) == 0x80000000u);
+            if (reset) {
+                put(even, 0);
+                put(even + 4, 0);
+            }
+            const double answer = steer(even, 0.0);
+            if (on) CHECK(reset ? answer == 0.0 : answer < -0.9);
+        }
+    }
     for (const double first : {0.75, 0.3, -1.7e-3}) {
         for (const std::uint32_t control : {even, alone}) {
             put(control, first);
