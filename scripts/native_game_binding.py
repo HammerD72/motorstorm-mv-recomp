@@ -656,7 +656,7 @@ def main():
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
     if args.frame_time:
-        selected.extend((CAMERA_LOCATION,))
+        selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
