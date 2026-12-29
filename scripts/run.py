@@ -274,17 +274,20 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('frame_submit') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--put-kick requires a matching --frame-time build; no process launched')
-    if args.camera_follow_time=='1':
-        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
+    if args.camera_follow_time=='1' or args.rider_lean_time=='1':
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, STEER_WEIGHTS
         identity=admitted['build_identity']
         manifest=identity.get('native_world_binding')
         bindings=manifest.get('bindings') if isinstance(manifest,dict) else None
         def bound(contract):
-            return any(isinstance(entry,dict) and entry.get('symbol')==contract.symbol and
-                       entry.get('reference_body_sha256')==contract.body_sha256 for entry in bindings)
-        if (not identity.get('frame_time') or not isinstance(bindings,list) or
+            return (isinstance(bindings,list) and
+                    any(isinstance(entry,dict) and entry.get('symbol')==contract.symbol and
+                        entry.get('reference_body_sha256')==contract.body_sha256 for entry in bindings))
+        if args.camera_follow_time=='1' and (not identity.get('frame_time') or
                 not bound(VEHICLE_CAMERA) or not bound(FIXED_CAMERA)):
             raise SystemExit('--camera-follow-time 1 requires a matching --frame-time build with both camera bindings; no process launched')
+        if args.rider_lean_time=='1' and (identity.get('frame_time') is not True or not bound(STEER_WEIGHTS)):
+            raise SystemExit('--rider-lean-time 1 requires a matching --frame-time build with the rider lean binding; no process launched')
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:

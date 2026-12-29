@@ -878,6 +878,8 @@ registration, the hook and the lifted bodies.
 
 `python scripts/run.py --rider-lean-time 1` (`MS_RIDER_LEAN_TIME=1`, off by
 default) lets the rider lean at the speed of the console at each frame rate.
+The launcher requires a `--frame-time` build with a verified binding for
+`Character::UpdateSteerWeights`. Otherwise it stops before launch.
 
 `Character::UpdateSteerWeights` (`0x232BDC`) runs once per frame and has no time in
 it. Each call moves the two weights of the lean poses by 0.05 of the way to the
