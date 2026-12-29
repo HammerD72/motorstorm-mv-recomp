@@ -117,6 +117,8 @@ unsigned cellGcm_flip_request_count(void);
 /* A guest thread whose fence wait found the FIFO dry sets this; waiting on it
  * here instead of a blind sleep services fence/label polls at ~0ms latency. */
 void*    cellGcm_fifo_kick_event(void);
+int      cellGcm_fifo_ready(void);            /* GCM_PUT_KICK: commands wait for the next drain */
+void     cellGcm_put_kick_stats(int woke, unsigned long long now, unsigned long long frequency);
 }
 
 /* ppu_loader.cpp: the opt-in PS3_SAMPLE profiler over the guest and runtime
@@ -409,17 +411,22 @@ static DWORD WINAPI frame_clock(LPVOID)
          * at the end of the period, and the take follows there. Each slice
          * ticks the beats and drains. */
         const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);
-        if (hrtimer) {
+        int woke = 0;
+        if (cellGcm_fifo_ready()) {
+            /* GCM_PUT_KICK: the next frame is in the FIFO already. */
+        } else if (hrtimer) {
             LARGE_INTEGER due; due.QuadPart = -(LONGLONG)slice;
             SetWaitableTimer(hrtimer, &due, 0, NULL, NULL, FALSE);
-            WaitForMultipleObjects(n_waits, waits, FALSE, 2);
+            woke = WaitForMultipleObjects(n_waits, waits, FALSE, 2) == WAIT_OBJECT_0 + 1;
         } else if (kick) {
-            WaitForSingleObject(kick, (slice + 9999) / 10000);
+            DWORD result = WaitForSingleObject(kick, (slice + 9999) / 10000);
+            woke = result == WAIT_OBJECT_0;
         } else {
             Sleep((slice + 9999) / 10000);
         }
         QueryPerformanceCounter(&qpc_li);
         ULONGLONG now = (ULONGLONG)qpc_li.QuadPart;
+        cellGcm_put_kick_stats(woke, now, qpf_li.QuadPart);
         if ((long long)(now - next_profile) >= 0) {
             next_profile = now + qpf_li.QuadPart * PGO_PROFILE_FLUSH_SECONDS;
             pgo_profile_flush();
