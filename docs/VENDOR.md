@@ -3151,14 +3151,16 @@ all such consumers without weakening checks or changing execution semantics;
 the original failed audit is retained. The same one-line change is curated here.
 
 
-+## Compile shader programs during loading (#598)
-+
-+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
-+`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
-+workers. With any setting, only sampled texture units affect the cube,
-+volume, texel and alias inputs. `scripts/check_rsx_fp_unit_inputs.py` checks
-+those inputs. `scripts/check_shader_pipeline.py` checks the workers and
-+their disk output. No race time is available for this version.
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. The key of a pipeline names the units whose
+texel coordinates are scaled, because two units can hold textures of one size.
+`scripts/check_rsx_fp_unit_inputs.py` checks those inputs and the key.
+`scripts/check_shader_pipeline.py` checks the workers and their disk output. No
+race time is available for this version.
 
 ## Checked shader disk cache (#137)
 
