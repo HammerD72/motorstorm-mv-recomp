@@ -18,7 +18,9 @@ char g_rsx_title_base[128] = "T";
 static ULONGLONG now = 5000;
 static char title[256];
 static int sets;
+static int reports;
 static ULONGLONG GetTickCount64(void) { return now; }
+static void fp_text_report(void) { reports++; }   /* the fragment text report comes with each refresh */
 static void SetWindowTextA(void* hwnd, const char* text) {
     if (!hwnd) abort();
     sets++;
@@ -35,8 +37,8 @@ static void second_of(int presents, int batches) {   /* one second, presents spr
     }
 }
 static int expect(const char* name, int count, int want_count, const char* want) {
-    if (count == want_count && !strcmp(title, want)) return 0;
-    fprintf(stderr, "FAIL %s: sets=%d title='%s'\n", name, count, title);
+    if (count == want_count && reports == count && !strcmp(title, want)) return 0;
+    fprintf(stderr, "FAIL %s: sets=%d reports=%d title='%s'\n", name, count, reports, title);
     return 1;
 }
 int main(void) {

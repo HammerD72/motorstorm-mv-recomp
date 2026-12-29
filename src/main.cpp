@@ -61,6 +61,8 @@
  * there is nothing to shim: the 15.6 ms default timer granularity this works
  * around is a Windows problem. */
 #include <timeapi.h>
+#else
+#include <unistd.h>                 /* _exit */
 #endif
 
 /* ---------------------------------------------------------------------------
@@ -115,6 +117,8 @@ unsigned cellGcm_flip_request_count(void);
 /* A guest thread whose fence wait found the FIFO dry sets this; waiting on it
  * here instead of a blind sleep services fence/label polls at ~0ms latency. */
 void*    cellGcm_fifo_kick_event(void);
+int      cellGcm_fifo_ready(void);            /* GCM_PUT_KICK: commands wait for the next drain */
+void     cellGcm_put_kick_stats(int woke, unsigned long long now, unsigned long long frequency);
 }
 
 /* ppu_loader.cpp: the opt-in PS3_SAMPLE profiler over the guest and runtime
@@ -281,8 +285,8 @@ static unsigned flip_limit_slice_100ns(unsigned fps, unsigned slice_100ns)
 
 /* One fast-cadence iteration of the frame loop: pump window messages, drain
  * the FIFO, present a completed flip. Returns 0 when the window died; the
- * caller then stops touching the backend but keeps the vblank beats going,
- * so the guest does not hang behind a closed window. */
+ * caller then stops touching the backend but keeps the vblank beats going
+ * until close_exit_tick ends the process. */
 static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)
 {
     if (!rsx_ok) return 1;
@@ -329,6 +333,36 @@ static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)
     return 1;
 }
 
+/* The end of the run after the user closed the window. No thread drains the
+ * FIFO any more, so a guest thread that waits for the renderer waits forever,
+ * and the process stayed in the background without a window. The guest keeps
+ * CLOSE_EXIT_GRACE_MS to finish a write to its save files; then the process
+ * ends with status 0. exit() is not safe here: its handlers wait for threads
+ * that wait for this one. PS3_CLOSE_EXIT=0 keeps the process alive. */
+#define CLOSE_EXIT_GRACE_MS 2000ull
+static void close_exit_tick(int closed, unsigned long long now_ms)
+{
+    static unsigned long long end_ms;
+    static int state;                 /* 0: open; 1: the grace period runs; 2: PS3_CLOSE_EXIT=0 */
+    if (!closed || state == 2) return;
+    if (!state) {
+        const char* value = getenv("PS3_CLOSE_EXIT");
+        state = value && !strcmp(value, "0") ? 2 : 1;
+        end_ms = now_ms + CLOSE_EXIT_GRACE_MS;
+        if (state == 1) fprintf(stderr, "[exit] the window closed; the process ends in %llu ms\n", CLOSE_EXIT_GRACE_MS);
+        return;
+    }
+    if (now_ms < end_ms) return;
+    pgo_profile_flush();
+    fflush(stderr);
+    fflush(stdout);
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), 0);
+#else
+    _exit(0);
+#endif
+}
+
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
@@ -340,6 +374,7 @@ static DWORD WINAPI frame_clock(LPVOID)
 
     /* GCM_FLIP_LIMIT_FPS, read once: 0 keeps the loop as it is. */
     const unsigned flip_limit_fps = cellGcm_flip_limit_fps();
+    const int window_opened = rsx_ok;   /* a run that never had a window does not end by itself */
 
 #ifdef _WIN32
     /* Vblank beats at the true PS3 rate (59.94 Hz NTSC), accumulated on QPC.
@@ -376,17 +411,22 @@ static DWORD WINAPI frame_clock(LPVOID)
          * at the end of the period, and the take follows there. Each slice
          * ticks the beats and drains. */
         const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);
-        if (hrtimer) {
+        int woke = 0;
+        if (cellGcm_fifo_ready()) {
+            /* GCM_PUT_KICK: the next frame is in the FIFO already. */
+        } else if (hrtimer) {
             LARGE_INTEGER due; due.QuadPart = -(LONGLONG)slice;
             SetWaitableTimer(hrtimer, &due, 0, NULL, NULL, FALSE);
-            WaitForMultipleObjects(n_waits, waits, FALSE, 2);
+            woke = WaitForMultipleObjects(n_waits, waits, FALSE, 2) == WAIT_OBJECT_0 + 1;
         } else if (kick) {
-            WaitForSingleObject(kick, (slice + 9999) / 10000);
+            DWORD result = WaitForSingleObject(kick, (slice + 9999) / 10000);
+            woke = result == WAIT_OBJECT_0;
         } else {
             Sleep((slice + 9999) / 10000);
         }
         QueryPerformanceCounter(&qpc_li);
         ULONGLONG now = (ULONGLONG)qpc_li.QuadPart;
+        cellGcm_put_kick_stats(woke, now, qpf_li.QuadPart);
         if ((long long)(now - next_profile) >= 0) {
             next_profile = now + qpf_li.QuadPart * PGO_PROFILE_FLUSH_SECONDS;
             pgo_profile_flush();
@@ -406,6 +446,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             }
         }
         if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;
+        close_exit_tick(window_opened && !rsx_ok, GetTickCount64());
         /* FLIP_LAT=1: how long beats queue behind one iteration. */
         if (cellGcm_flip_lat_enabled()) {
             LARGE_INTEGER done;
@@ -427,6 +468,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             if ((long long)(now - next_tick) > 1000) { next_tick = now; break; }
         }
         if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;
+        close_exit_tick(window_opened && !rsx_ok, GetTickCount64());
     }
 #endif
     return 0;
