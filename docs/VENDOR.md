@@ -228,6 +228,33 @@ build `965b2b442d4a` with the change 46.40 +- 1.33 FPS, p50 21.14 +- 0.51
 ms, p99 30.84 ms, 1.0 %. p50 delta -1.15 ms, Welch t = -1.95. The pool
 file is `pool_w3_lwm.txt` of the private work log.
 
+## Waits for the lock-line lock and the cellSync mutex (#333)
+
+Source: commits `82db3678` and `5cda11c2` of draft pull request #535.
+Fork branch `review/622-lead` (`31a29a84`) includes the first wait messages.
+
+On Windows with the MSVC runtime build, `--spu-lockline-wait` and
+`--spu-getllar-wait` both default to `1`. The first lets a thread wait on an
+address after 4096 pauses on the lock-line lock or 256 on a cellSync mutex.
+`SPU_LOCKLINE_WAIT=0` keeps the spin and yield. The unlock uses a locked
+store in both cases. The second lets an SPU task wait after 1024 repeat reads
+at the same address with the same first 16 bytes. It checks those bytes again
+under the lock. `SPU_GETLLAR_WAIT=0` keeps the busy loop. Other builds keep
+the spins. Use the launcher options with `0` to disable these waits.
+
+`[LOCKWAIT] first park:` names the first wait attempt of each kind: `lockline`,
+`mutex` or `getllar`. A wake before the call can make the wait return at once.
+`scripts/check_lock_wait.py` checks the messages. With no options it uses the
+current sources and runs all cases. `--source-root` selects another source
+tree. `--only` selects a comma list of cases.
+
+Without these commits some races run slow from start to end. The Havok threads
+and the SPU task threads then use 3 to 4 times the processor time and spend 10 to
+15 % of their samples in `cellSyncMutexLock` and `spu_lockline_lock`. Measured on
+an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (72
+to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
+switches at 0. This test does not isolate the cause.
+
 ## Fast lock-line reservation directory and cellSyncMutex pause
 
 Carry from fork branch `perf/spu-coherency-fast`, commit `b3e5313543`
@@ -2942,6 +2969,33 @@ Measured result: the change is defective. The game tree reverts it.
 
 The cause inside the change is open. Do not carry fork `b60101eb` again.
 
+## Vertex helper thread
+
+Fork `review/593-lead` at `d361b2006a76b7379f186b6015820b9e8974d92c` includes the
+wait before a vertex join and the upload ring changes from main. It also
+synchronizes the vertex and frame counters. The worker is off by default.
+With `RSX_VERTEX_WORKER=1` one helper thread converts the vertices of array
+draws (triangles and quads, from 48 vertices) into the upload ring
+(`libs/video/rsx_vertex_worker.inc`). The renderer thread builds the fetch
+plan, queues it in a ring of 64 jobs and goes on. A full ring, a vertex type
+that needs the live RSX state and a CPU without SSE4.1 take the direct path.
+
+The guest may write its arrays again when it sees that the RSX has passed the
+draw. So each queued job ends before a label, the reference count, GET or a
+report is written, before a 2D engine method (it can write guest memory),
+before the batch is submitted, before the upload ring moves and before
+`vc_join_run` moves the vertices of a joined draw. The hook
+`g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
+the renderer thread runs the jobs that the helper has not begun, so it waits
+for one job at most. The wait has no time limit.
+
+The helper polls for a short time before it sleeps
+(`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000). A `[VTXWORKER]` line each
+1000 presents counts the jobs, the vertices and the waits. A second
+`[VTXWORKER]` line each second of the process clock holds the jobs, the stolen
+jobs, the waits and the drains of that second. Check:
+`scripts/check_rsx_vertex_worker.py`.
+
 ## Raw vertex fetch region for indexed strips (stage D0)
 
 Local to this vendor copy; there is no `combined` counterpart. Stage D0 of
@@ -3153,6 +3207,19 @@ context include relative, matching its existing PS3 types include. This fixes
 all such consumers without weakening checks or changing execution semantics;
 the original failed audit is retained. The same one-line change is curated here.
 
+
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. Revision `3a30732c` keeps the color clamp and raw register moves.
+It counts compiler calls at a draw, not results from disk or a worker.
+`RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. The key of a pipeline names the units whose
+texel coordinates are scaled, because two units can hold textures of one size.
+`scripts/check_rsx_fp_unit_inputs.py` checks those inputs and the key.
+`scripts/check_shader_pipeline.py` checks the workers and their disk output. No
+race time is available for this version.
 
 ## Checked shader disk cache (#137)
 
@@ -5791,6 +5858,65 @@ Fork branch `perf/ppu-icall-flat` (`6917bcfdbf`, draft fork PR 35 into
    10 mutants.
 
 Measured result: none. A/B pending.
+
+## The sound follows the output device chosen in Windows
+
+Fork branch `review/617-lead` (`f463fed5`, `504dfd62`, `7288bf3f`).
+The last change limits retries after the output device stops working.
+
+`libs/audio/cellAudio.c` opened the default output device of Windows once, at
+the first `cellAudioInit`, and kept it. When another output was chosen while the
+game ran, the sound stayed on the old one, and when the device was unplugged or
+changed its format, the game stayed silent until it started again.
+
+Now a thread of its own (`audio_device`) opens and closes the devices:
+
+- Windows tells it about another default output (`IMMNotificationClient`). It
+  compares the id of the device, so news about the same device, a microphone or
+  a property do nothing.
+- It opens the new device while the mixing thread still plays on the old one.
+  The mixer takes a ready output before it returns a failed one. If the old
+  output refuses a buffer, the mixer can send that block to one replacement.
+  It tries a busy output up to 16 times per block. If a reopened output
+  has not yet consumed frames, the mixer retires it on the first refusal
+  instead of delaying the next game event. The mixer does not repeat a
+  failed release. Windows might already have accepted that block.
+- The old output has up to 100 ms to play its queue if it still works. The
+  two outputs can play at the same time. A delay, a stopped device or an
+  unplugged device can cause a gap. Playback is not guaranteed to be gapless.
+- After a loss, the thread can reopen the same device immediately. It then
+  limits further attempts to reopen that device to one per second, even
+  if `Start` fails with a notification waiting. A different default does
+  not have to wait. The game clock paces the mixer without an output
+  and until a reopened output consumes frames. A full stream has 250 ms to
+  make room. These limits do not cancel a blocked driver call.
+- If the new stream cannot start or hold one block, the old output stays
+  active. If Windows refuses notifications, the thread checks the default
+  output each second until Windows accepts the callback.
+- The stream asks Windows to convert (`AUTOCONVERTPCM` and
+  `SRC_DEFAULT_QUALITY`, as sp00nznet/ps3recomp#385 does), so an output with
+  another rate or number of channels works too.
+
+There is no game switch. The SDL2 output is as it was. An output that was
+chosen for this program alone in the volume mixer of Windows is not tested.
+
+`scripts/check_audio_output_follow.py` (Windows) compiles `cellAudio.c` with
+devices made of memory. It chooses another one that opens slowly, unplugs it,
+leaves none, gives one that cannot be opened at first, changes a format, and
+changes back and forth faster than a device opens. It checks numbered blocks
+as each memory device consumes them, including the end of the old queue.
+It checks a ready replacement during a failed write, a missed return signal,
+repeated failures after start, recovery and shutdown. It queues a notification
+before a failed restart and checks the next retry time. It checks game events
+when a reopened output refuses `GetBuffer`. It tests broken copies and four
+failed or empty device lists. With `--devices` it opens the real
+outputs in silence. The test selects the output for this process. It does not
+change the Windows default or measure audible playback.
+
+Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
+takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
+the longest gap between two blocks was 12 to 15 ms. The owner also changed the
+output during a race: the sound moved to the other device.
 
 ## XInput poll: back off disconnected ports
 
