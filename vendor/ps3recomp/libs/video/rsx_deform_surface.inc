@@ -968,6 +968,8 @@ typedef struct {
     u64 key;             /* the texture words the brush was decoded from             */
     u32 width, height;
     u8* bytes;           /* width * height bytes: blue of each texel, as B8 is stored */
+    u8* raw;             /* the guest bytes that were decoded, in the same block      */
+    u64 frame;           /* the frame that read the guest bytes last                  */
     u32 wrap_s, wrap_t;  /* address mode: 1 wrap, 2 mirror, 3 clamp, 4 border, 6 once */
     int linear;
 } DeformBrush;
@@ -1039,7 +1041,9 @@ static u32 deform_brush_sample(const DeformBrush* b, float u, float v)
 }
 
 /* Renderer thread. The decoded base level of the brush texture, or 0 when
- * the painter cannot sample it. */
+ * the painter cannot sample it. The first use in a frame compares the guest
+ * bytes with those the brush was decoded from: another track can put another
+ * texture with the same words at the same address. */
 static const DeformBrush* deform_brush_get(const rsx_texture_state* t)
 {
     extern u32 cellGcmResolveLocated(int local, u32 offset);
@@ -1049,18 +1053,31 @@ static const DeformBrush* deform_brush_get(const rsx_texture_state* t)
     u64 key = deform_brush_key(t);
     DeformBrush* b = &s_deform_brush[0];
     if (s_deform_brush[1].key == key) b = &s_deform_brush[1];
-    else if (b->key != key) {
+    if (b->key != key || b->frame != s_d3d.frame_count) {
         rsx_tex_layout layout;
         rsx_texture_layout_pitched(format, width, height, t->control3 & 0xFFFFFu, &layout);
         if (layout.compressed || layout.bytes_per_texel != 1 || layout.dst_bytes_per_texel != 1) return NULL;
-        u32 address = cellGcmResolveLocated((t->format & 3u) == 1u, t->offset);
-        u8* bytes = (u8*)malloc((size_t)width * height);
+        const u8* guest = vm_base + cellGcmResolveLocated((t->format & 3u) == 1u, t->offset);
+        /* The range ends at the last texel, as in the decode: the rest of the
+         * last row can belong to something else. Other bytes between two rows
+         * only cost a decode. */
+        const size_t texels = (size_t)width * height;
+        const size_t raw_bytes = (size_t)layout.row_bytes * (height - 1u) + width;
+        if (b->key == key && memcmp(b->raw, guest, raw_bytes) == 0) {
+            b->frame = s_d3d.frame_count;
+            return b;
+        }
+        u8* bytes = (u8*)malloc(texels + raw_bytes);
         if (!bytes) return NULL;
-        memset(bytes, 0, (size_t)width * height);
-        rsx_texture_decode(bytes, width, vm_base + address, width, height, &layout,
+        memset(bytes, 0, texels);
+        /* Decode the copy: the game can write the guest bytes meanwhile. */
+        memcpy(bytes + texels, guest, raw_bytes);
+        rsx_texture_decode(bytes, width, bytes + texels, width, height, &layout,
                            rsx_texture_argb_is_rgba());
         free(b->bytes);
         b->bytes = bytes;
+        b->raw = bytes + texels;
+        b->frame = s_d3d.frame_count;
         b->key = key;
         b->width = width;
         b->height = height;
