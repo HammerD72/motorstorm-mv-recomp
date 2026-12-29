@@ -7005,3 +7005,12 @@ versions.
 +event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
 +checks the wake, the idle wait and the submit counters. No race time is
 +available for this version.
+
+## Guest write watch page compare on the fork (#590)
+
+`PS3RECOMP_VM_WATCH_COMPARE` and the compared page table are described in
+the texture watch section above. The same two vendor files are on the fork
+`robbe1912/ps3recomp`, branch `review/watch-590` at
+`9a9ea053e1c86f747423d1113e2eaa48004e0713` (`runtime/memory/vm_watch.c`,
+`runtime/memory/vm_watch.h`). The blob ids are equal in the game and in the
+fork at that commit.
