@@ -242,6 +242,13 @@ static void end_record(void)
     s_clock_tick = NULL;
 }
 
+static int row_lines(void)
+{
+    int lines = 0;
+    for (const char* p = log_text; (p = strstr(p, "[DEFORMROW]")) != NULL; p++) lines++;
+    return lines;
+}
+
 int main(void)
 {
     unsigned char out[4] = { 9, 9, 9, 9 };
