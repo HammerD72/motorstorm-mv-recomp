@@ -15,6 +15,8 @@
 // swings up by itself from 1.33 frames of the console on. So at 30 frames per second and
 // below nothing changes. Guest addresses are those of the debug ELF.
 #include "race_clock.h"
+#include <atomic>
+#include <cstdio>
 #include <iterator>
 
 void game_original_vehicle_camera(ppu_context*);
@@ -52,6 +54,7 @@ double pause_frames() {
 void run(ppu_context* context, void (*original)(ppu_context*)) {
     static thread_local bool inside = false;   // the game activates a camera inside of an update
     double frames = inside ? 1.0 : race_frames();
+    const double t1 = frames;
     if (frames <= 0.0) frames = pause_frames();
     if (frames == 1.0 || frames <= 0.0) {
         original(context);
@@ -78,6 +81,14 @@ void run(ppu_context* context, void (*original)(ppu_context*)) {
         throw;
     }
     restore();
+    static const bool logging = race_clock::setting("MS_FRAME_TIME_LOG");
+    if (logging && t1 > 0.0) {
+        static std::atomic<std::uint64_t> calls[2]{};
+        const bool fixed = original == game_original_fixed_camera;
+        const auto n = calls[fixed].fetch_add(1, std::memory_order_relaxed);
+        if (n < 256 * 30 && n % 30 == 0)
+            std::fprintf(stderr, "[camera-follow] %s t1_frames=%.6f\n", fixed ? "fixed" : "vehicle", t1);
+    }
 }
 
 // The view from a bike or an ATV (UpdateFixedCamera). gBikeCamOffset moves the eye: each

@@ -921,6 +921,15 @@ out of a collision of the camera and back (0.1 m and 1 m), the filter of the spe
 give these numbers the value for the last step of T1, call the original and put the old
 values back. In a pause T1 has no step, and the camera moves by the real-time timer.
 
+With `MS_FRAME_TIME_LOG=1`, look in `native.err` after `[dt5] countdown end` for
+`[camera-follow] vehicle t1_frames=0.500010` or a `fixed` line. The value is the
+T1 step in console frames. Each camera logs its first short T1 step and every
+30th short step after that, up to 256 lines per camera per process. The count
+does not reset at GO. No line after GO means the test is inconclusive.
+The wrapper logs after the original call returns and it restores the old
+values. A `fixed` line does not show whether the eye moved. Nested calls,
+pauses, exceptions and steps that need no change produce no line.
+
 The view from a bike or an ATV moves the eye by 0.43 of its way per call: 0.43 m at
 30 m/s on the console, and 0.21 m at 60 FPS. The offset gets the way per 1/30 s.
 

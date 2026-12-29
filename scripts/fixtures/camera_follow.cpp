@@ -152,6 +152,38 @@ static double apart(const std::vector<double>& a, const std::vector<double>& b) 
     return most;
 }
 
+static void log_steps() {
+    begin(1.0);
+    chase.activate = 0;
+    race::word(kRealStep + 4) = 16667;
+    for (const unsigned us : {50000u, 33334u, 33333u, 33301u, 0u}) {
+        race::step(us);
+        call(motorstorm_vehicle_camera);
+        call(motorstorm_fixed_camera);
+    }
+    race::step(10000);
+    jump = true;
+    try {
+        call(motorstorm_vehicle_camera);
+    } catch (const GuestJump&) {
+        jump = false;
+    }
+    CHECK(!jump && kept());
+
+    begin(1.0);
+    chase.activate = 1;   // Only the outer vehicle call counts.
+    race::step(33299);
+    call(motorstorm_vehicle_camera);
+    CHECK(kept());
+    race::step(16667);
+    call(motorstorm_fixed_camera);
+    CHECK(kept());
+    for (unsigned i = 1; i <= 256 * 30; ++i) {
+        race::step(i < 30 ? 16667 : 10000);
+        call(motorstorm_vehicle_camera);
+    }
+}
+
 static void exercise(char** argv) {
     const std::string rate = argv[1];
     const bool on = !std::strcmp(argv[2], "on"), fast = rate != "30" && rate != "20" && rate != "15";
@@ -242,6 +274,8 @@ int main(int argc, char** argv) {
         CHECK(rejected);
     } else if (argc == 3) {
         exercise(argv);
+    } else if (argc == 2 && !std::strcmp(argv[1], "log")) {
+        log_steps();
     } else {
         return 2;
     }
