@@ -6759,6 +6759,77 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Vsync and the frame limit change while the title runs (#625)
+
+Game source commit: this branch. The PC OPTIONS menu of the game changes both
+in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
+values at the start, as before.
+
+- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
+  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
+  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
+  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
+  next Present. Only a new swap chain can allow tearing, so the host calls
+  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
+  these calls gets the same swap chain as before.
+
+Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
+[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+
+## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
+
+New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
+multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers.
+All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
+of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
+give the size of the host resource.
+
+- `dr_scale` chooses the scale of a draw or a clear: `RSX_RES_SCALE` for the
+  display buffer and for a target of the picture (`rsx_res_scale_picture`: both
+  sides are sides of the display or twice that, and the target is no square),
+  `RSX_SHADOW_SCALE` for a shadow map (`rsx_res_scale_shadow`), else 1.
+- One address for the colour target and the depth buffer does not make a shadow
+  map. In a race of MotorStorm the depth passes before and after the main scene
+  have it too (0x01480000, the depth buffer of the scene), and so have the
+  resolve of the picture, the blur and exposure chains and the height maps of
+  the mud (B8, up to 4096 x 4096), which use no depth buffer. The size of the
+  picture decides first, and a shadow map is also a square of at least 512
+  pixels with four bytes a pixel: 0x02B90000, 1024 x 1024.
+- A colour target and its depth buffer always have the same scale. A depth
+  buffer that is used with another scale is made again, in the size asked for,
+  and logged: `[D3D12DEPTH] ... scale 1/1 becomes 2/1`. That happens after a
+  change of the scale only, never within a frame: the contents are lost.
+- The depth buffer of a shadow map has 2048 x 2048 pixels of the title at each
+  scale (64 MiB at 2, 256 MiB at 4), so the programs that read it do not change.
+- The viewport is multiplied by the scale of the bound target, and the scissor
+  covers every pixel that it touches.
+- Texture coordinates stay as they are: they are fractions, and the texel-space
+  units (`dr_unnorm`) divide by the size of the title. The view of a depth
+  buffer uses the sizes of the title too, and its ratio is the same.
+- A fragment program that reads WPOS divides the position by the scale. Only
+  such a program has the scale in its pipeline key; the text and the key of all
+  others do not change. 1 of 482 cached MotorStorm programs reads WPOS.
+- The first fill of a target spreads the guest picture over the host pixels. The
+  copy to guest memory (`cpu_surface_pack_rows`) takes the host pixel at the
+  centre of each guest pixel, so a fill and a copy give the same bytes back. The
+  packed depth copy (`RSX_DEPTH_ALIAS`) keeps the size of the title.
+- `rsx_d3d12_set_res_scale` and `rsx_d3d12_set_shadow_scale` change the scale
+  while the title runs. The renderer takes it at the start of its next batch:
+  it waits for the GPU and resizes the display buffers; each other target is
+  made again at its next use and keeps its picture by way of guest memory.
+- Not for a title that shows its picture with `GCM_COMPOSITE_RT` or
+  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line. Lines
+  and points stay one host pixel wide.
+
+`scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
+on the software adapter (`scripts/fixtures/rsx_frame_bench.h`: the command
+registers, the translators and the backend are the real ones) and compares each
+target pixel by pixel with the authored geometry, at ten pairs of scales.
+
+Design ideas from sp00nznet#546 (the parts that a scale touches) and
+sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
@@ -7085,73 +7156,33 @@ adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
 
-## Vsync and the frame limit change while the title runs (#625)
+## A guest store lands the pending bytes of its render target first (#572)
 
-Game source commit: this branch. The PC OPTIONS menu of the game changes both
-in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
-values at the start, as before.
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
 
-- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
-  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
-  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
-  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
-- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
-  next Present. Only a new swap chain can allow tearing, so the host calls
-  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
-  these calls gets the same swap chain as before.
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
 
-Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
-[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
 
-## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
-
-New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
-multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers.
-All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
-of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
-give the size of the host resource.
-
-- `dr_scale` chooses the scale of a draw or a clear: `RSX_RES_SCALE` for the
-  display buffer and for a target of the picture (`rsx_res_scale_picture`: both
-  sides are sides of the display or twice that, and the target is no square),
-  `RSX_SHADOW_SCALE` for a shadow map (`rsx_res_scale_shadow`), else 1.
-- One address for the colour target and the depth buffer does not make a shadow
-  map. In a race of MotorStorm the depth passes before and after the main scene
-  have it too (0x01480000, the depth buffer of the scene), and so have the
-  resolve of the picture, the blur and exposure chains and the height maps of
-  the mud (B8, up to 4096 x 4096), which use no depth buffer. The size of the
-  picture decides first, and a shadow map is also a square of at least 512
-  pixels with four bytes a pixel: 0x02B90000, 1024 x 1024.
-- A colour target and its depth buffer always have the same scale. A depth
-  buffer that is used with another scale is made again, in the size asked for,
-  and logged: `[D3D12DEPTH] ... scale 1/1 becomes 2/1`. That happens after a
-  change of the scale only, never within a frame: the contents are lost.
-- The depth buffer of a shadow map has 2048 x 2048 pixels of the title at each
-  scale (64 MiB at 2, 256 MiB at 4), so the programs that read it do not change.
-- The viewport is multiplied by the scale of the bound target, and the scissor
-  covers every pixel that it touches.
-- Texture coordinates stay as they are: they are fractions, and the texel-space
-  units (`dr_unnorm`) divide by the size of the title. The view of a depth
-  buffer uses the sizes of the title too, and its ratio is the same.
-- A fragment program that reads WPOS divides the position by the scale. Only
-  such a program has the scale in its pipeline key; the text and the key of all
-  others do not change. 1 of 482 cached MotorStorm programs reads WPOS.
-- The first fill of a target spreads the guest picture over the host pixels. The
-  copy to guest memory (`cpu_surface_pack_rows`) takes the host pixel at the
-  centre of each guest pixel, so a fill and a copy give the same bytes back. The
-  packed depth copy (`RSX_DEPTH_ALIAS`) keeps the size of the title.
-- `rsx_d3d12_set_res_scale` and `rsx_d3d12_set_shadow_scale` change the scale
-  while the title runs. The renderer takes it at the start of its next batch:
-  it waits for the GPU and resizes the display buffers; each other target is
-  made again at its next use and keeps its picture by way of guest memory.
-- Not for a title that shows its picture with `GCM_COMPOSITE_RT` or
-  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line. Lines
-  and points stay one host pixel wide.
-
-`scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
-on the software adapter (`scripts/fixtures/rsx_frame_bench.h`: the command
-registers, the translators and the backend are the real ones) and compares each
-target pixel by pixel with the authored geometry, at ten pairs of scales.
-
-Design ideas from sp00nznet#546 (the parts that a scale touches) and
-sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
