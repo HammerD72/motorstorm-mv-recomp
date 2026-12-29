@@ -709,6 +709,7 @@ static double perf_now(void)
     QueryPerformanceCounter(&c);
     return (double)c.QuadPart / (double)f.QuadPart;
 }
+#include "rsx_shader_prepare_backend.h"
 #include "rsx_shader_bytecode_backend.h"
 
 static int perf_on(void)
@@ -2109,9 +2110,12 @@ static int wait_for_gpu(void)
 
 /* Resizing occurs while FIFO recording is serialized, before render_frame
  * builds commands for the queued draws. Old GPU readers must finish first. */
+static void vertex_worker_report(void);
+static void vertex_worker_drain(int site);   /* rsx_vertex_worker.inc */
 static int vp_upload_allocate(void* context, uint64_t bytes, rsx_upload_buffer* b)
 {
     (void)context;
+    vertex_worker_drain(1);   /* the caller copies the old buffer */
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
     D3D12_RESOURCE_DESC bd = {0};
     bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes;
@@ -3191,15 +3195,17 @@ static u32 vp_hash_ucode(const u8* p, u32 n)
  * use fixed slots also require the full layout. */
 static int vp_compact_on(void)
 {
-    static int on = -1;
+    static __declspec(thread) int on = -1;
     if (on < 0) {
+        int value;
         static const char* const full_only[] = {
             "VP_BYPASS", "VP_TESTTRI", "RSX_DBG_VTX", "RSX_DBG_SCALE",
             "RSX_DBG_TRACK", "VTX_DUMP", "IDX_DBG", "VTX_POS" };
         const char* e = getenv("RSX_VP_COMPACT");
-        on = e && e[0] == '1' && !e[1];
+        value = e && e[0] == '1' && !e[1];
         for (size_t i = 0; i < sizeof full_only / sizeof full_only[0]; i++)
-            if (getenv(full_only[i])) on = 0;
+            if (getenv(full_only[i])) value = 0;
+        on = value;
     }
     return on;
 }
@@ -3288,18 +3294,10 @@ static int vp_get_vs(const rsx_state* st)
 
     static char hlsl[262144];
     /* Branch targets are absolute VP slots; the decompiler decodes them
-     * relative to the base it was last given. A program starting at a
-     * nonzero slot otherwise gets targets aimed at the wrong blocks. */
-    rsx_vp_set_branch_base(vstart / 16u);
-    /* Declare only the inputs the program reads when that set is exact; the
-     * input layout and the uploads carry the same slots (vp_layout_begin). */
-    u32 input_mask = 0xFFFFu;
-    { rsx_vp_input_analysis an;
-      if (vp_compact_on() && rsx_vp_analyze_inputs(vuc, vlen, &an) > 0 && an.exact)
-          input_mask = an.input_mask & 0xFFFFu; }
-    int ni = input_mask == 0xFFFFu
-        ? rsx_vp_decompile(vuc, vlen, hlsl, sizeof hlsl)
-        : rsx_vp_decompile_compact_ex(vuc, vlen, 0u, input_mask, hlsl, sizeof hlsl);
+     * relative to the slot it is given. A program starting at a nonzero
+     * slot otherwise gets targets aimed at the wrong blocks. */
+    u32 input_mask;
+    int ni = vp_renderer_text(vuc, vlen, vstart / 16u, hlsl, sizeof hlsl, &input_mask);
     if (ni <= 0) return -1;
     if (rsx_env_once("VP_DUMP")) { static int _d=0; if (_d++ < 4) {
         FILE* f = fopen("vp2_dump.hlsl", _d==1 ? "w" : "a");
@@ -3355,7 +3353,11 @@ static int vp_get_vs(const rsx_state* st)
     }
     ID3DBlob* vb = NULL; ID3DBlob* e = NULL;
     char* disk_source=NULL;
+    const unsigned disk_before = shader_disk_hits; const double fxc_started = shader_cache_stats() ? perf_now() : 0;
     HRESULT hr = shader_compile_vs(hlsl,&vb,&e,&disk_source);
+    if (shader_cache_stats() && shader_disk_hits == disk_before)
+        fprintf(stderr, "[SHADERPREP] compiled at a draw: vertex program hash=0x%08X ms=%.1f bytes=%u\n",
+                hash, (perf_now() - fxc_started) * 1000.0, vlen);
     if (e) e->lpVtbl->Release(e);
     if (FAILED(hr) || !vb) {
         static int _e=0; if (_e++<4) printf("[VP] per-draw VS compile FAIL (hash=0x%08X)\n", hash);
@@ -3713,6 +3715,19 @@ static u32 dr_unnorm(const D3D12DrawRecord* dr, u32 dim[16][2])
         }
     return m;
 }
+/* Texture units that the program with this structural hash samples. The walk
+ * runs once per program; a slot that another program took is walked again. */
+static u32 vp_fp_units(u64 uhash, const u8* uc, u32 size)
+{
+    static struct { u64 hash; u32 units; } memo[2048];   /* render path is single-threaded */
+    const u32 slot = (u32)(uhash ^ (uhash >> 32)) & 2047u;
+    if (memo[slot].hash != uhash) {
+        memo[slot].units = rsx_fp_texture_units(uc, size);
+        memo[slot].hash = uhash;
+    }
+    return memo[slot].units;
+}
+
 static int off_rt_find(u32 off);   /* defined near the OffRT pool */
 /* The colour-target format a PSO for this draw must declare: the ACTUAL
  * resource the draw binds when it targets an offscreen surface (the pool may
@@ -3977,6 +3992,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
                                           u32 cmask, u32 cull, u64 bias_key, u32 cube_mask, u64 ds_key,
                                           u32 snap_idx, u16* out_fpc_n, const D3D12DrawRecord* dr)
 {
+    _Static_assert(RSX_SHADER_PREPARE_UCODE==VP_FP_UCODE_MAX,"prepared programs use the renderer limit");
     s_pso_sampler_mask = 0;
     s_pso_last_pso = NULL;
     s_pso_resolved = 0;
@@ -3989,7 +4005,6 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
             alias_mask |= 1u << u; alias_remap[u] = dr->tex[u].ctrl1;
         }
     }
-    u64 alias_key = rsx_texture_alias_key(alias_mask, alias_remap, 1u);
     const u64 native_depth_key = dr->depth_sample_mask ? rsx_depth_sample_key(dr->depth_view) : 0;
     if (nrt < 1) nrt = 1; if (nrt > 4) nrt = 4;
     if (rtfmt == 0) rtfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -4029,11 +4044,24 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     u64 uhash = snap ? snap->hash : rsx_fp_structural_hash_sized(uc, VP_FP_UCODE_MAX, 0, &usize);
     if (uhash == 0) { s_pso_resolved = 1; return NULL; }                    /* malformed ucode */
     s_perf_pso_hashbytes += (int)usize;
+    /* A texture that stays bound from an earlier draw is no input of a program
+     * that does not sample its unit. Left in, it gave the same program another
+     * HLSL text, a compile and a PSO for each such leftover. */
+    if (cube_mask | unnorm_mask | alias_mask) {
+        const u32 used = vp_fp_units(uhash, uc, usize);
+        cube_mask &= used | used << 16;
+        unnorm_mask &= used;
+        alias_mask &= used;
+        for (unsigned u = 0; u < 16; ++u) if (!(alias_mask & (1u << u))) alias_remap[u] = 0;
+    }
+    const u64 alias_key = rsx_texture_alias_key(alias_mask, alias_remap, 1u);
     int exp32 = (fp_ctrl & 0x40u) ? 1 : 0;
-    /* Fold the unnormalized-scale state (mask + per-unit dims) into the key. */
+    /* Fold the unnormalized-scale state (mask + per-unit dims) into the key.
+     * Equal sizes can belong to different units, so the mask counts too. */
     u32 unnorm_key = 0;
     if (unnorm_mask) {
         u64 h = 1469598103934665603ull;
+        h ^= unnorm_mask; h *= 1099511628211ull;
         for (int _u = 0; _u < 16; _u++) if (unnorm_mask & (1u << _u)) {
             h ^= unnorm_dim ? unnorm_dim[_u][0] : 0; h *= 1099511628211ull;
             h ^= unnorm_dim ? unnorm_dim[_u][1] : 0; h *= 1099511628211ull;
@@ -4289,7 +4317,16 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
         }
     }
     ID3DBlob* pb = NULL; ID3DBlob* e = NULL;
+    const u64 compiles_before = s_fp_bytecode_compiles;
+    const double fxc_started = shader_cache_stats() ? perf_now() : 0;
     HRESULT hr = fp_compile_cached(fp_addr,hlsl,&pb,&e);
+    if (shader_cache_stats() && s_fp_bytecode_compiles != compiles_before)
+        fprintf(stderr, "[SHADERPREP] compiled at a draw: fp=0x%08X ms=%.1f bytes=%u handed_over=%d any_cube=%d"
+                " ctrl=0x%X cube=0x%X alpha=%u unnorm=0x%X alias=0x%X native_depth=%d%c",
+                fp_addr, (perf_now() - fxc_started) * 1000.0, (unsigned)strlen(hlsl),
+                shader_prepare_was_seen(uhash, fp_ctrl, cube_mask, native_depth_key != 0),
+                shader_prepare_was_seen(uhash, fp_ctrl, 0, 0),
+                fp_ctrl, cube_mask, alpha_key, unnorm_mask, alias_mask, native_depth_key != 0, 10);
     if(shader_prefetch_active){
         if(pb)pb->lpVtbl->Release(pb);
         if(e)e->lpVtbl->Release(e);
@@ -7330,6 +7367,7 @@ static void rsx_vertex_profile_finish(void);
 static void render_frame(void)
 {
     double _rf0 = perf_on() ? perf_now() : 0.0;
+    vertex_worker_drain(0);
     rsx_vertex_profile_finish();
     u32 fi = s_d3d.frame_index;
     double ph0 = phase_on() ? perf_now() : 0.0;
@@ -9310,6 +9348,7 @@ skip_dump_consider: ;
     if (phase_on()) s_phase.next = perf_now() - ph_next;
 
     s_d3d.frame_count++;
+    vertex_worker_report();
 
     /* RPCS3-style titlebar stats, refreshed once a second: presented FPS,
      * draw count of the last frame, and the backbuffer size. render_frame also
@@ -10094,6 +10133,9 @@ static void vp_attrs_dbg(const rsx_state* state)
                   ai, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], nfin, nnan, 10); } } }
 }
 
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+#include "rsx_vertex_worker.inc"
+#endif
 static u32 upload_quads_vp(const rsx_state* state, u32 first, u32 count)
 {
     extern uint8_t* vm_base;
@@ -10108,37 +10150,18 @@ static u32 upload_quads_vp(const rsx_state* state, u32 first, u32 count)
 #ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
     if (!rsx_env_once("VTX_DUMP")) {
         const u32 nslots = s_vp_layout.count;
-        const size_t vbytes = (size_t)nslots * sizeof(rsx_vertex_value);
-        rsx_vertex_fetch_plan fetch_plan;
-        rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
-        RSX_VPLAN_ALIGN16 rsx_vertex_value vtile[RSX_VPLAN_TILE * 16];
-        RSX_VPLAN_ALIGN16 rsx_vertex_value otile[24 * 16];
-        const int use_stream = (((uintptr_t)out & 15u) == 0u);
-        static const u32 qidx[6] = { 0, 1, 2, 0, 2, 3 };
-        for (u32 q = 0; q < quads; q += 8u) {
-            const u32 qb = (quads - q < 8u) ? (quads - q) : 8u;
-            rsx_fetch_vertex_plan_range(&fetch_plan, first + q * 4u, qb * 4u, nslots, vtile, 0);
-            u32 ot_v = 0;
-            for (u32 qi = 0; qi < qb; ++qi) {
-                const rsx_vertex_value* qv = vtile + (size_t)(qi * 4u) * nslots;
-                for (u32 t = 0; t < 6u; ++t) {
-                    memcpy(otile + (size_t)ot_v * nslots, qv + (size_t)qidx[t] * nslots, vbytes);
-                    ++ot_v;
-                }
-                if (ot_v == 24u) {
-                    rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
-                                          otile, ot_v * nslots, use_stream);
-                    o += ot_v;
-                    ot_v = 0;
-                }
-            }
-            if (ot_v) {
-                rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
-                                      otile, ot_v * nslots, use_stream);
-                o += ot_v;
-            }
+        VertexJob* job = vertex_worker_slot(quads * 4u);
+        if (job) {
+            rsx_vertex_fetch_plan_init(&job->plan, state, s_vp_layout.slot, nslots);
+            job->first = first; job->count = quads * 4u; job->nslots = nslots;
+            job->quads = 1; job->out = (rsx_vertex_value*)out;
+            vertex_worker_push(job);
+            o = quads * 6u;
+        } else {
+            rsx_vertex_fetch_plan fetch_plan;
+            rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
+            o = vp_expand_quads(&fetch_plan, first, quads, nslots, (rsx_vertex_value*)out);
         }
-        rsx_vplan_stream_fence(use_stream);
         s_d3d.vp_vb_offset += o * s_vp_layout.stride;
         return o;
     }
@@ -10184,8 +10207,6 @@ static u32 upload_tris_vp(const rsx_state* state, u32 first, u32 count)
     if (!state->vertex_attribs[0].enabled) return 0;
 #ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
     const u32 nslots = s_vp_layout.count;
-    rsx_vertex_fetch_plan fetch_plan;
-    rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
 #else
     rsx_vertex_fetch_batch fetch_batch;
     rsx_vertex_fetch_prepare(&fetch_batch, state);
@@ -10200,7 +10221,17 @@ static u32 upload_tris_vp(const rsx_state* state, u32 first, u32 count)
     }
     { double _tv = perf_on() ? perf_now() : 0.0;
 #ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
-      rsx_fetch_vertex_plan_range(&fetch_plan, first, count, nslots, (rsx_vertex_value*)out, 1);
+      VertexJob* job = s_vc_io.dst ? NULL : vertex_worker_slot(count);
+      if (job) {
+          rsx_vertex_fetch_plan_init(&job->plan, state, s_vp_layout.slot, nslots);
+          job->first = first; job->count = count; job->nslots = nslots;
+          job->quads = 0; job->out = (rsx_vertex_value*)out;
+          vertex_worker_push(job);
+      } else {
+          rsx_vertex_fetch_plan fetch_plan;
+          rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
+          rsx_fetch_vertex_plan_range(&fetch_plan, first, count, nslots, (rsx_vertex_value*)out, 1);
+      }
 #else
       for (u32 k = 0; k < count; k++)
           vp_put_vertex(state, &fetch_batch, first + k, out, k);
@@ -11994,6 +12025,7 @@ void rsx_d3d12_backend_shutdown(void)
     for(int i=0;i<s_d3d.vp_vs_n;i++){
         shader_forget_vs_source(s_d3d.vp_vs[i].disk_source);s_d3d.vp_vs[i].disk_source=NULL;
     }
+    shader_prepare_finish();
     shader_pool_finish();
     rsx_shader_cache_clear(&s_fp_bytecode,&s_fp_blob_ops);
     /* Per-draw decompiled VS cache had no teardown of its own. */
@@ -12625,6 +12657,7 @@ static void vc_join_run(u32 rec, u32 rec_buf, u32 emitted)
     /* Growth can replace the mapping and move parity 1. Reserve before
      * taking pointers. A failed reservation stops recording, not the merge. */
     vp_upload_reserve_bytes(prior_bytes + (rec_buf ? cur_bytes : 0));
+    vertex_worker_drain(VW_READ);   /* a helper may still write the vertices of this draw */
     u8* ring = (u8*)s_d3d.vp_vb_mapped +
         (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE;
     if (rec_buf)
