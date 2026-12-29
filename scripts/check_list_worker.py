@@ -124,7 +124,7 @@ LINES = {
         '        list(APPEND binding_options --list-worker)\n',
         '"${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp" APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_LIST_WORKER=1)\n',
         '        list(APPEND RECOMP_SOURCES "${list_code}")\n'),
-    'scripts/native_game_binding.py': (' FRAME_SUBMIT, *LIST_WORKER) if ', '    if args.list_worker:\n        selected.extend(LIST_WORKER)\n'),
+    'scripts/native_game_binding.py': ('        known = (*known, *LIST_WORKER)\n', '    if args.list_worker:\n        selected.extend(LIST_WORKER)\n'),
     'scripts/project.py': ("    b.add_argument('--native-list-worker',action='store_true',",
         "                        f'-DPORT_NATIVE_LIST_WORKER={\"ON\" if list_worker else \"OFF\"}',\n",
         "        identity['list_worker']=list_worker\n"),
@@ -300,6 +300,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--generated', type=Path, help='lifted tree with a ppu folder: run the generator on it')
     args = parser.parse_args()
+    check_lines()
     with tempfile.TemporaryDirectory(prefix='list-worker-', ignore_cleanup_errors=True) as directory:
         work = Path(directory)
         check_generator(work)
