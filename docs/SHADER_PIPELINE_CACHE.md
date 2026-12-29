@@ -41,6 +41,52 @@ minimum FPS. The prior R48 owner runs motivate this port; the new public source
 candidate still requires owner acceptance. Readable-span caching and unrelated
 renderer fixes are outside this change.
 
+## Only sampled textures are inputs of a program
+
+A texture unit stays bound until the title sets it again, so a draw can carry
+cube, volume, texel-space or aliased textures that its program never samples.
+The renderer reduces these masks to the units that the microcode samples
+(rsx_fp_texture_units, one walk per program) before it derives the HLSL text and
+the pipeline key. Without this, each such leftover gave the same program another
+text, another compile and another pipeline. Cached entries of the former texts
+stay valid but unused.
+
+## Programs compiled while the title loads
+
+RSX_SHADER_PREPARE=1 compiles fragment and vertex programs before their first
+draw. It is off by default, it needs the disk cache, and each build with the native frame
+ time has it. Use `scripts/run.py --rsx-switch RSX_SHADER_PREPARE=1`.
+
+The game reads all shaders of a track, a vehicle or a menu while it loads them
+(Shader::Variant::Program::Read, 0x7A8B58), in its own "SHO" format. The hook in
+src/motorstorm/fragment_prepare.cpp takes the microcode and the shader-control
+word of each loaded program. The format does not say which samplers are cube or
+volume textures, so the hook knows them by the hash of their names. With
+RSX_DEPTH_TEXTURE=1 it also passes the view of the shadow map (shadMap). All of
+this goes to rsx_shader_prepare_fragment(). Low-priority workers (the count of
+ rsx_fxc_default_threads) skip duplicate jobs and put compiled programs
+ in the disk cache. They do not use the renderer's bytecode cache, a PSO
+ or the device. At the first draw the renderer checks the disk entry as
+ usual. If a worker is compiling that same text
+at that moment, the renderer waits up to two seconds before it checks the
+cache again. After 6144 different programs, `[SHADERPREP] program limit=`
+reports that the queue accepts no new programs. The renderer can still
+compile at a draw. At shutdown the game drops queued work and waits up to
+five seconds for the workers.
+
+A vertex program goes to rsx_shader_prepare_vertex() with the store slot it is
+ linked for. The renderer can reuse the result when it is ready. The
+renderer and the workers make the text with one function (vp_renderer_text), and
+the decompiler keeps its working state per thread.
+
+The HLSL text of a fragment program also depends on draw state that the loader does not know: the
+alpha test, texel-space coordinates, render-target aliases and depth textures
+other than the shadow map. Such a variant compiles at its first draw, as before.
+
+RSX_SHADER_CACHE_STATS=1 writes a [SHADERPREP] line for each program that still
+compiles at a draw, with its time and the draw state. A line with the totals
+appears each time the queue is empty.
+
 ## Compile-only workers and prefetch
 
 RSX_FXC_THREADS defaults to min(8, logical processors minus one), matching R48.

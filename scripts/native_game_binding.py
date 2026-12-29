@@ -1,8 +1,8 @@
 """Prepare a private generated-input copy and bind a verified native game entry."""
 import argparse
+from collections import Counter
 from dataclasses import dataclass, replace
 import hashlib
-import itertools
 import json
 from pathlib import Path
 import re
@@ -51,6 +51,10 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
+STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
+    'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
+    'func_00232BDC', 'game_original_steer_weights', 'motorstorm_steer_weights')
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
@@ -72,6 +76,10 @@ def share_frame_submit(selected):
         selected[selected.index(FRAME_SUBMIT)] = OBSERVED_SUBMIT
 
 
+# hkCamLocator::GetLocationAndOrientation 0x202404 in unit 000 (MS_CAMERA_PATH_TIME, src/motorstorm/camera_path.cpp).
+CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,
+    '160e86cc7bf1b887a96e28831d6c6d71541c146d079e4a8bc1a1729b0b6b062a',
+    'func_00202404', 'game_original_camera_location', 'motorstorm_camera_location')
 # Observers of the vehicle step rate (docs/research/VEHICLE_STEP_RATE.md).
 # Each wrapper counts one call and then runs the lifted function.
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
@@ -135,10 +143,18 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# The shader loader hands fragment programs to the renderer before their first draw.
+PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
+    'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
+    'func_007A8B58', 'game_original_program_read', 'motorstorm_program_read')
 # Each update of the race lets the game's AI take the player's vehicle (MS_AI_DRIVE).
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
+# The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
+HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
+    '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
+    'func_00B13210', 'game_original_job_add', 'motorstorm_job_add')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -307,6 +323,25 @@ def definition(source, symbol, context='ppu_context'):
     raise ValueError('Unterminated reference body')
 
 
+def _observer_prefix(contract):
+    reader = contract.original + '_read8'
+    return (f'\nuint8_t {contract.byte_observer}(uint64_t, uint8_t (*)(uint64_t));\n'
+            f'static uint8_t {reader}(uint64_t address) {{ return vm_read8(address); }}\n'
+            '#pragma push_macro("vm_read8")\n#undef vm_read8\n'
+            f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
+
+
+def _entry_wrapper(contract):
+    wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
+               f'void {contract.native}({contract.context}*);\n'
+               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
+    if contract == OBSERVED_SUBMIT:
+        # The submit hook calls the observer. Only the observer calls the game.
+        wrapper += (f'void {FIFO_PUBLISH.native}(ppu_context*);\n'
+                    f'void {FRAME_SUBMIT.original}(ppu_context* ctx) {{ {FIFO_PUBLISH.native}(ctx); }}\n').encode()
+    return wrapper
+
+
 def transform(source, contract, windows=()):
     for symbol in (contract.symbol, contract.original, contract.native, contract.context):
         if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
@@ -325,20 +360,9 @@ def transform(source, contract, windows=()):
             raise ValueError('Invalid PPU byte observer')
         # Preserve this TU's actual fast/slow memory policy before temporarily
         # observing calls inside the exact verified function body only.
-        reader = contract.original + '_read8'
-        prefix = (f'\nuint8_t {contract.byte_observer}(uint64_t, uint8_t (*)(uint64_t));\n'
-                  f'static uint8_t {reader}(uint64_t address) {{ return vm_read8(address); }}\n'
-                  '#pragma push_macro("vm_read8")\n#undef vm_read8\n'
-                  f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
-        renamed_body = prefix + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
+        renamed_body = _observer_prefix(contract) + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
     renamed = source[:match.start()] + renamed_body + source[end:]
-    wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
-               f'void {contract.native}({contract.context}*);\n'
-               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
-    if contract == OBSERVED_SUBMIT:
-        # The submit hook calls the observer. Only the observer calls the game.
-        wrapper += (f'void {FIFO_PUBLISH.native}(ppu_context*);\n'
-                    f'void {FRAME_SUBMIT.original}(ppu_context* ctx) {{ {FIFO_PUBLISH.native}(ctx); }}\n').encode()
+    wrapper = _entry_wrapper(contract)
     if contract.matcher:
         if not re.fullmatch(r'[A-Za-z_]\w*', contract.matcher) or contract.context != 'spu_context':
             raise ValueError('Invalid local-store matcher')
@@ -371,6 +395,41 @@ def read_windows(elf, contract):
     return result
 
 
+def known_copy(source, copied, symbols, elf):
+    """Rebuild only the selection in the old copy. Never trust its contents."""
+    def specificity(recipe):
+        # The combined submit starts with the plain submit wrapper.
+        # A byte observer uses the same wrapper as its older form.
+        # A plain SPU wrapper is also a prefix of the guarded wrapper.
+        return bool(recipe.byte_observer), recipe == OBSERVED_SUBMIT, bool(recipe.matcher)
+
+    def added(block):
+        # Ignore copies of the emitted text already present in comments.
+        count = copied.count(block)
+        return count > 0 and count > source.count(block)
+
+    for recipes in symbols.values():
+        for entry in sorted(recipes, key=specificity, reverse=True):
+            wrapper = _entry_wrapper(entry)
+            if not added(wrapper) or (entry.byte_observer and not added(_observer_prefix(entry))):
+                continue
+            # Two names for the saved body can share the same wrapper.
+            if len(recipes) > 1 and not _definitions(copied, entry.original, entry.context):
+                continue
+            try:
+                candidate = transform(source, entry, read_windows(elf, entry))
+            except ValueError:
+                # A different recipe can still match this wrapper.
+                continue
+            if entry.matcher and len(recipes) > 1:
+                # The SPU wrapper ends with the guard for the selected windows.
+                if not added(candidate[candidate.rindex(wrapper):]):
+                    continue
+            source = candidate
+            break
+    return source == copied
+
+
 def source_root(roots, relative):
     """The generated tree that owns one relative path.
 
@@ -400,17 +459,25 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         VEHICLE_CAMERA, FIXED_CAMERA,
+         VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        + (PROGRAM_READ,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
+    known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
         *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and STEER_WEIGHTS not in known:
+        known = (*known, STEER_WEIGHTS)
     directories = {Path(entry.directory) for entry in known}
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
+    # The island order is known for the production ELF with and without its option. Its
+    # directory is the one of the AI drive contract, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_ISLANDS not in known:
+        known = (*known, HAVOK_ISLANDS)
     files = {}
     for root in roots:
         for path in sorted(root.rglob('*')):
@@ -445,7 +512,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                     except ValueError as error:
                         body_sha = error
                     companion_hashes.setdefault((directory, context, symbol), []).append((relative, body_sha))
-    changes, allowed, bindings, grouped = {}, {}, [], {}
+    recipe_count = Counter(entry.symbol for entry in known)
+    originals, grouped = {}, {}
     for entry in known:
         candidates = definitions.get(entry, [])
         if len(candidates) != 1:
@@ -470,46 +538,42 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 raise companion_error
             continue
         relative, source = candidates[0]
-        try:
-            changed = transform(source, entry, read_windows(elf, entry))
-        except ValueError:
-            if entry in selected:
-                raise
-            continue
+        # The first valid recipe sets the wrapper order in older copies.
+        # Check an unused alias now only if it can set that order.
+        if (recipe_count[entry.symbol] > 1 and entry.symbol not in grouped.get(relative, ())
+                and entry not in selected):
+            try:
+                transform(source, entry, read_windows(elf, entry))
+            except ValueError:
+                continue
+        originals[relative] = source
         grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
-    selected_symbols = {entry.symbol: entry for entry in selected}
+    changes, bindings = {}, []
     for relative, symbols in grouped.items():
-        if len(symbols) > 8:
-            raise ValueError('Too many bindings in one translation unit')
-        source = (source_root(roots, relative)/relative).read_bytes()
-        # Legacy and current recipes for the same symbol are alternatives.
-        # Each combination applies at most one verified recipe per function.
-        choices = [(None, *recipes) for recipes in symbols.values()]
-        wanted = tuple(selected_symbols.get(symbol) for symbol in symbols)
-        for combination in itertools.product(*choices):
-            changed = source
-            for entry in combination:
-                if entry is not None:
-                    changed = transform(changed, entry, read_windows(elf, entry))
-            sha = hashlib.sha256(changed).hexdigest()
-            allowed.setdefault(relative, set()).add(sha)
-            if combination == wanted and any(wanted):
-                changes[relative] = changed
-                for entry in combination:
-                    if entry is None:
-                        continue
-                    binding = dict(symbol=entry.symbol,
-                        original_tu=(source_root(roots, relative)/relative).as_posix(),
-                        copied_tu=(output/relative).as_posix(),
-                        reference_body_sha256=entry.body_sha256,
-                        copied_tu_sha256=sha, context=entry.context)
-                    if entry.byte_observer:
-                        binding['byte_observer'] = entry.byte_observer
-                    if entry.companions:
-                        binding['companions'] = [
-                            {'symbol': symbol, 'body_sha256': body_sha}
-                            for symbol, body_sha in entry.companions]
-                    bindings.append(binding)
+        # Apply the requested functions in catalog order. Do not generate every
+        # possible switch combination to recognize one previous selection.
+        wanted = [entry for recipes in symbols.values() for entry in recipes if entry in selected]
+        if not wanted:
+            continue
+        original = source_root(roots, relative)/relative
+        changed = originals[relative]
+        for entry in wanted:
+            changed = transform(changed, entry, read_windows(elf, entry))
+        sha = hashlib.sha256(changed).hexdigest()
+        changes[relative] = (sha, changed)
+        for entry in wanted:
+            binding = dict(symbol=entry.symbol,
+                original_tu=original.as_posix(),
+                copied_tu=(output/relative).as_posix(),
+                reference_body_sha256=entry.body_sha256,
+                copied_tu_sha256=sha, context=entry.context)
+            if entry.byte_observer:
+                binding['byte_observer'] = entry.byte_observer
+            if entry.companions:
+                binding['companions'] = [
+                    {'symbol': symbol, 'body_sha256': body_sha}
+                    for symbol, body_sha in entry.companions]
+            bindings.append(binding)
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
     if not output.exists():
@@ -525,23 +589,22 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         if not (output/entry).exists():
             (output/entry).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_root(roots, entry)/entry, output/entry)
+    updates = {}
     for entry, sha in files.items():
         destination = output/entry
-        expected = hashlib.sha256(changes[entry]).hexdigest() if entry in changes else sha
+        expected = changes[entry][0] if entry in changes else sha
         actual = digest(destination)
-        if actual not in {expected, sha, *allowed.get(entry, ())}:
+        if actual == expected:
+            continue
+        if actual != sha and not (entry in grouped and known_copy(
+                originals[entry], destination.read_bytes(), grouped[entry], elf)):
             raise ValueError(f'Prepared input copy changed or stale: {entry}. '
                              'The generated tree changed, or an edit touched the copy. '
                              f'Move {output} away and configure again.')
-    # Feature changes may restore only a known, identity-verified transform.
-    # Unknown edits still fail before any copy is written.
-    for entry in allowed:
-        destination = output/entry
-        expected = changes.get(entry)
-        if expected is None:
-            expected = (source_root(roots, entry)/entry).read_bytes()
-        if destination.read_bytes() != expected:
-            destination.write_bytes(expected)
+        updates[destination] = changes[entry][1] if entry in changes else originals[entry]
+    # Check all copies before replacing any of them.
+    for destination, content in updates.items():
+        destination.write_bytes(content)
     if any(digest(source_root(roots, entry)/entry) != sha for entry, sha in files.items()):
         raise ValueError('Original inputs changed during preparation')
     result = dict(bindings[0], elf_sha256=elf_sha, bindings=bindings,
@@ -597,12 +660,18 @@ def main():
         selected.extend((VEHICLE_CAMERA, FIXED_CAMERA))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
+    if args.frame_time:
+        selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.frame_time:
+        selected.append(STEER_WEIGHTS)
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
+    if args.frame_time:
+        selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
