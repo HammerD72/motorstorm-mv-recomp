@@ -1,5 +1,6 @@
 // Fixture of scripts/check_camera_path.py: two cameras on a path for 10 s, 300 frames of the console.
 #include "ppu_recomp.h"
+#include <stdexcept>
 
 void motorstorm_camera_location(ppu_context*);
 
@@ -33,6 +34,20 @@ static void start(std::uint32_t camera, std::uint32_t mode, double place, std::u
 
 int main(int argc, char** argv) {
     using race::get;
+    if (argc == 4) {   // a wrong value of the switch: its message is the third argument
+        bool rejected = false;
+        try {
+            ppu_context context{};
+            context.gpr[3] = kCamera;
+            motorstorm_camera_location(&context);
+        } catch (const std::runtime_error& error) {
+            rejected = !std::strcmp(error.what(), argv[3]);
+        }
+        CHECK(rejected);
+        if (race::bad) return 1;
+        std::puts("camera path: passed");
+        return 0;
+    }
     if (argc != 3) return 2;
     const std::string rate = argv[1];
     const bool on = !std::strcmp(argv[2], "on");
