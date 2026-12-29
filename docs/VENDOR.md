@@ -6486,6 +6486,25 @@ element. The check rejects 5 mutants: the test after the fixup, the save
 after the fixup, the image test dropped, the GET test dropped, and the
 consumed GET returning an error.
 
+## DMA repeat guard: one run
+
+Game source commit: this branch. Not in the fork.
+
+`mfc_submit` halts an SPU that issues one transfer again and again: 256 times,
+or 65536 times for a GET of committed memory. The two counters (`dma_rep`) are
+in the SPU context, and the context of a SPURS policy module lives as long as
+its workload. An idle job manager reads its empty job list twice in each run,
+so the counter reached 65536 after 32768 idle runs. In a drive of 13 minutes
+the log had `65536 repeats of ea=0x4004C580 ... -- halting the SPU`. The halt
+ended one idle run and no work was lost, but the line looks like a fault.
+
+`spu_run_with_halt` now clears both counters at the start of each run, as it
+does with `host_depth`. An endless loop in one run is halted as before.
+
+Check: `check_spurs_policy_counters.py` runs 40000 idle runs of a policy module
+through the production runner, then one run with endless reads. It rejects the
+old counters and a missing guard.
+
 ## Notice when observation keeps native-owned jobs interpreted (#345)
 
 `spu_native_owned_observed` in `spu_channels.c` returns 1 when execution or
