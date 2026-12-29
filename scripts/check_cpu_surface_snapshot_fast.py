@@ -118,6 +118,14 @@ def record_failure(run):
                 address, bytes_, ", ".join("%s=%d" % (key, record[key]) for key in wrong))
         if record["client"] != 7:
             return "record of %08X/%u names the wrong client" % (address, bytes_)
+    counts = re.findall(r"^\[CPUSURFACE_SNAPSHOT_FAST\] served=(\d+) queued=(\d+) retried=(\d+)$", run.stderr, re.M)
+    if not counts or counts[0] != ("1", "0", "0"):
+        return "wrong first snapshot counts"
+    first, marker, _ = run.stderr.partition("First successful retry complete\n")
+    if not marker or not re.search(r"^\[CPUSURFACE_SNAPSHOT_FAST\] served=\d+ queued=\d+ retried=1\n\Z", first, re.M):
+        return "missing first snapshot retry"
+    if len(counts) < 3 or counts[2][0] != "256" or int(counts[2][2]) < 4:
+        return "missing periodic snapshot retry count"
     return None
 
 
@@ -164,6 +172,9 @@ MUTANTS = [
      [("cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}",
        "cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && begin<cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}")]),
     ("one-try", "fast", [("#define CPU_SURFACE_SNAPSHOT_TRIES 16\n", "#define CPU_SURFACE_SNAPSHOT_TRIES 1\n")]),
+    ("false-retry-proof", "fast", [("tries>1?", "tries>0?")]),
+    ("hides-first-retry", "fast", [(" || retried==1)", ")")]),
+    ("late-first-retry", "fast", [(" || retried==1)", " || (!retried && cpu_surface_view_load(&s_cpu_surface_snapshot_retried)==1))")]),
     ("keeps-bytes-of-a-changed-read", "fast",
      [("        clear=cpu_surface_snapshot_recheck(ranges,count,seen);\n        if(!clear)goto queued;\n",
        "        clear=cpu_surface_snapshot_recheck(ranges,count,seen);\n        if(!clear)goto queued;\n        clear=1;\n")]),
@@ -328,6 +339,10 @@ def main():
             text = text.replace(before, after)
         failure = check(name, {where: text})
         assert failure is not None, "mutant survived: " + name
+        if name == "false-retry-proof":
+            assert re.fullmatch(r"exit 1: FAIL: wrong served retry count \(line \d+\)", failure), failure
+        if name in ("hides-first-retry", "late-first-retry"):
+            assert failure == "missing first snapshot retry", failure
         report["mutants_rejected"].append(name)
         save()
         print("PASS mutant " + name + " rejected: " + failure)

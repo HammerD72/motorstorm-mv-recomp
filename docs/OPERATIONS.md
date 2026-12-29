@@ -1416,11 +1416,13 @@ its calling thread when no recorded draw targets a range and each range lies
 in one current surface that holds it fully, or in no surface. The client
 repeats the check after the read. When the renderer changed a surface that
 holds the range in the meantime, or moved any surface to another range, the
-client starts again, up to 16 times. Changes of other surfaces do not disturb
+client tries again, up to 16 attempts in total. Changes of other surfaces do not disturb
 a read. Other requests take the FIFO boundary path.
 With `--cpu-surface-snapshot-fast 1`, `[CPUSURFACE_SNAPSHOT_FAST]` reports
-the served and queued counts on the first served request and at each multiple
-of 256 served requests. This does not require `--profile-cpu-surfaces`.
+`served`, `queued` and `retried`. The `retried` count includes each request
+that the fast path served after more than one attempt. It excludes queued
+requests. The line appears on the first served request, on the first success
+after a retry and every 256 served requests. This needs no `--profile-cpu-surfaces`.
 In one race the fast path served 95 percent of the requests without a drop
 in frame time (#326). Frames that wait at the boundary take longer. See
 "Fewer waits when the wheels read the mud map" in `docs/VENDOR.md`.

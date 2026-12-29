@@ -341,6 +341,13 @@ static void hook_next_generation(void) {
   write_surface(surface_a);
   pack_surface(surface_a, ++value);
 }
+/* Change the generation after the first range of each of two four-range attempts. */
+static void hook_two_changes(void) {
+  static unsigned reads;
+  ++reads;
+  if (reads == 1 || reads == 5)
+    hook_next_generation();
+}
 /* A surface comes to plain memory, gets new bytes there and leaves: both
  * checks of the client see no surface at the range. */
 static void hook_visiting_surface(void) {
@@ -620,11 +627,15 @@ int main(void) {
    * that can change the bytes, the client reads all of them again: four more
    * process reads. Work on other surfaces does not disturb it. */
   reads = fixture_reads;
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 0, "wrong served retry count");
   fixture_hook = hook_new_generation;
   served(four, BYTES(4, 4), "the renderer packed a new generation during the read");
   REQUIRE(fixture_reads == reads + 8, "the client read every range again after the pack");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 1, "the new generation counts as one retry");
+  fputs("First successful retry complete\n", stderr);
   fixture_hook = hook_targeting_draw;
   queued(four, BYTES(4, 4), UNAVAILABLE, "the renderer recorded a draw that targets the ranges during the read");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 1, "a queued read does not count as a successful retry");
   submit_batch();
   reads = fixture_reads;
   fixture_hook = hook_other_draw;
@@ -657,6 +668,13 @@ int main(void) {
   queued(four, BYTES(4, 4), UNAVAILABLE, "the renderer packs a new generation during each try");
   fixture_hook_each = NULL;
   REQUIRE(fixture_reads == reads + 4 * CPU_SURFACE_SNAPSHOT_TRIES, "the number of tries is bounded");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 3, "only the three successful retries count");
+  reads = fixture_reads;
+  fixture_hook_each = hook_two_changes;
+  served(four, BYTES(4, 4), "the third attempt reads a stable generation");
+  fixture_hook_each = NULL;
+  REQUIRE(fixture_reads == reads + 12, "two changes require three attempts");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 4, "count the request once, not each extra attempt");
   /* The boundary path still answers a request that the fast path declines. */
   fixture_boundary = boundary_bytes;
   record_draw(0x1000, 0x40, 1);
