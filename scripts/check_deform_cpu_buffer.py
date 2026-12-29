@@ -41,6 +41,7 @@ TRUE_SIZE = "if (!rsx_deform_true_size(raw) && (!w || w > 2048 || !h || h > 2048
 AUTO_NOTE = ("rsx_deform_note_target(raw, st->surface_format, st->surface_color_pitch[sel],\n"
              "                           st->surface_clip_w, st->surface_clip_h);")
 OWNED = "s_cpu_surface_deform.owned&&s_cpu_surface_deform.owned(r->off)"
+WRITTEN = "cpu_surface_written(cur_rt,cur_m);if(dr->cpu_painted)cpu_surface_painted(cur_rt);"
 PROTOTYPES = (
     r"int\s+rsx_deform_mode\s*\(\s*void\s*\)\s*;",
     r"int\s+rsx_deform_sample\s*\(\s*uint32_t\s+\w+\s*,\s*const\s+uint32_t\s+\w+\s*\[\s*4\s*\]\s*,\s*unsigned\s+char\s+\w+\s*\[\s*4\s*\]\s*\)\s*;",
@@ -93,7 +94,7 @@ def wiring(backend, cpu, deform, header, query):
     expected = {
         "cpu_surface_fast_request": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return 1;",
         "cpu_surface_read": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return;",
-        "cpu_surface_pending_add": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,(u32)((u64)pitch*height)))return;",
+        "cpu_surface_pending_add": "if(s_cpu_surface_deform.drawn&&s_cpu_surface_deform.drawn(address,(u64)pitch*height))return;",
         "cpu_surface_view_update": OWNED, "cpu_surface_copy": OWNED, "cpu_surface_snapshot": OWNED,
         "cpu_surface_snapshot_clear": "if(s_cpu_surface_deform.sequence)sequences+=s_cpu_surface_deform.sequence();",
     }
@@ -102,8 +103,16 @@ def wiring(backend, cpu, deform, header, query):
                  else "static void ") + name + "("
         assert text in function(cpu, start), name + " asks the deform hooks"
     init = function(deform, DEFORM_INIT)
-    for hook in ("serve = rsx_deform_serve_range;", "owned = rsx_deform_owned;", "sequence = rsx_deform_sequence;"):
+    for hook in ("serve = rsx_deform_serve_range;", "owned = rsx_deform_owned;", "sequence = rsx_deform_sequence;",
+                 "drawn = rsx_deform_target_drawn;"):
         assert "s_cpu_surface_deform." + hook in init, "rsx_deform_init installs " + hook
+    assert backend.count(WRITTEN) == backend.count("cpu_surface_written(") == 2, \
+        "the clear and the draw of a target both tell whether the CPU buffer has that write"
+    capture = function(deform, "static void rsx_deform_capture(")
+    assert "dr->cpu_painted = 0;" in capture and capture.index("dr->cpu_painted = 0;") < capture.index("deform_paint(dr,"), \
+        "a new record starts without the paint of its slot"
+    assert "dr->cpu_painted = !s_deform.shadow;" in function(deform, "static void deform_paint("), \
+        "only a paint of guest memory marks the record"
     assert "atexit(deform_row_stats_print);" in init, \
         "rsx_deform_init prints the count line of the row reads at the end of the process"
     assert "deform_shadow_compare(&s_deform_surface[i])" in function(deform, BATCH), "the batch hook compares each target"
@@ -146,7 +155,11 @@ typedef uint64_t u64;
 #include "rsx_deform_surface.h"
 
 uint8_t* vm_base;
-static struct { u64 frame_count; } s_d3d;
+typedef struct { u64 gpu_generation, cpu_generation, gpu_fence; int views; } OffRT;
+static struct { u64 frame_count; OffRT off_rt[4]; } s_d3d;
+static struct { int on; } s_rsx_flip_fence_nonblock;
+#define RSX_FLIP_WRITER_PENDING UINT64_MAX
+static void cpu_surface_view_update(OffRT* r) { r->views++; }
 static double s_now = 10.0005;   /* seconds of the performance clock */
 static double s_step;            /* the step of the clock at each read (0: the clock stands) */
 static void (*s_clock_tick)(void);   /* runs at each read of the clock */
@@ -388,6 +401,44 @@ int main(void)
     deform_records_replaced(&s_deform_surface[0]);                 /* neighbours without a shared byte stay */
     CHECK(rsx_deform_owned(0x00F00000) == 1 && rsx_deform_owned(0x00F10000) == 1 && rsx_deform_owned(0x00A80500) == 1);
     printf("PASS next track: the records under a new target are empty, their neighbours stay\n");
+
+    /* What the map of a track leaves behind. The GPU surface has the same
+     * writes as guest memory, so nothing of it lands over the data of the
+     * next track. A write that no CPU buffer has lands as before. */
+    {
+        const int none[3] = { -1, -1, -1 }, others[3] = { 1, -1, 2 };
+        OffRT* r = s_d3d.off_rt;
+        memset(r, 0, sizeof s_d3d.off_rt);
+        for (int i = 0; i < 3; i++) { cpu_surface_written(0, others); cpu_surface_painted(0); }
+        CHECK(r[0].gpu_generation == 3 && r[0].cpu_generation == 3 && r[0].views == 6);
+        CHECK(r[1].gpu_generation == 3 && r[1].cpu_generation == 0 && r[2].cpu_generation == 0 && r[3].views == 0);
+        cpu_surface_painted(-1);
+        cpu_surface_written(0, none);
+        CHECK(r[0].gpu_generation == 4 && r[0].cpu_generation == 3);
+    }
+    /* Another target in the memory of a map ends its record. The map itself,
+     * its level 1 and the neighbours do not. */
+    configure("00A80500", "1", "", "");
+    CHECK(deform_on() == 1);
+    bind();
+    log_text[0] = 0;
+    CHECK(rsx_deform_target_drawn(BASE, PITCH * ROWS) == 1);
+    CHECK(rsx_deform_target_drawn(MIP, PITCH * ROWS / 2) == 0 && rsx_deform_target_drawn(MIP + 4096, 64) == 0);
+    CHECK(rsx_deform_target_drawn(BASE - 64, 64) == 0 && rsx_deform_target_drawn(0, 0) == 0);
+    CHECK(rsx_deform_owned(0x00A80500) == 1 && log_text[0] == 0);
+    CHECK(rsx_deform_target_drawn(BASE - 64, 65) == 0 && rsx_deform_owned(0x00A80500) == 0);
+    CHECK(strcmp(log_text, "[DEFORM] target 00A80500 ends: another target at 000FFFC0\n") == 0);
+    CHECK(rsx_deform_target_drawn(BASE, PITCH * ROWS) == 0);       /* an empty record holds nothing */
+    bind();
+    CHECK(rsx_deform_target_drawn(MIP - 1, 1) == 0 && rsx_deform_owned(0x00A80500) == 0);
+    bind();
+    CHECK(rsx_deform_target_drawn(BASE - 64, 0x7FFFFFFFFull) == 0 && rsx_deform_owned(0x00A80500) == 0);
+    configure("00A80500", "1", "1", "");                           /* the shadow mode keeps the GPU path */
+    CHECK(deform_on() == 1);
+    bind();
+    CHECK(rsx_deform_target_drawn(BASE, PITCH * ROWS) == 0 && rsx_deform_target_drawn(BASE + 64, 64) == 0);
+    CHECK(atomic_load(&s_deform_surface[0].sequence) == 2);
+    printf("PASS end of a map: it leaves nothing to land, and another target in its memory ends it\n");
 
     /* The mode on: the reads take their bytes from the CPU buffer. */
     configure("00A80500", "1", "", "");
@@ -763,6 +814,16 @@ RUNTIME_MUTANTS = [
      "    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);\n"
      "    s->guest_address = s->mip_address = 0;\n    s->level = NULL;\n"
      "    atomic_store_explicit(&s->sequence, 0, memory_order_release);"),
+    ("painted-write-stays-pending", "r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);", "cpu_surface_view_update(r);"),
+    ("painted-write-without-its-view", "r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);", "r->cpu_generation=r->gpu_generation;"),
+    ("each-write-counts-as-painted", "OffRT *r=&s_d3d.off_rt[primary];\n    r->cpu_generation", "OffRT *r=s_d3d.off_rt;r[1]=r[primary];r[1]"
+     ".cpu_generation=r[1].gpu_generation;\n    r->cpu_generation"),
+    ("another-target-keeps-the-record", "s->offset, address);\n        deform_record_empty(s);\n", "s->offset, address);\n"),
+    ("the-map-ends-itself", "        if (address == s->guest_address) return 1;\n", ""),
+    ("level-1-ends-the-map", "if (address >= s->mip_address ||", "if (address > s->mip_address ||"),
+    ("the-neighbour-before-ends-the-map", "(u64)address + bytes <= s->guest_address) continue;", "(u64)address + bytes < s->guest_address) continue;"),
+    ("a-long-target-wraps", "(u64)address + bytes <= s->guest_address) continue;", "(u32)(address + bytes) <= s->guest_address) continue;"),
+    ("the-shadow-mode-takes-the-target", "(u32 address, u64 bytes)\n{\n    if (!deform_buffer_on()) return 0;\n", "(u32 address, u64 bytes)\n{\n"),
     ("read-of-a-record-that-went", "if (!sequence || s->guest_address != address) return 0;", "if (!sequence) return 0;"),
     ("read-after-the-bound", "if (!sequence || s->guest_address != address) return 0;", "if (s->guest_address != address) return 0;"),
     ("auto-lists-twice", "    if (deform_listed(offset)) return 1;\n", ""),
@@ -789,6 +850,14 @@ WIRING_MUTANTS = [
     ("backend-without-auto-note", {"backend": lambda text: text.replace(AUTO_NOTE, "")}),
     ("init-without-serve-hook",
      {"deform": lambda text: text.replace("    s_cpu_surface_deform.serve = rsx_deform_serve_range;\n", "")}),
+    ("init-without-drawn-hook",
+     {"deform": lambda text: text.replace("    s_cpu_surface_deform.drawn = rsx_deform_target_drawn;\n", "")}),
+    ("a-write-without-its-paint",
+     {"backend": lambda text: text.replace(WRITTEN, WRITTEN[:WRITTEN.index("if(dr")], 1)}),
+    ("a-record-keeps-the-paint-of-its-slot",
+     {"deform": lambda text: re.sub(r"    dr->cpu_painted = 0;[^\n]*\n", "", text)}),
+    ("the-shadow-mode-marks-the-record",
+     {"deform": lambda text: text.replace("dr->cpu_painted = !s_deform.shadow;", "dr->cpu_painted = 1;")}),
     ("init-without-row-line",
      {"deform": lambda text: text.replace("    atexit(deform_row_stats_print);\n", "")}),
     ("copy-ignores-owned",
@@ -811,9 +880,9 @@ WIRING_MUTANTS = [
 ]
 
 
-def runtime_text(deform):
+def runtime_text(deform, cpu):
     """The production text of the runtime fixture: the limits, the pixel operations with the switches, the record
-    lookup, the wait of a read and the two public read functions."""
+    lookup, the wait of a read, the two public read functions and what a write of a target leaves to land."""
     for marker in (LIMITS, PIXEL, CAPTURE, RECORD, RECORD_GET, SAMPLE_WAIT, SAMPLE, WHEEL_STATICS, TIME, WHEEL):
         assert deform.count(marker) == 1, marker
     statics = deform[deform.index(WHEEL_STATICS):deform.index("\n", deform.index(WHEEL_STATICS))]
@@ -822,7 +891,8 @@ def runtime_text(deform):
         deform[deform.index(PIXEL):deform.rindex("/*", 0, deform.index(CAPTURE))],
         deform[deform.index(RECORD):deform.index(RECORD_GET)],
         statics, function(deform, TIME), deform[deform.index(SAMPLE_WAIT):deform.index(SAMPLE)],
-        function(deform, SAMPLE), function(deform, WHEEL)])
+        function(deform, SAMPLE), function(deform, WHEEL),
+        function(cpu, "static void cpu_surface_written("), function(cpu, "static void cpu_surface_painted(")])
 
 
 def main():
@@ -865,7 +935,7 @@ def main():
         c = folder / ("check.c" if kind == "runtime" else "check.cpp")
         if kind == "runtime":
             text = RUNTIME_FIXTURE.replace("/* PRODUCTION */",
-                                           runtime_text(texts[DEFORM]) if text is None else text)
+                                           runtime_text(texts[DEFORM], texts[CPU_SURFACE]) if text is None else text)
         else:
             source = texts["query"] if text is None else text
             text = QUERY_FIXTURE.replace("/* PRODUCTION_BLOCK */", block(source))
@@ -908,7 +978,7 @@ def main():
     print("PASS wiring: record sites, init, batch hook, true size, deform hooks in the read paths, "
           "switches off by default, prototypes, query order")
 
-    actual = runtime_text(texts[DEFORM])
+    actual = runtime_text(texts[DEFORM], texts[CPU_SURFACE])
     failure = run("runtime", "runtime", actual)
     assert failure is None, "runtime: " + failure
     print((out / "runtime" / "run.log").read_text(encoding="utf-8").strip().replace("\n", "; "))
