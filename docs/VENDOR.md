@@ -946,6 +946,14 @@ address, counts the decodes and the comparisons, and covers a row pitch and
 Morton order. One case repeats the frame count of the last note. Seven broken
 versions fail. Not run in the game.
 
+The fork `robbe1912/ps3recomp` carries the vendor file on branch
+`review/ready90-lead`. Commit
+`ea004966fda2875f1247d348ddfa1917be0ba738` (the blob of the fix commit
+`2ed50e5f3e0ec04fd5764df4948af22b07379ca8`) holds
+`libs/video/rsx_deform_surface.inc` with the blob id
+`d94ebcdd01b3f90de9023b04072cc7ca796c9d46`, equal to the blob of the
+vendor file at the head of this branch.
+
 ## Deformation reads at the edge of the map (#346, #350)
 
 `rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
