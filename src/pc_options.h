@@ -2,7 +2,8 @@
 //
 // MS_PC_OPTIONS=<file> turns the menu on and names the file that keeps the
 // choices, one "key=value" per line. A switch that the launcher sets wins over
-// the file, so a test run never depends on the choices of the player.
+// the file, so a test run never depends on the choices of the player. It is
+// never written to the file, so the choices never depend on a test run.
 #pragma once
 
 #include <cstddef>
