@@ -633,6 +633,10 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
      * an earlier run would be restored over this job's arguments. */
     { extern void spu_irq_regs_forget(spu_context*); spu_irq_regs_forget(ctx); }
     ctx->steps = 0;   /* fresh run: step 0 is the entry */
+    /* The repeat guard of the DMA counts one run too. An idle job manager
+     * reads its empty job list twice in each run, and 65536 equal reads
+     * halted it after some minutes of a session. */
+    memset(ctx->dma_rep, 0, sizeof ctx->dma_rep);
     /* The host stack is empty here by definition, so no lifted caller frame
      * is live. A persistent context (a SPURS policy module re-entered every
      * scheduling quantum) otherwise carries the depth its last quantum
