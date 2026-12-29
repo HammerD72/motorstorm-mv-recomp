@@ -1,5 +1,6 @@
 // Fixture of scripts/check_ai_steering.py: three AI drivers find their line, dodge and come back, 6 s of a race.
 #include "ppu_recomp.h"
+#include <stdexcept>
 
 void motorstorm_ai_action(ppu_context*);
 void motorstorm_ai_avoidance(ppu_context*);
@@ -104,6 +105,20 @@ static double apart(const std::vector<double>& a, const std::vector<double>& b, 
 }
 
 int main(int argc, char** argv) {
+    if (argc == 4) {   // a wrong value of the switch: its message is the third argument
+        bool rejected = false;
+        try {
+            ppu_context context{};
+            context.gpr[3] = kDriver;
+            motorstorm_ai_driver_update(&context);
+        } catch (const std::runtime_error& error) {
+            rejected = !std::strcmp(error.what(), argv[3]);
+        }
+        CHECK(rejected);
+        if (race::bad) return 1;
+        std::puts("ai steering: passed");
+        return 0;
+    }
     if (argc != 3) return 2;
     const std::string rate = argv[1];
     const bool on = !std::strcmp(argv[2], "on"), fast = rate != "30" && rate != "20" && rate != "15";
