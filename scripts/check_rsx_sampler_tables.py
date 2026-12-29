@@ -46,7 +46,12 @@ def source_checks(source):
         'shutdown releases sampler owners after checked working-set retirement'
     start = source.index('static ID3D12PipelineState* vp_get_fp_pso(int vs_idx')
     pso = source[start:source.index('\n}\n', start)]   # char literals defeat brace matching
-    assert 'key.sampler_mask = rsx_guest_sampler_mask(hlsl);' in pso
+    # A kept text has its mask from the same function; one that is edited here is read again.
+    assert 'key.sampler_mask = plain && fp_text_mode() ? kept_mask : rsx_guest_sampler_mask(hlsl);' in pso
+    assert 'kept_mask = rsx_guest_sampler_mask(hlsl);' in pso
+    # The stale-mask draw in check_shader_pipeline checks repair and reuse.
+    prepare = (VIDEO / 'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
+    assert 'mask=rsx_guest_sampler_mask(hlsl)' in prepare
     assert 'guest_sampler_note_mask(key.ucode_hash, key.sampler_mask);' in pso
     assert 's_pso_sampler_mask = e->pso ? e->sampler_mask : 0;' in pso
     merge = function(source, 'static int vp_triangle_can_merge(')
@@ -126,8 +131,16 @@ def main():
             ('memo-ignores-set', '        !memcmp(s_sampler_memo.set, set, sizeof set) &&\n', '', [],
              'a cleared unit is not served from the memo'),
             ('memo-ignores-registers',
-             '        !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&\n', '', [],
+             '         !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler)) &&\n', '         1) &&\n', [],
              'sampled unit change is kept'),
+            ('id-never-changes', '        if (!++last_id) last_id = 1;', '        last_id = 1;', [],
+             'the id changes with the registers and only then'),
+            ('id-of-old-registers', '        memcpy(last, now, sizeof last);\n', '', [],
+             'the id changes with the registers and only then'),
+            ('memo-equal-unknown-ids', '((dr->sampler_id && s_sampler_memo.id == dr->sampler_id) ||',
+             '((s_sampler_memo.id == dr->sampler_id) ||', [], 'sampled unit change is kept'),
+            ('memo-keeps-old-id', '        s_sampler_memo.mask = mask;\n        s_sampler_memo.id = dr->sampler_id;\n',
+             '        s_sampler_memo.mask = mask;\n', [], 'the first record after other registers'),
             ('memo-outlives-retirement', '    s_sampler_memo.valid = 0;   /* the base heap can restart at slot 0 */\n',
              '', [], 'the table is created again at slot 0 after a retirement'),
             ('memo-outlives-shutdown', '    s_sampler_memo.valid = 0;\n    s_sampler_guest_units = s_sampler_tables_made = 0;',
