@@ -593,7 +593,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT))
         selected.extend((VEHICLE_CAMERA, FIXED_CAMERA))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
