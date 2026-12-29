@@ -3278,6 +3278,39 @@ the invalid-bytecode error. CI runs WARP; the portable third-source modifier
 check also remains in source audit. These tests do not prove that source
 negation caused the separate device hang or that a race reaches 30 FPS.
 
+### Fragment register copies keep packed halves
+
+A fragment program may write one half of an fp32 lane, copy the register (often
+onto itself) and write the other half afterwards. While the high half is still
+0, the copied lane read as one float is a denormal, which FXC folds to 0
+together with the half in it. An unmodified MOV between R registers now copies
+the raw bits (`uint4 _b = rb[n]`); every other instruction is emitted as before.
+
+Two of 120 MotorStorm programs change behaviour, the simple prop program and
+its alpha-tested twin: N.L was lost, and with it the sun term and three or four
+of the shadow samples. The other 118 compile to the same constants and lookups.
+
+`scripts/check_rsx_fp_raw_move.py` checks the text of the four authored
+programs (copy onto itself, to another register, swizzled, predicated) and of
+twelve other instructions against the production decompiler on every system.
+Six changed decompiler sources fail it. On Windows the four programs also draw
+with six inputs each on WARP/hardware. The control with the previous text
+fails 19 of the 24 checks.
+
+### Fragment color input clamp (sp00nznet/ps3recomp#303)
+
+Fragment reads of COL0 and COL1 clamp every component to 0..1 before swizzle,
+abs and negate, as on the RSX. The two input expressions are backported from
+sp00nznet/ps3recomp#303 by tekulvw (merge `4376df6e`). Vertex output registers,
+fog and texture coordinates stay unbounded.
+
+MotorStorm exports COL0.w = 2 for some props and foliage. Their fragment programs multiply
+the lit color by it, so a bridge deck was drawn at twice its brightness.
+
+`scripts/check_rsx_fp_color_clamp.py` runs 72 authored programs (COL0, COL1, FOG,
+TC0; MOV, MUL, MAD; three source modifiers; two swizzles) with four inputs each
+on WARP/hardware. The control without the clamp fails all 144 color checks.
+
 ### Complete render-batch timing (#255)
 
 Own-fork modular branch `codex/issue-255-render-accounting` and combined commit
@@ -6790,3 +6823,48 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Batches in flight (#233)
+
+Game source commit: this branch. Not in the fork.
+
+With `RSX_DRAIN_OVERLAP=1` a batch is recorded while the last one runs, but
+its submission still waits for that one, because both use the same command
+allocator, descriptor windows and sampler tables. `RSX_BATCHES_IN_FLIGHT=2`
+or `3` (default 1, the old path) moves the wait to an older batch.
+
+`rsx_batch_ring.h` holds the rules and no D3D12: which batch has to be
+complete before the next submission, and which are complete. A depth of n
+needs n + 1 upload segments, because one more batch is recorded meanwhile.
+
+| Shared before | With the ring |
+|---|---|
+| Vertex and constant uploads in two halves | n + 1 segments; `rsx_upload_reserve` grows any number of them |
+| Command allocator of the swapchain buffer | One for each batch of the ring |
+| References of the recorded pipelines | One list for each batch, dropped when that batch is complete |
+| Descriptor windows (`RSX_SRV_REUSE`) | Only appended; a restart waits for every batch |
+| Sampler tables | Only appended; reclaimed behind a full wait when the base heap is full |
+| Texture slots | Not evicted while a batch uses them; a new upload waits while a copy still reads the staging buffer |
+| A depth surface that grows, the font atlas, the legacy vertex buffer | Rewritten behind a full wait |
+| Fence value | A new one for each batch. `wait_for_gpu` leaves a signalled value behind, so the old path signals a value that is complete already |
+
+Batch timing reads two timestamps per slot after the fence completes.
+`RSX_PHASE_GPU_DRAWS=1` still waits for each batch because draw records share one slot.
+CPU reads of surfaces wait as before. At shutdown the backend prints the
+number of batches, of waits and of full waits (`settles`).
+
+The idea to keep more batches in flight comes from the design notes of
+dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
+
+`scripts/check_rsx_batch_ring.py --mutants` runs the rules against a simulated
+GPU that completes batches at random times, grows upload buffers of 2 to 4
+segments, checks that each shared rewrite has its guard, and rejects 24 broken
+versions.
++
++## Wake the FIFO walker at frame submit (#571)
++
++Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
++and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
++event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
++checks the wake, the idle wait and the submit counters. No race time is
++available for this version.
