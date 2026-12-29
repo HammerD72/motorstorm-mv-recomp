@@ -44,6 +44,8 @@ jobs:
         run: python scripts/check_rsx_fp_unit_inputs.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -555,6 +557,8 @@ jobs:
         run: python scripts/check_rsx_fp_unit_inputs.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
