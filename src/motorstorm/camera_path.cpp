@@ -12,6 +12,7 @@
 // that. A place counts as a step only on the path that the camera followed before. Guest
 // addresses are those of the debug ELF.
 #include "race_clock.h"
+#include <cstdio>
 
 void game_original_camera_location(ppu_context*);
 
@@ -66,10 +67,20 @@ void follow(std::uint32_t locator) {
     float place = moved;
     // Only a step of exactly 1 is one of the update: the first place of a path, a cut
     // and a camera at rest stay.
-    if (camera->locator == locator && camera->path == path && moved == camera->place + 1.0f)
-        place = camera->place + static_cast<float>(std::clamp(frames > 0 ? frames : (now - camera->seconds) / race_clock::kFrame, 0.0, 1.0));
+    if (camera->locator == locator && camera->path == path && moved == camera->place + 1.0f) {
+        const double step = std::clamp(frames > 0 ? frames : (now - camera->seconds) / race_clock::kFrame, 0.0, 1.0);
+        // T3 counts whole microseconds. Its 33,333 us step is one console frame.
+        if (std::fabs(step - 1.0) * race_clock::kFrame > 0.5e-6)
+            place = camera->place + static_cast<float>(step);
+    }
+    const float previous = camera->place;
     *camera = {locator, path, place, now};
     if (place != moved) race_clock::write_float(locator + kPlace, place);
+    static bool pending = race_clock::setting("MS_FRAME_TIME_LOG");
+    if (pending && place < moved && place > previous && race_clock::read_float(locator + kPlace) == place) {
+        pending = false;
+        std::fprintf(stderr, "[camera-path] clock=%s moved=%.9g applied=%.9g\n", frames > 0 ? "T1" : "T3", moved, place);
+    }
 }
 }  // namespace
 

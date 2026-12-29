@@ -1000,8 +1000,12 @@ present. The lifted part also compiles the adapter with the real header.
 ### Camera on a path by time
 
 `python scripts/run.py --camera-path-time 1` (`MS_CAMERA_PATH_TIME=1`, off by
-default) lets a camera on a path move at the speed of the console at each frame
-rate. The flight over the track before a race is such a camera.
+default) adjusts the flight over the track before a race. The launcher requires a
+`--frame-time` build with the verified camera location binding. If you also use
+`--camera-follow-time 1`, the build needs both follow bindings too.
+Set `MS_FRAME_TIME_LOG=1` to see the first positive partial step that the hook
+reads back from the path. The `[camera-path]` line in `native.err` gives the
+clock (`T1` or `T3`), the original place (`moved`) and the new place (`applied`).
 
 `CameraSystem::Update` (`0x217168`) adds 1 to the place on the path in each call and
 has no time in it: 30 places per second at 30 FPS, 60 at 60 FPS. The game blends

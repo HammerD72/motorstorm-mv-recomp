@@ -32,6 +32,45 @@ static void start(std::uint32_t camera, std::uint32_t mode, double place, std::u
     locate(camera, 0);
 }
 
+// The log test counts only reads by the hook. The game reads the place separately.
+static unsigned place_reads = 0;
+static bool drop_write = false;
+std::uint32_t path_read(std::uint64_t address) {
+    if (address == kCamera + 0x20) ++place_reads;
+    return vm_read32(address);
+}
+void path_write(std::uint64_t address, std::uint32_t value) {
+    if (!drop_write) vm_write32(address, value);
+}
+
+static void log_steps(bool t1, const std::string& mode) {
+    const unsigned reads = mode == "off" ? 0u : 1u;
+    const unsigned proof = mode == "proof" ? 1u : 0u;
+    race::begin();
+    wait(0);
+    start(kCamera, 2, 5);
+    locate(kCamera);   // Both clocks stand still.
+    race::step(t1 ? 33333 : 0);
+    wait(0.033333);
+    CHECK(locate(kCamera) == (reads ? 6 : 7));   // A whole step needs no correction.
+    CHECK(place_reads == 3 * reads);
+
+    race::step(t1 ? 25000 : 0);
+    wait(0.0125);
+    drop_write = true;
+    CHECK(locate(kCamera) == (reads ? 7 : 8));
+    CHECK(place_reads == 4 * reads + proof);
+    drop_write = false;
+
+    start(kCamera, 2, 10);
+    wait(0.0125);
+    CHECK(locate(kCamera) == (reads ? (t1 ? 10.75 : 10.375) : 11));
+    CHECK(place_reads == 6 * reads + 2 * proof);
+    wait(0.0125);
+    locate(kCamera);   // A second correction needs no readback or log line.
+    CHECK(place_reads == 7 * reads + 2 * proof);
+}
+
 int main(int argc, char** argv) {
     using race::get;
     if (argc == 4) {   // a wrong value of the switch: its message is the third argument
@@ -50,6 +89,10 @@ int main(int argc, char** argv) {
     }
     if (argc != 3) return 2;
     const std::string rate = argv[1];
+    if (rate == "T1" || rate == "T3") {
+        log_steps(rate == "T1", argv[2]);
+        return race::bad ? 1 : 0;
+    }
     const bool on = !std::strcmp(argv[2], "on");
     // The race runs, in slow motion too, or it stands still.
     for (const auto& [slow, stands] : {std::pair{1.0, false}, std::pair{0.25, false}, std::pair{1.0, true}}) {
@@ -81,12 +124,16 @@ int main(int argc, char** argv) {
     // At 30 frames per second each place is the one of the game.
     if (rate == "30" && on) {
         race::begin();
-        race::step(33333);
-        start(kCamera, 2, 9);
-        for (int i = 1; i < 50; ++i) {
-            wait(1.0 / 30.0);
-            CHECK(locate(kCamera) == 9 + i);
+        for (unsigned step : {33333u, 0u}) {
+            race::step(step);
+            start(kCamera, 2, 9);
+            for (int i = 1; i < 50; ++i) {
+                wait(1.0 / 30.0);
+                CHECK(locate(kCamera) == 9 + i);
+            }
         }
+        wait(0.033332);
+        CHECK(locate(kCamera) < 59);
     }
     if (on) {
         race::begin();
