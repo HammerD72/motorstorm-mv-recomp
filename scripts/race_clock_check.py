@@ -51,15 +51,25 @@ def build(folder, module, texts, strict=True):
     return target
 
 
-def passes(target, rate, switch, value):
+def passes(target, rate, switch, value, *, test_invalid=False, assertion=None):
     environment = {key: text for key, text in os.environ.items() if key != switch}
     if value is not None:
         environment[switch] = value
-    run = subprocess.run([str(target), rate, "on" if value == "1" else "off"], env=environment, capture_output=True, text=True, timeout=120)
+    command = [str(target), rate, 'on' if value == '1' else 'off']
+    if test_invalid:
+        command.append(f'{switch} must be 0 or 1')
+    run = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
+    if assertion:
+        failures = re.findall(r'^FAIL line \d+: (.+)$', run.stderr, re.M)
+        match = next((line for line in failures if line.startswith(assertion)), None)
+        if run.returncode != 1 or not match:
+            raise SystemExit(f'{target.parent.name} at {rate}: expected assertion {assertion}, exit {run.returncode}\n{run.stdout}{run.stderr}')
+        print(f'{target.parent.name} at {rate}: rejected by {match}')
     return run.returncode == 0 and "passed" in run.stdout, run.stdout + run.stderr
 
 
-def check(module, switch, contracts, mutants, headers=(), rates=("30", "60", "175", "uneven", "20", "15")):
+def check(module, switch, contracts, mutants, headers=(), rates=('30', '60', '175', 'uneven', '20', '15'),
+          *, clock=CLOCK, test_invalid=False):
     files = (f"{module}.cpp", "race_clock.h", *headers)
     texts = {file: (SOURCES / file).read_text(encoding="utf-8") for file in files}
     text = texts[f"{module}.cpp"]
@@ -83,13 +93,18 @@ def check(module, switch, contracts, mutants, headers=(), rates=("30", "60", "17
                 good, output = passes(target, rate, switch, value)
                 if not good:
                     raise SystemExit(f"{switch}={value} at {rate}: failed\n{output}")
-        if passes(target, "60", switch, "2")[0]:
-            raise SystemExit(f"{switch}=2 was accepted")
-        for number, (file, old, new) in enumerate((*mutants, *CLOCK)):
+        good, output = passes(target, '60', switch, '2', test_invalid=test_invalid)
+        if good != test_invalid:
+            raise SystemExit(f'{switch}=2: expected a setting error\n{output}')
+        for number, (file, old, new, *probe) in enumerate((*mutants, *clock)):
             if texts[file].count(old) != 1:
                 raise SystemExit(f"mutant {number}: {old!r} occurs {texts[file].count(old)} times in {file}")
             target = build(folder / f"m{number}", module, {**texts, file: texts[file].replace(old, new)}, strict=False)
-            if all(passes(target, rate, switch, value)[0] for value in ("1", "0") for rate in rates):
+            if probe:
+                rate, assertion = probe
+                passes(target, rate, switch, '2' if rate == 'invalid' else '1',
+                       test_invalid=rate == 'invalid', assertion=assertion)
+            elif all(passes(target, rate, switch, value)[0] for value in ('1', '0') for rate in rates):
                 raise SystemExit(f"mutant {number} passed: {old!r} -> {new!r}")
-    print(f"PASS {module}: {len(rates)} rates with and without {switch}, {len(mutants) + len(CLOCK)} mutants fail")
+    print(f'PASS {module}: {len(rates)} rates with and without {switch}, {len(mutants) + len(clock)} mutants fail')
     return 0
