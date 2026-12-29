@@ -506,6 +506,32 @@ int main(void)
         cases++;
     }
 
+    /* 4. The record of a paint says that guest memory has the write. A record
+     * of another target does not, also in a slot that held a paint before.
+     * Neither does the shadow mode, which paints private copies. */
+    s_deform_surface[1].draw = NULL;   /* the copy of case 3 names the table of record 0 */
+    for (int shadow = 0; shadow < 2; shadow++) {
+        reset_env(0, DEFORM_RT_OFF);
+        s_deform.shadow = shadow;
+        load_mesh_array(k_mesh, 12u);
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int painted = s_d3d.draw_count == 1u && s_d3d.draws[0].cpu_painted;
+        s_d3d.draws[0].cpu_painted = 1;
+        s_d3d.draw_count = 0;          /* the next batch takes the same slot */
+        s_d3d.vp_vb_offset = 0;
+        s_d3d.merge_prev_draw = 0;
+        s_test_rt_off += 0x20000u;
+        s_test_rt_addr += 0x20000u;
+        state.begin_epoch = 2u;
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int other = s_d3d.draw_count != 1u || s_d3d.draws[0].cpu_painted;
+        if (painted != !shadow || other) {
+            fprintf(stderr, "FAIL mark of a paint: shadow=%d painted=%d other=%d\n", shadow, painted, other);
+            return 1;
+        }
+        cases++;
+    }
+
     printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u)\n",
            cases, changed, mip_changed);
     return 0;

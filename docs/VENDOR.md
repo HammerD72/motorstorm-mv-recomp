@@ -806,7 +806,16 @@ stay. Without `auto` the list is as before.
 A new track places its targets over those of the track before: `00AA1580`
 is inside of the 16 MiB of `00A80500`. When a target gets its record, each
 record that shares bytes with it holds no surface any more, and
-`[DEFORM] target <offset> replaces <offset>` tells it.
+`[DEFORM] target <offset> replaces <offset>` tells it. The first wheel of
+the next race can paint 30 seconds after the start. A draw or clear of
+another target over the level 0 ends a record earlier: the log has
+`[DEFORM] target <offset> ends: another target at <address>`.
+
+The GPU surface of a map has nothing to land when its record ends: a write
+that the CPU buffer painted is in guest memory since it was recorded, so it
+never counts as pending. Without this rule the first queued read or store
+after a track change copied the whole old map over the memory that the next
+track uses by then: vertex data, the new map and command lists.
 
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
