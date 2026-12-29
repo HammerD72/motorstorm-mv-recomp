@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1115 switch names in 4 tables.
-414 rows have a complete mention. 701 rows have none.
+Scan result: 1119 switch names in 4 tables.
+419 rows have a complete mention. 700 rows have none.
 
 Exclusions of the scan:
 
@@ -540,7 +540,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp |  | `docs/BUILDING.md` |
-| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
+| `MS_FRAME_TIME_LOG` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_LARGE_FIRST` | env | src/motorstorm/havok_queue.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
