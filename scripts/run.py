@@ -84,6 +84,7 @@ def main():
     ap.add_argument('--native-particle-thresholds',choices=('0','shadow','1'),default='0',help='Explicit verified particle threshold scan mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility',choices=('0','shadow','1'),default='0',help='Explicit verified visibility mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility-batch',choices=('0','shadow','1'),default='0',help='Explicit visibility batch mode; requires matching native-enabled build')
+    ap.add_argument('--rider-lean-time',choices=('0','1'),default='0',help='1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
@@ -276,8 +277,8 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('frame_submit') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--put-kick requires a matching --frame-time build; no process launched')
-    if args.camera_follow_time=='1' or args.camera_path_time=='1':
-        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION
+    if args.camera_follow_time=='1' or args.camera_path_time=='1' or args.rider_lean_time=='1':
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, STEER_WEIGHTS
         identity=admitted['build_identity']
         manifest=identity.get('native_world_binding')
         bindings=manifest.get('bindings') if isinstance(manifest,dict) else None
@@ -285,6 +286,8 @@ def main():
             return (identity.get('frame_time') is True and isinstance(bindings,list) and
                     any(isinstance(entry,dict) and entry.get('symbol')==contract.symbol and
                         entry.get('reference_body_sha256')==contract.body_sha256 for entry in bindings))
+        if args.rider_lean_time=='1' and not bound(STEER_WEIGHTS):
+            raise SystemExit('--rider-lean-time 1 requires a matching --frame-time build with the rider lean binding; no process launched')
         if args.camera_follow_time=='1' and not (bound(VEHICLE_CAMERA) and bound(FIXED_CAMERA)):
             raise SystemExit('--camera-follow-time 1 requires a matching --frame-time build with both camera bindings; no process launched')
         if args.camera_path_time=='1' and not bound(CAMERA_LOCATION):
@@ -341,6 +344,8 @@ def main():
     env['MS_NATIVE_VISIBILITY']=args.native_visibility
     env['MS_NATIVE_VISIBILITY_BATCH']=args.native_visibility_batch
     env['MS_NATIVE_COMPRESSOR_BLOCK']=args.native_compressor_block
+    env.pop('MS_RIDER_LEAN_TIME',None)
+    if args.rider_lean_time=='1':env['MS_RIDER_LEAN_TIME']=args.rider_lean_time
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
@@ -521,6 +526,7 @@ def main():
         try: budget=target_profile.DeckBudget(proc,cores=args.target_cores,memory_bytes=round(args.target_memory_gib*(1<<30)),clock_scale=args.target_cpu_scale)
         except BaseException: p.terminate(); p.wait(timeout=10); log.close(); err.close(); raise
     record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_NATIVE_POLICY_PASS','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
+    if 'MS_RIDER_LEAN_TIME' in env:record['environment']['MS_RIDER_LEAN_TIME']=env['MS_RIDER_LEAN_TIME']
     if 'SPURS_KERNEL_NOTIFY' in env:record['environment']['SPURS_KERNEL_NOTIFY']=env['SPURS_KERNEL_NOTIFY']
     if 'SPU_INTERP_STATS' in env:record['environment']['SPU_INTERP_STATS']=env['SPU_INTERP_STATS']
     if 'PS3_TITLE' in env:record['environment']['PS3_TITLE']=env['PS3_TITLE']

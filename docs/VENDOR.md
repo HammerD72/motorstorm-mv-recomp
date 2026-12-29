@@ -3181,6 +3181,19 @@ all such consumers without weakening checks or changing execution semantics;
 the original failed audit is retained. The same one-line change is curated here.
 
 
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. Revision `3a30732c` keeps the color clamp and raw register moves.
+It counts compiler calls at a draw, not results from disk or a worker.
+`RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. The key of a pipeline names the units whose
+texel coordinates are scaled, because two units can hold textures of one size.
+`scripts/check_rsx_fp_unit_inputs.py` checks those inputs and the key.
+`scripts/check_shader_pipeline.py` checks the workers and their disk output. No
+race time is available for this version.
+
 ## Checked shader disk cache (#137)
 
 The matching fork-first runtime component is prepared on the research
@@ -5818,6 +5831,65 @@ Fork branch `perf/ppu-icall-flat` (`6917bcfdbf`, draft fork PR 35 into
    10 mutants.
 
 Measured result: none. A/B pending.
+
+## The sound follows the output device chosen in Windows
+
+Fork branch `review/617-lead` (`f463fed5`, `504dfd62`, `7288bf3f`).
+The last change limits retries after the output device stops working.
+
+`libs/audio/cellAudio.c` opened the default output device of Windows once, at
+the first `cellAudioInit`, and kept it. When another output was chosen while the
+game ran, the sound stayed on the old one, and when the device was unplugged or
+changed its format, the game stayed silent until it started again.
+
+Now a thread of its own (`audio_device`) opens and closes the devices:
+
+- Windows tells it about another default output (`IMMNotificationClient`). It
+  compares the id of the device, so news about the same device, a microphone or
+  a property do nothing.
+- It opens the new device while the mixing thread still plays on the old one.
+  The mixer takes a ready output before it returns a failed one. If the old
+  output refuses a buffer, the mixer can send that block to one replacement.
+  It tries a busy output up to 16 times per block. If a reopened output
+  has not yet consumed frames, the mixer retires it on the first refusal
+  instead of delaying the next game event. The mixer does not repeat a
+  failed release. Windows might already have accepted that block.
+- The old output has up to 100 ms to play its queue if it still works. The
+  two outputs can play at the same time. A delay, a stopped device or an
+  unplugged device can cause a gap. Playback is not guaranteed to be gapless.
+- After a loss, the thread can reopen the same device immediately. It then
+  limits further attempts to reopen that device to one per second, even
+  if `Start` fails with a notification waiting. A different default does
+  not have to wait. The game clock paces the mixer without an output
+  and until a reopened output consumes frames. A full stream has 250 ms to
+  make room. These limits do not cancel a blocked driver call.
+- If the new stream cannot start or hold one block, the old output stays
+  active. If Windows refuses notifications, the thread checks the default
+  output each second until Windows accepts the callback.
+- The stream asks Windows to convert (`AUTOCONVERTPCM` and
+  `SRC_DEFAULT_QUALITY`, as sp00nznet/ps3recomp#385 does), so an output with
+  another rate or number of channels works too.
+
+There is no game switch. The SDL2 output is as it was. An output that was
+chosen for this program alone in the volume mixer of Windows is not tested.
+
+`scripts/check_audio_output_follow.py` (Windows) compiles `cellAudio.c` with
+devices made of memory. It chooses another one that opens slowly, unplugs it,
+leaves none, gives one that cannot be opened at first, changes a format, and
+changes back and forth faster than a device opens. It checks numbered blocks
+as each memory device consumes them, including the end of the old queue.
+It checks a ready replacement during a failed write, a missed return signal,
+repeated failures after start, recovery and shutdown. It queues a notification
+before a failed restart and checks the next retry time. It checks game events
+when a reopened output refuses `GetBuffer`. It tests broken copies and four
+failed or empty device lists. With `--devices` it opens the real
+outputs in silence. The test selects the output for this process. It does not
+change the Windows default or measure audible playback.
+
+Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
+takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
+the longest gap between two blocks was 12 to 15 ms. The owner also changed the
+output during a race: the sound moved to the other device.
 
 ## XInput poll: back off disconnected ports
 
