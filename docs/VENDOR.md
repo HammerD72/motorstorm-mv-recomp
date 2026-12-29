@@ -969,6 +969,12 @@ process end. The count stays 0 when the deform mode is off (the default).
 Fork commit `961f7769` on `review/deform-604`, a local continuation of
 `fork/review/deform-604` at `afe00713`, not pushed.
 
+The fork carries the vendor files of this change on `robbe1912/ps3recomp`,
+branch `review/deform-608-lead`, commit
+`deb041d0fa6d854cbe77a33db2a5f3c3ed8da4f3`: `libs/video/rsx_cpu_surface.inc`,
+`libs/video/rsx_d3d12_backend.c` and `libs/video/rsx_deform_surface.inc`,
+each with the blob id of the game file.
+
 ## SPURS wait priority (#327)
 
 Fork branch `codex/spurs-wait-priority` on `combined` `79e7bb4c`: `a84237da`
