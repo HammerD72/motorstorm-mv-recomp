@@ -937,9 +937,14 @@ compares them, and other bytes are decoded again. The comparison has the range
 of the decode: it follows the row pitch and ends at the last texel. An unmapped
 range reads as zeros, as in the decode.
 
+The note of the comparison is the number of the batch. `d3d12_present` sets the
+frame count of the backend to 0 about once a second, so a note on that count
+skips the comparison of a first use that lands on the count of the last note.
+
 `scripts/check_rsx_vertex_continuation.py` paints with two brushes at one
 address, counts the decodes and the comparisons, and covers a row pitch and
-Morton order. Six broken versions fail. Not run in the game.
+Morton order. One case repeats the frame count of the last note. Seven broken
+versions fail. Not run in the game.
 
 ## Deformation reads at the edge of the map (#346, #350)
 

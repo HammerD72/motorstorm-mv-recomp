@@ -89,12 +89,15 @@ def unit(backend, baseline=None):
 
 # Broken versions of deform_brush_get: the name, the text, the changed text, and the line of the brush cases that it has to fail with.
 BRUSH_MUTANTS = [
-    ('guest bytes never compared', 'if (b->key != key || b->frame != s_d3d.frame_count) {', 'if (b->key != key) {',
+    ('guest bytes never compared', 'if (b->key != key || b->frame != frame) {', 'if (b->key != key) {',
      'the second track is stamped with the brush of the first'),
-    ('compared at each use', 'if (b->key != key || b->frame != s_d3d.frame_count) {', 'if (1) {',
+    ('compared at each use', 'if (b->key != key || b->frame != frame) {', 'if (1) {',
      'not one comparison in each later frame'),
-    ('frame not noted after the comparison', '            b->frame = s_d3d.frame_count;\n            return b;\n',
+    ('frame not noted after the comparison', '            b->frame = frame;\n            return b;\n',
      '            return b;\n', 'not one comparison in each later frame'),
+    ('the frame count is the note', 'const u64 key = deform_brush_key(t), frame = s_deform_batch;',
+     'const u64 key = deform_brush_key(t), frame = s_d3d.frame_count;',
+     'the first use in the next batch does not compare when the frame count repeats'),
     ('decoded in each frame', 'if (b->key == key && memcmp(b->raw, guest, raw_bytes) == 0) {', 'if (0) {',
      'the same bytes are decoded again'),
     ('comparison without the row pitch', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, texels)',
@@ -131,6 +134,9 @@ def deform_unit(backend, deform):
         function(deform, 'static u32 deform_guest_index('),
         deform_paint_sec,
         function(deform, 'static void rsx_deform_capture('),
+        '/* The shadow comparison (section C) is not in this unit. */\n'
+        'static void deform_shadow_compare(RsxDeformSurface* s) { (void)s; }',
+        function(deform, 'static void rsx_deform_batch_end(void)'),
         profile,
         'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
         *drain_seam(backend),
