@@ -3320,9 +3320,12 @@ Two of 120 MotorStorm programs change behaviour, the simple prop program and
 its alpha-tested twin: N.L was lost, and with it the sun term and three or four
 of the shadow samples. The other 118 compile to the same constants and lookups.
 
-`scripts/check_rsx_fp_raw_move.py` runs four authored programs (copy onto
-itself, to another register, swizzled, predicated) with six inputs each on
-WARP/hardware. The control with the previous text fails 19 of the 24 checks.
+`scripts/check_rsx_fp_raw_move.py` checks the text of the four authored
+programs (copy onto itself, to another register, swizzled, predicated) and of
+twelve other instructions against the production decompiler on every system.
+Six changed decompiler sources fail it. On Windows the four programs also draw
+with six inputs each on WARP/hardware. The control with the previous text
+fails 19 of the 24 checks.
 
 ### Fragment color input clamp (sp00nznet/ps3recomp#303)
 
@@ -7259,3 +7262,11 @@ workers. With any setting, only sampled texture units affect the cube,
 volume, texel and alias inputs. `scripts/check_rsx_fp_unit_inputs.py` checks
 those inputs. `scripts/check_shader_pipeline.py` checks the workers and
 their disk output. No race time is available for this version.
+
+## Wake the FIFO walker at frame submit (#571)
+
+Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
+and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
+event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
+checks the wake, the idle wait and the submit counters. No race time is
+available for this version.

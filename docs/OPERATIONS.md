@@ -1092,8 +1092,10 @@ title waits for the frame before it, so this delay also reaches the main thread.
 The option needs a build with `--frame-time` (the default). The default is off.
 The slice of 1 ms stays: it covers a store of `put` from any other place.
 
-`python scripts/check_gcm_put_kick.py` checks both parts with eight mutants, and
-the lines that connect them.
+The `[gcm-put-kick]` line gives the number of successful signals (`kicks`)
+and wakes on the shared event (`waits`). Other threads can signal this event.
+`python scripts/check_gcm_put_kick.py` checks both parts and the order of the
+submit, the FIFO fault log and the wake.
 
 ### Minimum flip interval at the take (issue 430)
 
