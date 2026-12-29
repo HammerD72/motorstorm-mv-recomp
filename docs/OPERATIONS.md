@@ -997,6 +997,32 @@ digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
 `--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
 present. The lifted part also compiles the adapter with the real header.
 
+### Camera on a path by time
+
+`python scripts/run.py --camera-path-time 1` (`MS_CAMERA_PATH_TIME=1`, off by
+default) adjusts the flight over the track before a race. The launcher requires a
+`--frame-time` build with the verified camera location binding. If you also use
+`--camera-follow-time 1`, the build needs both follow bindings too.
+Set `MS_FRAME_TIME_LOG=1` to see the first positive partial step that the hook
+reads back from the path. The `[camera-path]` line in `native.err` gives the
+clock (`T1` or `T3`), the original place (`moved`) and the new place (`applied`).
+
+`CameraSystem::Update` (`0x217168`) adds 1 to the place on the path in each call and
+has no time in it: 30 places per second at 30 FPS, 60 at 60 FPS. The game blends
+between two places. `hkCamLocator::GetLocationAndOrientation` (`0x202404`) reads the
+place right after that. The wrapper in `src/motorstorm/camera_path.cpp` writes the
+place for the time of the frame there: by the last step of T1, and by the real-time
+timer T3 while the race stands still. It changes a step of exactly 1 only, so a cut,
+the first place of a path and a camera at rest stay as they are. No step is longer
+than that of the game: after a stall the camera goes on where it was. A step of
+1/30 s keeps the place of the game, so nothing changes at 30 FPS. The time demo of the
+game (`CameraSystem::DoAutomaticTimeDemo`, `0x21DF90`) keeps one place per frame: it
+stores one time per frame in a table with one entry for each place.
+
+`scripts/check_camera_path.py` moves two cameras for 10 s at 15, 20, 30, 60 and
+175 FPS and at uneven frame times. Below 30 FPS the camera moves one place per
+frame, as in the game.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue
@@ -1415,7 +1441,10 @@ needs a copy still waits. Measured in a race: no gain (#326).
 its calling thread when no recorded draw targets a range and each range lies
 in one current surface that holds it fully, or in no surface. The client
 repeats the check after the read. Other requests take the FIFO boundary
-path. Measured in a race: it serves 95 percent of the requests and does not
+path. With `--cpu-surface-snapshot-fast 1`, the fast path prints the
+`[CPUSURFACE_SNAPSHOT_FAST]` served and queued counts after each 4,096
+requests it serves. This does not require `--profile-cpu-surfaces`.
+Measured in a race: it serves 95 percent of the requests and does not
 cut the frame time (#326). Game-free coverage:
 [check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py).
 
@@ -1438,10 +1467,8 @@ served counts. The launcher records the list. Game-free coverage:
 
 `--profile-cpu-surfaces` prints one `[CPUSURFACE_PROFILE]` line per request:
 address, bytes, match and copy counts, and the times in QPC ticks (queue,
-service, copy fence, packing). With `--cpu-surface-snapshot-fast 1` it also
-prints the `[CPUSURFACE_SNAPSHOT_FAST]` served and queued counters. It adds
-timing and logging overhead: use it to find the slow requests, then run the
-timing arm without it.
+service, copy fence, packing). Use it to find slow requests. Turn it off
+before measuring frame times.
 
 `--profile-renderer-draws` needs `--profile-renderer`. It adds a GPU timestamp
 pair to each draw and writes `rsx_draws.csv` next to `rsx_phases.csv` (at most
