@@ -286,6 +286,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--reps` | flag | scripts/bench_spu_call_path.py | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
 | `--require-lift-manifest` | flag | scripts/project.py | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
+| `--rider-lean-time` | flag | scripts/run.py | `1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
 | `--roi` | flag | scripts/native_pad.py | `x,y,width,height of observed text` |  |
 | `--rounds` | flag | scripts/check_ppu_vmx_float.py |  |  |
 | `--rsx-switch` | flag | scripts/run.py | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
@@ -568,6 +569,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp |  |  |
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_LEAN_TIME` | env | src/motorstorm/rider_lean.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |

@@ -51,6 +51,10 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
+STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
+    'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
+    'func_00232BDC', 'game_original_steer_weights', 'motorstorm_steer_weights')
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
@@ -456,6 +460,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
         *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and STEER_WEIGHTS not in known:
+        known = (*known, STEER_WEIGHTS)
     directories = {Path(entry.directory) for entry in known}
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
@@ -645,6 +651,8 @@ def main():
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.frame_time:
+        selected.append(STEER_WEIGHTS)
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
     if args.frame_time:

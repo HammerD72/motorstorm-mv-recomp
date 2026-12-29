@@ -874,6 +874,33 @@ the measured table of `docs/research/FRAME_RATE.md`.
 `python scripts/check_vehicle_step_log.py` checks the launcher lines, the
 registration, the hook and the lifted bodies.
 
+### Lean of the rider by the time of the race
+
+`python scripts/run.py --rider-lean-time 1` (`MS_RIDER_LEAN_TIME=1`, off by
+default) lets the rider lean at the speed of the console at each frame rate.
+The launcher requires a `--frame-time` build with a verified binding for
+`Character::UpdateSteerWeights`. Otherwise it stops before launch.
+
+`Character::UpdateSteerWeights` (`0x232BDC`) runs once per frame and has no time in
+it. Each call moves the two weights of the lean poses by 0.05 of the way to the
+wanted lean, and by 0.065 on a vehicle with a steering wheel or a bar. Without
+the wrapper, the time constants at 30 FPS are about 650 ms and 496 ms,
+respectively. At 60 FPS they drop to 325 ms and 248 ms. The wrapper in
+`src/motorstorm/rider_lean.cpp` gives the weights the change that the last step of
+T1 holds, in frames of the console. The function hands its result to the
+animations, so the wrapper calls it twice: the first call shows the lean that the
+game wants. A step of 1/30 s calls the original once with no change, so nothing
+changes at 30 FPS. A step without race time does not call it: the game tests both
+weights against exact zero to set the byte of the pose, and a second call on the
+weights that hold the lean can set that byte in float rounding. The weights choose
+the pose of the rider. No force on the vehicle reads them.
+
+`scripts/check_rider_lean.py` compares 0.4 s of a lean with 12 frames of the
+console at 15, 20, 30, 60 and 175 FPS and at uneven frame times, for each kind of
+vehicle. A stall counts as at most three console frames, even in slow motion.
+A step of zero time keeps both weights,
+the byte of the pose and the pose of the animations bit by bit.
+
 ### Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main
