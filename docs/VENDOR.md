@@ -7084,3 +7084,21 @@ The fork `robbe1912/ps3recomp` carries the two window files on branch
 adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
+
+## Vsync and the frame limit change while the title runs (#625)
+
+Game source commit: this branch. The PC OPTIONS menu of the game changes both
+in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
+values at the start, as before.
+
+- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
+  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
+  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
+  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
+  next Present. Only a new swap chain can allow tearing, so the host calls
+  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
+  these calls gets the same swap chain as before.
+
+Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
+[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
