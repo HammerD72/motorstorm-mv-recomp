@@ -100,10 +100,45 @@ class ExecutionProfileTests(unittest.TestCase):
             self.assertEqual(launch[key], final[key])
         return launch, self.calls[0][1]['env']
 
+    @staticmethod
+    def native_bindings(*contracts):
+        return [dict(symbol=c.symbol, reference_body_sha256=c.body_sha256) for c in contracts]
+
+    def test_ai_steer_time_requires_all_three_verified_hooks(self):
+        from native_game_binding import AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE
+        bindings = self.native_bindings(AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE)
+        option = ('--ai-steer-time', '1')
+        required = '--ai-steer-time 1 requires'
+        self.record.update(frame_time=True)
+        self.save_record()
+        self.rejected(required, *option)
+        for entries in (None, [], [None]):
+            with self.subTest(entries=entries):
+                self.record.update(native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(required, *option)
+        for index, entry in enumerate(bindings):
+            others = bindings[:index] + bindings[index + 1:]
+            wrong_body = dict(entry, reference_body_sha256=others[0]['reference_body_sha256'])
+            wrong_symbol = dict(entry, symbol=others[0]['symbol'])
+            for extra in ([], [wrong_body], [wrong_symbol], [wrong_body, wrong_symbol]):
+                with self.subTest(missing=entry['symbol'], extra=extra):
+                    self.record.update(native_world_binding={'bindings': others + extra})
+                    self.save_record()
+                    self.rejected(required, *option)
+        self.record.update(frame_time=False, native_world_binding={'bindings': bindings})
+        self.save_record()
+        self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_AI_STEER_TIME'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+
     def test_camera_follow_requires_both_verified_hooks(self):
         from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
-        vehicle, fixed = [dict(symbol=c.symbol, reference_body_sha256=c.body_sha256)
-                          for c in (VEHICLE_CAMERA, FIXED_CAMERA)]
+        vehicle, fixed = self.native_bindings(VEHICLE_CAMERA, FIXED_CAMERA)
         option = ('--camera-follow-time', '1')
         required = '--camera-follow-time 1 requires'
         self.rejected(required, *option)
@@ -120,21 +155,24 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(env['MS_CAMERA_FOLLOW_TIME'], '1')
         self.assertEqual(launch['environment']['MS_CAMERA_FOLLOW_TIME'], '1')
 
-    def test_camera_follow_rejects_stale_executable(self):
+    def test_steering_and_camera_reject_stale_executable(self):
         self.exe.write_bytes(b'changed executable')
         self.rejected('executable does not match', '--camera-follow-time', '1')
+        self.rejected('executable does not match', '--ai-steer-time', '1')
 
-    def test_camera_follow_default_clears_inherited_setting(self):
-        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1'}):
+    def test_steering_and_camera_defaults_clear_inherited_settings(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1', 'MS_AI_STEER_TIME': '1'}):
             launch, env = self.launch()
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', env)
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', launch['environment'])
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+            self.assertNotIn('MS_AI_STEER_TIME', settings)
 
-    def test_camera_follow_off_needs_no_hooks(self):
-        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1'}):
-            launch, env = self.launch('--camera-follow-time', '0')
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', env)
-        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', launch['environment'])
+    def test_steering_and_camera_off_need_no_hooks(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1', 'MS_AI_STEER_TIME': '1'}):
+            launch, env = self.launch('--camera-follow-time', '0', '--ai-steer-time', '0')
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+            self.assertNotIn('MS_AI_STEER_TIME', settings)
 
     def test_wait_profile_default_clears_inherited_selectors(self):
         with patch.dict(os.environ, {'MS_NATIVE_JOB_WAIT_PROFILE': '1',

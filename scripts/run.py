@@ -109,7 +109,7 @@ def main():
     ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
-    ap.add_argument('--ai-steer-time',choices=('0','1'),default='0',help='1: MS_AI_STEER_TIME=1 lets the AI drivers steer at the pace of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
+    ap.add_argument('--ai-steer-time',choices=('0','1'),default='0',help='1: MS_AI_STEER_TIME=1 scales AI steering by the last race step, up to one console frame per call. Longer steps do not catch up. 0: one step per call (default)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
@@ -274,17 +274,19 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('frame_submit') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--put-kick requires a matching --frame-time build; no process launched')
-    if args.camera_follow_time=='1':
-        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
+    if args.camera_follow_time=='1' or args.ai_steer_time=='1':
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE
         identity=admitted['build_identity']
         manifest=identity.get('native_world_binding')
         bindings=manifest.get('bindings') if isinstance(manifest,dict) else None
         def bound(contract):
-            return any(isinstance(entry,dict) and entry.get('symbol')==contract.symbol and
-                       entry.get('reference_body_sha256')==contract.body_sha256 for entry in bindings)
-        if (not identity.get('frame_time') or not isinstance(bindings,list) or
-                not bound(VEHICLE_CAMERA) or not bound(FIXED_CAMERA)):
+            return (identity.get('frame_time') is True and isinstance(bindings,list) and
+                    any(isinstance(entry,dict) and entry.get('symbol')==contract.symbol and
+                        entry.get('reference_body_sha256')==contract.body_sha256 for entry in bindings))
+        if args.camera_follow_time=='1' and not (bound(VEHICLE_CAMERA) and bound(FIXED_CAMERA)):
             raise SystemExit('--camera-follow-time 1 requires a matching --frame-time build with both camera bindings; no process launched')
+        if args.ai_steer_time=='1' and not (bound(AI_ACTION) and bound(AI_AVOIDANCE) and bound(AI_DRIVER_UPDATE)):
+            raise SystemExit('--ai-steer-time 1 requires a matching --frame-time build with all three AI steering bindings; no process launched')
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:

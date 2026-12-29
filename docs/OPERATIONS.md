@@ -457,7 +457,8 @@ wall gives a much lower load than one that drives in the pack.
 ### Steering of the AI by the time of the race
 
 `python scripts/run.py --ai-steer-time 1` (`MS_AI_STEER_TIME=1`, off by default)
-lets the AI drivers steer at the pace of the console at each frame rate.
+uses the last race step for AI steering. The launcher requires a `--frame-time`
+build with all three AI steering bindings.
 
 Three numbers of their steering count per call. `FuzzyDriver_GetAction` (`0x72A20`)
 steers by the error, by its change since the last call and by the change of that
@@ -468,9 +469,10 @@ wrappers in `src/motorstorm/ai_steering.cpp` give the controller the error and t
 change of one frame of the console ago, and the two others the time of the last step
 of T1.
 
-All other code of the AI runs once per frame as before. Each function runs in the same
-calls, so the AI draws its random numbers when it did. No step is longer than that of
-the game: at 30 FPS and below the wrappers write nothing.
+The game still makes every AI call. Each steering call counts at most one
+console frame (1/30 s at normal speed). Shorter steps count in proportion.
+Longer steps do not make up the lost time. At a steady 15 FPS with one call
+per frame, steering still advances only 15 steps per second.
 
 `scripts/check_ai_steering.py` lets three authored drivers find their line, dodge for a
 second and come back at 15, 20, 30, 60, 175 and 1500 FPS and at uneven frame times. At
