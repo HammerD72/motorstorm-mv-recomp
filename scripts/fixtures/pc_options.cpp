@@ -283,7 +283,8 @@ static void file_state() {
 }
 
 // The launcher wins over the file, also with a value that the menu does not have.
-static void launcher() {
+// The file keeps what the player chose: a value of the launcher never gets there.
+static void launcher(const char* file) {
     CHECK(!std::strcmp(variable("RSX_VSYNC"), "0") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "100"));
     enter();
     put(ROW + SELECTED, 4);
@@ -291,6 +292,14 @@ static void launcher() {
     CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL");
     event(0); event(4);
     CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT OFF|RESOLUTION 1.25|SHADOWS NORMAL" && (limits == std::vector<int>{0}));
+    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\n");
+}
+static void launcher_limit(const char* file) {
+    enter();
+    put(ROW + SELECTED, 4);
+    event(4); event(4);
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL" && (syncs == std::vector<int>{1}) && limits.empty());
+    CHECK(content(file) == "vsync=1\nfps_limit=60\nresolution=1\nshadows=1\n");
 }
 
 // A folder that does not exist: the choice holds for the run.
@@ -308,7 +317,8 @@ int main(int argc, char** argv) {
     if (mode == "off") off();
     else if (mode == "menu") menu(argv[2]);
     else if (mode == "file") file_state();
-    else if (mode == "launcher") launcher();
+    else if (mode == "launcher") launcher(argv[2]);
+    else if (mode == "launcher-limit") launcher_limit(argv[2]);
     else if (mode == "read-only") read_only();
     else return 2;
     if (bad) return 1;

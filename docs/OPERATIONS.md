@@ -451,7 +451,8 @@ back button brings the menu back. A change acts on the running game at once.
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
 `--vsync 0` or `--fps-limit 60` does not depend on the choices of the player;
-a change in the menu still acts in that run.
+a change in the menu still acts in that run. The value of the launcher is never
+written to the file, so the next normal start has the choices of the player again.
 
 `src/motorstorm/pc_options_menu.cpp` binds the entry, the exit and the update of
 `MainMenuState` and `MenuState::HandleEvent`, and calls the row of the game,
