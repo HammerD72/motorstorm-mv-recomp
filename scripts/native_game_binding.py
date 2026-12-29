@@ -139,6 +139,10 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
+# VideoPlayer::Render shows a new picture at every second call: the wrapper holds the videos at 29.97 a second.
+VIDEO_PACE = Contract(PRODUCTION.elf_sha256,
+    '49d30b4ae342460005d0deba03809b3d1001205b38712776adc4dd2ad48f1416',
+    'func_002644D0', 'game_original_video_render', 'motorstorm_video_pace')
 # CameraSystem::UpdateCameraVehicle 0x216F1C and UpdateFixedCamera 0x20E808 in unit 000
 # (MS_CAMERA_FOLLOW_TIME, src/motorstorm/camera_follow.cpp).
 VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
@@ -485,7 +489,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, *CONSOLE_FRAMES, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, *CONSOLE_FRAMES, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         + (PROGRAM_READ,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
@@ -688,6 +692,7 @@ def main():
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT))
         selected.extend((SCREEN_MUD, *CONSOLE_FRAMES))
         selected.extend((VEHICLE_CAMERA, FIXED_CAMERA))
+        selected.append(VIDEO_PACE)
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.frame_time:
