@@ -5807,12 +5807,21 @@ Now a thread of its own (`audio_device`) opens and closes the devices:
   compares the id of the device, so news about the same device, a microphone or
   a property do nothing.
 - It opens the new device while the mixing thread still plays on the old one.
-  The mixing thread takes the new one between two blocks and gives the old one
-  back. The test checks the order of the blocks sent to the two devices.
-  It does not check playback of the last blocks queued on the old device.
-- A device that ends (unplugged, another format) is given back at once. The
-  clock then paces the mixing thread at the rate of the game, as it does without
-  a device, and the thread looks for an output again each second.
+  The mixer takes a ready output before it returns a failed one. If the old
+  output refuses a buffer, the mixer can send that block to one replacement.
+  It tries a busy output up to 16 times per block. If a reopened output
+  has not yet consumed frames, the mixer retires it on the first refusal
+  instead of delaying the next game event. The mixer does not repeat a
+  failed release. Windows might already have accepted that block.
+- The old output has up to 100 ms to play its queue if it still works. The
+  two outputs can play at the same time. A delay, a stopped device or an
+  unplugged device can cause a gap. Playback is not guaranteed to be gapless.
+- After a loss, the thread can reopen the same device immediately. It then
+  limits further attempts to reopen that device to one per second, even
+  if `Start` fails with a notification waiting. A different default does
+  not have to wait. The game clock paces the mixer without an output
+  and until a reopened output consumes frames. A full stream has 250 ms to
+  make room. These limits do not cancel a blocked driver call.
 - If the new stream cannot start or hold one block, the old output stays
   active. If Windows refuses notifications, the thread checks the default
   output each second until Windows accepts the callback.
@@ -5827,9 +5836,14 @@ chosen for this program alone in the volume mixer of Windows is not tested.
 devices made of memory. It chooses another one that opens slowly, unplugs it,
 leaves none, gives one that cannot be opened at first, changes a format, and
 changes back and forth faster than a device opens. It checks numbered blocks
-during retries. It rejects 20 broken copies and four failed or empty device
-lists. With `--devices` it opens the real outputs in silence. The test selects
-the output for this process. It does not change the Windows default.
+as each memory device consumes them, including the end of the old queue.
+It checks a ready replacement during a failed write, a missed return signal,
+repeated failures after start, recovery and shutdown. It queues a notification
+before a failed restart and checks the next retry time. It checks game events
+when a reopened output refuses `GetBuffer`. It tests broken copies and four
+failed or empty device lists. With `--devices` it opens the real
+outputs in silence. The test selects the output for this process. It does not
+change the Windows default or measure audible playback.
 
 Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
 takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
