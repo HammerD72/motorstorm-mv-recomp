@@ -113,6 +113,7 @@ def main():
     ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
+    ap.add_argument('--screen-mud',choices=('0','1'),default='1',help='1: the mud and dust on the camera lens take 30 steps per second, as on the console (default 1); 0: MS_SCREEN_MUD=0 gives them one step per frame, so they go away sooner at a higher frame rate; needs a build with the native frame time')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
@@ -464,6 +465,8 @@ def main():
     if args.vehicle_substep_uncap is not None:env['MS_VEHICLE_SUBSTEP_UNCAP']=args.vehicle_substep_uncap
     env.pop('MS_AI_DRIVE',None)
     if args.ai_drive=='1':env['MS_AI_DRIVE']='1'
+    env.pop('MS_SCREEN_MUD',None)
+    if args.screen_mud=='0':env['MS_SCREEN_MUD']='0'
     env.pop('PPU_WAIT_PROFILE',None)
     if args.profile_ppu_waits:env['PPU_WAIT_PROFILE']='1'
     env.pop('PPU_FM_SPINDET',None)
@@ -545,6 +548,7 @@ def main():
     if 'MS_CAMERA_FOLLOW_TIME' in env:record['environment']['MS_CAMERA_FOLLOW_TIME']=env['MS_CAMERA_FOLLOW_TIME']
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
+    if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']
     if 'PPU_FM_SPINDET' in env:record['environment']['PPU_FM_SPINDET']=env['PPU_FM_SPINDET']

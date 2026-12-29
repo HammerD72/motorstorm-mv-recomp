@@ -295,6 +295,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--runs` | flag | scripts/check_spu_dma_fast.py | `comma list of run names` |  |
 | `--runtime` | flag | scripts/check_fp_snapshot.py |  |  |
 | `--samplers` | flag | scripts/check_rsx_draw_profile.py |  |  |
+| `--screen-mud` | flag | scripts/run.py | `1: the mud and dust on the camera lens take 30 steps per second, as on the console (default 1); 0: MS_SCREEN_MUD=0 gives them one step per frame, so they go away sooner at a higher frame rate; needs a build with the native frame time` | `docs/OPERATIONS.md` |
 | `--sdk` | flag | scripts/check_spu_interp_count.py |  |  |
 | `--seconds` | flag | scripts/run.py |  | `docs/OPERATIONS.md` |
 | `--seed` | flag | scripts/check_native_world_properties.py |  | `docs/NATIVE_WORLD_PROPERTIES.md` |
@@ -576,6 +577,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_LEAN_TIME` | env | src/motorstorm/rider_lean.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SCREEN_MUD` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
