@@ -2077,11 +2077,9 @@ static int wait_for_gpu(void)
     }
 }
 
-/* Resizing occurs while FIFO recording is serialized, before render_frame
- * builds commands for the queued draws. Old GPU readers must finish first. */
-static int vp_upload_allocate(void* context, uint64_t bytes, rsx_upload_buffer* b)
+/* Mapped memory in an upload heap, for any thread. */
+static int upload_memory(uint64_t bytes, rsx_upload_buffer* b)
 {
-    (void)context;
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
     D3D12_RESOURCE_DESC bd = {0};
     bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes;
@@ -2102,6 +2100,14 @@ static int vp_upload_allocate(void* context, uint64_t bytes, rsx_upload_buffer* 
         resource->lpVtbl->Release(resource); return 0;
     }
     b->resource = resource; b->memory = mapped; return 1;
+}
+
+/* Resizing occurs while FIFO recording is serialized, before render_frame
+ * builds commands for the queued draws. Old GPU readers must finish first. */
+static int vp_upload_allocate(void* context, uint64_t bytes, rsx_upload_buffer* b)
+{
+    (void)context;
+    return upload_memory(bytes, b);
 }
 static void wait_for_gpu_required(void)
 {
@@ -12223,7 +12229,7 @@ static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b)
             fprintf(stderr, "[VCACHE] RSX_VC_CACHE_GPU_UPLOAD=1: GPU upload heaps unsupported (Resizable BAR off?); upload heap kept\n");
         }
     }
-    return vp_upload_allocate(NULL, bytes, b);
+    return upload_memory(bytes, b);   /* vc_next_main calls it on a thread of its own */
 }
 /* 1 when the memory segment of the arenas has room for `more` bytes and
  * VC_GROW_SPARE on top, by the budget that Windows gives this process. An
