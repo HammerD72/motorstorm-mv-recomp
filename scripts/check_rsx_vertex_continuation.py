@@ -87,6 +87,23 @@ def unit(backend, baseline=None):
     return '\n\n'.join(parts)
 
 
+# Broken versions of deform_brush_get: the name, the text, the changed text, and the line of the brush cases that it has to fail with.
+BRUSH_MUTANTS = [
+    ('guest bytes never compared', 'if (b->key != key || b->frame != s_d3d.frame_count) {', 'if (b->key != key) {',
+     'the second track is stamped with the brush of the first'),
+    ('compared at each use', 'if (b->key != key || b->frame != s_d3d.frame_count) {', 'if (1) {',
+     'not one comparison in each later frame'),
+    ('frame not noted after the comparison', '            b->frame = s_d3d.frame_count;\n            return b;\n',
+     '            return b;\n', 'not one comparison in each later frame'),
+    ('decoded in each frame', 'if (b->key == key && memcmp(b->raw, guest, raw_bytes) == 0) {', 'if (0) {',
+     'the same bytes are decoded again'),
+    ('comparison without the row pitch', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, texels)',
+     'the last row of a brush with a pitch is not compared'),
+    ('last row read to its full pitch', '(size_t)layout.row_bytes * (height - 1u) + width;', '(size_t)layout.row_bytes * height;',
+     'the bytes behind the last texel count'),
+]
+
+
 def deform_unit(backend, deform):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -229,6 +246,17 @@ def main():
         print('FAIL deform-continuation', deform_row['stdout'], deform_row['stderr'])
     else:
         print(deform_row['stdout'].strip())
+    report['brush_mutants'] = []
+    for index, (name, old, new, reason) in enumerate(BRUSH_MUTANTS):
+        if deform_src.count(old) != 1:
+            raise SystemExit(f'broken brush version "{name}": its text is not in the source once')
+        mutant = build(f'deform-brush-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
+                       extra_sources=(VIDEO / 'rsx_texture_layout.c',))
+        row = run(mutant, [])
+        report['brush_mutants'].append({'name': name, 'reason': reason, **row})
+        if not row['returncode'] or f'FAIL brush: {reason}\n' not in row['stderr']:
+            raise SystemExit(f'broken brush version "{name}" does not fail with: {reason}')
+    print(f'PASS: {len(BRUSH_MUTANTS)} broken brush versions rejected, each with the line that names its fault')
     if args.baseline:
         baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
         report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()

@@ -922,6 +922,25 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## Deformation brush compared with the guest bytes (#591)
+
+Game source commit: this branch. Not in the fork.
+
+The painter of the CPU deformation buffer kept its decoded brush by the texture
+words only (`deform_brush_get` in `libs/video/rsx_deform_surface.inc`). Another
+track can put another brush with the same words at the same address. The painter
+then stamped with the old brush until a draw used another texture, and the game
+read other ruts under the wheels than the GPU had painted.
+
+The brush now keeps the guest bytes that were decoded. Its first use in a frame
+compares them, and other bytes are decoded again. The comparison has the range
+of the decode: it follows the row pitch and ends at the last texel. An unmapped
+range reads as zeros, as in the decode.
+
+`scripts/check_rsx_vertex_continuation.py` paints with two brushes at one
+address, counts the decodes and the comparisons, and covers a row pitch and
+Morton order. Six broken versions fail. Not run in the game.
+
 ## Deformation reads at the edge of the map (#346, #350)
 
 `rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
