@@ -147,6 +147,10 @@ FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
+# The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
+HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
+    '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
+    'func_00B13210', 'game_original_job_add', 'motorstorm_job_add')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -465,6 +469,10 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     directories = {Path(entry.directory) for entry in known}
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
+    # The island order is known for the production ELF with and without its option. Its
+    # directory is the one of the AI drive contract, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_ISLANDS not in known:
+        known = (*known, HAVOK_ISLANDS)
     files = {}
     for root in roots:
         for path in sorted(root.rglob('*')):
@@ -656,7 +664,7 @@ def main():
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
     if args.frame_time:
-        selected.extend((CAMERA_LOCATION,))
+        selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
