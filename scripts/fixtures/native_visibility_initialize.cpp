@@ -8,7 +8,7 @@ extern "C" int game_visibility_batch_code_matches(const spu_context*) { return 0
 int g_spu_ls_watch_n = -1;
 extern "C" int spu_native_leaf_register(const spu_native_leaf*) { return 0; }
 extern "C" int spu_native_leaf_register_unbudgeted(const spu_native_leaf*) { return 0; }
-extern "C" int motorstorm_us_visibility_nonflushing(const uint8_t*, unsigned) { return 0; }
+extern "C" const char* motorstorm_us_visibility_refusal(const uint8_t*, unsigned) { return "fixture"; }
 extern "C" int motorstorm_us_visibility_classify(uint8_t*, unsigned, uint32_t,
                                                 MotorstormVisibilityPublish, void*) { return 0; }
 extern "C" int motorstorm_us_visibility_occluder_supported(const uint8_t*, unsigned, unsigned) { return 0; }
@@ -16,7 +16,39 @@ extern "C" int motorstorm_us_visibility_occluder(uint8_t*, unsigned, unsigned) {
 
 static spu_context state, expected;
 
+static void check_back_chain() {
+    state.ls = state.ls_store;
+    state.pc = entry;
+    state.status = SPU_STATUS_RUNNING;
+    state.policy_mode = 1;
+    unsigned count = 0;
+    state.gpr[1]._u32[0] = 0x3b050;
+    state.ls_store[0x3b050 + 322] = 0x98;
+    state.ls_store[0x3b050 + 323] = 0x60;
+    assert(!std::strcmp(admission(&state, count), "stack frame"));
+    state.gpr[1]._u32[0] = 0x3b060;
+    state.ls_store[0x3b060 + 322] = 0x98;
+    state.ls_store[0x3b060 + 323] = 0x60;
+    assert(!std::strcmp(admission(&state, count), "code/data identity"));
+
+    for (unsigned i = 1; i < 4; ++i) state.gpr[1]._u32[i] = 0x12345670 + i;
+    const BackChain chain(&state);
+    assert(chain.address == 0x3b000);
+    auto* slot = expected.ls_store + 0x3b000;
+    for (unsigned i = 0; i < 16; ++i)
+        slot[i] = uint8_t(state.gpr[1]._u32[i / 4] >> (24 - 8 * (i % 4)));
+    assert(chain.matches(&expected, &state));
+    slot[15] ^= 1;
+    assert(!chain.matches(&expected, &state));
+    slot[15] ^= 1;
+    std::memcpy(state.ls_store + 0x3b000, slot, 16);
+    const BackChain previous(&state);
+    state.ls_store[0x3b00f] ^= 1;
+    assert(!previous.matches(&expected, &state));
+}
+
 int main() {
+    check_back_chain();
     auto* bytes = reinterpret_cast<uint8_t*>(&state);
     for (size_t i = 0; i < sizeof(state); ++i) bytes[i] = uint8_t(i * 73 + i / 17);
     state.ls = state.ls_store;

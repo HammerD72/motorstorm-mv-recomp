@@ -24,12 +24,30 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Lift manifest gate
         run: python scripts/check_lift_manifest.py
+      - name: Camera shake at the speed of the console
+        run: python scripts/check_camera_shake.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
+      - name: Order of the Havok islands
+        run: python scripts/check_havok_islands.py
+      - name: Race camera follows at the speed of the console
+        run: python scripts/check_camera_follow.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: AI drives the vehicle of the player
+        run: python scripts/check_ai_drive.py
+      - name: Loaded fragment programs handed to the renderer
+        run: python scripts/check_fragment_prepare.py
+      - name: Fragment programs keyed by the textures they sample
+        run: python scripts/check_rsx_fp_unit_inputs.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -69,6 +87,8 @@ jobs:
         run: python scripts/check_rsx_texture_mips.py
       - name: Held-texture validation by guest write watch
         run: python scripts/check_rsx_texture_watch.py
+      - name: Compared pages of the guest write watch
+        run: python scripts/check_vm_watch_compare.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
       - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
@@ -77,6 +97,10 @@ jobs:
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
+      - name: Batches in flight, ring rules and upload segments
+        run: python scripts/check_rsx_batch_ring.py --mutants
+      - name: Vertex helper thread
+        run: python scripts/check_rsx_vertex_worker.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -86,6 +110,8 @@ jobs:
         run: python scripts/check_rsx_fp_snap_cache.py
       - name: Prompt flip completion (GCM_FLIP_PROMPT, GCM_FLIP_AT_TAKE)
         run: python scripts/check_gcm_flip_prompt.py
+      - name: Frame submit wakes the FIFO walker (GCM_PUT_KICK)
+        run: python scripts/check_gcm_put_kick.py
       - name: Full render-batch accounting and submission errors
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
@@ -200,14 +226,20 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
+          python scripts/check_rsx_atlas.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lean of the rider at the speed of the console
+        run: python scripts/check_rider_lean.py
       - name: Lifter PPU float results that match the console
         run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
@@ -250,12 +282,18 @@ jobs:
         run: python scripts/check_rsx_vertex.py
       - name: Actual fragment source modifier regression
         run: python scripts/check_rsx_fp_source.py
+      - name: Fragment register copies keep packed halves (text)
+        run: python scripts/check_rsx_fp_raw_move.py
       - name: Typed guest surface readback regression
         run: python scripts/check_rsx_cpu_surface.py
+      - name: Formatter of the fragment translator gives the text of snprintf
+        run: python scripts/check_rsx_fp_format.py
       - name: CPU surface latency accounting regression
         run: python scripts/check_cpu_surface_profile.py
       - name: CPU surface prompt service regression
         run: python scripts/check_cpu_surface_prompt.py
+      - name: Waits for the lock-line lock and the cellSync mutex
+        run: python scripts/check_lock_wait.py
       - name: Async SPU task thread pool regression
         run: python scripts/check_spu_task_pool.py
       - name: CPU surface prefetch regression
@@ -470,6 +508,10 @@ jobs:
         run: python scripts/check_rsx_pso_gpu.py --warp-only
       - name: Fragment source sign bits and invalid-DXBC control (WARP)
         run: python scripts/check_rsx_fp_source_sign.py --warp-only
+      - name: Fragment register copies keep packed halves, lost-half control (WARP)
+        run: python scripts/check_rsx_fp_raw_move.py --warp-only
+      - name: Fragment color inputs clamp before source modifiers, unclamped control (WARP)
+        run: python scripts/check_rsx_fp_color_clamp.py --warp-only
       - name: Fragment FACING input on both windings and zero-FACING control (WARP)
         run: python scripts/check_rsx_fp_facing.py --warp-only
       - name: Polygon offset decode, PSO key and depth bias
@@ -500,12 +542,30 @@ jobs:
         run: python scripts/check_menu_replay.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: Camera shake at the speed of the console
+        run: python scripts/check_camera_shake.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
+      - name: Order of the Havok islands
+        run: python scripts/check_havok_islands.py
+      - name: Race camera follows at the speed of the console
+        run: python scripts/check_camera_follow.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: AI drives the vehicle of the player
+        run: python scripts/check_ai_drive.py
+      - name: Loaded fragment programs handed to the renderer
+        run: python scripts/check_fragment_prepare.py
+      - name: Fragment programs keyed by the textures they sample
+        run: python scripts/check_rsx_fp_unit_inputs.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -542,14 +602,20 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
+          python scripts/check_rsx_atlas.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lean of the rider at the speed of the console
+        run: python scripts/check_rider_lean.py
       - name: Lifter PPU float results that match the console
         run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
@@ -570,12 +636,16 @@ jobs:
         run: python scripts/check_rsx_vertex.py
       - name: Actual fragment source modifier regression
         run: python scripts/check_rsx_fp_source.py
+      - name: Formatter of the fragment translator gives the text of snprintf
+        run: python scripts/check_rsx_fp_format.py
       - name: Typed guest surface readback regression
         run: python scripts/check_rsx_cpu_surface.py
       - name: CPU surface latency accounting regression
         run: python scripts/check_cpu_surface_profile.py
       - name: CPU surface prompt service regression
         run: python scripts/check_cpu_surface_prompt.py
+      - name: Waits for the lock-line lock and the cellSync mutex
+        run: python scripts/check_lock_wait.py
       - name: Async SPU task thread pool regression
         run: python scripts/check_spu_task_pool.py
       - name: CPU surface prefetch regression
@@ -613,6 +683,8 @@ jobs:
         run: python scripts/check_rsx_texture_mips.py
       - name: Held-texture validation by guest write watch
         run: python scripts/check_rsx_texture_watch.py
+      - name: Compared pages of the guest write watch
+        run: python scripts/check_vm_watch_compare.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
       - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
@@ -621,6 +693,10 @@ jobs:
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
+      - name: Batches in flight, ring rules and upload segments
+        run: python scripts/check_rsx_batch_ring.py --mutants
+      - name: Vertex helper thread
+        run: python scripts/check_rsx_vertex_worker.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -630,8 +706,12 @@ jobs:
         run: python scripts/check_rsx_fp_snap_cache.py
       - name: Prompt flip completion (GCM_FLIP_PROMPT, GCM_FLIP_AT_TAKE)
         run: python scripts/check_gcm_flip_prompt.py
+      - name: Frame submit wakes the FIFO walker (GCM_PUT_KICK)
+        run: python scripts/check_gcm_put_kick.py
       - name: Sleep spin clock reads (TSC path reads no QPC)
         run: python scripts/check_sys_timer_clock_reads.py
+      - name: Sound follows the output device chosen in Windows
+        run: python scripts/check_audio_output_follow.py
       - name: Full render-batch accounting and submission errors
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
