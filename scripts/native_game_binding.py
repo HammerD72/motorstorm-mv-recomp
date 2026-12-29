@@ -80,6 +80,10 @@ def share_frame_submit(selected):
 CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,
     '160e86cc7bf1b887a96e28831d6c6d71541c146d079e4a8bc1a1729b0b6b062a',
     'func_00202404', 'game_original_camera_location', 'motorstorm_camera_location')
+# AllocateRegion 0xC909E8 in unit 006 hands out all graphics memory (MS_MEMORY_GIVEN, src/motorstorm/graphics_memory.cpp).
+GRAPHICS_MEMORY = Contract(PRODUCTION.elf_sha256,
+    'e2e9c33d1bd013373ca987ac1a41025cc185130d37ad13612e480d3e73703be0',
+    'func_00C909E8', 'game_original_allocate_region', 'motorstorm_allocate_region')
 # Observers of the vehicle step rate (docs/research/VEHICLE_STEP_RATE.md).
 # Each wrapper counts one call and then runs the lifted function.
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
@@ -503,6 +507,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         + (PROGRAM_READ,)
+        + (GRAPHICS_MEMORY,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
     known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
     # Older observer copies used the same verified body without byte tracing.
@@ -723,6 +728,8 @@ def main():
         selected.append(CAMERA_SHAKE)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.frame_time:
+        selected.append(GRAPHICS_MEMORY)
     if args.frame_time:
         selected.append(STEER_WEIGHTS)
     if args.native_bind_auto:

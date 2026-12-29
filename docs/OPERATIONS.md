@@ -947,6 +947,34 @@ It is off by default and has no launcher flag; set it in the environment. Each b
 [native frame time](#native-frame-time) has it. See
 [the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).
 
+### Graphics memory with a new owner
+
+The renderer keeps the picture of a render target on the GPU and writes it to guest
+memory when a CPU access needs it there. The game takes all its graphics memory from one
+allocator, `AllocateRegion` (`0xC909E8`). A new block that meets an old one proves that
+the old one was freed. The hook in `src/motorstorm/graphics_memory.cpp` reports the old
+block to the renderer, which drops the targets that begin in it. It does not write their
+pictures, and it ends the marks of the pages that no live target touches. The game gets
+the new block after that. If the renderer knows nothing of the old block, the game does
+not wait. Else it waits until the renderer has read all published commands, but at most
+250 ms, and then until the current batch ends.
+
+Each build with the [native frame time](#native-frame-time) has the hook, and it is on.
+`MS_MEMORY_GIVEN=0` turns it off, for a comparison only. It has no launcher flag; set it in
+the environment. Then an old picture can land over the data of the next track, and each
+access of a page of an old target takes a slow way until the game ends. The second race of
+a session ran at 99 fps before this change and at 150 fps with it. In a local build with
+more changes, `0` brought the low frame rate back, and black triangles on the ground of
+that race too (two runs of each).
+
+Each old block that held a target prints a line, until 64 targets are gone:
+`[CPUSURFACE_GIVEN] block=<address> bytes=<n> targets=<n> pending=<n>`. `pending` counts
+the targets with a picture that was not in guest memory yet. When the renderer ends,
+`[CPUSURFACE_GIVEN] blocks=<n> targets=<n> pending=<n>` gives the sums. There `blocks` also
+counts old blocks that only looked as if they held a target. Game-free coverage:
+`scripts/check_graphics_memory.py` for the hook, `scripts/check_memory_owner.py` for the
+renderer, and `scripts/check_rsx_read_sync_edge.py` for the marks of the pages.
+
 ### Vehicle step log
 
 The game runs one Havok step for each frame. `HavokUpdate` (`0x4F0BF0`) takes
