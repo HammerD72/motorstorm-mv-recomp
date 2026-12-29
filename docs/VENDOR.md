@@ -6772,11 +6772,21 @@ it. A full pool replaces the target with the oldest stamp. When that is less
 than 512 batches ago, the pool grows. `[RTPOOL]` lines in the log give each
 growth and the replacements 1, 2, 4, 8 and so on.
 
+The growth has a limit: a pool with `RSX_RT_POOL_MB` MiB of targets (1024 by
+default) replaces its oldest target however young it is. One log line says so. A
+batch that uses the whole pool still gets a larger one. The bytes are those of the
+targets at the size of the game, without depth buffers. In our sessions of up to
+twelve races the pool grew from 16 to 128 targets and no further.
+
+A target that gets no memory from the driver has a log line now: `[D3D12] no memory
+for RT ...`, for the failures 1, 2, 4, 8 and so on. Its draws were lost without a
+word before.
+
 Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
 
 `scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
 and frames of four batches: 40 targets are made once. The old rule makes 40 in
-every frame. It rejects ten mutants.
+every frame. A pool of 16 MiB tests the limit. It rejects 18 mutants.
 
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 

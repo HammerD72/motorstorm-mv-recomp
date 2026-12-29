@@ -1,7 +1,8 @@
 """Render-target pool of the D3D12 backend: a full pool keeps the targets of the running frame (issue #551).
 
-Compiles the production off_rt_batch_begin, off_rt_pool_lru, off_rt_victim and
-off_rt_pool_log with an authored pool of the fields they read. The pool starts
+Compiles the production off_rt_batch_begin, off_rt_pool_lru, off_rt_pool_bytes,
+off_rt_pool_limit, off_rt_oldest, off_rt_victim and off_rt_pool_log with an
+authored pool of the fields they read. The pool starts
 full of the targets of earlier races. Then a race runs: each frame is several
 batches, and each batch uses its own targets.
 
@@ -10,10 +11,12 @@ batches, and each batch uses its own targets.
 2. Old targets are replaced before the pool grows, the oldest first.
 3. A pool whose targets are all recent grows. A target that the running batch
    uses is never replaced.
-4. RSX_RT_POOL_LRU=0 gives the old rule, and the old rule makes targets again in
+4. A pool with RSX_RT_POOL_MB MiB of targets replaces its oldest one and does not
+   grow, unless one batch uses the whole pool. A wrong value gives 1024.
+5. RSX_RT_POOL_LRU=0 gives the old rule, and the old rule makes targets again in
    every frame (the defect).
-5. Wiring: off_rt_get takes the slot from off_rt_victim, and render_frame starts
-   each batch with off_rt_batch_begin.
+6. Wiring: off_rt_get takes the slot from off_rt_victim, names a target that got
+   no memory, and render_frame starts each batch with off_rt_batch_begin.
 
 Mutants must fail. No GPU, no game data, no performance claim.
 Run: python scripts/check_rsx_rt_pool.py
@@ -33,10 +36,12 @@ HARNESS = r'''
 #include <string.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
-typedef struct { void* res; u32 off; int used; u64 last_batch; } OffRT;
+typedef struct { void* res; u32 off, w, h, dxgi; int used; u64 last_batch; } OffRT;
+enum { DXGI_FORMAT_R32G32B32A32_FLOAT = 2, DXGI_FORMAT_R16G16B16A16_FLOAT = 10, DXGI_FORMAT_R8G8B8A8_UNORM = 28 };
 static struct { OffRT* off_rt; int off_rt_cap; } s_d3d;
 @POOL@
 static int s_made, s_grown;
+static u32 s_w = 64, s_h = 64, s_format = DXGI_FORMAT_R8G8B8A8_UNORM;
 static int fail(const char* what, int value) { printf("%s (%d)\n", what, value); return 1; }
 
 static int find(u32 off)
@@ -67,6 +72,9 @@ static int get(u32 off)
         }
         s_d3d.off_rt[slot].res = &s_made;
         s_d3d.off_rt[slot].off = off;
+        s_d3d.off_rt[slot].w = s_w;
+        s_d3d.off_rt[slot].h = s_h;
+        s_d3d.off_rt[slot].dxgi = s_format;
         s_made++;
     }
     s_d3d.off_rt[slot].used = 1;
@@ -91,8 +99,38 @@ static void start(int cap)
     s_made = s_grown = 0;
 }
 
+/* RSX_RT_POOL_MB=16: a pool of 16 targets with 1 MiB each. `under` is what the pool needs of it to grow. */
+static int limited(u32 w, u32 h, u32 format, int grows, const char* what)
+{
+    s_w = w; s_h = h; s_format = format;
+    start(16);
+    for (u32 i = 0; i < 16; i++) batch(0x100u + i, 1);
+    batch(0x200u, 1);
+    if (s_grown != grows) return fail(what, s_grown);
+    if (!grows && (find(0x100u) >= 0 || find(0x101u) < 0)) return fail("not the oldest target was replaced", 0);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "limit")) {
+        if (limited(512, 512, DXGI_FORMAT_R8G8B8A8_UNORM, 0, "growth at the limit") ||
+            limited(512, 511, DXGI_FORMAT_R8G8B8A8_UNORM, 1, "no growth below the limit") ||
+            limited(256, 512, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, "8 bytes a texel") ||
+            limited(256, 256, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, "16 bytes a texel") ||
+            limited(256, 256, DXGI_FORMAT_R8G8B8A8_UNORM, 1, "4 bytes a texel")) return 1;
+        /* One batch needs more than the pool has. */
+        s_w = s_h = 512; s_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        start(16);
+        batch(0x100u, 17);
+        if (s_made != 17 || s_grown != 1) return fail("a batch over the whole pool at the limit", s_made);
+        printf("limit: the oldest target goes at 16 MiB, a batch over the whole pool still grows it\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "default")) {
+        if (off_rt_pool_limit() != 1024ull << 20) return fail("limit without a good value", (int)(off_rt_pool_limit() >> 20));
+        return 0;
+    }
     const int old_rule = argc > 1 && !strcmp(argv[1], "old");
     enum { CAP = 128, BATCHES = 4, EACH = 10 };
     /* The earlier races: every slot has a target, slot by slot older to newer. */
@@ -158,10 +196,9 @@ MUTANTS = [
     ('first-unused', 's_d3d.off_rt[i].last_batch < s_d3d.off_rt[slot].last_batch', '0'),
     ('newest', 's_d3d.off_rt[i].last_batch < s_d3d.off_rt[slot].last_batch',
      's_d3d.off_rt[i].last_batch > s_d3d.off_rt[slot].last_batch'),
-    ('no-age-limit', 's_off_rt_batch - s_d3d.off_rt[slot].last_batch < OFF_RT_KEEP_BATCHES) return -1;',
-     '0) return -1;'),
-    ('age-limit-off-by-one', '.last_batch < OFF_RT_KEEP_BATCHES) return -1;', '.last_batch <= OFF_RT_KEEP_BATCHES) return -1;'),
-    ('never-replaces', '    return slot;\n}\n/* One line', '    return -1;\n}\n/* One line'),
+    ('no-age-limit', 's_off_rt_batch - s_d3d.off_rt[slot].last_batch >= OFF_RT_KEEP_BATCHES) return slot;', '1) return slot;'),
+    ('age-limit-off-by-one', '.last_batch >= OFF_RT_KEEP_BATCHES) return slot;', '.last_batch > OFF_RT_KEEP_BATCHES) return slot;'),
+    ('never-replaces', '.last_batch >= OFF_RT_KEEP_BATCHES) return slot;', '.last_batch >= OFF_RT_KEEP_BATCHES) return -1;'),
     ('replaces-used', '        if (s_d3d.off_rt[i].used) continue;\n        if (!off_rt_pool_lru())', '        if (!off_rt_pool_lru())'),
     ('no-stamp', 's_d3d.off_rt[i].last_batch = s_off_rt_batch;', '(void)0;'),
     ('no-batch-count', '    s_off_rt_batch++;\n', ''),
@@ -172,6 +209,10 @@ def wiring(backend):
     get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
     if not re.search(r'slot = off_rt_victim\(\);\s*if \(slot < 0 && off_rt_grow\(\) < 0\)', get):
         return 'off_rt_get does not take the slot from off_rt_victim'
+    if 'slot = off_rt_oldest();' not in get:
+        return 'off_rt_get does not replace the oldest target when the pool cannot grow'
+    if not re.search(r'if \(FAILED\(created\)\) \{.*?no memory for RT.*?return -1;\s*\}', get, re.S):
+        return 'off_rt_get does not name a target that got no memory'
     frame = function(backend, 'static void render_frame(void)\n{')
     begin, pin = frame.find('off_rt_batch_begin();'), frame.find('int rt = off_rt_find(dr->rt_off);')
     if not 0 <= begin < pin:
@@ -181,14 +222,30 @@ def wiring(backend):
     return None
 
 
+# These must fail with RSX_RT_POOL_MB=16.
+LIMIT_MUTANTS = [
+    ('no-limit', 'if (off_rt_pool_bytes() < off_rt_pool_limit()) return -1;', 'return -1;'),
+    ('limit-off-by-one', 'off_rt_pool_bytes() < off_rt_pool_limit()', 'off_rt_pool_bytes() <= off_rt_pool_limit()'),
+    ('always-at-the-limit', 'if (off_rt_pool_bytes() < off_rt_pool_limit()) return -1;', ''),
+    ('limit-over-a-whole-batch', '    const int slot = off_rt_oldest();\n', '    int slot = off_rt_oldest(); if (slot < 0) slot = 0;\n'),
+    ('half-floats-as-4-bytes', 'DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u :\n                        r->dxgi', 'DXGI_FORMAT_R16G16B16A16_FLOAT ? 4u :\n                        r->dxgi'),
+    ('floats-as-4-bytes', 'DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : 4u;\n        if (r->res)', 'DXGI_FORMAT_R32G32B32A32_FLOAT ? 4u : 4u;\n        if (r->res)'),
+]
+
+
 WIRING_MUTANTS = [
+    ('wiring-no-oldest', 'slot = off_rt_oldest();   /* no larger pool */', 'slot = 0;'),
+    ('wiring-silent-failure', '"[D3D12] no memory for RT', '"[D3D12] RT'),
     ('wiring-no-victim', 'slot = off_rt_victim();', 'slot = 0;'),
     ('wiring-no-batch', '    off_rt_batch_begin();\n', ''),
 ]
 
 
-def run(exe, *args, lru='1'):
+def run(exe, *args, lru='1', mib=None):
     env = dict(os.environ, RSX_RT_POOL_LRU=lru)
+    env.pop('RSX_RT_POOL_MB', None)
+    if mib is not None:
+        env['RSX_RT_POOL_MB'] = mib
     return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=120, env=env)
 
 
@@ -212,14 +269,23 @@ def main():
             if r.returncode:
                 raise SystemExit(f'FAIL {args} RSX_RT_POOL_LRU={lru}:\n{r.stdout}{r.stderr}')
             print(r.stdout.strip())
+        r = run(exe, 'limit', mib='16')
+        if r.returncode:
+            raise SystemExit(f'FAIL limit:\n{r.stdout}{r.stderr}')
+        print(r.stdout.strip())
+        for mib in (None, '', '0', '-5', '12x', 'much', '65537', '99999999999999999999'):
+            r = run(exe, 'default', mib=mib)
+            if r.returncode or (('is not 1 to 65536' in r.stderr) != (mib is not None)):
+                raise SystemExit(f'FAIL RSX_RT_POOL_MB={mib!r}:\n{r.stdout}{r.stderr}')
         if run(exe, lru='0').returncode == 0:
             raise SystemExit('FAIL the old rule passes the new scenario')
-        for name, old, new in MUTANTS:
-            m = d / (name.replace('-', '_') + suffix)
-            build(cc, source(mutate(backend, old, new)), m, d)
-            if run(m).returncode == 0:
-                raise SystemExit(f'FAIL mutant {name} survived')
-            print(f'mutant {name} caught')
+        for mutants, args, mib in ((MUTANTS, (), None), (LIMIT_MUTANTS, ('limit',), '16')):
+            for name, old, new in mutants:
+                m = d / (name.replace('-', '_') + suffix)
+                build(cc, source(mutate(backend, old, new)), m, d)
+                if run(m, *args, mib=mib).returncode == 0:
+                    raise SystemExit(f'FAIL mutant {name} survived')
+                print(f'mutant {name} caught')
     print('PASS: a full render-target pool keeps the targets of the running frame')
 
 

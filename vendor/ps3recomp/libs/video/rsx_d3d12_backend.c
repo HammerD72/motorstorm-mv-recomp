@@ -6127,6 +6127,9 @@ static int off_rt_grow(void)
  * several times a frame (issue #551). The pool replaces the target that the
  * longest time no batch used, and only when that is OFF_RT_KEEP_BATCHES or
  * more batches ago. Else the pool grows.
+ * RSX_RT_POOL_MB=<MiB> (1024): a pool with that many bytes of targets replaces
+ * its oldest one instead, however young it is. A batch that uses the whole pool
+ * still gets a larger one.
  * RSX_RT_POOL_LRU=0: the first target that this batch does not use, as before. */
 #define OFF_RT_KEEP_BATCHES 512u
 static u64 s_off_rt_batch = 1;
@@ -6144,8 +6147,35 @@ static int off_rt_pool_lru(void)
     if (on < 0) { const char* e = getenv("RSX_RT_POOL_LRU"); on = !(e && !strcmp(e, "0")); }
     return on;
 }
-/* The slot to replace in a full pool, or -1: grow. */
-static int off_rt_victim(void)
+/* The bytes of the targets at the size of the game, without depth buffers and snapshots. */
+static u64 off_rt_pool_bytes(void)
+{
+    u64 bytes = 0;
+    for (int i = 0; i < s_d3d.off_rt_cap; i++) {
+        const OffRT* r = &s_d3d.off_rt[i];
+        const u32 bpp = r->dxgi == (u32)DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u :
+                        r->dxgi == (u32)DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : 4u;
+        if (r->res) bytes += (u64)r->w * r->h * bpp;
+    }
+    return bytes;
+}
+static u64 off_rt_pool_limit(void)
+{
+    static u64 mib = 0;
+    if (!mib) {
+        const char* e = getenv("RSX_RT_POOL_MB");
+        char* end = NULL;
+        mib = 1024;
+        if (e) {
+            const unsigned long value = strtoul(e, &end, 10);
+            if (*e >= '1' && *e <= '9' && !*end && value <= 65536ul) mib = value;
+            else fprintf(stderr, "[RTPOOL] RSX_RT_POOL_MB=%s is not 1 to 65536: %llu MiB\n", e, (unsigned long long)mib);
+        }
+    }
+    return mib << 20;
+}
+/* The target that the longest time no batch used, or -1: this batch uses all of them. */
+static int off_rt_oldest(void)
 {
     int slot = -1;
     for (int i = 0; i < s_d3d.off_rt_cap; i++) {
@@ -6153,8 +6183,20 @@ static int off_rt_victim(void)
         if (!off_rt_pool_lru()) return i;
         if (slot < 0 || s_d3d.off_rt[i].last_batch < s_d3d.off_rt[slot].last_batch) slot = i;
     }
-    if (slot >= 0 && off_rt_pool_lru() &&
-        s_off_rt_batch - s_d3d.off_rt[slot].last_batch < OFF_RT_KEEP_BATCHES) return -1;
+    return slot;
+}
+/* The slot to replace in a full pool, or -1: grow. */
+static int off_rt_victim(void)
+{
+    static int full = 0;
+    const int slot = off_rt_oldest();
+    if (slot < 0 || !off_rt_pool_lru() ||
+        s_off_rt_batch - s_d3d.off_rt[slot].last_batch >= OFF_RT_KEEP_BATCHES) return slot;
+    if (off_rt_pool_bytes() < off_rt_pool_limit()) return -1;
+    if (!full)
+        fprintf(stderr, "[RTPOOL] %d targets have %llu MiB, the limit (RSX_RT_POOL_MB): recent targets are replaced\n",
+                s_d3d.off_rt_cap, (unsigned long long)(off_rt_pool_bytes() >> 20));
+    full = 1;
     return slot;
 }
 /* One line for the replacements 1, 2, 4, 8 ..., and one for each growth. */
@@ -6208,9 +6250,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)
         if (slot < 0) {   /* the pool is full: replace a target or grow */
             slot = off_rt_victim();
             if (slot < 0 && off_rt_grow() < 0) {
-                /* No larger pool: any target that this batch does not use. */
-                for (int i = 0; i < s_d3d.off_rt_cap; i++)
-                    if (!s_d3d.off_rt[i].used) { slot = i; break; }
+                slot = off_rt_oldest();   /* no larger pool */
                 if (slot < 0) {
                     fprintf(stderr, "[D3D12] Cannot allocate RT 0x%08X (pool=%d)\n",
                             off, s_d3d.off_rt_cap);
@@ -6253,8 +6293,15 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)
             D3D12_RESOURCE_STATE_COPY_DEST, &cv,
             &IID_ID3D12Resource, (void**)&r->res);
     off_rt_changed();
-    if (FAILED(created))
+    if (FAILED(created)) {
+        static u64 failed = 0;
+        failed++;
+        if (!(failed & (failed - 1u)))
+            fprintf(stderr, "[D3D12] no memory for RT 0x%08X %ux%u fmt=%u (0x%08lX, %llu so far): its draws are lost, the pool has %llu MiB\n",
+                    off, w, h, (unsigned)want_fmt, (unsigned long)created, (unsigned long long)failed,
+                    (unsigned long long)(off_rt_pool_bytes() >> 20));
         return -1;
+    }
     r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt;
     off_rt_changed();
     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
