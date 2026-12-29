@@ -510,7 +510,9 @@ camera sees more at both sides, and the HUD and the menus keep their size in the
 middle. The game keeps beside the 16:9 page of a menu or of the HUD what waits
 for its turn (tickets, medals, lists, numbers). A wider picture would show it, so
 an object or a text that lies beside the page as a whole is not drawn. The dark
-bars of the menus reach the edges of the picture.
+bars of the menus reach the edges of the picture. The films of the menus and of the
+start fill the width in their own shape and lose a part above and below
+(`src/motorstorm/film_shape.h`, in the wrapper of `MS_VIDEO_PACE`).
 On a narrower one the game does what it does on a television of 4:3: the
 menus stay 16:9 between black bars, the race fills the picture, and below 1.4
 the HUD has a layout of its own, chosen when the race loads. RESOLUTION counts
