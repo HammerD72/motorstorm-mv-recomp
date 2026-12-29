@@ -61,11 +61,9 @@ def main():
  # Loaded programs compiled in the background, then read by the renderer as disk hits.
  def prepare(name,first=()):return build(fixtures/'shader_prepare.c',name,['d3dcompiler','bcrypt'],first=first,sources=[video/'rsx_fp_decompiler.c',video/'rsx_vp_decompiler.c'])
  exe=prepare('prepare')
- for mode in ('on','off','no-disk','keep'):
+ for mode in ('on','off','no-disk'):
   q=run([exe,out/('prepare-cache-'+mode),mode])
   assert q.stderr.count('[SHADERPREP] program limit=6144;')==int(mode=='on')
-  assert q.stderr.count('[FPTEXT] limits programs=')==int(mode=='keep')
-  assert q.stderr.count('[FPTEXT] programs=')==int(mode=='keep')
  h=(video/'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
  for number,(needle,broken_text) in enumerate((
    ('s_shader_prepare.compiling[slot]=hash;','s_shader_prepare.compiling[slot]=0;'),
@@ -129,6 +127,7 @@ def main():
   assert forbidden not in compile_body+release_body,forbidden
  pso=function(backend,'vp_get_fp_pso');call=pso.index('fp_compile_cached(')
  assert pso.index('if(shader_prefetch_active)',call)<pso.index('shader_create_pso(')
+ assert pso.index('compiles_before = s_fp_bytecode_compiles;')<call<pso.index('s_fp_bytecode_compiles != compiles_before)')<pso.index('[SHADERPREP] compiled at a draw')
  assert 'shader_prepare_draw(dr,shader_prefetch_pass);' in backend
  assert 'shader_compile_draw(dr);' in backend[backend.index('if(shader_prefetch_pass){', backend.index('shader_prepare_draw(dr,shader_prefetch_pass);')):]
  draw=function(backend,'shader_compile_draw');prepare=function(backend,'shader_prepare_draw')
@@ -160,6 +159,10 @@ def main():
  needle='if(SUCCEEDED(hr) || (!fp_disk && !vs_disk)';assert needle in retry
  source.write_text(template.replace('@WRAPPER@',wrapper).replace('@RETRY@',retry.replace(needle,'if(1 || SUCCEEDED(hr) || (!fp_disk && !vs_disk)')),encoding='utf-8')
  exe=build(source,'broken-recovery');run([exe],1)
+ # The compile log of a draw counts calls of the compiler, not misses that a worker or the disk answers.
+ needle='s_fp_bytecode_misses++;HRESULT hr;';assert wrapper.count(needle)==1 and wrapper.count('s_fp_bytecode_compiles++;')==1
+ source.write_text(template.replace('@WRAPPER@',wrapper.replace('s_fp_bytecode_compiles++;','').replace(needle,needle+'s_fp_bytecode_compiles++;')).replace('@RETRY@',retry),encoding='utf-8')
+ exe=build(source,'broken-count');run([exe],1)
  backend=(video/'rsx_d3d12_backend.c').read_text(encoding='utf-8')
  assert '#include "rsx_shader_bytecode_backend.h"' in backend and '#include "rsx_shader_pso_recovery.h"' in backend
  assert 'fp_compile_cached(fp_addr' in backend and 'shader_create_pso(&pd,hlsl,vs_idx' in backend

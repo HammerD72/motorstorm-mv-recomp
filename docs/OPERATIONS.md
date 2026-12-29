@@ -904,6 +904,46 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
+### Race camera by the time of the race
+
+`python scripts/run.py --camera-follow-time 1` (`MS_CAMERA_FOLLOW_TIME=1`, off by
+default) shortens the camera step above 30 FPS. At 30 FPS or below, the camera
+still takes one console step per picture. It does not catch up after a long frame.
+
+`CameraSystem::UpdateFinalChaseCamera` (`0x20AD84`) hangs the camera on two springs
+and moves them by 1/60 s in each call. It has no time in it, and the vehicle moves by
+the step of the race. At 60 FPS the springs are twice as fast as on the console, so
+the camera stands in another place. With uneven frames the distance to the vehicle
+jumps from frame to frame, and the view jitters. More numbers count per call: the way
+out of a collision of the camera and back (0.1 m and 1 m), the filter of the speed
+(0.05), and the camera of a crash (0.2 and 0.1). The wrappers of `UpdateCameraVehicle`
+(`0x216F1C`) and `UpdateFixedCamera` (`0x20E808`) in `src/motorstorm/camera_follow.cpp`
+give these numbers the value for the last step of T1, call the original and put the old
+values back. In a pause T1 has no step, and the camera moves by the real-time timer.
+
+With `MS_FRAME_TIME_LOG=1`, look in `native.err` after `[dt5] countdown end` for
+`[camera-follow] vehicle t1_frames=0.500010` or a `fixed` line. The value is the
+T1 step in console frames. Each camera logs its first short T1 step and every
+30th short step after that, up to 256 lines per camera per process. The count
+does not reset at GO. No line after GO means the test is inconclusive.
+The wrapper logs after the original call returns and it restores the old
+values. A `fixed` line does not show whether the eye moved. Nested calls,
+pauses, exceptions and steps that need no change produce no line.
+
+The view from a bike or an ATV moves the eye by 0.43 of its way per call: 0.43 m at
+30 m/s on the console, and 0.21 m at 60 FPS. The offset gets the way per 1/30 s.
+
+The camera uses at most 1/30 s of race time per picture at normal speed. The first
+spring becomes unstable at about 1.33 console frames per step. With this limit, the
+camera can stay farther from the vehicle at low frame rates. In the four-second
+weave test, the largest difference in camera position relative to the vehicle was
+1.088 m at 15 FPS and 0.654 m at 20 FPS compared with 30 FPS. These are test
+values on one axis, not distances measured in a race.
+
+`scripts/check_camera_follow.py` lets a vehicle weave for 4 s and a bike brake at 15,
+20, 30, 60 and 175 FPS and at uneven frame times, and compares the camera with the
+console.
+
 ### Native vehicle batch verify
 
 `--vehicle-batch {0,verify}` enables shadow verification of standalone host
@@ -998,6 +1038,29 @@ Any other value than `1` keeps the grid off.
 and the launcher lines.
 
 Measured result: none. No run yet.
+
+### Wake the FIFO walker at the frame submit
+
+The present thread walks the FIFO and sleeps in slices of 1 ms between two
+drains. The title builds a frame in its own command buffer. At the end of the
+frame `0xC8F9F0` links that buffer into the ring and stores `put`, once per
+frame. The store signals nothing, so the walker starts up to 1 ms late. The
+title waits for the frame before it, so this delay also reaches the main thread.
+
+`scripts/run.py --put-kick` sets `GCM_PUT_KICK=1`:
+
+- A hook on `0xC8F9F0` (`src/motorstorm/frame_submit.cpp`) signals the kick
+  event of the walker after the store.
+- After a present the walker does not sleep when the next frame is in the FIFO
+  already.
+
+The option needs a build with `--frame-time` (the default). The default is off.
+The slice of 1 ms stays: it covers a store of `put` from any other place.
+
+The `[gcm-put-kick]` line gives the number of successful signals (`kicks`)
+and wakes on the shared event (`waits`). Other threads can signal this event.
+`python scripts/check_gcm_put_kick.py` checks both parts and the order of the
+submit, the FIFO fault log and the wake.
 
 ### Minimum flip interval at the take (issue 430)
 

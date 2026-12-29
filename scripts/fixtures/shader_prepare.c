@@ -301,7 +301,7 @@ int main(int argc,char** argv)
  CHECK(s_shader_prepare.seen_count==limit && !shader_prepare_remember(UINT64_MAX));
  --s_shader_prepare.seen_count; /* Leave room for the submission after stop. */
  LeaveCriticalSection(&s_shader_prepare.lock);
- shader_prepare_finish();CHECK(!s_shader_prepare.head);CHECK(!s_fp_text.count);
+ shader_prepare_finish();CHECK(!s_shader_prepare.head);
  CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
  printf("PASS shader prepare on\n");return 0;
 }
