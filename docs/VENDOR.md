@@ -3154,7 +3154,9 @@ the original failed audit is retained. The same one-line change is curated here.
 ## Compile shader programs during loading (#598)
 
 Fork `review/prepare-598` carries the shader workers in `659ab57c` and
-`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
+`3fc9f615`. Revision `3a30732c` keeps the color clamp and raw register moves.
+It counts compiler calls at a draw, not results from disk or a worker.
+`RSX_SHADER_PREPARE=1` sends copies of the programs to the
 workers. With any setting, only sampled texture units affect the cube,
 volume, texel and alias inputs. The key of a pipeline names the units whose
 texel coordinates are scaled, because two units can hold textures of one size.

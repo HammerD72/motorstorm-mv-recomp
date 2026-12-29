@@ -135,6 +135,10 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# The shader loader hands fragment programs to the renderer before their first draw.
+PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
+    'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
+    'func_007A8B58', 'game_original_program_read', 'motorstorm_program_read')
 # Each update of the race lets the game's AI take the player's vehicle (MS_AI_DRIVE).
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
