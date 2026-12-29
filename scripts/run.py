@@ -76,7 +76,6 @@ def main():
     ap.add_argument('--job-capture-execution-pc',type=lambda value:int(value,0),action='append',default=[],help='Retain execution events matching a raw source or target SPU PC; repeat up to 32 times')
     ap.add_argument('--native-pcm-cubic',choices=('0','shadow','1'),default='0',help='Explicit verified PCM DSP mode; requires matching native-enabled build')
     ap.add_argument('--native-particle-collisions',choices=('0','shadow','1'),default='0',help='Explicit particle-box collision mode; requires matching native-enabled build')
-    ap.add_argument('--particle-box-reject',choices=('0','shadow','1'),default='0',help='Pre-test of the lifted particle-box loop: 1 skips records that certainly miss the box, shadow compares; requires a --native-particle-collisions build')
     ap.add_argument('--native-particle-random',choices=('0','shadow','1'),default='0',help='Explicit particle random generator mode; requires matching native-enabled build')
     ap.add_argument('--native-vehicle-update',choices=('0','shadow','1'),default='0',help='Explicit vehicle update mode; requires matching native-enabled build')
     ap.add_argument('--native-particle-kernel',choices=('0','shadow','1'),default='0',help='Explicit particle command kernel mode; requires matching native-enabled build')
@@ -266,13 +265,6 @@ def main():
             identity=admitted['build_identity']
             if not identity.get(flag) or identity.get('sha256') != admitted['exe_sha256']:
                 raise SystemExit(f'{description} mode requires a matching --{flag.replace("_","-")} build; no process launched')
-    if args.particle_box_reject != '0':
-        # The pre-test lives in the wrapper that the particle-box collision build puts around the lifted loop.
-        if args.native_particle_collisions != '0':
-            raise SystemExit('Select either --particle-box-reject or --native-particle-collisions, not both; no process launched')
-        identity=admitted['build_identity']
-        if not identity.get('native_particle_collisions') or identity.get('sha256') != admitted['exe_sha256']:
-            raise SystemExit('Particle-box pre-test requires a matching --native-particle-collisions build; no process launched')
     if args.depth_observer:
         identity=admitted['build_identity']
         if not identity.get('depth_observer') or identity.get('sha256') != hashlib.sha256(exe.read_bytes()).hexdigest():
@@ -347,7 +339,6 @@ def main():
     env['MS_NATIVE_PCM_CUBIC']=args.native_pcm_cubic
     env['MS_NATIVE_PARTICLE_THRESHOLDS']=args.native_particle_thresholds
     env['MS_NATIVE_PARTICLE_COLLISIONS']=args.native_particle_collisions
-    env['MS_PARTICLE_BOX_REJECT']=args.particle_box_reject
     env['MS_NATIVE_VEHICLE_UPDATE']=args.native_vehicle_update
     env['MS_NATIVE_PARTICLE_KERNEL']=args.native_particle_kernel
     env['MS_NATIVE_PVS']=args.native_pvs
