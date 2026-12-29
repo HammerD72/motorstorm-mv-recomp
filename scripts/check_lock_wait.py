@@ -88,7 +88,7 @@ MUTANTS = (
      'the unlock does not wake the parked waiter'),
     ('lock-waiter-uncounted', COH_SRC,
      '                _InterlockedIncrement(&g_lockline_ctl[0]);\n', '', 1,
-     'the waiter does not count itself, so the unlock does not wake'),
+     'the waiter skips the increment but still decrements the count'),
     ('lock-observe-at-wait', COH_SRC,
      '                if (!WaitOnAddress((volatile VOID*)&g_lockline, &observed, sizeof(observed), SPU_COH_LOCK_WAIT_MS))',
      '                observed = g_lockline;\n'
@@ -416,6 +416,9 @@ static void test_lock_release_before_wait(void)
     g_hook_point = SPU_COH_HOOK_LOCK_BEFORE_WAIT;
     HANDLE t = start_waiter(&w, KIND_LOCK, NULL, waiter_main);
     CHECK(WaitForSingleObject(g_hook_at, 10000) == WAIT_OBJECT_0);
+    /* A missing increment can leave a negative count after a wait.
+     * The unlock still wakes on a nonzero count. Check the count directly. */
+    CHECK(g_lockline_ctl[0] == 1);
     spu_lockline_unlock();            /* its wake reaches nobody: the waiter is not in its wait */
     spu_lockline_lock();              /* the lock is taken again: the waiter parks on a held lock */
     SetEvent(g_hook_go);
@@ -426,6 +429,7 @@ static void test_lock_release_before_wait(void)
     reset_hooks();
     spu_coh_wait_stat s1 = stat_now();
     double lat = w.got - t_unlock;
+    CHECK(g_lockline_ctl[0] == 0);
     printf("  release and re-lock before the wait: acquire %.2f ms after the second unlock\n", lat);
     CHECK(lat <= WAKE_MS);
     CHECK(s1.lock_timeouts == s0.lock_timeouts);
@@ -802,6 +806,8 @@ def build_and_run(cc, env, out, label, paths, coh_text, sync_text, hooks, run_en
     if built.returncode != 0:
         raise SystemExit(f'Build failed for {label}:\n{built.stdout}\n{built.stderr}')
     child_env = dict(os.environ)
+    for switch in OFF_ENV:
+        child_env.pop(switch, None)
     child_env.update(run_env)
     ran = subprocess.run([str(exe)], cwd=folder, env=child_env, capture_output=True, text=True, timeout=120)
     (folder / 'run.log').write_text(ran.stdout + ran.stderr, encoding='utf-8')
@@ -872,7 +878,9 @@ def main():
             sync_text = apply_mutant(sync_base, old, new, count, name)
         rc, stdout, stderr = build_and_run(cc, env, out, 'mutant-' + name, paths, coh_text, sync_text, True, {})
         # A mutant is dead when a named assertion fails. A crash alone is not a kill.
-        first_fail = next((ln for ln in stderr.splitlines() if ln.startswith('FAIL:')), '')
+        # A timeout under contention does not prove that the waiter count is wrong.
+        required = 'g_lockline_ctl[0] == 1' if name == 'lock-waiter-uncounted' else ''
+        first_fail = next((ln for ln in stderr.splitlines() if ln.startswith('FAIL:') and required in ln), '')
         killed = rc != 0 and first_fail != ''
         report['mutants'][name] = {'killed': killed, 'why': why, 'returncode': rc, 'first_fail': first_fail}
         print(f'mutant/{name}: {"KILLED" if killed else "SURVIVED"} ({why}; {first_fail})')
