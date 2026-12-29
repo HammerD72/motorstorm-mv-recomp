@@ -179,7 +179,7 @@ static void own_text(unsigned instructions,const void* bytecode,size_t count)
 {
  u32 bytes=0;program(instructions,1,1);const char* source=renderer_text();
  rsx_fp_text_key key={rsx_fp_structural_hash_sized(code,sizeof code,0,&bytes),0,0x440u,0};
- fp_text_keep(&key,code,bytes,source,(int)instructions,0,bytecode,count);
+ fp_text_keep(&key,code,bytes,source,(int)instructions,0,bytecode,count,NULL);
 }
 static void kept_texts(void)
 {
@@ -301,7 +301,7 @@ int main(int argc,char** argv)
  CHECK(s_shader_prepare.seen_count==limit && !shader_prepare_remember(UINT64_MAX));
  --s_shader_prepare.seen_count; /* Leave room for the submission after stop. */
  LeaveCriticalSection(&s_shader_prepare.lock);
- shader_prepare_finish();CHECK(!s_shader_prepare.head);
+ shader_prepare_finish();CHECK(!s_shader_prepare.head);CHECK(!s_fp_text.count);
  CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
  printf("PASS shader prepare on\n");return 0;
 }

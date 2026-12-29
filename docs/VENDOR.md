@@ -3191,12 +3191,14 @@ walk creates PSOs before command replay. Real FXC/worker tests and an authored
 owner/device spy cover the coordinator; native acceptance remains separate.
 
 ## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
-+
-+Fork `review/text-609` carries the load workers from #598 and the text
-+store in `b44f5e35`. Commits `7533764e` and `c85f4297` set the worker
-+count after startup and limit the renderer wait. Commit `14a4e216`
-+keeps late bytecode inside the same 96 MiB limit as the text. No race
-+time is available for this version.
+
+Fork `review/text-609-join` at `d090a7c684205e9fe06503dc92ec193de999a19e`
+combines the load workers from #598 (`3a30732c`) with HammerD72's text store
+from #609 (`04113a3c9`), joined in `c4839af9`. The workers publish their count
+after startup. The renderer limits its wait. Late bytecode shares the 96 MiB
+limit with the text. A draw that uses saved bytecode does not count as a
+compiler call. A refused fragment program leaves the text store, the shader
+cache and the disk file.
 
 New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
 `rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and

@@ -49,7 +49,7 @@ def source_checks(source):
     # A kept text has its mask from the same function; one that is edited here is read again.
     assert 'key.sampler_mask = plain && fp_text_mode() ? kept_mask : rsx_guest_sampler_mask(hlsl);' in pso
     assert 'kept_mask = rsx_guest_sampler_mask(hlsl);' in pso
-    assert 'rsx_guest_sampler_mask(again) != kept_mask' in pso
+    # The stale-mask draw in check_shader_pipeline checks repair and reuse.
     prepare = (VIDEO / 'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
     assert 'mask=rsx_guest_sampler_mask(hlsl)' in prepare
     assert 'guest_sampler_note_mask(key.ucode_hash, key.sampler_mask);' in pso
