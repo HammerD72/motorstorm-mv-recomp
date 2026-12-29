@@ -272,6 +272,8 @@ jobs:
         run: python scripts/check_rsx_idx_strip.py
       - name: Named SPU extraction identities and rejections
         run: python scripts/check_spu_named_extract.py
+      - name: AI drivers steer at the pace of the console
+        run: python scripts/check_ai_steering.py
       - name: Actual VP upload capacity preservation
         run: python scripts/check_rsx_vp_upload.py
       - name: Actual raw vertex fetch stage D0 regression
@@ -624,6 +626,8 @@ jobs:
         run: python scripts/check_rsx_idx_strip.py
       - name: Named SPU extraction identities and rejections
         run: python scripts/check_spu_named_extract.py
+      - name: AI drivers steer at the pace of the console
+        run: python scripts/check_ai_steering.py
       - name: Actual VP upload capacity preservation
         run: python scripts/check_rsx_vp_upload.py
       - name: Actual raw vertex fetch stage D0 regression
