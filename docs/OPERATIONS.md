@@ -459,15 +459,26 @@ wall gives a much lower load than one that drives in the pack.
 Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
 build` binds the frame time natives. `--no-frame-time` builds the base arm
 without them. The build sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified
-production ELF. It binds two lifted functions through the existing native
-binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`) and
-`ApplicationProcessing` (`0x11238`). Build identity records the flag
+production ELF. It binds three lifted functions through the existing native
+binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`),
+`ApplicationProcessing` (`0x11238`) and `VideoPlayer::Render` (`0x2644D0`). Build identity records the flag
 `frame_time` and the binding manifest.
 
 The two wrappers are handwritten replacement code. They are not bit-identical
 to the guest code. The rule for such code is one tracked folder:
 `src/motorstorm/`, the folder of the menu boot native. The file is
 `src/motorstorm/frame_time.cpp`.
+
+`MS_VIDEO_PACE=1` is the default of that build
+(`src/motorstorm/video_pace.cpp`). `VideoPlayer::Render` shows a new picture
+of the menu and intro videos at every second call and reads no clock, so their
+speed is right at 60 fps only. Without the frame cap the videos run too fast:
+87.5 pictures a second at 175 fps. The wrapper sets the byte that
+selects a new picture by the clock, 29.97 times a second for each player, the
+picture rate of the videos. `0` leaves the byte to the title.
+`MS_VIDEO_PACE_LOG=1` prints the calls and the calls with a picture once per
+second. The switch does not depend on `MS_FRAME_TIME`.
+The PAL intro has 25 pictures a second and is held at 29.97.
 
 `MS_FRAME_TIME=1` is the default of that build. It enables the three changes.
 `MS_FRAME_TIME=0` calls only the original function in each wrapper. One
@@ -541,6 +552,52 @@ executable then holds both arms of an A/B test.
   takes 0.67 s at 45 FPS and 0.5 s at 60 FPS. With the frame time in the word
   the ramp takes 1.0 s of game time at each frame rate, plus less than one
   frame.
+- Mud and dust on the camera lens. `CameraSplats::Update` (`0x1E1B28`) makes
+  them older by one step per call, and `MotorStormRender::viewRenderWorld` calls
+  it once per frame. A spot of dust lives 150 calls, the amount of mud falls by
+  0.007 per call, and the picture of the mud runs and fades once per call. The
+  wrapper in `src/motorstorm/screen_mud.cpp` calls the original 30 times per
+  second, the rate of the console, on the real-time timer T3
+  (`GlobalVars + 0x98`). A frame of 1/30 s or more calls it each time, so
+  nothing changes at 30 FPS. In the frames between two calls the pictures of the
+  mud stay. The spots of dust are drawn again, as old as they are: the game
+  paints them on the small picture of the particles, which each frame draws anew,
+  so they would flicker. A camera cut calls the function at once: that call empties the
+  lens. `MS_SCREEN_MUD=0` (launcher `--screen-mud 0`) and `MS_FRAME_TIME=0` call
+  it in each frame. `MS_SCREEN_MUD_LOG=1` prints `[screen-mud] steps=<n> ms=<n>`
+  once per second of that timer while the race draws: the steps of the lens in
+  that second and its length in milliseconds. The steps are 30 at each frame
+  rate. With the wrapper off they are the frames.
+  - Measured in races on The Mudpool, from the full amount of mud (0.91) to
+    none: 1.00 s (132 frames) without the wrapper, 4.33 s and 4.34 s (563 and
+    560 frames) with it, and 4.38 s (130 frames) in a race at 30 FPS.
+  - The dust and mud in the air need no change. `ParticleSystem` works with the
+    time step of T1. At 30 and at about 150 FPS the oldest dust at the start on
+    Grizzly was 5.6 s old, with about the same number of particles.
+- Parts that count their calls. Some functions of the game use the number of
+  their calls as time. `src/motorstorm/console_frames.cpp` gives each object 30
+  counted calls per second on T3, with the rules of the lens above. In between
+  the function does not run, or it runs and its counter goes back:
+
+  | Function | What it counts | Between two counted calls |
+  |---|---|---|
+  | `VehicleComponent::AmbientSplat` (`0x320780`) | One new spot of mud on a vehicle per call | Does not run |
+  | `VehicleMud::Render` (`0x6E3474`) | Draws the new mud and dents of a vehicle on the six sides of its mud map. In every 32nd frame it takes some mud off. | Does not run. The vehicles take turns. The counted calls take the place of the frames, so all vehicles lose mud at the same rate at a steady 60 or 120 FPS too. |
+  | `VehicleComponent::onMsgUpdate` (`0x3373CC`) | The strong start of a boost lasts 30 calls. The blur of a boost comes and goes by a fixed amount per call. | Runs. Counter and blur stay. |
+  | `GagActionDamage::Update` (`0x198A90`) | One hit on an AI vehicle per call | Does not run |
+  | `GameVehicleSystem::LogicUpdate` (`0x651E04`) | The length of a constraint between two vehicles | Does not run |
+  | `VehicleComponent::onMsgGetGhostedFlash` (`0x321438`) | The blinking of a vehicle after a reset | Same answer |
+  | `OsdSystemComponent::UpdateTemperatureGauge` (`0x4BFA60`) | The shake of the boost gauge | Same place |
+  | `OsdSystemComponent::DisplayBloomFlash` (`0x4BFCB8`) | A flash of 16 calls | Same step |
+  | `GagActionOnStartLine::revEngine` (`0x1AF474`) | The recorded pedal of the AI at the start line | Same value |
+  | `GagActionOnStartLine::Update` (`0x1AF7CC`), `GagActionLockWheels::Update` (`0x1A83F0`), `GagActionIndecision::UpdateTime` (`0x1A6B50`) | The length of the action | Counter stays |
+  | `GagActionStayInverted::Update` (`0x1D13C8`) | More than 120 calls on the roof | Counter stays |
+
+  `MS_CONSOLE_FRAMES=0` (launcher `--console-frames 0`) and `MS_FRAME_TIME=0`
+  count each call. `MS_CONSOLE_FRAMES_LOG=1` writes a `[pace]` line every 10
+  seconds with the counted calls and all calls of each part.
+  `python scripts/check_console_frames.py` checks how long each part lasts at
+  seven frame rates.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
@@ -782,6 +839,40 @@ The log reads guest memory and writes none.
 store rule of the full rate, the log lines with and without an action, and the
 switch values. Mutants of each rule must fail.
 
+### Camera shake by the time of the race
+
+`python scripts/run.py --camera-shake-time 1` (`MS_CAMERA_SHAKE_TIME=1`, off by
+default) lets the camera shake at the speed of the console at each frame rate.
+The launcher requires a matching `--frame-time` build with the camera shake binding.
+
+`CameraShake::Update` (`0x1DDF7C`) runs once per frame and has no time in it. Each
+call moves four phases by a fixed angle, takes 0.3 of the way from the strength to
+the impact, and lets the impact and the daze of a crash decay. At 60 FPS the camera
+shakes twice as fast as at 30 FPS, and for half as long. The wrapper in
+`src/motorstorm/camera_shake.cpp` gives each number the change that the last step
+of T1 holds, in frames of the console. In the slow motion of a crash a frame of the
+console holds less time of the race, and the shake goes on per frame, as on the
+console. The picture shows the last sample of the step. A pause keeps the last
+picture and all shake values. A camera without a vehicle keeps all its numbers.
+The camera only draws. No force or race result depends on it.
+
+Two rules apply when race time advances:
+
+- If the step differs from one console frame by less than 0.001 frame, the
+  original runs without changes. This includes a normal step at 30 FPS.
+- Other steps remove their share of the daze. T1 counts whole microseconds of
+  race time. If less than one T1 microsecond of daze remains, the daze ends.
+
+For example, at one fifth speed, a single 6,665 microsecond step counts as one
+frame. Two steps of 3,333 and 3,332 microseconds do not round to a full frame.
+For a daze that lasts one frame, these two steps leave some daze.
+
+`scripts/check_camera_shake.py` compares 0.4 s of a crash with 12 frames of the
+console at 15, 20, 30, 60 and 175 FPS and at uneven frame times. A stall counts as
+three frames. It also compares one call that holds three frames of the console,
+and two half steps, with three calls and one call of the game on a second object:
+the picture, the four phases, the strength, the impact and the daze must agree.
+
 ### Havok worker threads
 
 The game starts two PPU threads for the Havok step. Each thread name is
@@ -821,6 +912,15 @@ of two workers.
 The hook does not change the step order, the substeps, or the stack size of a
 thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
 lines, the registration, the hook and the lifted body.
+
+### Order of the Havok islands
+
+`MS_HAVOK_LARGE_FIRST=1` sends the first job of an island to the back of the queue
+if an earlier island in the step has more constraints. This does not guarantee start order.
+`[havok-queue]` logs the first job sent to the back and each 1024th such job.
+It is off by default and has no launcher flag; set it in the environment. Each build with the
+[native frame time](#native-frame-time) has it. See
+[the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).
 
 ### Vehicle step log
 
@@ -874,6 +974,33 @@ the measured table of `docs/research/FRAME_RATE.md`.
 `python scripts/check_vehicle_step_log.py` checks the launcher lines, the
 registration, the hook and the lifted bodies.
 
+### Lean of the rider by the time of the race
+
+`python scripts/run.py --rider-lean-time 1` (`MS_RIDER_LEAN_TIME=1`, off by
+default) lets the rider lean at the speed of the console at each frame rate.
+The launcher requires a `--frame-time` build with a verified binding for
+`Character::UpdateSteerWeights`. Otherwise it stops before launch.
+
+`Character::UpdateSteerWeights` (`0x232BDC`) runs once per frame and has no time in
+it. Each call moves the two weights of the lean poses by 0.05 of the way to the
+wanted lean, and by 0.065 on a vehicle with a steering wheel or a bar. Without
+the wrapper, the time constants at 30 FPS are about 650 ms and 496 ms,
+respectively. At 60 FPS they drop to 325 ms and 248 ms. The wrapper in
+`src/motorstorm/rider_lean.cpp` gives the weights the change that the last step of
+T1 holds, in frames of the console. The function hands its result to the
+animations, so the wrapper calls it twice: the first call shows the lean that the
+game wants. A step of 1/30 s calls the original once with no change, so nothing
+changes at 30 FPS. A step without race time does not call it: the game tests both
+weights against exact zero to set the byte of the pose, and a second call on the
+weights that hold the lean can set that byte in float rounding. The weights choose
+the pose of the rider. No force on the vehicle reads them.
+
+`scripts/check_rider_lean.py` compares 0.4 s of a lean with 12 frames of the
+console at 15, 20, 30, 60 and 175 FPS and at uneven frame times, for each kind of
+vehicle. A stall counts as at most three console frames, even in slow motion.
+A step of zero time keeps both weights,
+the byte of the pose and the pose of the animations bit by bit.
+
 ### Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main
@@ -903,6 +1030,46 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
+
+### Race camera by the time of the race
+
+`python scripts/run.py --camera-follow-time 1` (`MS_CAMERA_FOLLOW_TIME=1`, off by
+default) shortens the camera step above 30 FPS. At 30 FPS or below, the camera
+still takes one console step per picture. It does not catch up after a long frame.
+
+`CameraSystem::UpdateFinalChaseCamera` (`0x20AD84`) hangs the camera on two springs
+and moves them by 1/60 s in each call. It has no time in it, and the vehicle moves by
+the step of the race. At 60 FPS the springs are twice as fast as on the console, so
+the camera stands in another place. With uneven frames the distance to the vehicle
+jumps from frame to frame, and the view jitters. More numbers count per call: the way
+out of a collision of the camera and back (0.1 m and 1 m), the filter of the speed
+(0.05), and the camera of a crash (0.2 and 0.1). The wrappers of `UpdateCameraVehicle`
+(`0x216F1C`) and `UpdateFixedCamera` (`0x20E808`) in `src/motorstorm/camera_follow.cpp`
+give these numbers the value for the last step of T1, call the original and put the old
+values back. In a pause T1 has no step, and the camera moves by the real-time timer.
+
+With `MS_FRAME_TIME_LOG=1`, look in `native.err` after `[dt5] countdown end` for
+`[camera-follow] vehicle t1_frames=0.500010` or a `fixed` line. The value is the
+T1 step in console frames. Each camera logs its first short T1 step and every
+30th short step after that, up to 256 lines per camera per process. The count
+does not reset at GO. No line after GO means the test is inconclusive.
+The wrapper logs after the original call returns and it restores the old
+values. A `fixed` line does not show whether the eye moved. Nested calls,
+pauses, exceptions and steps that need no change produce no line.
+
+The view from a bike or an ATV moves the eye by 0.43 of its way per call: 0.43 m at
+30 m/s on the console, and 0.21 m at 60 FPS. The offset gets the way per 1/30 s.
+
+The camera uses at most 1/30 s of race time per picture at normal speed. The first
+spring becomes unstable at about 1.33 console frames per step. With this limit, the
+camera can stay farther from the vehicle at low frame rates. In the four-second
+weave test, the largest difference in camera position relative to the vehicle was
+1.088 m at 15 FPS and 0.654 m at 20 FPS compared with 30 FPS. These are test
+values on one axis, not distances measured in a race.
+
+`scripts/check_camera_follow.py` lets a vehicle weave for 4 s and a bike brake at 15,
+20, 30, 60 and 175 FPS and at uneven frame times, and compares the camera with the
+console.
 
 ### Native vehicle batch verify
 
@@ -957,6 +1124,32 @@ digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
 `--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
 present. The lifted part also compiles the adapter with the real header.
 
+### Camera on a path by time
+
+`python scripts/run.py --camera-path-time 1` (`MS_CAMERA_PATH_TIME=1`, off by
+default) adjusts the flight over the track before a race. The launcher requires a
+`--frame-time` build with the verified camera location binding. If you also use
+`--camera-follow-time 1`, the build needs both follow bindings too.
+Set `MS_FRAME_TIME_LOG=1` to see the first positive partial step that the hook
+reads back from the path. The `[camera-path]` line in `native.err` gives the
+clock (`T1` or `T3`), the original place (`moved`) and the new place (`applied`).
+
+`CameraSystem::Update` (`0x217168`) adds 1 to the place on the path in each call and
+has no time in it: 30 places per second at 30 FPS, 60 at 60 FPS. The game blends
+between two places. `hkCamLocator::GetLocationAndOrientation` (`0x202404`) reads the
+place right after that. The wrapper in `src/motorstorm/camera_path.cpp` writes the
+place for the time of the frame there: by the last step of T1, and by the real-time
+timer T3 while the race stands still. It changes a step of exactly 1 only, so a cut,
+the first place of a path and a camera at rest stay as they are. No step is longer
+than that of the game: after a stall the camera goes on where it was. A step of
+1/30 s keeps the place of the game, so nothing changes at 30 FPS. The time demo of the
+game (`CameraSystem::DoAutomaticTimeDemo`, `0x21DF90`) keeps one place per frame: it
+stores one time per frame in a table with one entry for each place.
+
+`scripts/check_camera_path.py` moves two cameras for 10 s at 15, 20, 30, 60 and
+175 FPS and at uneven frame times. Below 30 FPS the camera moves one place per
+frame, as in the game.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue
@@ -998,6 +1191,29 @@ Any other value than `1` keeps the grid off.
 and the launcher lines.
 
 Measured result: none. No run yet.
+
+### Wake the FIFO walker at the frame submit
+
+The present thread walks the FIFO and sleeps in slices of 1 ms between two
+drains. The title builds a frame in its own command buffer. At the end of the
+frame `0xC8F9F0` links that buffer into the ring and stores `put`, once per
+frame. The store signals nothing, so the walker starts up to 1 ms late. The
+title waits for the frame before it, so this delay also reaches the main thread.
+
+`scripts/run.py --put-kick` sets `GCM_PUT_KICK=1`:
+
+- A hook on `0xC8F9F0` (`src/motorstorm/frame_submit.cpp`) signals the kick
+  event of the walker after the store.
+- After a present the walker does not sleep when the next frame is in the FIFO
+  already.
+
+The option needs a build with `--frame-time` (the default). The default is off.
+The slice of 1 ms stays: it covers a store of `put` from any other place.
+
+The `[gcm-put-kick]` line gives the number of successful signals (`kicks`)
+and wakes on the shared event (`waits`). Other threads can signal this event.
+`python scripts/check_gcm_put_kick.py` checks both parts and the order of the
+submit, the FIFO fault log and the wake.
 
 ### Minimum flip interval at the take (issue 430)
 
@@ -1218,6 +1434,11 @@ Pass `--jobmod-dispatch-log` to select and record `SPU_JOBMOD_DISPATCH_LOG=1` (d
 
 Pass `--jobmod-header-fnv` as well to select and record `SPU_JOBMOD_HEADER_FNV=1` (default off). The staging matcher then also identifies a job image by the span its C0DEC0DE header declares (image minus the 0x20 trailer), once per burst. Without it, a job the policy module loads with tail padding never matches its registered identity and runs interpreted; the MP3 job objects (ids 217/218) are loaded this way. A header match logs `[pm-jobmod] header identity`. [check_spu_jobmod_identity.py](../scripts/check_spu_jobmod_identity.py) covers the matcher with authored images.
 
+When the user closes the game window, the guest keeps 2 seconds to finish a
+write to its save files. Then the process ends with status 0. Before, a guest
+thread that waited for the renderer kept the process in the background.
+`PS3_CLOSE_EXIT=0` keeps the process alive after the window closed.
+
 Pass `--title TEXT` to set the base of the game window title (`PS3_TITLE`; default `ps3recomp`). The title then reads `TEXT | FPS: <n> | draws: <n> | <width>x<height>`. The base holds 127 characters. Name the arm and the switch under test, so a watcher can tie a visual fault to one run. The launcher replaces an inherited value and records the text.
 
 Pass `--pm-native-services` with `--native-owned-jobs` to select and record `SPU_PM_NATIVE_SVC=1` (default off). Native jobs call job manager services with `bisl` into the policy module's text, and under policy interpretation those services otherwise run in the interpreter. [spu_pm_services.cpp](../src/motorstorm/spu_pm_services.cpp) registers MotorStorm's job manager entries and the LS code ranges they reach. A call from compiled job code runs the lifted service while those ranges in LS equal the pristine text, copied from guest memory and checked against its fingerprint; the ranges stay admitted to the owned gate until the call's bracket ends, and every other owned-gate condition still applies. A LS mismatch logs `[pm-svc] LS ... differs` and that call stays interpreted. A `bisl` from inside a registered service text to another registered entry runs that entry lifted too, inside the scope of the first call. Pass `--pm-svc-verify` with `--pm-native-services` to select and record `SPU_PM_SVC_VERIFY=1` (diagnostic, default off). Each call then runs interpreted while the runtime records its channel operations and their LS effects, replays the lifted service on a private context and LS fed those results, and logs `[pm-svc] VERIFY MISMATCH` if the operations, registers, pc or LS differ. The verifier records and replays the first call only; a nested call in that record runs interpreted. It prints `[pm-svc] verify ok=<n> bad=<n> incomplete=<n> overflow=<n> native=<n>` at most one time each 5 seconds. [check_spu_pm_services.py](../scripts/check_spu_pm_services.py) covers admission, scope, nested calls and the verifier with authored guest code.
@@ -1281,6 +1502,20 @@ launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
 
+`--watch-compare <n>` selects `PS3RECOMP_VM_WATCH_COMPARE=<n>` (off by
+default; `8` is the tested value). The launcher clears an inherited value and
+records the selection. The switch serves both watches above. A page that is
+written `n` times within two seconds is not protected any more. The watch
+compares it with a copy, only in the bytes of the texture or vertex span that
+asks. Static data that shares its first or last 4 KiB page with a value of
+every frame then stays valid. At most 1024 pages hold a copy (about 10.25 MiB
+in total, with the epochs and the two counters of the guest pages). A hot page
+that finds the table full keeps the normal watch, and
+`[vm-watch] compared page table full` says it once. `[vm-watch] ... compared
+pages` in the log shows that it is on. Game-free coverage:
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py), which
+writes a texel in the first, the middle and the last 128 bytes of a span.
+
 `RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
 in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
 CPU-written and persistently mapped, but sit in video memory, so the GPU no
@@ -1316,10 +1551,30 @@ selection. `RSX_CPU_SURFACE_PREFETCH_LOG=1` prints used, waited, missed and
 copy counts. Game-free coverage:
 [check_cpu_surface_prefetch.py](../scripts/check_cpu_surface_prefetch.py).
 
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it (a textured draw without a vertex program), and
+for a batch with no atlas resource for the size of the bound texture.
+MotorStorm has no draw that samples it. `RSX_ATLAS_ALWAYS=1` uploads it for
+each batch with a new B8 bind, as before, for a comparison. The line
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>` counts
+the plan results of the process: batches that apply the plan, skips, uploads,
+and uploads made only because no atlas resource existed. It comes at the
+first skip or upload, then at each 4096th batch. Game-free coverage:
+[check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
+
 `RSX_CPU_SURFACE_FAST=1` lets a client thread serve reads of current surface
 copies when no recorded surface write waits for submission. The default uses
 the renderer queue. Game-free coverage:
 [check_cpu_surface_fast_read.py](../scripts/check_cpu_surface_fast_read.py).
+
+A guest store to a render target lands the pending GPU bytes of that target
+first, then the store. The game reuses the memory of a race target for other
+data. Before this rule, the first later read of that memory wrote the whole old
+target over the new data. PPU scalar stores and file reads follow the rule. Vector stores (`stvx`),
+`dcbz`, SPU DMA puts and writes of host code through a pointer do not.
+`RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off, for a comparison only. The
+first 8 stores that needed a copy print `[CPUSURFACE_WRITE]`. The check above
+covers the rule too.
 
 `--eager-surface-submit 0|1` (default `0`) sets `RSX_CPU_SURFACE_EAGER` to
 MotorStorm's 64x64 HDR exposure target (`02A30480`). The main thread reads it
@@ -1352,7 +1607,10 @@ needs a copy still waits. Measured in a race: no gain (#326).
 its calling thread when no recorded draw targets a range and each range lies
 in one current surface that holds it fully, or in no surface. The client
 repeats the check after the read. Other requests take the FIFO boundary
-path. Measured in a race: it serves 95 percent of the requests and does not
+path. With `--cpu-surface-snapshot-fast 1`, the fast path prints the
+`[CPUSURFACE_SNAPSHOT_FAST]` served and queued counts after each 4,096
+requests it serves. This does not require `--profile-cpu-surfaces`.
+Measured in a race: it serves 95 percent of the requests and does not
 cut the frame time (#326). Game-free coverage:
 [check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py).
 
@@ -1375,10 +1633,8 @@ served counts. The launcher records the list. Game-free coverage:
 
 `--profile-cpu-surfaces` prints one `[CPUSURFACE_PROFILE]` line per request:
 address, bytes, match and copy counts, and the times in QPC ticks (queue,
-service, copy fence, packing). With `--cpu-surface-snapshot-fast 1` it also
-prints the `[CPUSURFACE_SNAPSHOT_FAST]` served and queued counters. It adds
-timing and logging overhead: use it to find the slow requests, then run the
-timing arm without it.
+service, copy fence, packing). Use it to find slow requests. Turn it off
+before measuring frame times.
 
 `--profile-renderer-draws` needs `--profile-renderer`. It adds a GPU timestamp
 pair to each draw and writes `rsx_draws.csv` next to `rsx_phases.csv` (at most
@@ -1593,9 +1849,12 @@ that the vertex program reads when it can identify all of them. The default
 keeps all 16 slots so the fallback pipelines can still draw. See
 [Compact VP vertex layout](VENDOR.md#compact-vp-vertex-layout-339).
 
-`RSX_VERTEX_WORKER=<1..4>` converts the vertices of the larger array draws
-and the larger fills of the vertex cache on that many helper threads. The
-default is off. See [Vertex helper thread](VENDOR.md#vertex-helper-thread).
+`--rsx-switch RSX_VERTEX_WORKER=<1..4>` converts the vertices of the larger
+array draws and the larger fills of the vertex cache on that many helper
+threads. The default is off. `RSX_VERTEX_WORKER_SPIN` sets the number of idle
+polls before the first helper sleeps (default 2000), and the others take an
+eighth of it. It does not limit the renderer wait. See
+[Vertex helper thread](VENDOR.md#vertex-helper-thread).
 
 `RSX_VP_RAW=1` turns on stage D0 of GPU-side vertex fetch. The default is
 off. An indexed strip or fan that passes the admission rule then also
@@ -1632,6 +1891,13 @@ runs without the switch have a median of 85.5 to 91.0 ms and p95 of 130 to
 142 ms. p95 improves. The median gain is within the run-to-run spread. State
 the switch with each frame-time result. See the measured result in
 [VENDOR.md](VENDOR.md), section "Early submission for pending CPU reads".
+
+`--rsx-switch RSX_BATCHES_IN_FLIGHT=N` lets the renderer submit a batch while
+earlier ones still run. `N` is 1 (the default), 2 or 3. With 1 a submission
+waits for the batch before it. The switch needs `--drain-overlap 1` and does
+not work with `RSX_GPU_SCALE`; the runtime reports either case once and uses 1.
+Each step above 1 adds one more segment to the vertex and constant upload
+buffers. See [VENDOR.md](VENDOR.md), section "Batches in flight".
 
 `--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
 (default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits
