@@ -563,6 +563,30 @@ executable then holds both arms of an A/B test.
   - The dust and mud in the air need no change. `ParticleSystem` works with the
     time step of T1. At 30 and at about 150 FPS the oldest dust at the start on
     Grizzly was 5.6 s old, with about the same number of particles.
+- Parts that count their calls. Some functions of the game use the number of
+  their calls as time. `src/motorstorm/console_frames.cpp` gives each object 30
+  counted calls per second on T3, with the rules of the lens above. In between
+  the function does not run, or it runs and its counter goes back:
+
+  | Function | What it counts | Between two counted calls |
+  |---|---|---|
+  | `VehicleComponent::AmbientSplat` (`0x320780`) | One new spot of mud on a vehicle per call | Does not run |
+  | `VehicleMud::Render` (`0x6E3474`) | Draws the new mud and dents of a vehicle on the six sides of its mud map. In every 32nd frame it takes some mud off. | Does not run. The vehicles take turns. The counted calls take the place of the frames, so all vehicles lose mud at the same rate at a steady 60 or 120 FPS too. |
+  | `VehicleComponent::onMsgUpdate` (`0x3373CC`) | The strong start of a boost lasts 30 calls. The blur of a boost comes and goes by a fixed amount per call. | Runs. Counter and blur stay. |
+  | `GagActionDamage::Update` (`0x198A90`) | One hit on an AI vehicle per call | Does not run |
+  | `GameVehicleSystem::LogicUpdate` (`0x651E04`) | The length of a constraint between two vehicles | Does not run |
+  | `VehicleComponent::onMsgGetGhostedFlash` (`0x321438`) | The blinking of a vehicle after a reset | Same answer |
+  | `OsdSystemComponent::UpdateTemperatureGauge` (`0x4BFA60`) | The shake of the boost gauge | Same place |
+  | `OsdSystemComponent::DisplayBloomFlash` (`0x4BFCB8`) | A flash of 16 calls | Same step |
+  | `GagActionOnStartLine::revEngine` (`0x1AF474`) | The recorded pedal of the AI at the start line | Same value |
+  | `GagActionOnStartLine::Update` (`0x1AF7CC`), `GagActionLockWheels::Update` (`0x1A83F0`), `GagActionIndecision::UpdateTime` (`0x1A6B50`) | The length of the action | Counter stays |
+  | `GagActionStayInverted::Update` (`0x1D13C8`) | More than 120 calls on the roof | Counter stays |
+
+  `MS_CONSOLE_FRAMES=0` (launcher `--console-frames 0`) and `MS_FRAME_TIME=0`
+  count each call. `MS_CONSOLE_FRAMES_LOG=1` writes a `[pace]` line every 10
+  seconds with the counted calls and all calls of each part.
+  `python scripts/check_console_frames.py` checks how long each part lasts at
+  seven frame rates.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
