@@ -11,6 +11,8 @@
 // the console, and the daze ends at zero where the console ends it. Guest addresses are
 // those of the debug ELF.
 #include "race_clock.h"
+#include <iterator>
+#include <limits>
 
 void game_original_camera_shake(ppu_context*);
 
@@ -20,7 +22,8 @@ bool enabled() {
     return value;
 }
 
-// CameraShake: four phases, their angles per call, the strength, the impact and the daze.
+// CameraShake: two picture offsets, four phases, their angles and the crash state.
+constexpr std::uint32_t kPicture = 0x04, kImpactFlag = 0x50;
 constexpr std::uint32_t kPhase = 0x14, kAngle = 0x34, kStrength = 0x44, kImpact = 0x48, kDaze = 0x4C;
 constexpr double kKept = 0.7;                   // of the way from the strength to the impact, per call
 constexpr std::uint32_t kFade = 0x10062060;     // g_impactDamping: 0.85 of the impact stays, per call
@@ -38,6 +41,22 @@ void motorstorm_camera_shake(ppu_context* context) {
         return;
     }
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
+    if (frames == 0.0) {
+        // Keep the original call and its register results. Restore the last picture
+        // and the shake state as bits. Adding one drop can round away a small daze.
+        constexpr std::uint32_t fields[] = {kPicture, kPicture + 4, kPhase, kPhase + 4,
+                                            kPhase + 8, kPhase + 12, kStrength, kImpact, kDaze};
+        std::uint32_t saved[std::size(fields)];
+        for (std::size_t i = 0; i < std::size(fields); ++i) saved[i] = vm_read32(self + fields[i]);
+        const auto flag = vm_read8(self + kImpactFlag);
+        game_original_camera_shake(context);
+        for (std::size_t i = 0; i < std::size(fields); ++i) {
+            const auto address = self + fields[i];
+            if (vm_read32(address) != saved[i]) vm_write32(address, saved[i]);
+        }
+        if (vm_read8(self + kImpactFlag) != flag) vm_write8(self + kImpactFlag, flag);
+        return;
+    }
     float phase[4], shown[4];
     for (std::uint32_t i = 0; i < 4; ++i) phase[i] = read_float(self + kPhase + 4 * i);
     const double strength = read_float(self + kStrength), impact = read_float(self + kImpact), daze = read_float(self + kDaze);
@@ -51,8 +70,7 @@ void motorstorm_camera_shake(ppu_context* context) {
     write_float(self + kStrength, given);
     // The offsets of the picture are the waves at the phases as the function reads them,
     // and the function stores each phase one angle on. So the phases start one angle
-    // before the ones the step stores: the picture is the last sample of the step, and
-    // a step of zero time shows the sample that the step before showed.
+    // before the ones the step stores: the picture is the last sample of the step.
     for (std::uint32_t i = 0; i < 4; ++i) {
         shown[i] = static_cast<float>(phase[i] + (frames - 1.0) * read_float(self + kAngle + 4 * i));
         write_float(self + kPhase + 4 * i, shown[i]);
@@ -65,16 +83,30 @@ void motorstorm_camera_shake(ppu_context* context) {
     const double ahead = std::max(0.0, daze + (1.0 - frames) * drop);
     auto given_daze = static_cast<float>(ahead);
     if (given_daze > ahead) given_daze = std::nextafter(given_daze, 0.0f);
-    // T1 stores whole microseconds. End the daze if less than half a microsecond
-    // of console time remains after a moving step. Do not change the other shake values.
-    constexpr double halfUs = 0.5e-6 / race_clock::kFrame;
-    if (frames > 0.0 && given_daze > drop && given_daze - drop < halfUs * drop)
-        given_daze = static_cast<float>(drop);
+    if (given_daze > drop) {
+        // Use the time left before rounding the guest float down. At the one-microsecond
+        // boundary the two terms can nearly cancel. Allow for double rounding in the
+        // clock conversion and arithmetic at the scale of the larger term, the daze.
+        const double remaining = daze - frames * drop;
+        const double roundoff = 8.0 * std::numeric_limits<double>::epsilon() * daze;
+        const double one_us = 1e-6 * drop / race_clock::frame_now();
+        if (remaining + roundoff < one_us) {
+            // The previous step may have rounded its start down before the game took
+            // one drop. Allow for that loss only if the subtraction gives this daze.
+            // The next float is the first start that would not round down to this one.
+            const auto prior = static_cast<float>(daze + drop);
+            const double upper = std::nextafter(prior, std::numeric_limits<float>::infinity());
+            const double prior_loss = upper - (daze + drop);
+            if (prior - static_cast<float>(drop) != daze || remaining + roundoff + prior_loss <= one_us)
+                given_daze = static_cast<float>(drop);
+        }
+    }
     write_float(self + kDaze, given_daze);
     game_original_camera_shake(context);
     // A camera without a vehicle returns before it reads the strength or moves a phase.
     // Then nothing of the object changed, and the numbers go back to what they were.
-    bool ran = read_float(self + kStrength) != given || read_float(self + kDaze) != given_daze;
+    const double impact_after = read_float(self + kImpact);
+    bool ran = impact_after != impact || read_float(self + kStrength) != given || read_float(self + kDaze) != given_daze;
     for (std::uint32_t i = 0; i < 4; ++i) ran = ran || read_float(self + kPhase + 4 * i) != shown[i];
     if (!ran) {
         write_float(self + kStrength, static_cast<float>(strength));
@@ -86,6 +118,5 @@ void motorstorm_camera_shake(ppu_context* context) {
     for (std::uint32_t i = 0; i < 4; ++i)
         if (read_float(self + kPhase + 4 * i) != shown[i])
             write_float(self + kPhase + 4 * i, static_cast<float>(phase[i] + frames * read_float(self + kAngle + 4 * i)));
-    const double impact_after = read_float(self + kImpact);
     if (impact > 0 && impact_after > 0) write_float(self + kImpact, static_cast<float>(impact * std::pow(impact_after / impact, frames)));
 }
