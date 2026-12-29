@@ -177,6 +177,60 @@ int main(int argc, char** argv) {
     put(even + 4, 0.5);                                    // only the change is another one: the error grew by 0.5
     const double part = on ? std::min(1.0, 30 * race::frame(rate, 0)) : 1.0;
     CHECK(near(steer(even, 1.0), 4.2 * 1.0 + 20 * 0.5 * (1.0 - part) - 40 * 0.5 * part, 5e-3));
+    // A reset writes two zeros, and the errors before it are gone. A call can leave two zeros as well: then the errors stay.
+    // At 30 frames per second the numbers are those of the game to the last bit, and nothing is written.
+    const auto word = [](std::uint32_t address) { return race::word(address); };
+    const auto game = [&](std::uint32_t control, double error) {   // the game alone, on another control
+        put(kPlace, -error);
+        return static_cast<double>(action(kPlace, control));
+    };
+    const std::uint32_t alone = bent + kSize;
+    for (const std::uint32_t micros : {16666u, 33333u, 0u}) {
+        for (const bool reset : {true, false}) {
+            for (const std::uint32_t control : {even, alone}) {
+                put(control, 0);
+                put(control + 4, 0);
+                put(control + 8, 4.2);
+                put(control + 12, 20);
+                put(control + 16, 40);
+            }
+            race::step(16666);
+            steer(even, 0.01);
+            game(alone, 0.01);
+            steer(even, 0.0);
+            game(alone, 0.0);
+            if (on) CHECK(word(even) == 0 && word(even + 4) == 0x80000000u);
+            if (reset) for (const std::uint32_t control : {even, alone}) {
+                put(control, 0);
+                put(control + 4, 0);
+            }
+            race::step(micros);
+            const double held = steer(even, 0.0), original = game(alone, 0.0);
+            if (reset || !on) CHECK(held == original);
+            else if (micros == 16666) CHECK(held < -0.9);  // the error of 0.01 was there one frame of the console ago
+        }
+    }
+    put(even, 0);
+    put(even + 4, 0);
+    race::step(33333);
+    for (const double error : {1.0, 0.0, 0.0}) steer(even, error);
+    CHECK(word(even) == 0 && word(even + 4) == 0);         // the zeros of the game: they can be those of a reset
+    race::step(16666);
+    CHECK(steer(even, 0.0) == 0.0);
+    for (const double first : {0.75, 0.3, -1.7e-3}) {
+        for (const std::uint32_t control : {even, alone}) {
+            put(control, first);
+            put(control + 4, 0.1);
+        }
+        race::step(33333);
+        race::stores = 0;
+        for (const double error : {0.75, 0.75, 0.1, 0.0, 0.0, 0.0, -0.2}) {
+            const double hooked = steer(even, error);
+            CHECK(hooked == game(alone, error));
+            CHECK(word(even) == word(alone) && word(even + 4) == word(alone + 4));
+        }
+        CHECK(race::stores == 0);
+    }
     // More drivers than places in the table: each is still served.
     for (int round = 0; round < 3; ++round)
         for (unsigned i = 0; i < 40; ++i) {

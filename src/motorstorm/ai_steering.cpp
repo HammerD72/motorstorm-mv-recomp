@@ -37,10 +37,14 @@ class Errors {
 public:
     std::uint32_t control = 0;   // its PDControl
 
-    // Another race or a reset wrote the control: the game goes on from those numbers.
-    bool fresh() const { return vm_read32(control) != last_ || vm_read32(control + kChange) != change_; }
+    // Another race or a reset wrote the control: the game goes on from those numbers. A reset writes two zeros.
+    // A call that leaves two zeros marks them (add), so two plain zeros always are a start.
+    bool fresh() const {
+        const std::uint32_t error = vm_read32(control), change = vm_read32(control + kChange);
+        return error != last_ || change != change_ || (!error && !change);
+    }
     void start() {
-        const float error = race_clock::read_float(control);
+        const double error = race_clock::read_float(control);
         first_ = 0;
         count_ = 2;
         now_ = 0;
@@ -48,16 +52,18 @@ public:
         sample_[1] = {0.0, error};
     }
     // The error `ago` frames before the call that comes `frames` after the last one.
-    float before(double frames, double ago) const {
+    double before(double frames, double ago) const {
         const double when = now_ + frames - ago;
         unsigned i = 1;
         while (i + 1 < count_ && at(i).time < when - kSame) ++i;
         const Sample &a = at(i - 1), &b = at(i);
         if (std::fabs(when - b.time) <= kSame) return b.error;
         if (std::fabs(when - a.time) <= kSame) return a.error;
-        return static_cast<float>(a.error + (static_cast<double>(b.error) - a.error) * (when - a.time) / (b.time - a.time));
+        return a.error + (b.error - a.error) * (when - a.time) / (b.time - a.time);
     }
-    void add(double frames, float error) {
+    void add(double frames, double error) {
+        // The mark is the sign of the zero, which no sum of the game shows. At 30 frames per second nothing is written.
+        if (frames != 1.0 && !vm_read32(control) && !vm_read32(control + kChange)) vm_write32(control + kChange, 0x80000000u);
         last_ = vm_read32(control);
         change_ = vm_read32(control + kChange);
         now_ += frames;
@@ -80,8 +86,7 @@ private:
     static constexpr unsigned kSize = 64;
     static constexpr double kSame = 1e-6;
     struct Sample {
-        double time;
-        float error;
+        double time, error;   // a change of two floats is exact in double, so the game gets the bits that it would have
     };
     const Sample& at(unsigned i) const { return sample_[(first_ + i) % kSize]; }
 
@@ -123,9 +128,9 @@ void motorstorm_ai_action(ppu_context* context) {
     const double frames = step_frames();
     const float error = -race_clock::read_float(place);
     Errors& errors = errors_of(control);
-    const float one = errors.before(frames, 1.0);
-    put(control, one);
-    put(control + kChange, one - errors.before(frames, 2.0));
+    const double one = errors.before(frames, 1.0);
+    put(control, static_cast<float>(one));
+    put(control + kChange, static_cast<float>(one - errors.before(frames, 2.0)));
     game_original_ai_action(context);
     errors.add(frames, error);
 }

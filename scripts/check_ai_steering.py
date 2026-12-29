@@ -15,11 +15,16 @@ import race_clock_check  # noqa: E402
 MODULE = "ai_steering.cpp"
 MUTANTS = (  # each names a rate and the start of the CHECK that must fail
     (MODULE, "std::min(race_clock::frames(), 1.0) : 1.0", "race_clock::frames() : 1.0", "20", "race::stores == 0"),
-    (MODULE, "const float one = errors.before(frames, 1.0);", "const float one = race_clock::read_float(control);", "60", "gap < (rate == \"uneven\" ? 0.2 : 0.05) &&"),
+    (MODULE, "const double one = errors.before(frames, 1.0);", "const double one = race_clock::read_float(control);", "60", "gap < (rate == \"uneven\" ? 0.2 : 0.05) &&"),
     (MODULE, "one - errors.before(frames, 2.0)", "race_clock::read_float(control + kChange)", "60", "std::fabs(curved - (4.2 * 0.002 * time *"),
     (MODULE, "const float error = -race_clock::read_float(place);", "const float error = race_clock::read_float(place);", "60", "gap < (rate == \"uneven\" ? 0.2 : 0.05) &&"),
     (MODULE, "            if (errors.fresh()) errors.start();\n", "", "60", "near(steer(even, 1.0), 4.2 * 1.0 + 20 *"),
-    (MODULE, " || vm_read32(control + kChange) != change_", "", "60", "near(steer(even, 1.0), 4.2 * 1.0 + 20 * 0.5"),
+    (MODULE, " || change != change_", "", "60", "near(steer(even, 1.0), 4.2 * 1.0 + 20 * 0.5"),
+    (MODULE, "        if (frames != 1.0 && !vm_read32(control) && !vm_read32(control + kChange)) vm_write32(control + kChange, 0x80000000u);\n", "", "60",
+     "word(even) == 0 && word(even + 4) == 0x80000000u"),
+    (MODULE, "if (frames != 1.0 && !vm_read32(control)", "if (!vm_read32(control)", "60", "word(even) == word(alone)"),
+    (MODULE, " || (!error && !change)", "", "60", "steer(even, 0.0) == 0.0"),
+    (MODULE, "const double error = race_clock::read_float(control);", "const float error = race_clock::read_float(control);", "60", "hooked == game(alone, error)"),
     (MODULE, "at(1).time <= now_ - 2.0", "at(1).time <= now_ - 1.0", "60", "std::fabs(curved - (4.2 * 0.002 * time *"),
     (MODULE, "        if (count_ == kSize) {\n            ++first_;\n            --count_;\n        }\n", "", "1500", "gap < (rate == \"uneven\" ? 0.2 : 0.05) &&"),
     (MODULE, "all[next++ % 32]", "all[0]", "60", "near(straight, 4.2 * 0.05 * time + 20 *"),
