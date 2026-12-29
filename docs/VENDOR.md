@@ -5794,7 +5794,8 @@ Measured result: none. A/B pending.
 
 ## The sound follows the output device chosen in Windows
 
-Fork branch `review/617-lead` (`f463fed5`, `504dfd62`).
+Fork branch `review/617-lead` (`f463fed5`, `504dfd62`, `7288bf3f`).
+The last change limits retries after the output device stops working.
 
 `libs/audio/cellAudio.c` opened the default output device of Windows once, at
 the first `cellAudioInit`, and kept it. When another output was chosen while the
