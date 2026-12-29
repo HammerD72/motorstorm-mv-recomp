@@ -541,6 +541,28 @@ executable then holds both arms of an A/B test.
   takes 0.67 s at 45 FPS and 0.5 s at 60 FPS. With the frame time in the word
   the ramp takes 1.0 s of game time at each frame rate, plus less than one
   frame.
+- Mud and dust on the camera lens. `CameraSplats::Update` (`0x1E1B28`) makes
+  them older by one step per call, and `MotorStormRender::viewRenderWorld` calls
+  it once per frame. A spot of dust lives 150 calls, the amount of mud falls by
+  0.007 per call, and the picture of the mud runs and fades once per call. The
+  wrapper in `src/motorstorm/screen_mud.cpp` calls the original 30 times per
+  second, the rate of the console, on the real-time timer T3
+  (`GlobalVars + 0x98`). A frame of 1/30 s or more calls it each time, so
+  nothing changes at 30 FPS. In the frames between two calls the pictures of the
+  mud stay. The spots of dust are drawn again, as old as they are: the game
+  paints them on the small picture of the particles, which each frame draws anew,
+  so they would flicker. A camera cut calls the function at once: that call empties the
+  lens. `MS_SCREEN_MUD=0` (launcher `--screen-mud 0`) and `MS_FRAME_TIME=0` call
+  it in each frame. `MS_SCREEN_MUD_LOG=1` prints `[screen-mud] steps=<n> ms=<n>`
+  once per second of that timer while the race draws: the steps of the lens in
+  that second and its length in milliseconds. The steps are 30 at each frame
+  rate. With the wrapper off they are the frames.
+  - Measured in races on The Mudpool, from the full amount of mud (0.91) to
+    none: 1.00 s (132 frames) without the wrapper, 4.33 s and 4.34 s (563 and
+    560 frames) with it, and 4.38 s (130 frames) in a race at 30 FPS.
+  - The dust and mud in the air need no change. `ParticleSystem` works with the
+    time step of T1. At 30 and at about 150 FPS the oldest dust at the start on
+    Grizzly was 5.6 s old, with about the same number of particles.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
