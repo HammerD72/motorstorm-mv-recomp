@@ -21,8 +21,9 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1122 switch names in 4 tables.
-424 rows have a complete mention. 698 rows have none.
+The command prints the count of switch names and the count of rows with a complete
+mention. The page holds no count: a count changes with every change that adds or
+removes a name, so two changes that touch the same count line would conflict here.
 
 Exclusions of the scan:
 
@@ -109,6 +110,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--days` | flag | scripts/prune_runs.py |  |  |
 | `--depth-observer` | flag | scripts/native_game_binding.py |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
+| `--devices` | flag | scripts/check_audio_output_follow.py | `also use the real output devices of this PC (silent)` | `docs/VENDOR.md` |
 | `--disc` | flag | scripts/project.py |  | `docs/BUILDING.md` |
 | `--dma` | flag | scripts/spu_job_dump.py | `list the DMA records of each job` | `docs/OPERATIONS.md` |
 | `--drain-overlap` | flag | scripts/run.py | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
@@ -285,6 +287,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--reps` | flag | scripts/bench_spu_call_path.py | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
 | `--require-lift-manifest` | flag | scripts/project.py | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
+| `--rider-lean-time` | flag | scripts/run.py | `1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
 | `--roi` | flag | scripts/native_pad.py | `x,y,width,height of observed text` |  |
 | `--rounds` | flag | scripts/check_ppu_vmx_float.py |  |  |
 | `--rsx-switch` | flag | scripts/run.py | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
@@ -543,6 +546,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp |  | `docs/BUILDING.md` |
 | `MS_FRAME_TIME_LOG` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
+| `MS_HAVOK_LARGE_FIRST` | env | src/motorstorm/havok_queue.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
@@ -567,6 +571,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp |  |  |
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_LEAN_TIME` | env | src/motorstorm/rider_lean.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |

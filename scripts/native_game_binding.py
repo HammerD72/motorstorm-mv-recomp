@@ -51,6 +51,10 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
+STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
+    'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
+    'func_00232BDC', 'game_original_steer_weights', 'motorstorm_steer_weights')
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
@@ -147,6 +151,10 @@ PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
+# The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
+HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
+    '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
+    'func_00B13210', 'game_original_job_add', 'motorstorm_job_add')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -461,9 +469,15 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
         *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and STEER_WEIGHTS not in known:
+        known = (*known, STEER_WEIGHTS)
     directories = {Path(entry.directory) for entry in known}
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
+    # The island order is known for the production ELF with and without its option. Its
+    # directory is the one of the AI drive contract, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_ISLANDS not in known:
+        known = (*known, HAVOK_ISLANDS)
     files = {}
     for root in roots:
         for path in sorted(root.rglob('*')):
@@ -652,10 +666,12 @@ def main():
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.frame_time:
+        selected.append(STEER_WEIGHTS)
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
     if args.frame_time:
-        selected.extend((CAMERA_LOCATION,))
+        selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
