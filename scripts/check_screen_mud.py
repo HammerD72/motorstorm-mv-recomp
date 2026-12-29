@@ -19,6 +19,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/motorstorm/screen_mud.cpp"
+PACE = ROOT / "src/motorstorm/console_pace.h"
 FIXTURES = ROOT / "scripts/fixtures"
 SWITCHES = ("MS_SCREEN_MUD", "MS_FRAME_TIME", "MS_SCREEN_MUD_LOG")
 STATES = (("on", {}), ("on", {"MS_SCREEN_MUD": "1"}), ("on", {"MS_FRAME_TIME": "1"}),
@@ -27,46 +28,47 @@ STATES = (("on", {}), ("on", {"MS_SCREEN_MUD": "1"}), ("on", {"MS_FRAME_TIME": "
           # the log line: mode, switches, what a line counts, the length of a frame in microseconds
           ("log", {}, "steps", 16667), ("log", {"MS_SCREEN_MUD": "0"}, "frames", 16667),
           ("log", {}, "steps", 12000))
-MUTANTS = (  # original, replacement, state that must fail
-    ("    game_original_camera_splats_update(context);\n}", "}", 0),
-    ("    game_original_camera_splats_update(context);\n    std::memcpy", "    std::memcpy", 0),
-    ("kTick = 33333;", "kTick = 16667;", 0),
-    ("kSlack = 2000;", "kSlack = 0;", 0),
-    ("kSlack = 2000;", "kSlack = 12000;", 0),
-    ("kRealTime = 0x98;", "kRealTime = 0x58;", 0),
-    ("std::uint64_t(word(globals + kRealTime)) << 32 | ", "", 0),
-    ("if (cut || object", "if (object", 0),
-    (" || object != lens.object", "", 0),
-    (" || passed < 0", "", 0),
-    ("        lens.object = object;\n", "", 0),
-    ("        lens.owed = 0;\n        return true;", "        return true;", 0),
-    ("    lens.time = now;\n", "", 0),
-    ("lens.owed -= kTick;", "lens.owed = 0;", 0),
-    ("    if (lens.owed > kTick) lens.owed = 0;", "    ", 0),
-    ("        if (globals) {", "        {", 0),
-    ("context->gpr[4] != 0", "context->gpr[4] == 0", 0),
-    ("!(mode && !std::strcmp(mode, \"0\"))", "mode && !std::strcmp(mode, \"1\")", 0),
-    ("!(mode && !std::strcmp(mode, \"0\")) && ", "", 3),
-    (" && !(base && !std::strcmp(base, \"0\"))", "", 4),
-    ("                draw_dust(context);\n", "", 0),
-    ("i < kDustSpots; ++i", "i + 1 < kDustSpots; ++i", 0),
-    ("kDustLife = 0x10;", "kDustLife = 0x14;", 0),
-    ("    if (!dust) return;\n", "", 0),
-    ("    std::memcpy(at + kMudView, at + kMotionView, 4);\n", "", 0),
-    ("    std::memcpy(at + kPictureView, at + kMotionView, 4);\n", "", 0),
-    ("    std::memset(at + kWaiting, 0, 4);\n", "", 0),
-    ("    std::memcpy(at, kept, sizeof kept);\n", "", 0),
-    ("kLensBytes = 0x29C;", "kLensBytes = 0x298;", 0),
-    ("    std::memcpy(motion, clears, sizeof clears);\n", "", 0),
-    ("    std::fprintf(stderr, \"[screen-mud] steps=%u ms=%lld\\n\", steps, static_cast<long long>((now - start) / 1000));\n", "", 6),
-    ("steps += stepped;", "steps += 1;", 6),
-    ("kLogUs = 1000000;", "kLogUs = 500000;", 6),
-    ("    if (!running || now < start) {", "    if (!running) {", 6),
-    ("(now - start) / 1000));", "(now - start) / 2000));", 6),
-    ("return mode && !std::strcmp(mode, \"1\");", "return true;", 0),
-    ("    if (on || logging) {", "    if (on) {", 7),
-    ("            if (logging) report(now, true);\n", "", 6),
-    ("                if (logging) report(now, false);\n", "", 8),
+MUTANTS = (  # file, original, replacement, state that must fail
+    (SOURCE, "    game_original_camera_splats_update(context);\n}", "}", 0),
+    (SOURCE, "    game_original_camera_splats_update(context);\n    std::memcpy", "    std::memcpy", 0),
+    (PACE, "kTick = 33333;", "kTick = 16667;", 0),
+    (PACE, "kSlack = 2000;", "kSlack = 0;", 0),
+    (PACE, "kSlack = 2000;", "kSlack = 12000;", 0),
+    (PACE, "kRealTime = 0x98;", "kRealTime = 0x58;", 0),
+    (PACE, "    std::memcpy(&time, vm_base + globals + kRealTime, 8);\n", "    time = 0; std::memcpy(reinterpret_cast<char*>(&time) + 4, vm_base + globals + kRealTime + 4, 4);\n", 0),
+    (SOURCE, "restart = cut || object", "restart = object", 0),
+    (SOURCE, " || object != lens.object", "", 0),
+    (PACE, " || passed < 0", "", 0),
+    (SOURCE, "        lens.object = object;\n", "", 0),
+    (PACE, "            owed = 0;\n            return true;", "            return true;", 0),
+    (PACE, "        time = now;\n", "", 0),
+    (PACE, "owed -= kTick;", "owed = 0;", 0),
+    (PACE, "        owed %= kTick;", "        ", 0),
+    (PACE, "    if (!globals) return false;\n", "", 0),
+    (SOURCE, "context->gpr[4] != 0", "context->gpr[4] == 0", 0),
+    (SOURCE, "!(mode && !std::strcmp(mode, \"0\"))", "mode && !std::strcmp(mode, \"1\")", 0),
+    (SOURCE, "!(mode && !std::strcmp(mode, \"0\")) && ", "", 3),
+    (SOURCE, " && !(base && !std::strcmp(base, \"0\"))", "", 4),
+    (SOURCE, "            draw_dust(context);\n", "", 0),
+    (SOURCE, "i < kDustSpots; ++i", "i + 1 < kDustSpots; ++i", 0),
+    (SOURCE, "kDustLife = 0x10;", "kDustLife = 0x14;", 0),
+    (SOURCE, "    if (!dust) return;\n", "", 0),
+    (SOURCE, "    std::memcpy(at + kMudView, at + kMotionView, 4);\n", "", 0),
+    (SOURCE, "    std::memcpy(at + kPictureView, at + kMotionView, 4);\n", "", 0),
+    (SOURCE, "    std::memset(at + kWaiting, 0, 4);\n", "", 0),
+    (SOURCE, "    std::memcpy(at, kept, sizeof kept);\n", "", 0),
+    (SOURCE, "kLensBytes = 0x29C;", "kLensBytes = 0x298;", 0),
+    (SOURCE, "    std::memcpy(motion, clears, sizeof clears);\n", "", 0),
+    # the log line of MS_SCREEN_MUD_LOG
+    (SOURCE, "    std::fprintf(stderr, \"[screen-mud] steps=%u ms=%lld\\n\", steps, static_cast<long long>((now - start) / 1000));\n", "", 6),
+    (SOURCE, "steps += stepped;", "steps += 1;", 6),
+    (SOURCE, "kLogUs = 1000000;", "kLogUs = 500000;", 6),
+    (SOURCE, "    if (!running || now < start) {", "    if (!running) {", 6),
+    (SOURCE, "(now - start) / 1000));", "(now - start) / 2000));", 6),
+    (SOURCE, "return mode && !std::strcmp(mode, \"1\");", "return true;", 0),
+    (SOURCE, "    if ((on || logging) && console_pace::real_time(now)) {", "    if (on && console_pace::real_time(now)) {", 7),
+    (SOURCE, "        if (logging) report(now, true);\n", "", 6),
+    (SOURCE, "            if (logging) report(now, false);\n", "", 8),
 )
 
 
@@ -77,15 +79,26 @@ def compiler():
     return name, Path(name).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
 
 
-def build(source, target):
+def build(folder, texts):
     name, windows = compiler()
-    files = [str(FIXTURES / "screen_mud.cpp"), str(source)]
-    if windows:
-        command = [name, "/nologo", "/std:c++17", "/O2", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS",
-                   f"/I{target.parent}", *files, f"/Fe:{target}"]
-    else:
-        command = [name, "-std=c++17", "-O2", "-Wall", "-Wextra", f"-I{target.parent}", *files, "-o", str(target)]
-    built = subprocess.run(command, cwd=target.parent, capture_output=True, text=True)
+    folder.mkdir()
+    shutil.copyfile(FIXTURES / "ai_drive_api.h", folder / "ppu_recomp.h")
+    for path, text in texts.items():
+        (folder / path.name).write_text(text, encoding="utf-8", newline="\n")
+    target = folder / "screen_mud.exe"
+    # The fixture and the source have the same file name, so each gets its own object file.
+    objects = []
+    for number, file in enumerate((FIXTURES / "screen_mud.cpp", folder / SOURCE.name)):
+        objects.append(str(folder / f"{number}.obj"))
+        run([name, "/nologo", "/std:c++17", "/O2", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", "/c", f"/I{folder}", str(file),
+             f"/Fo{objects[-1]}"] if windows else
+            [name, "-std=c++17", "-O2", "-Wall", "-Wextra", "-c", f"-I{folder}", str(file), "-o", objects[-1]], folder)
+    run([name, "/nologo", *objects, f"/Fe:{target}"] if windows else [name, *objects, "-o", str(target)], folder)
+    return target
+
+
+def run(command, folder):
+    built = subprocess.run(command, cwd=folder, capture_output=True, text=True)
     if built.returncode:
         raise SystemExit(f"build failed\n{built.stdout}{built.stderr}")
 
@@ -131,12 +144,10 @@ def main():
                  "if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']"):
         if launcher.count(part) != 1:
             raise SystemExit(f"scripts/run.py: {part!r} is missing")
-    text = SOURCE.read_text(encoding="utf-8")
+    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, PACE)}
     with tempfile.TemporaryDirectory(prefix="screen-mud-") as folder:
         folder = Path(folder)
-        shutil.copyfile(FIXTURES / "ai_drive_api.h", folder / "ppu_recomp.h")
-        target = folder / "screen_mud.exe"
-        build(SOURCE, target)
+        target = build(folder / "good", texts)
         for state in STATES:
             good, output = passes(target, state)
             if not good:
@@ -146,13 +157,10 @@ def main():
             for value in ("2", "on"):
                 if passes(target, ("on", {name: value}))[0]:
                     raise SystemExit(f"{name}={value!r} was accepted")
-        for number, (old, new, state) in enumerate(MUTANTS):
-            if text.count(old) != 1:
-                raise SystemExit(f"mutant {number}: {old!r} occurs {text.count(old)} times")
-            copy = folder / f"mutant{number}.cpp"
-            copy.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
-            target = folder / f"mutant{number}.exe"
-            build(copy, target)
+        for number, (path, old, new, state) in enumerate(MUTANTS):
+            if texts[path].count(old) != 1:
+                raise SystemExit(f"mutant {number}: {old!r} occurs {texts[path].count(old)} times")
+            target = build(folder / f"m{number}", {**texts, path: texts[path].replace(old, new)})
             if passes(target, STATES[state])[0]:
                 raise SystemExit(f"mutant {number} passed: {old!r}")
         print(f"{len(MUTANTS)} mutants fail")

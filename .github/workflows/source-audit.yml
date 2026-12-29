@@ -32,6 +32,8 @@ jobs:
         run: python scripts/check_havok_islands.py
       - name: Race camera follows at the speed of the console
         run: python scripts/check_camera_follow.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -44,6 +46,8 @@ jobs:
         run: python scripts/check_vehicle_step_log.py
       - name: Mud on the camera lens keeps the pace of the console
         run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -544,6 +548,8 @@ jobs:
         run: python scripts/check_havok_islands.py
       - name: Race camera follows at the speed of the console
         run: python scripts/check_camera_follow.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -556,6 +562,8 @@ jobs:
         run: python scripts/check_vehicle_step_log.py
       - name: Mud on the camera lens keeps the pace of the console
         run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
