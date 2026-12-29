@@ -572,14 +572,16 @@ typedef struct {
 } D3D12State;
 
 static D3D12State s_d3d;
+static int dr_shadow_map(const D3D12DrawRecord* dr)
+{ return rsx_res_scale_shadow(dr->rt_w, dr->rt_h, dr->rt_fmt, dr->rt_off, dr->zeta_off); }
 /* The scale of the targets of a draw or a clear. */
 static rsx_res_scale dr_scale(const D3D12DrawRecord* dr)
 {
-    if (dr->rt_off && dr->rt_off == dr->zeta_off) return s_d3d.shadow_scale;
     if (!dr->rt_off || (rsx_res_scale_on(s_d3d.res_scale) &&
         rsx_res_scale_picture(dr->rt_w ? dr->rt_w : s_d3d.width, dr->rt_h ? dr->rt_h : s_d3d.height,
                               s_d3d.width, s_d3d.height)))
         return s_d3d.res_scale;
+    if (dr_shadow_map(dr)) return s_d3d.shadow_scale;
     return rsx_res_scale_one();
 }
 static int texture_retention_on(void);
@@ -7521,9 +7523,12 @@ static void render_frame(void)
         u32 w = dr->rt_w > s_d3d.width ? dr->rt_w : s_d3d.width;
         u32 h = dr->rt_h > s_d3d.height ? dr->rt_h : s_d3d.height;
         /* The size of the picture is known: a larger one costs memory with the
-         * square of the scale. */
+         * square of the scale. The surface of a shadow map keeps the roomy size
+         * at each scale: the text of a program that reads it holds that size
+         * (rsx_depth_sample.h), and another one would be compiled at the first
+         * draw. */
         const rsx_res_scale scale = dr_scale(dr);
-        if (!rsx_res_scale_on(scale)) {
+        if (!rsx_res_scale_on(scale) || dr_shadow_map(dr)) {
             if (w < 2048) w = 2048;
             if (h < 2048) h = 2048;
         }

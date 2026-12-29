@@ -114,6 +114,17 @@ int main(void)
             return 1;
         }
 
+    /* Targets of the title whose colour and depth have one address, and a shadow map with a depth buffer of its own. */
+    static const struct { uint32_t w, h, format, depth; int yes; } shadow[] = {
+        {1024, 1024, 8, 1, 1}, {512, 512, 8, 1, 1}, {1024, 1024, 0x0A0A0128, 1, 1},
+        {1440, 1280, 8, 1, 0}, {720, 1280, 8, 1, 0}, {512, 1024, 8, 1, 0}, {320, 180, 8, 1, 0}, {64, 64, 8, 1, 0}, {32, 32, 8, 1, 0}, {0, 0, 8, 1, 0},
+        {4096, 4096, 9, 1, 0}, {1024, 1024, 9, 1, 0}, {1024, 1024, 11, 1, 0}, {1024, 1024, 8, 2, 0} };
+    for (size_t i = 0; i < sizeof shadow / sizeof shadow[0]; i++)
+        if (rsx_res_scale_shadow(shadow[i].w, shadow[i].h, shadow[i].format, 1, shadow[i].depth) != shadow[i].yes) {
+            fprintf(stderr, "FAIL shadow map %ux%u format %u\n", shadow[i].w, shadow[i].h, shadow[i].format & 31u);
+            return 1;
+        }
+
     /* Sources: 0 a register, 1 the input, 2 an inline constant. Input 0 is WPOS. */
     uint8_t u[96];
     memset(u, 0, sizeof u); op(u, 0, 1, 0, 0, 0, 1); CHECK(rsx_fp_reads_wpos(u, sizeof u));
@@ -150,6 +161,10 @@ UNIT_MUTANTS = {
     'the first pixel, not the centre': ('rsx_res_scale.h', '(((uint64_t)v * 2u + 1u) * s.num', '(((uint64_t)v * 2u) * s.num'),
     'a fill by the first pixel': ('rsx_res_scale.h', '((uint64_t)p * 2u + 1u) * s.den', '((uint64_t)p * 2u) * s.den'),
     'a square is a picture': ('rsx_res_scale.h', 'w_side && h_side && w != h;', 'w_side && h_side;'),
+    'a shadow map of any shape': ('rsx_res_scale.h', 'colour == depth && w == h &&', 'colour == depth &&'),
+    'a shadow map of any size': ('rsx_res_scale.h', ' && w >= 512u', ''),
+    'a shadow map of any format': ('rsx_res_scale.h', ' && (format & 31u) == 8u;', ';'),
+    'a shadow map with a colour target': ('rsx_res_scale.h', 'return colour == depth && ', 'return '),
     'one side is enough': ('rsx_res_scale.h', 'w_side && h_side &&', '(w_side || h_side) &&'),
     'only the first source': ('rsx_fp_wpos.h', '((w[1] & 3u) == 1u || (w[2] & 3u) == 1u || (w[3] & 3u) == 1u)', '(w[1] & 3u) == 1u'),
     'a constant read as code': ('rsx_fp_wpos.h', "off += 16u;   /* an inline constant */", ";"),
@@ -166,6 +181,9 @@ FRAME_MUTANTS = {
     'depth without the scale': ('rsx_d3d12_backend.c', 'const rsx_res_scale scale = dr_scale(dr);\n        if', 'const rsx_res_scale scale = rsx_res_scale_one();\n        if'),
     'a depth buffer that keeps its old size': ('rsx_d3d12_depth.h', '        surface->width = surface->height = 0;', '        ;'),
     'shadow map without the scale': ('rsx_d3d12_backend.c', 'return s_d3d.shadow_scale;', 'return rsx_res_scale_one();'),
+    'a shadow map wherever colour and depth have one address': ('rsx_res_scale.h', 'return colour == depth && w == h && w >= 512u && (format & 31u) == 8u;', 'return colour == depth;'),
+    'the address decides before the size': ('rsx_d3d12_backend.c', 'if (!dr->rt_off || (rsx_res_scale_on(s_d3d.res_scale) &&', 'if (!dr->rt_off || (dr->rt_off != dr->zeta_off && rsx_res_scale_on(s_d3d.res_scale) &&'),
+    'another program for each scale of the shadow map': ('rsx_d3d12_backend.c', 'if (!rsx_res_scale_on(scale) || dr_shadow_map(dr)) {', 'if (!rsx_res_scale_on(scale)) {'),
     'packed depth from the wrong pixel': ('rsx_d3d12_native_depth.inc', 'uint2 at=(p.xy*2+1)*scale.x/(scale.y*2);', 'uint2 at=p.xy;'),
     'first fill without the scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, scale))',
                                      'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, rsx_res_scale_one()))'),

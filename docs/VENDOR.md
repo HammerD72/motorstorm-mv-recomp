@@ -6809,14 +6809,23 @@ All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
 of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
 give the size of the host resource.
 
-- `dr_scale` chooses the scale of a draw or a clear: `RSX_SHADOW_SCALE` when the
-  colour target and the depth buffer have one address (a depth-only pass),
-  `RSX_RES_SCALE` for the display buffer and for a target of the picture
-  (`rsx_res_scale_picture`: both sides are sides of the display or twice that,
-  and the target is no square), else 1. A colour target and its depth buffer
-  always have the same scale. A depth buffer that is used with another scale is
-  made again, in the size asked for, and logged: `[D3D12DEPTH] ... scale 1/1
-  becomes 2/1`.
+- `dr_scale` chooses the scale of a draw or a clear: `RSX_RES_SCALE` for the
+  display buffer and for a target of the picture (`rsx_res_scale_picture`: both
+  sides are sides of the display or twice that, and the target is no square),
+  `RSX_SHADOW_SCALE` for a shadow map (`rsx_res_scale_shadow`), else 1.
+- One address for the colour target and the depth buffer does not make a shadow
+  map. In a race of MotorStorm the depth passes before and after the main scene
+  have it too (0x01480000, the depth buffer of the scene), and so have the
+  resolve of the picture, the blur and exposure chains and the height maps of
+  the mud (B8, up to 4096 x 4096), which use no depth buffer. The size of the
+  picture decides first, and a shadow map is also a square of at least 512
+  pixels with four bytes a pixel: 0x02B90000, 1024 x 1024.
+- A colour target and its depth buffer always have the same scale. A depth
+  buffer that is used with another scale is made again, in the size asked for,
+  and logged: `[D3D12DEPTH] ... scale 1/1 becomes 2/1`. That happens after a
+  change of the scale only, never within a frame: the contents are lost.
+- The depth buffer of a shadow map has 2048 x 2048 pixels of the title at each
+  scale (64 MiB at 2, 256 MiB at 4), so the programs that read it do not change.
 - The viewport is multiplied by the scale of the bound target, and the scissor
   covers every pixel that it touches.
 - Texture coordinates stay as they are: they are fractions, and the texel-space
