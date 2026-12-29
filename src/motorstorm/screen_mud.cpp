@@ -16,10 +16,12 @@
 //
 // A frame of 1/30 s or more runs the function each time, so a game at 30 frames per
 // second does what it did. MS_SCREEN_MUD=0, or MS_FRAME_TIME=0, runs it each frame.
+// MS_SCREEN_MUD_LOG=1 prints the steps of each second of that timer: [screen-mud] steps=<n> ms=<n>.
 // Guest addresses are those of the debug ELF.
 #include "ppu_recomp.h"
 #include "console_pace.h"
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -38,6 +40,17 @@ bool enabled() {
     return value;
 }
 
+// MS_SCREEN_MUD_LOG=1 prints the steps of the lens once per second of the real-time timer.
+bool logged() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_SCREEN_MUD_LOG");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_SCREEN_MUD_LOG must be 0 or 1");
+        return mode && !std::strcmp(mode, "1");
+    }();
+    return value;
+}
+
 // One lens exists, and one thread draws it.
 struct {
     std::uint32_t object = 0;
@@ -47,6 +60,27 @@ struct {
 std::uint32_t word(std::uint32_t address) {
     const std::uint8_t* p = vm_base + address;
     return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3];
+}
+
+constexpr std::int64_t kLogUs = 1000000;            // a line of the log each second of the timer
+
+// The steps of the lens in one second of the timer, as a line in the log. The hook runs once
+// per frame, so the line comes while the race draws. With the hook off (MS_SCREEN_MUD=0) each
+// frame is a step, and the line shows the frames per second.
+void report(std::int64_t now, bool stepped) {
+    static bool running = false;
+    static std::int64_t start = 0;
+    static unsigned steps = 0;
+    if (!running || now < start) { // the timer starts again
+        running = true;
+        start = now;
+        steps = 0;
+    }
+    steps += stepped;
+    if (now - start < kLogUs) return;
+    std::fprintf(stderr, "[screen-mud] steps=%u ms=%lld\n", steps, static_cast<long long>((now - start) / 1000));
+    start = now;
+    steps = 0;
 }
 
 // The parts of CameraSplats that a frame between two steps needs.
@@ -81,15 +115,18 @@ void draw_dust(ppu_context* context) {
 }
 
 void motorstorm_camera_splats_update(ppu_context* context) {
+    const bool on = enabled(), logging = logged();
     std::int64_t now;
-    if (enabled() && console_pace::real_time(now)) {
+    if ((on || logging) && console_pace::real_time(now)) {
         const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]);
         const bool cut = context->gpr[4] != 0, restart = cut || object != lens.object;
         lens.object = object;
-        if (!lens.pace.step(restart, now)) {
+        if (on && !lens.pace.step(restart, now)) {
+            if (logging) report(now, false);
             draw_dust(context);
             return;
         }
+        if (logging) report(now, true);
     }
     game_original_camera_splats_update(context);
 }
