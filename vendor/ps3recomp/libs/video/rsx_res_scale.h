@@ -10,10 +10,11 @@
  * Two groups of targets have a scale each:
  *   - the picture: the display buffer and each target with the sides of the
  *     display, also turned by 90 degrees, also with two samples a pixel;
- *   - the shadow maps: a pass whose colour target and depth buffer have one
- *     address draws depth only.
+ *   - the shadow maps.
  * All others keep the size of the title: blur and exposure chains, whose
- * programs step in texels, and the surfaces that the title reads back.
+ * programs step in texels, height maps, and the surfaces that the title reads
+ * back. Passes that share a depth buffer need one scale, so the size of the
+ * picture decides first.
  *
  * A scale has a ratio for each axis, because the pixels of a display of
  * another shape than the title's are not square for the title.
@@ -97,6 +98,16 @@ static inline int rsx_res_scale_picture(uint32_t w, uint32_t h, uint32_t dw, uin
     if ((w == dw || w == dw * 2u) && (h == dh || h == dh * 2u)) return 1;
     if ((w == dh || w == dh * 2u) && (h == dw || h == dw * 2u)) return 2;
     return 0;
+}
+
+/* 1 for a shadow map. Its passes draw depth only and name the depth buffer as
+ * their colour target too. So do a depth pass ahead of the scene and passes
+ * that use no depth buffer at all (blur chains, height maps, the resolve of the
+ * picture), so a shadow map is also a square of 512 pixels or more, and its
+ * colour format has the four bytes a pixel of its depth. */
+static inline int rsx_res_scale_shadow(uint32_t w, uint32_t h, uint32_t format, uint32_t colour, uint32_t depth)
+{
+    return colour == depth && w == h && w >= 512u && (format & 31u) == 8u;   /* A8R8G8B8 */
 }
 
 /* A side of size pixels of the title has host pixels. The copy to guest memory

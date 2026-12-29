@@ -11,7 +11,12 @@
  *   shape             <w>:<h>, the text of RSX_ASPECT; "-": not chosen yet
  *   drawn             <w>x<h>, wanted: the pixels of a target with the size of the display
  *   shown             <w>x<h>+<x>+<y>, wanted: the picture in the window
- * Without RSX_HEADLESS the program makes a window, but never shows it. */
+ * Without RSX_HEADLESS the program makes a window, but never shows it.
+ *
+ * The passes stand in the order of a frame of the title. As there, a pass that
+ * needs no colour target or no depth buffer of its own names one address for
+ * both: the shadow map, the depth passes before and after the scene, the small
+ * picture, the height map and the resolve. */
 #include <windows.h>
 #undef WS_VISIBLE
 #define WS_VISIBLE 0L
@@ -33,7 +38,8 @@ static HWND bench_foreground(void) { return g_front; }
 #define T_SMALL   0x02A00000u   /* 80x45: not a part of the picture */
 #define T_DEPTH   0x02A40000u   /* 200x120: reads the depth of the scene */
 #define T_ALIAS   0x02A80000u   /* 200x120: reads it as packed colour */
-#define T_SHADOW  0x02B90000u   /* 256x256: colour and depth at one address */
+#define T_SHADOW  0x03000000u   /* 512x512 */
+#define T_HEIGHT  0x03200000u   /* 1024x1024, one byte a pixel: a height map */
 #define T_LIT     0x02C40000u   /* 200x120: reads the shadow map */
 #define T_FILL    0x02D00000u   /* 320x180: guest memory, and a draw to a part of it */
 #define T_WPOS1   0x02E00000u   /* 200x120, four floats a pixel: the program of T_WPOS */
@@ -51,6 +57,17 @@ static int g_failed;
 /* ---- the authored geometry ---- */
 #define SPOKES 40
 static V g_spoke[SPOKES * 3], g_shade[3];
+/* Only the depth passes draw these two, nearer than the scene: the first hides
+ * the scene, the second comes too late for it. A quad behind the wall, drawn
+ * after both, never shows. */
+#define Z_NEAR 0.05f
+static V g_first[3], g_second[3];
+static u32 g_first_at, g_second_at, g_behind;
+static void triangle(V* t, float ax, float ay, float bx, float by, float cx, float cy, float z)
+{
+    const float p[3][2] = { {ax, ay}, {bx, by}, {cx, cy} };
+    for (int i = 0; i < 3; i++) t[i] = (V){ { p[i][0], p[i][1], z, 1 }, { 1, 1, 0, 1 }, {0} };
+}
 static const float k_quad[6][2] = { {-1,-1},{1,-1},{1,1},{-1,-1},{1,1},{-1,1} };
 static u32 g_wall, g_quad, g_turn, g_white, g_shade_at;
 static void build(void)
@@ -77,6 +94,10 @@ static void build(void)
     g_shade[1] = (V){ { 0.83f, -0.52f, 0.4f, 1 }, { 1, 1, 0, 1 }, {0} };
     g_shade[2] = (V){ { 0.12f, 0.91f, 0.4f, 1 }, { 1, 1, 0, 1 }, {0} };
     g_shade_at = mesh(g_shade, 3);
+    triangle(g_first, -.81f, -.57f, -.23f, -.71f, -.37f, -.11f, Z_NEAR); g_first_at = mesh(g_first, 3);
+    triangle(g_second, .27f, .13f, .79f, .31f, .41f, .77f, Z_NEAR); g_second_at = mesh(g_second, 3);
+    for (int i = 0; i < 6; i++) s[i] = (V){ { k_quad[i][0], k_quad[i][1], 0.95f, 1 }, { 0, 1, 1, 1 }, {0} };
+    g_behind = mesh(s, 6);
 }
 /* Side of (x, y) of the triangle t: 1 inside, 0 outside, -1 too close to an edge to say. */
 static int side(const V* t, double x, double y)
@@ -94,19 +115,26 @@ static int side(const V* t, double x, double y)
 
 static u32 ramp(u32 x, u32 y) { return 0xFF000000u | ((x * 7u & 255u) << 16) | ((y * 5u & 255u) << 8) | ((x + y) & 255u); }
 
+static void clear_part(u32 argb, u32 bits)
+{ m(NV4097_SET_COLOR_CLEAR_VALUE, argb); m(NV4097_SET_ZSTENCIL_CLEAR_VALUE, 0xFFFFFF00u); m(NV4097_CLEAR_SURFACE, bits); }
+static void depth_only(u32 at) { m(NV4097_SET_COLOR_MASK, 0); draw(at, 3, FP_COL); m(NV4097_SET_COLOR_MASK, 0x01010101u); }
+
 static void frame(void)
 {
-    target(T_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); clear(0xFF000000u); depth(1, 1); draw(g_wall, 6 + SPOKES * 3, FP_COL);
+    target(T_SHADOW, 512, 512, 8, 0, 2048, T_SHADOW); clear(0xFF000000u); depth(1, 1); depth_only(g_shade_at);
+    target(Z_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); clear_part(0, 0x03u); depth_only(g_first_at);
+    target(T_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); clear_part(0xFF000000u, 0xF0u); draw(g_wall, 6 + SPOKES * 3, FP_COL);
+    target(Z_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); depth_only(g_second_at);
+    target(T_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); draw(g_behind, 6, FP_COL);
     depth(0, 0);
+    target(T_HEIGHT, 1024, 1024, 9, 0, 1024, T_HEIGHT); draw(g_quad, 6, FP_COL);
     target(T_WPOS, 180, 320, 12, 3, 5760, 0); draw(g_quad, 6, FP_WPOS);
     target(T_WPOS1, 200, 120, 12, 0, 3200, 0); draw(g_quad, 6, FP_WPOS);
-    target(T_SMALL, 80, 45, 8, 0, 320, 0); texture(T_SCENE, 360, 320, 0xA5, 1440, 0); draw(g_quad, 6, FP_TEX);
+    target(T_SMALL, 80, 45, 8, 0, 320, T_SMALL); texture(T_SCENE, 360, 320, 0xA5, 1440, 0); draw(g_quad, 6, FP_TEX);
     target(T_DEPTH, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xB0, 1440, 0); draw(g_quad, 6, FP_TEX);
     target(T_ALIAS, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xA5, 1440, 0); draw(g_quad, 6, FP_TEX);
-    target(T_SHADOW, 256, 256, 8, 0, 1024, T_SHADOW); clear(0xFF000000u); depth(1, 1);
-    m(NV4097_SET_COLOR_MASK, 0); draw(g_shade_at, 3, FP_COL); m(NV4097_SET_COLOR_MASK, 0x01010101u); depth(0, 0);
-    target(T_LIT, 200, 120, 8, 0, 800, 0); texture(T_SHADOW, 256, 256, 0xB0, 1024, 0); draw(g_quad, 6, FP_TEX);
-    target(T_RESOLVE, 180, 320, 8, 0, 720, 0); texture(T_SCENE, 360, 320, 0xA5, 1440, 1); draw(g_quad, 6, FP_TEX);
+    target(T_LIT, 200, 120, 8, 0, 800, 0); texture(T_SHADOW, 512, 512, 0xB0, 2048, 0); draw(g_quad, 6, FP_TEX);
+    target(T_RESOLVE, 180, 320, 8, 0, 720, T_RESOLVE); texture(T_SCENE, 360, 320, 0xA5, 1440, 1); draw(g_quad, 6, FP_TEX);
     texture(T_RESOLVE, 180, 320, 0xA5, 720, 0); draw(g_quad, 6, FP_TEX);   /* each pixel reads itself */
     target(T_FILL, DW, DH, 8, 0, 1280, 0);
     m(NV4097_SET_VIEWPORT_HORIZONTAL, (100u << 16) | 40u); m(NV4097_SET_VIEWPORT_VERTICAL, (60u << 16) | 20u); draw(g_white, 6, FP_COL);
@@ -127,9 +155,11 @@ static int size(const char* name, const Pic* p, u32 w, u32 h)
     FAIL("%s: %ux%u, want %ux%u", name, p->w, p->h, w, h);
     return 0;
 }
-/* 0 wall, 1 spoke, -1 cannot say; NDC of the pixel centre. */
+/* 0 wall, 1 spoke, 2 nothing, -1 cannot say; NDC of the pixel centre. */
 static int scene_at(double x, double y, int* green)
 {
+    const int hidden = side(g_first, x, y);
+    if (hidden) return hidden < 0 ? -1 : 2;
     if (x * x + y * y < 0.03) return -1;          /* the spokes cross here */
     for (int i = 0; i < SPOKES; i++) {
         const int s = side(g_spoke + i * 3, x, y);
@@ -138,20 +168,29 @@ static int scene_at(double x, double y, int* green)
     }
     return 0;
 }
+/* The depth there, or -1. */
+static double depth_at(double x, double y)
+{
+    const int first = side(g_first, x, y), second = side(g_second, x, y); int g;
+    if (first < 0 || second < 0) return -1;
+    if (first || second) return Z_NEAR;
+    const int s = scene_at(x, y, &g);
+    return s < 0 ? -1 : s ? 0.1 : 0.5 + 0.3 * x;
+}
 static void check_scene(const Pic* p)
 {
     if (!size("scene", p, 2 * P.h, P.w)) return;
-    u32 spokes = 0, unknown = 0;
+    u32 spokes = 0, unknown = 0, hidden = 0;
     for (u32 y = 0; y < p->h; y++) for (u32 x = 0; x < p->w; x++) {
         const double u = (x + .5) / p->w, w = 1 - (y + .5) / p->h; int g = 0;
         const int s = scene_at(u * 2 - 1, w * 2 - 1, &g); const u8* c = at(p, x, y);
         if (s < 0) { unknown++; continue; }
-        spokes += (u32)s;
-        const int ok = s ? c[0] == 255 && c[1] == (g ? 255 : 0) && c[2] == 255
-                         : NEAR(c[0], u * 255, 1) && NEAR(c[1], w * 255, 1) && NEAR(c[2], 64, 1);
-        if (!ok) FAIL("scene (%u,%u) = %u %u %u, %s", x, y, c[0], c[1], c[2], s ? "a spoke is here" : "the wall is here");
+        spokes += s == 1; hidden += s == 2;
+        const int ok = s == 2 ? !c[0] && !c[1] && !c[2] : s ? c[0] == 255 && c[1] == (g ? 255 : 0) && c[2] == 255
+                              : NEAR(c[0], u * 255, 1) && NEAR(c[1], w * 255, 1) && NEAR(c[2], 64, 1);
+        if (!ok) FAIL("scene (%u,%u) = %u %u %u, %s", x, y, c[0], c[1], c[2], s == 2 ? "the first depth pass hides it" : s ? "a spoke is here" : "the wall is here");
     }
-    if (spokes < 200 || unknown > p->w * p->h / 10u) FAIL("scene: %u spoke pixels, %u unknown", spokes, unknown);
+    if (spokes < 200 || hidden < 200 || unknown > p->w * p->h / 10u) FAIL("scene: %u spoke pixels, %u hidden, %u unknown", spokes, hidden, unknown);
 }
 static void check_wpos(const Pic* p, u32 w, u32 h, u32 host_w, u32 host_h)
 {
@@ -174,16 +213,16 @@ static void check_reads(const Pic* little, const Pic* depth, const Pic* alias, c
         }
     if (size("depth", depth, 200, 120))
         for (u32 y = 0; y < 120; y++) for (u32 x = 0; x < 200; x++) {
-            u32 sx, sy; int g; if (!texel((x + .5) / 200 * scene->w, &sx) || !texel((y + .5) / 120 * scene->h, &sy)) continue;
-            const double u = (sx + .5) / scene->w; const int s = scene_at(u * 2 - 1, 1 - (sy + .5) / scene->h * 2, &g);
-            if (s >= 0 && !NEAR(at(depth, x, y)[0], (s ? 0.1 : 0.2 + 0.6 * u) * 255, 1)) FAIL("depth (%u,%u) = %u", x, y, at(depth, x, y)[0]);
+            u32 sx, sy; if (!texel((x + .5) / 200 * scene->w, &sx) || !texel((y + .5) / 120 * scene->h, &sy)) continue;
+            const double d = depth_at((sx + .5) / scene->w * 2 - 1, 1 - (sy + .5) / scene->h * 2);
+            if (d >= 0 && !NEAR(at(depth, x, y)[0], d * 255, 1)) FAIL("depth (%u,%u) = %u, want %.0f", x, y, at(depth, x, y)[0], d * 255);
         }
     if (size("alias", alias, 200, 120))   /* the packed copy has the size of the title */
         for (u32 y = 0; y < 120; y++) for (u32 x = 0; x < 200; x++) {
-            u32 gx, gy; int g; if (!texel((x + .5) / 200 * 360, &gx) || !texel((y + .5) / 120 * 320, &gy)) continue;
+            u32 gx, gy; if (!texel((x + .5) / 200 * 360, &gx) || !texel((y + .5) / 120 * 320, &gy)) continue;
             const u32 sx = rsx_res_scale_pick_at(360, scene->w, gx), sy = rsx_res_scale_pick_at(320, scene->h, gy);
-            const double u = (sx + .5) / scene->w; const int s = scene_at(u * 2 - 1, 1 - (sy + .5) / scene->h * 2, &g);
-            if (s >= 0 && !NEAR(at(alias, x, y)[3], (s ? 0.1 : 0.2 + 0.6 * u) * 256 - .5, 1.01)) FAIL("alias (%u,%u) = %u", x, y, at(alias, x, y)[3]);
+            const double d = depth_at((sx + .5) / scene->w * 2 - 1, 1 - (sy + .5) / scene->h * 2);
+            if (d >= 0 && !NEAR(at(alias, x, y)[3], d * 256 - .5, 1.01)) FAIL("alias (%u,%u) = %u, want %.0f", x, y, at(alias, x, y)[3], d * 256);
         }
     if (size("lit", lit, 200, 120)) {
         const u32 n = H; u32 dark = 0;
@@ -267,15 +306,39 @@ static void check_guest(const Pic* scene, const char* how)
     }
 }
 
-/* The depth buffer of the display has the pixels of the display, whatever it had before. */
+/* The size of each target follows what it is, whatever address its depth buffer has. */
+static void check_targets(void)
+{
+    const struct { const char* name; u32 off, w, h; } want[] = {
+        {"scene", T_SCENE, 2 * P.h, P.w}, {"depth pass", Z_SCENE, 2 * P.h, P.w}, {"resolve", T_RESOLVE, P.h, P.w}, {"shadow map", T_SHADOW, H, H},
+        {"small", T_SMALL, 80, 45}, {"height map", T_HEIGHT, 1024, 1024}, {"lit", T_LIT, 200, 120} };
+    for (u32 i = 0; i < sizeof want / sizeof want[0]; i++) {
+        const int slot = off_rt_find(want[i].off);
+        if (slot < 0) { FAIL("%s: no target", want[i].name); continue; }
+        const OffRT* r = &s_d3d.off_rt[slot];
+        if (off_rt_host_w(r) != want[i].w || off_rt_host_h(r) != want[i].h) FAIL("%s: %ux%u, want %ux%u", want[i].name, off_rt_host_w(r), off_rt_host_h(r), want[i].w, want[i].h);
+    }
+}
+static const rsx_d3d12_depth_surface* depth_buffer(u32 off)
+{
+    for (u32 i = 0; i < s_d3d.depth_cache.count; i++)
+        if (s_d3d.depth_cache.surfaces[i].offset == off) return &s_d3d.depth_cache.surfaces[i];
+    fprintf(stderr, "FAIL no depth buffer 0x%08X\n", off); exit(1);
+}
+/* The depth buffer of the display has the pixels of the display, and that of the scene those of the scene, whatever
+ * they had before. That of the shadow map has one size in pixels of the title at each scale: the text of the
+ * programs that read it holds the size. */
 static void check_depth_size(void)
 {
-    for (u32 i = 0; i < s_d3d.depth_cache.count; i++) {
-        const rsx_d3d12_depth_surface* s = &s_d3d.depth_cache.surfaces[i]; D3D12_RESOURCE_DESC d;
-        if (s->offset != Z_DISPLAY || !s->resource || !rsx_res_scale_on(s->scale)) continue;
-        s->resource->lpVtbl->GetDesc(s->resource, &d);
-        if (d.Width != R.w || d.Height != R.h) FAIL("the depth buffer of the display: %ux%u, want %ux%u", (u32)d.Width, d.Height, R.w, R.h);
-    }
+    const rsx_d3d12_depth_surface* const z = depth_buffer(Z_SCENE), *const s = depth_buffer(T_SHADOW), *const d = depth_buffer(Z_DISPLAY);
+    D3D12_RESOURCE_DESC a; z->resource->lpVtbl->GetDesc(z->resource, &a);
+    if (rsx_res_scale_on(z->scale) ? a.Width != 2 * P.h || a.Height != P.w : a.Width != 2048 || a.Height != 2048 || P.w != DW || P.h != DH)
+        FAIL("the depth buffer of the scene: %ux%u", (u32)a.Width, a.Height);
+    d->resource->lpVtbl->GetDesc(d->resource, &a);
+    if (rsx_res_scale_on(d->scale) && (a.Width != R.w || a.Height != R.h)) FAIL("the depth buffer of the display: %ux%u, want %ux%u", (u32)a.Width, a.Height, R.w, R.h);
+    s->resource->lpVtbl->GetDesc(s->resource, &a);
+    if (s->width != 2048 || s->height != 2048 || a.Width != 4 * H || a.Height != 4 * H)
+        FAIL("the depth buffer of the shadow map: %ux%u pixels of the title, %ux%u", s->width, s->height, (u32)a.Width, a.Height);
 }
 
 /* The buffer that the window shows next holds something from before. */
@@ -301,10 +364,13 @@ static void stain(void)
 
 static void round_of(const char* name)
 {
-    for (int f = 0; f < 2; f++) { frame(); bench_present(); if (!f) stain(); }
+    frame(); bench_present(); stain();
+    const ID3D12Resource* const z = depth_buffer(Z_SCENE)->resource, *const s = depth_buffer(T_SHADOW)->resource;
+    frame(); bench_present();
+    if (depth_buffer(Z_SCENE)->resource != z || depth_buffer(T_SHADOW)->resource != s) FAIL("a frame makes a depth buffer again");
     const Pic scene = grab_rt(T_SCENE), wpos = grab_rt(T_WPOS), wpos1 = grab_rt(T_WPOS1), little = grab_rt(T_SMALL), dep = grab_rt(T_DEPTH), alias = grab_rt(T_ALIAS),
               lit = grab_rt(T_LIT), resolve = grab_rt(T_RESOLVE), fill = grab_rt(T_FILL), back = grab_back(), window = grab_window();
-    check_scene(&scene); check_wpos(&wpos, 360, 320, 2 * P.h, P.w); check_wpos(&wpos1, 200, 120, 200, 120); check_window(&window, &back); check_depth_size(); check_reads(&little, &dep, &alias, &lit, &scene); check_picture(&resolve, &back, &scene); check_fill(&fill);
+    check_scene(&scene); check_wpos(&wpos, 360, 320, 2 * P.h, P.w); check_wpos(&wpos1, 200, 120, 200, 120); check_window(&window, &back); check_targets(); check_depth_size(); check_reads(&little, &dep, &alias, &lit, &scene); check_picture(&resolve, &back, &scene); check_fill(&fill);
     /* The CPU reads the scene. That read asks for a copy ahead of the next one
      * (RSX_CPU_SURFACE_PREFETCH). */
     memset(vm_base + LOCAL + T_SCENE, 0, 1440u * 320u);
@@ -329,7 +395,7 @@ static int wanted(char** a)
 {
     B = P.w ? P : B;
     W = (Size){0};
-    H = (u32)(256 * atof(a[1]) + .5);
+    H = (u32)(512 * atof(a[1]) + .5);
     if (sscanf(a[4], "%ux%u", &P.w, &P.h) != 2 || sscanf(a[5], "%ux%u+%u+%u", &R.w, &R.h, &R.x, &R.y) != 4) return 0;
     if (!strcmp(a[2], "-")) W = R;   /* DXGI fits the picture into the window */
     else if (sscanf(a[2], "%ux%u", &W.w, &W.h) != 2) return 0;

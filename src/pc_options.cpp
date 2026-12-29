@@ -63,6 +63,7 @@ const Option kOptions[] = {
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 
 int chosen[kCount];        // index into names and values; -1: the launcher set a value that is not in the list
+int saved[kCount];         // what the file keeps: the choices of the player, without the values of the launcher
 std::string file;
 
 int find(const Option& option, const char* value) {
@@ -103,7 +104,7 @@ void write_file() {
     std::FILE* out = std::fopen(fresh.c_str(), "wb");
     bool good = out != nullptr;
     for (int i = 0; good && i < kCount; ++i)
-        if (chosen[i] >= 0) good = std::fprintf(out, "%s=%s\n", kOptions[i].key, kOptions[i].values[chosen[i]]) > 0;
+        good = std::fprintf(out, "%s=%s\n", kOptions[i].key, kOptions[i].values[saved[i]]) > 0;
     if (out) good = std::fclose(out) == 0 && good;
 #ifdef _WIN32
     if (good) std::remove(file.c_str());   // rename does not replace a file on Windows
@@ -125,6 +126,7 @@ void load() {
     rsx_d3d12_allow_window_change();
     for (int i = 0; i < kCount; ++i) chosen[i] = kOptions[i].preset;
     read_file();
+    std::memcpy(saved, chosen, sizeof saved);
     for (int i = 0; i < kCount; ++i) {
         const char* const given = std::getenv(kOptions[i].variable);
         if (given && *given) chosen[i] = find(kOptions[i], given);
@@ -143,7 +145,7 @@ void text(int option, char* out, std::size_t size) {
 
 void next(int option) {
     const Option& o = kOptions[option];
-    chosen[option] = (chosen[option] + 1) % o.count;
+    saved[option] = chosen[option] = (chosen[option] + 1) % o.count;
     o.apply(o.values[chosen[option]]);
     write_file();
 }
