@@ -610,7 +610,7 @@ executable then holds both arms of an A/B test.
   | `ToneMapSetup::PassSetup` (`0x7400B0`) | A part of the way of the exposure, 0.2 on most tracks | 0.07 s, not 0.34 s |
   | `CameraSystem::UpdateVehicleViewerCamera` (`0x20447C`) | 0.1, 0.05 and 0.01 of the way | Five times as fast |
   | `Character::UpdateDrivingState` (`0x2328EC`) | The hold of a rider rises by 10 in the air and falls by 20 on the ground | A rider falls more easily after a long jump |
-  | `VehicleComponent::UpdateContinualEffects` (`0x32BA58`) | The wind on a loose part: a push of 0.1 x speed | Five times the drag, also for the vehicle. In a pause the pushes added up: none there now. |
+  | `VehicleComponent::UpdateContinualEffects` (`0x32BA58`) | The wind on a loose part: a push of 0.1 x speed | Five times the drag, also for the vehicle. In a pause the pushes added up: none there now above 30 FPS. |
   | `MotorStormRender::audioUpdate` (`0x271168`) | The engine comes back after a boost by 0.0125, the wheels of others fade by 0.1 | 0.4 s, not 2 s |
   | `VehicleSoundParams::Evaluate` (`0x8B4318`) | The engine of a bike in the air loses 0.005 | 1.3 s, not 6.7 s |
 
@@ -624,8 +624,10 @@ executable then holds both arms of an A/B test.
   `python scripts/check_console_rates.py` checks all of these.
 
   `MS_CONSOLE_FRAMES=0` (launcher `--console-frames 0`) and `MS_FRAME_TIME=0`
-  leave both groups as in the game. `MS_CONSOLE_FRAMES_LOG=1` writes a `[pace]` line every 10
-  seconds with the counted calls and all calls of each part.
+  leave both groups as in the game. `MS_CONSOLE_FRAMES_LOG=1` writes two lines every
+  10 seconds: `[pace]` with the counted calls and all calls of each part, and
+  `[rates]` with the calls that got other numbers and all calls of each function.
+  At 30 FPS all calls count, and no call gets other numbers.
   `python scripts/check_console_frames.py` checks how long each part lasts at
   seven frame rates.
 

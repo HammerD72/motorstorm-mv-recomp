@@ -28,9 +28,12 @@ HEADER = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; std::uint64_t lr; };
 """
-SWITCHES = ("MS_CONSOLE_FRAMES", "MS_FRAME_TIME")
+SWITCHES = ("MS_CONSOLE_FRAMES", "MS_CONSOLE_FRAMES_LOG", "MS_FRAME_TIME")
 STATES = (("on", {}), ("on", {"MS_CONSOLE_FRAMES": "1", "MS_FRAME_TIME": "1"}),
-          ("off", {"MS_CONSOLE_FRAMES": "0"}), ("off", {"MS_FRAME_TIME": "0"}))
+          ("off", {"MS_CONSOLE_FRAMES": "0"}), ("off", {"MS_FRAME_TIME": "0"}),
+          # the log: mode, switches, the length of a frame in microseconds
+          ("log", {}, 6250), ("log", {}, 33333), ("log", {"MS_CONSOLE_FRAMES": "0"}, 6250))
+NAMES = ["hud", "menus", "look", "viewer", "exposure", "rider", "wind", "sounds", "engine", "wreck"]  # of the log
 MUTANTS = (  # file, original, replacement, state that must fail
     (PACE, "us >= kTick - kSlack ? 1.0", "us >= kTick + 9000 ? 1.0", 0),
     (PACE, "us >= kTick - kSlack ? 1.0", "us >= 32500 ? 1.0", 0),
@@ -51,8 +54,8 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, "std::fmin(step, frames * console_pace::kTick)", "frames * console_pace::kTick", 0),
     (SOURCE, "frames == 1.0 || !config) return;", "frames == 1.0) return;", 0),
     (SOURCE, "    ~HudStep() { if (at) console_pace::store64(at, kept); }", "    ~HudStep() {}", 0),
-    (SOURCE, "    const HudStep step(frames);\n", "", 0),
-    (SOURCE, "    const HudStep step(console_pace::frames());\n", "", 0),
+    (SOURCE, "    const HudStep step(frames);\n    const Numbers", "    const Numbers", 0),
+    (SOURCE, "    const HudStep step(frames);\n    rates_log.add(menus, step.changed());\n", "", 0),
     (SOURCE, "{0xE8BAD4, amount}, ", "", 0),
     (SOURCE, ", {0xE8BAD8, amount}", "", 0),
     (SOURCE, "{{object(context) + 0x6C8, part}}", "{}", 0),
@@ -63,8 +66,9 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, "{object(context) + 0x490, amount}, ", "", 0),
     (SOURCE, ", {object(context) + 0x494, amount}", "", 0),
     (SOURCE, "{{0x10063CA8, amount}}", "{}", 0),
-    (SOURCE, "console_pace::enabled() && console_pace::paused() ? 0.0 : ", "", 0),
-    (SOURCE, "console_pace::enabled() && console_pace::paused() ? 0.0 : ", "console_pace::paused() ? 0.0 : ", 2),
+    (SOURCE, "frames != 1.0 && console_pace::paused() ? 0.0 : ", "", 0),
+    (SOURCE, "frames != 1.0 && console_pace::paused() ? 0.0 : ", "console_pace::paused() ? 0.0 : ", 0),
+    (SOURCE, "frames != 1.0 && console_pace::paused() ? 0.0 : ", "console_pace::paused() ? 0.0 : ", 2),
     (SOURCE, "{0xE8762C, amount}, ", "", 0),
     (SOURCE, "{0xE91278, amount}, ", "", 0),
     (SOURCE, ", {0xE9127C, amount}", "", 0),
@@ -73,10 +77,26 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, "effect == 13 || ", "", 0),
     (SOURCE, "effect == 18 || ", "", 0),
     (SOURCE, " || effect == 20", "", 0),
-    (SOURCE, "if (effect == 11", "if (effect == 7 || effect == 11", 0),
-    (SOURCE, "    burst = 1.0;\n", "", 0),
+    (SOURCE, "wrecked = effect == 11", "wrecked = effect == 7 || effect == 11", 0),
+    (SOURCE, "~Burst() { burst = 1.0; }", "~Burst() {}", 0),
+    (SOURCE, "~Burst() { burst = 1.0; }", "~Burst() { if (!std::uncaught_exceptions()) burst = 1.0; }", 0),
+    (SOURCE, "~HudStep() { if (at)", "~HudStep() { if (at && !std::uncaught_exceptions())", 0),
+    (SOURCE, "~Numbers() { while (count)", "~Numbers() { while (count && !std::uncaught_exceptions())", 0),
     (SOURCE, "frames > 0 ? 1.0 / frames : 1.0", "frames > 0 ? frames : 1.0", 0),
     (SOURCE, "context->fpr[1] *= burst;", "context->fpr[2] *= burst;", 0),
+    # the log
+    (PACE, "picked[which] += pick;", "picked[which]++;", 5),
+    (PACE, "now - start < 10'000'000", "now - start < 5'000'000", 4),
+    (PACE, "if (!running || now < start) begin(now);", "if (!running) begin(now);", 4),
+    (PACE, "if (!on || !real_time(now)) return;", "if (!real_time(now)) return;", 0),
+    (PACE, "std::memset(all, 0, sizeof all);", "", 4),
+    (PACE, "std::memset(picked, 0, sizeof picked);", "", 4),
+    (SOURCE, "        rates_log.add(function, frames != 1.0);\n", "", 4),
+    (SOURCE, "rates_log.add(function, frames != 1.0);", "rates_log.add(function, true);", 5),
+    (SOURCE, "    rates_log.add(menus, step.changed());\n", "", 4),
+    (SOURCE, "bool changed() const { return at != 0; }", "bool changed() const { return true; }", 5),
+    (SOURCE, "    if (wrecked) rates_log.add(wreck, burst != 1.0);\n", "", 4),
+    (SOURCE, "rates_log.add(wreck, burst != 1.0);", "rates_log.add(wreck, true);", 5),
 )
 
 
@@ -118,11 +138,31 @@ def run(command, folder):
         raise SystemExit(f"build failed\n{done.stdout}{done.stderr}")
 
 
+def log_is_right(state, output):
+    """The rates lines of a run: three, with the calls of 10 seconds and those that got other numbers."""
+    lines = [line for line in output.splitlines() if line.startswith("[rates]")]
+    if state[0] != "log":
+        return not lines  # the log switch is off
+    if len(lines) != 3:
+        return False
+    calls = 10_000_000 / state[2]
+    wanted = calls if state[2] < 33333 and state[1].get("MS_CONSOLE_FRAMES") != "0" else 0
+    for line in lines:
+        parts = re.findall(r" (\w+) (\d+)/(\d+)", line)
+        if [name for name, _, _ in parts] != NAMES:
+            return False
+        if any(abs(int(all_calls) - calls) > 2 or abs(int(some) - wanted) > 2 for _, some, all_calls in parts):
+            return False
+    return True
+
+
 def passes(target, state):
-    mode, values = state
     environment = {key: text for key, text in os.environ.items() if key not in SWITCHES}
-    done = subprocess.run([str(target), mode], env={**environment, **values}, capture_output=True, text=True, timeout=120)
-    return done.returncode == 0 and "console rates: passed" in done.stdout, done.stdout + done.stderr
+    log = {"MS_CONSOLE_FRAMES_LOG": "1"} if state[0] == "log" else {}
+    done = subprocess.run([str(target), state[0], *map(str, state[2:])], env={**environment, **state[1], **log},
+                          capture_output=True, text=True, timeout=120)
+    output = done.stdout + done.stderr
+    return done.returncode == 0 and "console rates: passed" in done.stdout and log_is_right(state, output), output
 
 
 def check_lines():
@@ -149,9 +189,10 @@ def main():
             good, output = passes(target, state)
             if not good:
                 raise SystemExit(f"{state}: failed\n{output}")
-            print(f"{state[0]}, {state[1] or 'no switch'}: passed")
-        if passes(target, ("on", {"MS_CONSOLE_FRAMES": "2"}))[0]:
-            raise SystemExit("MS_CONSOLE_FRAMES=2 was accepted")
+            print(f"{state[0]}, {state[1] or 'no switch'}{', %d us' % state[2] if len(state) > 2 else ''}: passed")
+        for name in ("MS_CONSOLE_FRAMES", "MS_CONSOLE_FRAMES_LOG"):
+            if passes(target, ("on", {name: "2"}))[0]:
+                raise SystemExit(f"{name}=2 was accepted")
         for number, (path, old, new, state) in enumerate(MUTANTS):
             if texts[path].count(old) < 1 or (path == SOURCE and texts[path].count(old) != 1):
                 raise SystemExit(f"mutant {number}: {old!r} occurs {texts[path].count(old)} times")

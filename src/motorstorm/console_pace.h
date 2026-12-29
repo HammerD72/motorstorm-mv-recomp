@@ -1,6 +1,7 @@
 // The pace of the console: 30 frames per second of the real-time timer of the game.
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -77,5 +78,55 @@ struct Pace {
         owed %= kTick; // a frame of the console that took longer was one frame too; those who take turns still do
         return true;
     }
+};
+
+// A number of the game that one call finds changed. It goes back at the end of the
+// block, also when the call throws.
+class Borrowed {
+public:
+    explicit Borrowed(std::uint32_t at) : at(at), kept(load(at)) {}
+    ~Borrowed() { store(at, kept); }
+    Borrowed(const Borrowed&) = delete;
+    Borrowed& operator=(const Borrowed&) = delete;
+
+private:
+    std::uint32_t at, kept;
+};
+
+// MS_CONSOLE_FRAMES_LOG=1 writes a line every 10 seconds of T3: for each name the calls
+// that a rule picked, and all calls.
+template <unsigned count>
+class Log {
+public:
+    Log(const char* head, const char* const (&names)[count]) : head(head), names(names) {}
+
+    void add(unsigned which, bool pick) {
+        static const bool on = setting("MS_CONSOLE_FRAMES_LOG", false);
+        std::int64_t now;
+        if (!on || !real_time(now)) return;
+        if (!running || now < start) begin(now); // the timer starts again
+        all[which]++;
+        picked[which] += pick;
+        if (now - start < 10'000'000) return;
+        char line[800];
+        int size = std::snprintf(line, sizeof line, "[%s]", head);
+        for (unsigned i = 0; i < count; i++)
+            if (all[i]) size += std::snprintf(line + size, sizeof line - size, " %s %u/%u", names[i], picked[i], all[i]);
+        std::fprintf(stderr, "%s\n", line);
+        begin(now);
+    }
+
+private:
+    void begin(std::int64_t now) {
+        running = true;
+        start = now;
+        std::memset(all, 0, sizeof all);
+        std::memset(picked, 0, sizeof picked);
+    }
+    const char* head;
+    const char* const (&names)[count];
+    unsigned picked[count] = {}, all[count] = {};
+    std::int64_t start = 0;
+    bool running = false;
 };
 }

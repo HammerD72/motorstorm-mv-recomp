@@ -5,6 +5,7 @@
 #include "ppu_recomp.h"
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -28,7 +29,7 @@ static const double kValues[] = {0.08, 0.8, 0.1, 0.05, 0.01, 0.1, 0.0125, 0.1, -
 // What the functions move. The first call of each compares its numbers with those of the game.
 enum { hud, menus, up, down, look, stick, height, slow, light, hold, fall, wind, engine, wheels, quiet, air, values };
 static double value[values];
-static bool same = true, intact = true;
+static bool same = true, intact = true, broken = false;
 static double use(std::uint32_t at) {
     for (unsigned i = 0; i < sizeof kNumbers / sizeof *kNumbers; ++i) if (kNumbers[i] == at) same = same && real(at) == double(float(kValues[i]));
     return real(at);
@@ -37,7 +38,7 @@ static void toward(int which, std::uint32_t at) { value[which] += (1 - value[whi
 
 #define PART(name) void motorstorm_##name(ppu_context*); void game_original_##name(ppu_context* context)
 #define SELF std::uint32_t(context->gpr[3])
-PART(osd_entity_update) { (void)context; value[hud] += double(load64(kConfig + 8)) * 1e-6; same = same && load64(kConfig + 8) == 16666; value[up] += use(0xE8BAD4); value[down] += use(0xE8BAD8); }
+PART(osd_entity_update) { (void)context; if (broken) throw 1; value[hud] += double(load64(kConfig + 8)) * 1e-6; same = same && load64(kConfig + 8) == 16666; value[up] += use(0xE8BAD4); value[down] += use(0xE8BAD8); }
 PART(gui_anims_update) { (void)context; intact = intact && load64(8) == 12345; value[menus] += double(load64(kConfig + 8)) * 1e-6; }
 PART(pivot_camera) { toward(look, SELF + 0x6C8); }
 PART(vehicle_viewer_camera) { (void)context; toward(stick, 0xE8614C); toward(height, 0xE85EB0); toward(slow, 0xE86154); }
@@ -47,14 +48,17 @@ PART(continual_effects) { (void)context; value[wind] += use(0x10063CA8); }
 PART(audio_update) { (void)context; value[engine] += use(0xE8762C); value[wheels] += use(0xE91278); value[quiet] += use(0xE9127C); }
 PART(vehicle_sound) { (void)context; value[air] += use(0xE918A0); }
 static double particles = 0, list = 0; // the step of the list: that of the frame before
-PART(particle_source) { particles += context->fpr[1] * list; }
+PART(particle_source) { if (broken) throw 1; particles += context->fpr[1] * list; }
 PART(particle_generate) { // two sources
     context->fpr[1] = 7000; motorstorm_particle_source(context);
     context->fpr[1] = 500; motorstorm_particle_source(context);
 }
 
 static double rate = 1; // the time rate of T1
+static std::int64_t now = 0; // the time of T3
 static void pass(int us, bool stands = false) {
+    now += us;
+    store64(kGlobals + 0x98, std::uint64_t(now));
     list = double(load64(kGlobals + 0x60)) * 1e-6;
     real(kParticles + 0xC4, list);
     store64(kGlobals + 0xA0, std::uint64_t(us));
@@ -110,6 +114,16 @@ int main(int argc, char** argv) {
     for (unsigned i = 0; i < sizeof kNumbers / sizeof *kNumbers; ++i) real(kNumbers[i], kValues[i]);
     real(kGlobals + 0x14, 1);
     int us = 6250;
+    if (argc > 2 && !std::strcmp(argv[1], "log")) {
+        // Frames of the given length for 25 seconds, and 15 seconds after the timer started
+        // again: three lines. scripts/check_console_rates.py reads them.
+        us = std::atoi(argv[2]);
+        for (int seconds : {25, 15}) {
+            now = 0;
+            for (int left = seconds * 1000000; left > 0; left -= us) { pass(us); all(); call(motorstorm_particle_generate, kObject, 11); }
+        }
+        std::puts("console rates: passed"); return 0;
+    }
     if (off) {
         if (second(us, false, 160)) return 1;
         CHECK(same);
@@ -128,13 +142,23 @@ int main(int argc, char** argv) {
             pass(us); pass(us / 2 + 900); // the frame of the wreck has another length
             const double step = us * 1e-6, console = us > 33333 ? step : 0.033333;
             for (int effect : {11, 13, 18, 20}) { particles = 0; call(motorstorm_particle_generate, kObject, effect); NEAR(particles, 7500 * motion * console); }
+            particles = 0; ppu_context source{}; source.fpr[1] = 1000; motorstorm_particle_source(&source); NEAR(particles, 1000 * motion * step); // a source of its own
             for (int effect : {4, 6, 7, 12, 14}) { particles = 0; call(motorstorm_particle_generate, kObject, effect); NEAR(particles, 7500 * motion * step); }
         }
         rate = 1; real(kGlobals + 0x14, 1);
-        // The wind of a pause: none.
+        // An error in a function of the game: the numbers are back, and the next source has its own rate.
+        for (int part : {0, 1}) {
+            bool caught = false;
+            pass(us); pass(us); broken = true;
+            try { part ? call(motorstorm_particle_generate, kObject, 11) : call(motorstorm_osd_entity_update, kObject); } catch (int) { caught = true; }
+            broken = false;
+            CHECK(caught && load64(kConfig + 8) == 16666 && real(0xE8BAD4) == double(0.08f) && real(0xE8BAD8) == double(0.8f));
+            particles = 0; ppu_context source{}; source.fpr[1] = 1000; motorstorm_particle_source(&source); NEAR(particles, 1000 * us * 1e-6);
+        }
+        // The wind of a pause: none, but the game at 30 frames per second keeps its own.
         value[wind] = value[engine] = 0;
         for (int i = 0; i < 20; ++i) { pass(us, true); call(motorstorm_continual_effects, kObject); call(motorstorm_audio_update, kObject); }
-        NEAR(value[wind], 0); CHECK(value[engine] > 0);
+        NEAR(value[wind], us < 31333 ? 0 : 2); CHECK(value[engine] > 0);
         particles = 0; call(motorstorm_particle_generate, kObject, 11); NEAR(particles, 0);
         // In the menus T1 has the time mode of the animations. When it measures, they get the
         // measured step, and else the one that the game or the wrapper of T1 keeps there.

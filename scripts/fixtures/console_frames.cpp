@@ -26,7 +26,7 @@ static bool shaking = true, onRoof = true, inWindow = true, boosting = true, str
 static std::vector<std::uint32_t> pedal;
 static const std::uint32_t kFlameMin = 0x10063A2C, kFlameMax = 0x10063A30;
 static int placed = 0, wanted = 0, changes = 0, list = 0;
-static bool lit = false;
+static bool lit = false, broken = false, ownFlame = true;
 static float flameLength = 0;
 
 PART(ambient_splat) { ++splats[self(context) >> 4 & 4095]; }
@@ -109,6 +109,8 @@ PART(boost_sound_fade) { real(self(context) + 0x54, std::fmax(real(self(context)
 PART(exhaust_flame) {
     static std::uint32_t random = 1;
     if (!memory[self(context) + 0xC]) { flameLength = real(kFlameMin) == 2 && real(kFlameMax) == 3 ? -1.0f : -2.0f; return; }
+    if (broken) throw 1;
+    ownFlame = ownFlame && real(kFlameMin) == 2 && real(kFlameMax) == 3;
     random = random * 1103515245u + 12345u;
     flameLength = real(kFlameMin) + (real(kFlameMax) - real(kFlameMin)) * float(random >> 16) / 65536.0f;
 }
@@ -125,6 +127,7 @@ static void pass(std::int64_t us) {
     step(kSystem + 0x2B0, 1); // a frame
     store(kGlobals + 0x98, std::uint32_t(std::uint64_t(now) >> 32));
     store(kGlobals + 0x9C, std::uint32_t(now));
+    store(kGlobals + 0xA4, us > 0 ? std::uint32_t(us) : 0); // the step of the timer
 }
 static std::uint64_t call(void (*part)(ppu_context*), std::uint32_t object, std::uint64_t second = 0) {
     ppu_context context{};
@@ -270,6 +273,7 @@ static int parts(int us, double rate) {
     float lengths[2] = {}, shortest = 9, longest = 0;
     int moved = 0, same = 0;
     double way = 0;
+    ownFlame = true;
     for (frames = 0; frames * frame < 10; ++frames) {
         pass(us);
         for (int i = 0; i < 2; ++i) {
@@ -282,8 +286,14 @@ static int parts(int us, double rate) {
         same += lengths[0] == lengths[1];
     }
     NEAR(moved, 20 * rate, 4);
+    CHECK(ownFlame == (us > 33000 || rate > 40));                      // at 30 frames per second the game chooses
     CHECK(shortest < 2.1f && longest > 2.9f && same < 3);
     NEAR(way / moved, 1 / 3.0, 0.05);                                  // random numbers, not a slope
+    bool caught = false;                                               // an error in the function: the numbers are back
+    broken = true; pass(us);
+    try { call(motorstorm_exhaust_flame, flames[0]); } catch (int) { caught = true; }
+    CHECK(caught && real(kFlameMin) == 2 && real(kFlameMax) == 3);
+    broken = false;
     memory[flames[0] + 0xC] = 0; pass(us); call(motorstorm_exhaust_flame, flames[0]); CHECK(flameLength == -1);
     memory[flames[0] + 0xC] = 1;
     memory[kGlobals + 0x6C] = 1;                                       // in a pause the game chooses
@@ -334,6 +344,17 @@ int main(int argc, char** argv) {
     real(kSettings + 0xB4, 0.015f); real(kSettings + 0xB8, 0.02f);
     real(kFlameMin, 2); real(kFlameMax, 3);
     int us = 6250;
+    if (argc > 2 && !std::strcmp(argv[1], "log")) {
+        // Frames of the given length for 25 seconds, and 15 seconds after the timer started
+        // again: three lines. scripts/check_console_frames.py reads them.
+        const std::uint32_t object = fresh();
+        us = std::atoi(argv[2]);
+        for (int seconds : {25, 15}) {
+            for (int left = seconds * 1000000; left > 0; left -= us) { pass(us); call(motorstorm_ambient_splat, object); call(motorstorm_vehicle_update, object); }
+            pass(-4000000000);
+        }
+        std::puts("console frames: passed"); return 0;
+    }
     if (argc > 1 && !std::strcmp(argv[1], "off")) {
         if (parts(6250, 160)) return 1;
         std::puts("console frames: passed"); return 0;

@@ -548,7 +548,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_CAMERA_PATH_TIME` | env | src/motorstorm/camera_path.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_SHAKE_TIME` | env | src/motorstorm/camera_shake.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CONSOLE_FRAMES` | env | src/motorstorm/console_pace.h |  | `docs/OPERATIONS.md` |
-| `MS_CONSOLE_FRAMES_LOG` | env | src/motorstorm/console_frames.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CONSOLE_FRAMES_LOG` | env | src/motorstorm/console_pace.h |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp |  | `docs/NATIVE_GAME.md` |

@@ -46,8 +46,6 @@
 #include "ppu_recomp.h"
 #include "console_pace.h"
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
 
 void game_original_ambient_splat(ppu_context*);
 void game_original_vehicle_mud_render(ppu_context*);
@@ -86,23 +84,7 @@ constexpr std::uint32_t kBurns = 0xC;                               // of Exhaus
 constexpr std::uint32_t kPlayer = 0x134, kBrakeCalls = 0x500;       // of VehicleComponent
 constexpr std::uint32_t kIdleCalls[] = {0x794, 0x798};              // of OsdSystemComponent: a list, the menu after a race
 
-void report(Part part, bool counted, std::int64_t now) {
-    static const bool on = console_pace::setting("MS_CONSOLE_FRAMES_LOG", false);
-    static unsigned calls[part_count], frames[part_count];
-    static std::int64_t last;
-    if (!on) return;
-    calls[part]++;
-    frames[part] += counted;
-    if (now - last < 10'000'000 && now >= last) return;
-    char line[800];
-    int size = std::snprintf(line, sizeof line, "[pace]");
-    for (unsigned i = 0; i < part_count; i++)
-        if (calls[i]) size += std::snprintf(line + size, sizeof line - size, " %s %u/%u", kNames[i], frames[i], calls[i]);
-    std::fprintf(stderr, "%s\n", line);
-    std::memset(calls, 0, sizeof calls);
-    std::memset(frames, 0, sizeof frames);
-    last = now;
-}
+console_pace::Log<part_count> frames_log("pace", kNames);
 
 // True when the call is one that the console counted. Each object has its own pace.
 // `calls` gets the number of the counted calls of the object, and 0 when each call counts.
@@ -128,7 +110,7 @@ bool counted(Part part, const ppu_context* context, std::uint32_t* calls = nullp
     }
     entry->calls += result;
     if (calls) *calls = entry->calls;
-    report(part, result, now);
+    frames_log.add(part, result);
     return result;
 }
 
@@ -235,10 +217,10 @@ void motorstorm_exhaust_flame(ppu_context* context) {
     const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]);
     std::uint32_t calls = 0;
     if (vm_base[object + kBurns] && !console_pace::paused()) counted(flame, context, &calls);
-    if (!calls) return game_original_exhaust_flame(context);
+    if (!calls || console_pace::frames() == 1.0) return game_original_exhaust_flame(context); // the game chooses
     // The function draws a length between two numbers. Both get the length of this step,
     // which is a random number made from the flame and the step.
-    const std::uint32_t least = load(kFlameMin), most = load(kFlameMax);
+    const console_pace::Borrowed least(kFlameMin), most(kFlameMax);
     std::uint32_t mixed = (object >> 4) * 0x9E3779B1u ^ calls * 0x85EBCA77u;
     mixed = (mixed ^ mixed >> 15) * 0x2C1B3C6Du;
     mixed = (mixed ^ mixed >> 12) * 0x297A2D39u;
@@ -248,6 +230,4 @@ void motorstorm_exhaust_flame(ppu_context* context) {
     console_pace::store_float(kFlameMin, length);
     console_pace::store_float(kFlameMax, length);
     game_original_exhaust_flame(context);
-    store(kFlameMin, least);
-    store(kFlameMax, most);
 }
