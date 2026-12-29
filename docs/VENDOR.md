@@ -228,6 +228,33 @@ build `965b2b442d4a` with the change 46.40 +- 1.33 FPS, p50 21.14 +- 0.51
 ms, p99 30.84 ms, 1.0 %. p50 delta -1.15 ms, Welch t = -1.95. The pool
 file is `pool_w3_lwm.txt` of the private work log.
 
+## Waits for the lock-line lock and the cellSync mutex (#333)
+
+Source: commits `82db3678` and `5cda11c2` of draft pull request #535.
+Fork branch `review/622-lead` (`31a29a84`) includes the first wait messages.
+
+On Windows with the MSVC runtime build, `--spu-lockline-wait` and
+`--spu-getllar-wait` both default to `1`. The first lets a thread wait on an
+address after 4096 pauses on the lock-line lock or 256 on a cellSync mutex.
+`SPU_LOCKLINE_WAIT=0` keeps the spin and yield. The unlock uses a locked
+store in both cases. The second lets an SPU task wait after 1024 repeat reads
+at the same address with the same first 16 bytes. It checks those bytes again
+under the lock. `SPU_GETLLAR_WAIT=0` keeps the busy loop. Other builds keep
+the spins. Use the launcher options with `0` to disable these waits.
+
+`[LOCKWAIT] first park:` names the first wait attempt of each kind: `lockline`,
+`mutex` or `getllar`. A wake before the call can make the wait return at once.
+`scripts/check_lock_wait.py` checks the messages. With no options it uses the
+current sources and runs all cases. `--source-root` selects another source
+tree. `--only` selects a comma list of cases.
+
+Without these commits some races run slow from start to end. The Havok threads
+and the SPU task threads then use 3 to 4 times the processor time and spend 10 to
+15 % of their samples in `cellSyncMutexLock` and `spu_lockline_lock`. Measured on
+an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (72
+to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
+switches at 0. This test does not isolate the cause.
+
 ## Fast lock-line reservation directory and cellSyncMutex pause
 
 Carry from fork branch `perf/spu-coherency-fast`, commit `b3e5313543`
@@ -969,8 +996,8 @@ keeps the lines of the job list that a marker wait waits on, and signals an
 event when one of these lines commits. The wait blocks on the event and on
 the timer, so a lost wake-up cannot hang. The runtime calls the hook only
 after a successful PUTLLC or PUTLLUC, after the coherence lock is released.
-The line filter and the event are shared by all threads. A second waiting
-thread gets the wake-ups of the first and the timer as its fallback.
+Only one waiting thread owns the line filter and event at a time. It clears
+the filter when its wait ends. Other waiting threads use the timer.
 
 `SPURS_MARKER_WAKE=2` adds a filter on the committing thread. The wait
 publishes its marker with the lines of its job list. The hook reads taken
@@ -987,6 +1014,9 @@ mutants of `spu_channels.c`, 2 adapter audit mutants, 12 adapter mutants and
 5 launcher mutants. It builds the adapter with the wait core and compiles
 `spu_channels.c` syntax-only. `scripts/check_native_job_wait.py` passes with
 the changed adapter. Both pass.
+
+The timings in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)
+cover the original path, not the reviewed version.
 
 Measured result for value `1` alone (second host, exe `af9167f5`, run
 `20261129T211942` against control `20261129T203206`, Session Y options): no
@@ -1267,6 +1297,35 @@ a hash or an upload. It skips the next hash only if every page is clean.
 An upload that races a tracked write must upload again at the next
 validation. If the watch refuses a span, the renderer uses the hash. Verify mode
 hashes clean spans too and reports `[TEXWATCH] MISSED` on a difference.
+
+`PS3RECOMP_VM_WATCH_COMPARE=<n>` is an addition of this repository (not in
+sp00nznet/ps3recomp `e85647a3`). A page that faults `n` times within two
+seconds stays writable. The watch keeps a copy of it with one epoch for each
+128 bytes, and `vm_clean_since` compares the bytes of the asking span. After
+16 seconds the page returns to the normal watch. A protection change, an
+announced OS write or a preserving watch ends the comparison at once.
+At most 1024 pages hold a copy: about 10.25 MiB in total at a 4 KiB page,
+allocated when the switch is on. A hot page that finds the table full keeps
+the normal watch; `[vm-watch] compared page table full` says it once.
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py) covers it:
+a changed texel in the first, the middle and the last 128 bytes of a span,
+the three ways to end the comparison, the keep time (a page that is no longer
+written costs no fault after it), the full table, and ten wrong texts.
+
+The count line of the compared pages for the log of a run is
+`[VMWATCH] compared=<n> full=<n>`. A ride that is measured ends with a
+terminate, so the line must not wait for the end of the process: it prints
+during the run at the first compared page and then at each 1024th compared
+page. One last line prints at the end of a process that compared at least
+one page. `compared` counts the pages that moved to the comparison; `full`
+is 1 when the copy table was full once at that line. The fixture of the
+check reads the lines of the long run: at compared 1, at 1024, and the end
+line with the count of its last line.
+
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/watch-590` at `9a9ea053e1c86f747423d1113e2eaa48004e0713`
+(`runtime/memory/vm_watch.c`, `runtime/memory/vm_watch.h`). The blob ids
+are equal in the game and in the fork at that commit.
 
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.
@@ -2939,6 +2998,33 @@ Measured result: the change is defective. The game tree reverts it.
 
 The cause inside the change is open. Do not carry fork `b60101eb` again.
 
+## Vertex helper thread
+
+Fork `review/593-lead` at `d361b2006a76b7379f186b6015820b9e8974d92c` includes the
+wait before a vertex join and the upload ring changes from main. It also
+synchronizes the vertex and frame counters. The worker is off by default.
+With `RSX_VERTEX_WORKER=1` one helper thread converts the vertices of array
+draws (triangles and quads, from 48 vertices) into the upload ring
+(`libs/video/rsx_vertex_worker.inc`). The renderer thread builds the fetch
+plan, queues it in a ring of 64 jobs and goes on. A full ring, a vertex type
+that needs the live RSX state and a CPU without SSE4.1 take the direct path.
+
+The guest may write its arrays again when it sees that the RSX has passed the
+draw. So each queued job ends before a label, the reference count, GET or a
+report is written, before a 2D engine method (it can write guest memory),
+before the batch is submitted, before the upload ring moves and before
+`vc_join_run` moves the vertices of a joined draw. The hook
+`g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
+the renderer thread runs the jobs that the helper has not begun, so it waits
+for one job at most. The wait has no time limit.
+
+The helper polls for a short time before it sleeps
+(`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000). A `[VTXWORKER]` line each
+1000 presents counts the jobs, the vertices and the waits. A second
+`[VTXWORKER]` line each second of the process clock holds the jobs, the stolen
+jobs, the waits and the drains of that second. Check:
+`scripts/check_rsx_vertex_worker.py`.
+
 ## Raw vertex fetch region for indexed strips (stage D0)
 
 Local to this vendor copy; there is no `combined` counterpart. Stage D0 of
@@ -3151,6 +3237,19 @@ all such consumers without weakening checks or changing execution semantics;
 the original failed audit is retained. The same one-line change is curated here.
 
 
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. Revision `3a30732c` keeps the color clamp and raw register moves.
+It counts compiler calls at a draw, not results from disk or a worker.
+`RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. The key of a pipeline names the units whose
+texel coordinates are scaled, because two units can hold textures of one size.
+`scripts/check_rsx_fp_unit_inputs.py` checks those inputs and the key.
+`scripts/check_shader_pipeline.py` checks the workers and their disk output. No
+race time is available for this version.
+
 ## Checked shader disk cache (#137)
 
 The matching fork-first runtime component is prepared on the research
@@ -3176,6 +3275,28 @@ headers stay byte-identical; each backend retains its existing shader ABI,
 texture state and draw ordering. Local own-fork pool component a9f79d8307ce3840beb226890bd25e2a7f4e2c41 contains this integration. The existing view-resolution pass queues work, then an owner
 walk creates PSOs before command replay. Real FXC/worker tests and an authored
 owner/device spy cover the coordinator; native acceptance remains separate.
+
+## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
+
+Fork `review/text-609-join` at `d090a7c684205e9fe06503dc92ec193de999a19e`
+combines the load workers from #598 (`3a30732c`) with HammerD72's text store
+from #609 (`04113a3c9`), joined in `c4839af9`. The workers publish their count
+after startup. The renderer limits its wait. Late bytecode shares the 96 MiB
+limit with the text. A draw that uses saved bytecode does not count as a
+compiler call. A refused fragment program leaves the text store, the shader
+cache and the disk file.
+
+New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
+`rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and
+`rsx_fp_decompiler.c`. With `RSX_FP_TEXT_STORE=1` a pipeline miss takes the HLSL
+text and the bytecode of its program from memory instead of translating it again;
+`docs/SHADER_PIPELINE_CACHE.md` describes it. The decompiler writes its text with
+`rsx_fp_format`, which replaces `snprintf` and gives the same bytes.
+
+`check_shader_pipeline.py` runs the store with its real worker and lookup code and
+rejects its mutants. `check_rsx_fp_format.py` compares the formatter with `snprintf`
+for each call shape and for the texts of random programs, and rejects eight mutants.
+
 ## Exact SPU float values and scoped SIMD
 
 This selective vendor sync ports runtime `057c56c` and `daeb1575`, preserving
@@ -4201,24 +4322,6 @@ job dump. It rejects 10 mutants, among them a wrong image size field, a header
 of another link base, a sort before the header lands, a byte order that is
 turned, and a mode that is ignored. `python scripts/check_spu_jobmod_identity.py`
 passes on the new block.
-
-## SPURS marker wake (#327)
-
-Own-fork `combined` commit `79e7bb4c` includes the host line commit
-hook from `ab8da921`. The game uses the same hook without a fork change.
-
-`SPURS_MARKER_WAKE=1` lets a successful PUTLLC or PUTLLUC signal
-the waiting thread after it releases the coherence lock. One waiting
-thread owns the line filter and event. Other threads use the timer.
-The owner clears the filter when its wait ends. The timer remains
-active if an event does not arrive. `SPURS_MARKER_WAKE=2` signals only when
-the committing thread reads the waited marker complete. The switch is off by
-default.
-
-`python scripts/check_spurs_marker_wake.py` compiles the adapter and
-checks the runtime hook, wait behavior, and launcher. The author
-reported timings for the original path in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327).
-Those timings do not measure the reviewed version.
 
 ## Async SPU task thread pool
 
@@ -5807,6 +5910,65 @@ Fork branch `perf/ppu-icall-flat` (`6917bcfdbf`, draft fork PR 35 into
 
 Measured result: none. A/B pending.
 
+## The sound follows the output device chosen in Windows
+
+Fork branch `review/617-lead` (`f463fed5`, `504dfd62`, `7288bf3f`).
+The last change limits retries after the output device stops working.
+
+`libs/audio/cellAudio.c` opened the default output device of Windows once, at
+the first `cellAudioInit`, and kept it. When another output was chosen while the
+game ran, the sound stayed on the old one, and when the device was unplugged or
+changed its format, the game stayed silent until it started again.
+
+Now a thread of its own (`audio_device`) opens and closes the devices:
+
+- Windows tells it about another default output (`IMMNotificationClient`). It
+  compares the id of the device, so news about the same device, a microphone or
+  a property do nothing.
+- It opens the new device while the mixing thread still plays on the old one.
+  The mixer takes a ready output before it returns a failed one. If the old
+  output refuses a buffer, the mixer can send that block to one replacement.
+  It tries a busy output up to 16 times per block. If a reopened output
+  has not yet consumed frames, the mixer retires it on the first refusal
+  instead of delaying the next game event. The mixer does not repeat a
+  failed release. Windows might already have accepted that block.
+- The old output has up to 100 ms to play its queue if it still works. The
+  two outputs can play at the same time. A delay, a stopped device or an
+  unplugged device can cause a gap. Playback is not guaranteed to be gapless.
+- After a loss, the thread can reopen the same device immediately. It then
+  limits further attempts to reopen that device to one per second, even
+  if `Start` fails with a notification waiting. A different default does
+  not have to wait. The game clock paces the mixer without an output
+  and until a reopened output consumes frames. A full stream has 250 ms to
+  make room. These limits do not cancel a blocked driver call.
+- If the new stream cannot start or hold one block, the old output stays
+  active. If Windows refuses notifications, the thread checks the default
+  output each second until Windows accepts the callback.
+- The stream asks Windows to convert (`AUTOCONVERTPCM` and
+  `SRC_DEFAULT_QUALITY`, as sp00nznet/ps3recomp#385 does), so an output with
+  another rate or number of channels works too.
+
+There is no game switch. The SDL2 output is as it was. An output that was
+chosen for this program alone in the volume mixer of Windows is not tested.
+
+`scripts/check_audio_output_follow.py` (Windows) compiles `cellAudio.c` with
+devices made of memory. It chooses another one that opens slowly, unplugs it,
+leaves none, gives one that cannot be opened at first, changes a format, and
+changes back and forth faster than a device opens. It checks numbered blocks
+as each memory device consumes them, including the end of the old queue.
+It checks a ready replacement during a failed write, a missed return signal,
+repeated failures after start, recovery and shutdown. It queues a notification
+before a failed restart and checks the next retry time. It checks game events
+when a reopened output refuses `GetBuffer`. It tests broken copies and four
+failed or empty device lists. With `--devices` it opens the real
+outputs in silence. The test selects the output for this process. It does not
+change the Windows default or measure audible playback.
+
+Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
+takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
+the longest gap between two blocks was 12 to 15 ms. The owner also changed the
+output during a race: the sound moved to the other device.
+
 ## XInput poll: back off disconnected ports
 
 Fork branch `perf/pad-xinput-disconnect-backoff` (`6568cc129a4a`, fork PR 40
@@ -6501,6 +6663,29 @@ element. The check rejects 5 mutants: the test after the fixup, the save
 after the fixup, the image test dropped, the GET test dropped, and the
 consumed GET returning an error.
 
+## DMA repeat guard: one run
+
+Game source commit: this branch. The fork carries the two vendor files of
+this change on `robbe1912/ps3recomp`, branch `review/dma642-lead`, commit
+`db5ed8bd4209d5eada7049f1b845734e7f34d7b3` (`runtime/spu/spu_channels.c`,
+`runtime/spu/spu_context.h`). The blob ids are equal in the game and in the
+fork at that commit.
+
+`mfc_submit` halts an SPU that issues one transfer again and again: 256 times,
+or 65536 times for a GET of committed memory. The two counters (`dma_rep`) are
+in the SPU context, and the context of a SPURS policy module lives as long as
+its workload. An idle job manager reads its empty job list twice in each run,
+so the counter reached 65536 after 32768 idle runs. In a drive of 13 minutes
+the log had `65536 repeats of ea=0x4004C580 ... -- halting the SPU`. The halt
+ended one idle run and no work was lost, but the line looks like a fault.
+
+`spu_run_with_halt` now clears both counters at the start of each run, as it
+does with `host_depth`. An endless loop in one run is halted as before.
+
+Check: `check_spurs_policy_counters.py` runs 40000 idle runs of a policy module
+through the production runner, then one run with endless reads. It rejects the
+old counters and a missing guard.
+
 ## Notice when observation keeps native-owned jobs interpreted (#345)
 
 `spu_native_owned_observed` in `spu_channels.c` returns 1 when execution or
@@ -6862,11 +7047,40 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
-+
-+## Wake the FIFO walker at frame submit (#571)
-+
-+Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
-+and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
-+event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
-+checks the wake, the idle wait and the submit counters. No race time is
-+available for this version.
+
+## Wake the FIFO walker at frame submit (#571)
+
+Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
+and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
+event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
+checks the wake, the idle wait and the submit counters. No race time is
+available for this version.
+
+## Legacy atlas upload per batch (#600)
+
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it and for a batch with no atlas resource for the
+size of the bound texture. `RSX_ATLAS_ALWAYS=1` uploads it for each batch
+with a new B8 bind, as before. The count line of a run is
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>`.
+Game-free coverage: [check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/atlas-600-lead` at `0719f21a53d4d0f062880a04a937eff3a62e129a`
+(`libs/video/rsx_d3d12_atlas.h`, `libs/video/rsx_d3d12_backend.c`). The
+blob ids are equal in the game and in the fork at that commit.
+
+## Window menu key and close exit (#578)
+
+Game source commit: this branch. `DefWindowProc` opens the window menu for ALT
+and F10 and runs its own message loop until the next key. The render thread
+owns the window, so no frame was drawn. The window procedures of
+`rsx_d3d12_backend.c` and `rsx_null_backend.c` now return 0 for
+`WM_SYSCOMMAND` / `SC_KEYMENU`. Alt+F4 is `SC_CLOSE` and still closes.
+
+The fork `robbe1912/ps3recomp` carries the two window files on branch
+`review/close578-lead`. Commit `0b9aa4f3` is a copy of the two files of game
+`main` at `d58f45a97`. Commit
+[`464243ad803b`](https://github.com/robbe1912/ps3recomp/commit/464243ad803b)
+adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
+`libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
+the fork at that commit.
