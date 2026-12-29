@@ -21,8 +21,8 @@ prints no line number. A line number changes with every edit above it, so a merg
 main would change rows that the change did not touch, and two changes would conflict
 in this page. Search the switch name in the named file to find its read.
 
-Scan result: 1114 switch names in 4 tables.
-413 rows have a complete mention. 701 rows have none.
+Scan result: 1118 switch names in 4 tables.
+418 rows have a complete mention. 700 rows have none.
 
 Exclusions of the scan:
 
@@ -78,6 +78,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--build` | flag | scripts/check_pvs_kernel.py | `compile the engines before the check` |  |
 | `--build-dir` | flag | scripts/project.py | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
 | `--cache` | flag | scripts/bench_spu_call_path.py | `measure the admission cache fixture of scripts/fixtures/spu_owned_cache.h in the gate of the hop loop against the worktree` |  |
+| `--camera-follow-time` | flag | scripts/run.py | `1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)` | `docs/OPERATIONS.md` |
 | `--capture-bike` | flag | scripts/run.py | `Prepare bike observer; arm with the owned bike/arm.txt before observed input` | `docs/OPERATIONS.md` |
 | `--capture-burst-frames` | flag | scripts/run.py | `Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm` | `docs/OPERATIONS.md` |
 | `--capture-havok` | flag | scripts/run.py | `Existing Havok plus graphics/audio diagnostic profile` | `docs/OPERATIONS.md` |
@@ -134,7 +135,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--format` | flag | scripts/analysis/cpu_surface_report.py |  | `docs/CPU_SURFACE_REPORT.md` |
 | `--fps-limit` | flag | scripts/run.py | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
 | `--fps-limit-grid` | flag | scripts/run.py | `With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)` | `docs/OPERATIONS.md` |
-| `--frame-time` | flag | scripts/native_game_binding.py | `Bind the measured game step, race countdown and UI step` |  |
+| `--frame-time` | flag | scripts/native_game_binding.py | `Bind the measured game step, race countdown and UI step` | `docs/OPERATIONS.md` |
 | `--functions` | flag | scripts/check_ppu_jumptables.py | `function list of the lift (named.functions.json); default: the header` |  |
 | `--generated` | flag | scripts/check_havok_threads.py | `lifted tree, the directory that holds ppu_recomp.h` |  |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py |  | `docs/NATIVE_GAME.md` |
@@ -266,6 +267,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--profile-textures` | flag | scripts/run.py | `Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead` | `docs/OPERATIONS.md` |
 | `--prompt-flip` | flag | scripts/run.py | `Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit` | `docs/OPERATIONS.md` |
 | `--ps3recomp-dir` | flag | scripts/project.py | `Selected toolkit source (default: curated vendor runtime)` | `docs/BUILDING.md` |
+| `--put-kick` | flag | scripts/run.py | `Wake the FIFO walker when the title submits a frame (GCM_PUT_KICK=1); requires a build with --frame-time` | `docs/OPERATIONS.md` |
 | `--queue-call-observation` | flag | scripts/native_game_binding.py | `Observe verified queue reset/init/publication calls` |  |
 | `--quick` | flag | scripts/check_spu_csflt.py | `main run: the four scales 0, 5, 155 and 255 at WIDTH in every environment, and fewer random inputs (WIDTH 32 is the complete sweep at each scale)` | `docs/VENDOR.md` |
 | `--ra-tool` | flag | scripts/analysis/audit_ms1_asset_names.py |  | `docs/BUILDING.md` |
@@ -456,6 +458,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `GCM_PUT_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
@@ -530,13 +533,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MS_AI_DRIVE` | env | src/motorstorm/ai_drive.cpp |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CAMERA_FOLLOW_TIME` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp |  | `docs/BUILDING.md` |
-| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
+| `MS_FRAME_TIME_LOG` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
