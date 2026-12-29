@@ -54,6 +54,24 @@ MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# The end of a frame in libgcm. It links the command buffer of the frame into
+# the ring and stores `put`. The hook wakes the FIFO walker after the store
+# (GCM_PUT_KICK, src/motorstorm/frame_submit.cpp).
+FRAME_SUBMIT = Contract(PRODUCTION.elf_sha256,
+    '0337703cc192897bf309c05bcbb088d878eab117530e23a32df5e4c0411b4b7b',
+    'func_00C8F9F0', 'game_original_frame_submit', 'motorstorm_frame_submit')
+# The FIFO fault log on the integration branch observes the same submit.
+FIFO_PUBLISH = replace(FRAME_SUBMIT, original='game_original_fifo_publish',
+                       native='motorstorm_observe_fifo_publish')
+OBSERVED_SUBMIT = replace(FRAME_SUBMIT, original=FIFO_PUBLISH.original)
+
+
+def share_frame_submit(selected):
+    if FRAME_SUBMIT in selected and FIFO_PUBLISH in selected:
+        selected.remove(FIFO_PUBLISH)
+        selected[selected.index(FRAME_SUBMIT)] = OBSERVED_SUBMIT
+
+
 # hkCamLocator::GetLocationAndOrientation 0x202404 in unit 000 (MS_CAMERA_PATH_TIME, src/motorstorm/camera_path.cpp).
 CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,
     '160e86cc7bf1b887a96e28831d6c6d71541c146d079e4a8bc1a1729b0b6b062a',
@@ -313,6 +331,10 @@ def transform(source, contract, windows=()):
     wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
                f'void {contract.native}({contract.context}*);\n'
                f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
+    if contract == OBSERVED_SUBMIT:
+        # The submit hook calls the observer. Only the observer calls the game.
+        wrapper += (f'void {FIFO_PUBLISH.native}(ppu_context*);\n'
+                    f'void {FRAME_SUBMIT.original}(ppu_context* ctx) {{ {FIFO_PUBLISH.native}(ctx); }}\n').encode()
     if contract.matcher:
         if not re.fullmatch(r'[A-Za-z_]\w*', contract.matcher) or contract.context != 'spu_context':
             raise ValueError('Invalid local-store matcher')
@@ -375,7 +397,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
-        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
+        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        if elf_sha == PRODUCTION.elf_sha256 else selected)
     # The camera path is known for the production ELF with and without its option.
     if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
         known = tuple(dict.fromkeys((*known, CAMERA_LOCATION)))
@@ -568,7 +591,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:
@@ -597,6 +620,7 @@ def main():
         selected.append(PARTICLE_KERNEL)
     if args.native_pvs:
         selected.append(PVS_JOB)
+    share_frame_submit(selected)
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
                      spu_generated=args.spu_generated)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))
