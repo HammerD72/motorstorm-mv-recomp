@@ -7084,3 +7084,34 @@ The fork `robbe1912/ps3recomp` carries the two window files on branch
 adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
+
+## A guest store lands the pending bytes of its render target first (#572)
+
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
+
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
+
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
+
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
