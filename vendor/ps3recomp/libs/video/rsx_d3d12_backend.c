@@ -4110,15 +4110,15 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
         }
         unnorm_key = (u32)(h ^ (h >> 32)) | 1u;     /* never 0 when masked */
     }
+
+    s_perf_pso_calls++;
+    if (phase_on()) s_phase.pso_calls++;
     /* A program that reads WPOS has the scale of its target in its text, so the
      * scale is a part of its key: above the function of the alpha test (1 to 8). */
     const rsx_res_scale wpos_scale = dr_scale(dr);
     const int wpos = rsx_res_scale_on(wpos_scale) && (snap ? snap->wpos : rsx_fp_reads_wpos(uc, VP_FP_UCODE_MAX));
     const u32 alpha_func = alpha_key;
     if (wpos) alpha_key |= rsx_res_scale_quarters(wpos_scale) << 8;
-
-    s_perf_pso_calls++;
-    if (phase_on()) s_phase.pso_calls++;
     const int hit = vp_fp_store_find(fp_addr, vs_hash, blend, nrt, (u32)rtfmt, exp32, uhash, cmask, cull, bias_key,
                                      alpha_key, unnorm_key, cube_mask, ds_key, alias_key, native_depth_key);
     if (hit >= 0) {
