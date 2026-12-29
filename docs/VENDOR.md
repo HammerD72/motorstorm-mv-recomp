@@ -6759,6 +6759,25 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Render-target pool: replace the oldest target, not the first free one
+
+`libs/video/rsx_d3d12_backend.c`. The pool of offscreen targets keeps the
+targets of earlier races. When it was full, `off_rt_get` replaced the first
+target that the batch did not use. A frame is several batches, so that target
+was often one of the next batch. Its picture was lost, and it was made again
+several times a frame, a 4096x4096 target included (issue #551).
+
+Change: `off_rt_batch_begin` stamps each target with the last batch that used
+it. A full pool replaces the target with the oldest stamp. When that is less
+than 512 batches ago, the pool grows. `[RTPOOL]` lines in the log give each
+growth and the replacements 1, 2, 4, 8 and so on.
+
+Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
+
+`scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
+and frames of four batches: 40 targets are made once. The old rule makes 40 in
+every frame. It rejects ten mutants.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
@@ -7085,21 +7104,33 @@ adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
 
-## Render-target pool: replace the oldest target, not the first free one
+## A guest store lands the pending bytes of its render target first (#572)
 
-`libs/video/rsx_d3d12_backend.c`. The pool of offscreen targets keeps the
-targets of earlier races. When it was full, `off_rt_get` replaced the first
-target that the batch did not use. A frame is several batches, so that target
-was often one of the next batch. Its picture was lost, and it was made again
-several times a frame, a 4096x4096 target included (issue #551).
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
 
-Change: `off_rt_batch_begin` stamps each target with the last batch that used
-it. A full pool replaces the target with the oldest stamp. When that is less
-than 512 batches ago, the pool grows. `[RTPOOL]` lines in the log give each
-growth and the replacements 1, 2, 4, 8 and so on.
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
 
-Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
 
-`scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
-and frames of four batches: 40 targets are made once. The old rule makes 40 in
-every frame. It rejects ten mutants.
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
