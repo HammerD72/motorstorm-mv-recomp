@@ -51,6 +51,10 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
+STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
+    'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
+    'func_00232BDC', 'game_original_steer_weights', 'motorstorm_steer_weights')
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
@@ -123,6 +127,10 @@ BIND_AUTO = Contract(PRODUCTION.elf_sha256,
         ('func_007B86AC', '66984d6b98cb24fa4a0d4a3a9dbf8c8fb55a606e614989625e7877bd4bdcf408'),
         ('func_007B869C', 'cb4247a3a8d55cbb9099d94261b467f2b396c99bc211102046e41b2522509b21'),
     ))
+# CameraShake::Update 0x1DDF7C in unit 000 (MS_CAMERA_SHAKE_TIME, src/motorstorm/camera_shake.cpp).
+CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
+    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
+    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
@@ -131,6 +139,10 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
+# VideoPlayer::Render shows a new picture at every second call: the wrapper holds the videos at 29.97 a second.
+VIDEO_PACE = Contract(PRODUCTION.elf_sha256,
+    '49d30b4ae342460005d0deba03809b3d1001205b38712776adc4dd2ad48f1416',
+    'func_002644D0', 'game_original_video_render', 'motorstorm_video_pace')
 # CameraSystem::UpdateCameraVehicle 0x216F1C and UpdateFixedCamera 0x20E808 in unit 000
 # (MS_CAMERA_FOLLOW_TIME, src/motorstorm/camera_follow.cpp).
 VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
@@ -139,15 +151,44 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# The shader loader hands fragment programs to the renderer before their first draw.
+PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
+    'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
+    'func_007A8B58', 'game_original_program_read', 'motorstorm_program_read')
 # Each update of the race lets the game's AI take the player's vehicle (MS_AI_DRIVE).
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
+# The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
+HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
+    '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
+    'func_00B13210', 'game_original_job_add', 'motorstorm_job_add')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
     'func_0029C684', 'game_original_deformation_depth', 'motorstorm_observe_deformation_depth',
     byte_observer='motorstorm_observe_depth_byte')
+# The mud on the camera lens takes 30 steps per second, not one per frame (MS_SCREEN_MUD).
+SCREEN_MUD = Contract(PRODUCTION.elf_sha256,
+    '534d9b43c7fcff5fe80c965b1b1aa3cf89ec3d09fd3ea21c996f6b9030a4f736',
+    'func_001E1B28', 'game_original_camera_splats_update', 'motorstorm_camera_splats_update')
+# Parts of the game that count their calls as time (MS_CONSOLE_FRAMES, src/motorstorm/console_frames.cpp).
+CONSOLE_FRAMES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('1a64039f242f199c4761b0780aa11b70417cac761600a6d3add42e46cfacc222', 'func_00320780', 'ambient_splat'),
+        ('1208ab19350daa521c76b21e0421776a259ea96a7647fdd4004deb466f078b69', 'func_006E3474', 'vehicle_mud_render'),
+        ('702230b5c0a7c9c84ccfda9f9ba7bb0a52fe71f750c43881eaf89883705c2048', 'func_003373CC', 'vehicle_update'),
+        ('99401ac4b4096b1c5f85f0d2fc41d01e403280104e51b34d34d2137e9b91e8a6', 'func_00198A90', 'gag_damage_update'),
+        ('193d67269a9f9d0b6a722f9bdd7a26a97756a37bf004cffb5bbbcb6abeb13984', 'func_00651E04', 'vehicle_logic_update'),
+        ('6eaad4ff20fc686353cc0788d795aa34b2793c9f7245414419ffb971ae769ffc', 'func_00321438', 'ghosted_flash'),
+        ('0b27ea31d3899d56b794047de1a0a3d25c435383945dbfd8ea923d05b130727a', 'func_004BFA60', 'temperature_gauge'),
+        ('50dcbfcbcc9ff31747c14ca279f47ee25229d4557d7d03110ac19d983d4ef865', 'func_004BFCB8', 'bloom_flash'),
+        ('659871abc8fa795b7ef8cceb14d44f64d581acd0d4523e80ce5aeb1a364b4496', 'func_001AF474', 'gag_rev_engine'),
+        ('ab1804b542abe77349143742f513f90332800bff9117c29997c87d5b9d40a7a0', 'func_001AF7CC', 'gag_start_line_update'),
+        ('8438c436c26bb28d81d028b8008379de3156db25fa4056032ca78cd1ec2009c7', 'func_001A83F0', 'gag_lock_wheels_update'),
+        ('ad4febf9300d066265596654e8222bb586afab8170a0007515cdb8a8ecf74dcb', 'func_001A6B50', 'gag_indecision_time'),
+        ('737403a989bf2a3209ebf6e6fc19a1503a97d6aab4c89f6ab93d9e5c5eb7ec25', 'func_001D13C8', 'gag_stay_inverted_update'),
+    ))
 VISIBILITY = Contract(PRODUCTION.elf_sha256,
     '035be34da5f4b00d47d7c7c0637aeaf93635b53ef209e4033f2ada6f918f7bbf',
     'jobmod_056ac0eea1a6_e12270_spu_func_000083A0',
@@ -448,17 +489,32 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        + (PROGRAM_READ,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
     known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
         *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and STEER_WEIGHTS not in known:
+        known = (*known, STEER_WEIGHTS)
+    # The console frame pace is known for the production ELF with and without its option.
+    # It is added here and not in the tuple, so that the tuple line does not change.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CONSOLE_FRAMES[0] not in known:
+        known = (*known, *CONSOLE_FRAMES)
     directories = {Path(entry.directory) for entry in known}
+    # The camera shake is known for the production ELF with and without its option. Its
+    # directory is the one of the frame time contracts, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CAMERA_SHAKE not in known:
+        known = (*known, CAMERA_SHAKE)
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
+    # The island order is known for the production ELF with and without its option. Its
+    # directory is the one of the AI drive contract, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_ISLANDS not in known:
+        known = (*known, HAVOK_ISLANDS)
     files = {}
     for root in roots:
         for path in sorted(root.rglob('*')):
@@ -638,17 +694,27 @@ def main():
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT))
+        selected.extend((SCREEN_MUD,))
         selected.extend((VEHICLE_CAMERA, FIXED_CAMERA))
+        selected.append(VIDEO_PACE)
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
+    if args.frame_time:
+        selected.extend(CONSOLE_FRAMES)
+    if args.frame_time:
+        selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
         selected.extend(VEHICLE_STEP_OBSERVERS)
+    if args.frame_time:
+        selected.append(CAMERA_SHAKE)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.frame_time:
+        selected.append(STEER_WEIGHTS)
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
     if args.frame_time:
-        selected.extend((CAMERA_LOCATION,))
+        selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
