@@ -1322,6 +1322,11 @@ is 1 when the copy table was full once at that line. The fixture of the
 check reads the lines of the long run: at compared 1, at 1024, and the end
 line with the count of its last line.
 
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/watch-590` at `9a9ea053e1c86f747423d1113e2eaa48004e0713`
+(`runtime/memory/vm_watch.c`, `runtime/memory/vm_watch.h`). The blob ids
+are equal in the game and in the fork at that commit.
+
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.
 It uses no game data. The author reported race results on the original
@@ -7006,11 +7011,15 @@ versions.
 +checks the wake, the idle wait and the submit counters. No race time is
 +available for this version.
 
-## Guest write watch page compare on the fork (#590)
+## Legacy atlas upload per batch (#600)
 
-`PS3RECOMP_VM_WATCH_COMPARE` and the compared page table are described in
-the texture watch section above. The same two vendor files are on the fork
-`robbe1912/ps3recomp`, branch `review/watch-590` at
-`9a9ea053e1c86f747423d1113e2eaa48004e0713` (`runtime/memory/vm_watch.c`,
-`runtime/memory/vm_watch.h`). The blob ids are equal in the game and in the
-fork at that commit.
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it and for a batch with no atlas resource for the
+size of the bound texture. `RSX_ATLAS_ALWAYS=1` uploads it for each batch
+with a new B8 bind, as before. The count line of a run is
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>`.
+Game-free coverage: [check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/atlas-600-lead` at `0719f21a53d4d0f062880a04a937eff3a62e129a`
+(`libs/video/rsx_d3d12_atlas.h`, `libs/video/rsx_d3d12_backend.c`). The
+blob ids are equal in the game and in the fork at that commit.
