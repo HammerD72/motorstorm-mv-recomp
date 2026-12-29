@@ -999,6 +999,29 @@ and the launcher lines.
 
 Measured result: none. No run yet.
 
+### Wake the FIFO walker at the frame submit
+
+The present thread walks the FIFO and sleeps in slices of 1 ms between two
+drains. The title builds a frame in its own command buffer. At the end of the
+frame `0xC8F9F0` links that buffer into the ring and stores `put`, once per
+frame. The store signals nothing, so the walker starts up to 1 ms late. The
+title waits for the frame before it, so this delay also reaches the main thread.
+
+`scripts/run.py --put-kick` sets `GCM_PUT_KICK=1`:
+
+- A hook on `0xC8F9F0` (`src/motorstorm/frame_submit.cpp`) signals the kick
+  event of the walker after the store.
+- After a present the walker does not sleep when the next frame is in the FIFO
+  already.
+
+The option needs a build with `--frame-time` (the default). The default is off.
+The slice of 1 ms stays: it covers a store of `put` from any other place.
+
+The `[gcm-put-kick]` line gives the number of successful signals (`kicks`)
+and wakes on the shared event (`waits`). Other threads can signal this event.
+`python scripts/check_gcm_put_kick.py` checks both parts and the order of the
+submit, the FIFO fault log and the wake.
+
 ### Minimum flip interval at the take (issue 430)
 
 With `GCM_FLIP_AT_TAKE` (`--prompt-flip`, or `--fps-limit`) the frame clock
@@ -1628,6 +1651,13 @@ runs without the switch have a median of 85.5 to 91.0 ms and p95 of 130 to
 142 ms. p95 improves. The median gain is within the run-to-run spread. State
 the switch with each frame-time result. See the measured result in
 [VENDOR.md](VENDOR.md), section "Early submission for pending CPU reads".
+
+`--rsx-switch RSX_BATCHES_IN_FLIGHT=N` lets the renderer submit a batch while
+earlier ones still run. `N` is 1 (the default), 2 or 3. With 1 a submission
+waits for the batch before it. The switch needs `--drain-overlap 1` and does
+not work with `RSX_GPU_SCALE`; the runtime reports either case once and uses 1.
+Each step above 1 adds one more segment to the vertex and constant upload
+buffers. See [VENDOR.md](VENDOR.md), section "Batches in flight".
 
 `--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
 (default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits
