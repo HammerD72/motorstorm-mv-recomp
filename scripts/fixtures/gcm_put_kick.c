@@ -6,11 +6,7 @@
 #undef main
 
 #define KICKED() (WaitForSingleObject((HANDLE)cellGcm_fifo_kick_event(), 0) == WAIT_OBJECT_0)
-static void at(u32 get, u32 put)
-{
-    vm_write32(GCM_CONTROL_GUEST_ADDR + 4, get);
-    vm_write32(GCM_CONTROL_GUEST_ADDR + 0, put);
-}
+static void at(u32 get, u32 put) { vm_write32(GCM_CONTROL_GUEST_ADDR + 4, get); vm_write32(GCM_CONTROL_GUEST_ADDR + 0, put); }
 
 int main(int argc, char** argv)
 {
@@ -31,11 +27,15 @@ int main(int argc, char** argv)
     cellGcm_put_kick();
     CHECK(KICKED() == on, "a submit wakes the walker");
     CHECK(!KICKED(), "one submit is one signal");
+    cellGcm_put_kick_stats(1, 100, 10);
+    cellGcm_put_kick_stats(0, 109, 10);
+    cellGcm_put_kick_stats(0, 110, 10);
+
+    at(0x1000, 0x2000);
+    CHECK(!cellGcm_fifo_ready(), "the walker waits for a GCM context");
+    s_gcm_syscall_mode = 1;
 
     s_flip_hold = 0; s_flip_pending = 0;
-    at(0x1000, 0x2000);
-    CHECK(!cellGcm_fifo_ready(), "no FIFO before setup");
-    s_gcm_syscall_mode = 1;
     at(0x1000, 0x1000);
     CHECK(!cellGcm_fifo_ready(), "a dry FIFO sleeps");
     at(0x1000, 0x2000);
@@ -48,8 +48,6 @@ int main(int argc, char** argv)
     at(0x1400, 0x2000);
     CHECK(cellGcm_fifo_ready() == on, "the same place in a later round does not sleep");
 
-    s_gcm_syscall_mode = 0;
-    s_gcm_context_ea = 0x800;
     at(0x1800, 0x2000);
     s_flip_hold = 1; s_flip_pending = 1;
     CHECK(!cellGcm_fifo_ready(), "a held flip sleeps");

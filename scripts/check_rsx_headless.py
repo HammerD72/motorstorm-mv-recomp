@@ -417,6 +417,8 @@ static HRESULT __stdcall fake_set_event(FakeFence* f, u64 v, HANDLE ev) {
 }
 static u32 __stdcall fake_backbuffer_idx(FakeSwap* s) { s->calls++; return s->idx; }
 
+#define batch_ring_on() 0   /* RSX_BATCHES_IN_FLIGHT off: check_rsx_batch_ring.py has the ring */
+static void batch_ring_next(int presented) { (void)presented; }
 static int g_flip_signalled_calls = 0;
 static u64 g_last_flip_signalled_val = 0;
 static int g_gpu_scale_drained_calls = 0;
@@ -568,12 +570,15 @@ static int g_fps_stats_presents = 0;
 void rsx_set_backend(rsx_backend* b) { g_registered_backend = b; }
 void rsx_fps_stats_on_present(void) { g_fps_stats_presents++; }
 
+void (*g_rsx_before_progress)(int what);
 int cellGcmOffsetIsDisplay(u32 offset) { (void)offset; return 0; }
 u32 cellGcmResolveOffset(u32 offset) { return offset; }
 u32 cellGcmResolveIO(u32 offset) { return offset; }
 u32 cellGcmResolveLocated(u32 offset, u32 loc) { (void)loc; return offset; }
 void* cellGcm_fifo_kick_event(void) { return NULL; }
 int cellGcm_fifo_ready(void) { return 0; }
+void cellGcm_put_kick_stats(int woke, unsigned long long now, unsigned long long frequency)
+{ (void)woke; (void)now; (void)frequency; }
 u64 cellGcm_flip_request_count(void) { return 0; }
 void cellGcm_set_drain_boundary(void* fn, void* ctx) { (void)fn; (void)ctx; }
 int cellGcm_with_fifo_boundary(int (*fn)(void*), void* ctx) { return fn ? fn(ctx) : 0; }
@@ -621,6 +626,7 @@ void vm_read_snapshot_set_handler(void* fn) { (void)fn; }
 void vm_read_sync_mark_edge(u32 a, u32 b, u32 c) { (void)a; (void)b; (void)c; }
 void vm_read_sync_mark_range(u32 a, u32 b) { (void)a; (void)b; }
 void vm_read_sync_set_handler(void* fn) { (void)fn; }
+void vm_write_sync_set_handler(void* fn) { (void)fn; }
 u64 vm_watch(u32 a, u32 b) { (void)a; (void)b; return 0; }
 int vm_watch_enable(void) { return 0; }
 void vm_watch_stats(void* out) { (void)out; }
