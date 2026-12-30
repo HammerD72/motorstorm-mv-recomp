@@ -187,7 +187,8 @@ def check_device(cc, out, adapter):
         folder = out / ('backend-' + re.sub(r'\W+', '-', name)); folder.mkdir()
         (folder / 'backend-static.c').write_text(text, encoding='utf-8')
         (folder / 'rsx_d3d12_backend.h').write_text(public, encoding='utf-8')
-        exe = build(cc, folder, FIXTURES / 'rsx_heap_pool_backend.c', extra=[VIDEO / 'rsx_texture_layout.c'], libs=libs)
+        exe = build(cc, folder, FIXTURES / 'rsx_heap_pool_backend.c', libs=libs,
+                    extra=[VIDEO / name for name in ('rsx_texture_layout.c', 'rsx_fp_decompiler.c', 'rsx_vp_decompiler.c')])
         return run(exe, adapter, *args, env={'RSX_HEAP_POOL': '1', 'RSX_TEXTURE_RETENTION': '1', **env})
 
     result = attempt('production', pool)
