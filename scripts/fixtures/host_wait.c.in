@@ -1,0 +1,109 @@
+/* Short waits on Wine for scripts/check_host_wait.py: vendor/ps3recomp/runtime/platform/host_wait.h and two of its
+ * callers, with the functions of ntdll.dll that this file gives them.
+ * Usage: host_wait <wine|windows|no-wait|no-delay|real>. PS3_HOST_TIMEOUT is that of the environment. */
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int bad;
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); bad++; } } while (0)
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static const char* host;
+static int looked, delays, waits, armed, timer_waits;
+static LONGLONG last_time;
+static HANDLE last_object;
+static LONG answer;
+static LONG NTAPI fake_delay(BOOLEAN alertable, PLARGE_INTEGER time) { CHECK(!alertable); delays++; last_time = time->QuadPart; return 0; }
+static LONG NTAPI fake_wait(HANDLE object, BOOLEAN alertable, PLARGE_INTEGER time) { CHECK(!alertable); waits++; last_object = object; last_time = time->QuadPart; return answer; }
+static FARPROC find(HMODULE module, const char* name)
+{
+    looked++;
+    if (!strcmp(name, "wine_get_version")) return strcmp(host, "windows") ? (FARPROC)(void*)find : NULL;
+    if (!strcmp(host, "real")) return GetProcAddress(module, name);
+    if (!strcmp(name, "NtDelayExecution")) return strcmp(host, "no-delay") ? (FARPROC)(void*)fake_delay : NULL;
+    if (!strcmp(name, "NtWaitForSingleObject")) return strcmp(host, "no-wait") ? (FARPROC)(void*)fake_wait : NULL;
+    CHECK(!"another function of ntdll.dll");
+    return NULL;
+}
+/* The timer objects of the callers. */
+static HANDLE a_timer(void) { static int timer; return (HANDLE)&timer; }
+static BOOL arm(HANDLE timer, const LARGE_INTEGER* due, LONG period, void* routine, void* argument, BOOL resume)
+{
+    CHECK(timer == a_timer() && !period && !routine && !argument && !resume);
+    armed++;
+    last_time = due->QuadPart;
+    return TRUE;
+}
+static DWORD wait_for_timer(HANDLE object, DWORD ms) { CHECK(object == a_timer() && ms); timer_waits++; return WAIT_OBJECT_0; }
+#define GetProcAddress find
+#include "host_wait.h"
+#undef GetProcAddress
+#define SetWaitableTimer arm
+#define WaitForSingleObject wait_for_timer
+#define lv2_thread_waitable_timer a_timer
+#define gcm_precise_timer a_timer
+@CALLERS@
+#undef SetWaitableTimer
+#undef WaitForSingleObject
+
+static double now_ms(void)
+{
+    LARGE_INTEGER count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    return 1000.0 * (double)count.QuadPart / (double)frequency.QuadPart;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 2) return 2;
+    host = argv[1];
+    const char* const value = getenv("PS3_HOST_TIMEOUT");
+    const int on = (!strcmp(host, "wine") || !strcmp(host, "real")) && !(value && !strcmp(value, "0"));
+    CHECK(ps3_host_timeouts() == on);
+    const int after = looked;
+    CHECK(ps3_host_timeouts() == on && looked == after);      /* the answer stays */
+    if (!strcmp(host, "real") && on) {
+        double start = now_ms();
+        ps3_host_sleep(50000);
+        CHECK(now_ms() - start >= 4.9);
+        const HANDLE event = CreateEventA(NULL, FALSE, TRUE, NULL);
+        CHECK(ps3_host_wait_for(event, 50000) == 1);          /* signalled, and an event of one wait */
+        start = now_ms();
+        CHECK(ps3_host_wait_for(event, 50000) == 0 && now_ms() - start >= 4.9);
+        if (!bad) puts("host wait: passed");
+        return bad != 0;
+    }
+    if (on) {
+        ps3_host_sleep(1000);
+        CHECK(delays == 1 && !waits && last_time == -1000);
+        for (int i = 0; i < 2; i++) {
+            answer = i ? 0x102 : 0;                           /* STATUS_TIMEOUT, or the object */
+            CHECK(ps3_host_wait_for(a_timer(), 70000) == !i && last_time == -70000 && last_object == a_timer());
+        }
+    }
+    /* The callers: the same time with a plain timeout and with a timer object, and one of the two. */
+    const int before = delays;
+    CHECK(lv2_wait_timer_usec(250) == 1 && last_time == -2500);
+    CHECK(lv2_wait_timer_usec(250) == 1 && last_time == -2500);
+    gcm_sleep1_precise();
+    CHECK(last_time == -10000);
+    CHECK(delays - before == (on ? 3 : 0) && armed == (on ? 0 : 3) && timer_waits == armed);
+    if (!bad) puts("host wait: passed");
+    return bad != 0;
+}
+#else
+#include "host_wait.h"
+int main(void)
+{
+    CHECK(ps3_host_timeouts() == 0);                          /* no Win32, no Wine */
+    ps3_host_sleep(1000);
+    CHECK(ps3_host_wait_for((HANDLE)0, 1000) == 0);
+    if (!bad) puts("host wait: passed");
+    return bad != 0;
+}
+#endif

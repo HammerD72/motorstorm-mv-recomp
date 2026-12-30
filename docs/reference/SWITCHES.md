@@ -738,6 +738,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_HLE_PTRCHECK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp |  |  |
 | `PS3_HLE_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp |  |  |
 | `PS3_HLE_UNRESOLVED` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp |  |  |
+| `PS3_HOST_TIMEOUT` | env | vendor/ps3recomp/runtime/platform/host_wait.h |  | `docs/OPERATIONS.md` |
 | `PS3_ICALL_GATE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_ICALL_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_LWMUTEX_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp |  | `docs/VENDOR.md` |

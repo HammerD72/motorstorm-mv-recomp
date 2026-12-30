@@ -36,6 +36,8 @@ jobs:
         run: python scripts/check_video_pace.py
       - name: Log of the race camera and its report
         run: python scripts/check_camera_log.py
+      - name: Short waits on Wine use plain timeouts of the same time
+        run: python scripts/check_host_wait.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: Chosen step of T1 at a change of the time rate
@@ -572,6 +574,8 @@ jobs:
         run: python scripts/check_video_pace.py
       - name: Log of the race camera and its report
         run: python scripts/check_camera_log.py
+      - name: Short waits on Wine use plain timeouts of the same time
+        run: python scripts/check_host_wait.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: Chosen step of T1 at a change of the time rate
