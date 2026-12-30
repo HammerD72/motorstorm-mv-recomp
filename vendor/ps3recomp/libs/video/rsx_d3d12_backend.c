@@ -1353,8 +1353,9 @@ static unsigned reserve_wanted(void)
     if (frames < 0) fprintf(stderr, "[D3D12] GCM_FLIP_LIMIT_RESERVE must be 0 to %u; there is no reserve\n", RSX_RESERVE_MOST);
     if (frames <= 0) return 0;
     /* The model of a slower GPU knows two buffers and one frame of history. */
-    if (gpu_scale_on()) { fprintf(stderr, "[D3D12] GCM_FLIP_LIMIT_RESERVE does not work with RSX_GPU_SCALE; there is no reserve\n"); return 0; }
-    return (unsigned)frames;
+    const int scaled = gpu_scale_on();
+    if (scaled) fprintf(stderr, "[D3D12] GCM_FLIP_LIMIT_RESERVE does not work with RSX_GPU_SCALE; there is no reserve\n");
+    return scaled ? 0u : (unsigned)frames;
 }
 static void reserve_start(void)
 {

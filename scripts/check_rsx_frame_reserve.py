@@ -96,7 +96,7 @@ MUTANTS = {
     'a present asks the lost object': ('backend', 'if (!s_reserve.ready || s_reserve.lost) return;', 'if (!s_reserve.ready) return;', 'broken'),
     'a second without a place is an error': ('backend', '        if (wait == WAIT_TIMEOUT) {', '        if (wait == 12345u) {', 'stuck'),
     'the same number is the same screen': ('backend', ' || screen != s_reserve.screen', '', 'other_rates'),
-    'a reserve beside the slower GPU': ('backend', 'if (gpu_scale_on()) {', 'if (gpu_scale_on() < 0) {', 'scaled'),
+    'a reserve beside the slower GPU': ('backend', 'return scaled ? 0u : (unsigned)frames;', 'return (unsigned)frames;', 'scaled'),
     'the object stays open': ('backend', '    if (s_reserve.ready) CloseHandle(s_reserve.ready);\n', '    if (0) CloseHandle(s_reserve.ready);\n', 'ahead'),
 }
 
