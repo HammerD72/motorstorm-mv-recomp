@@ -1,7 +1,7 @@
 """Check the options page and the race of WRECKREATION (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp, wreckreation_race.cpp)
 
 An authored game with the memory layout of the real one goes through the page: each option, the list of
-classes, the vehicle page and its choice, START RACE and TIME TRIAL with and without a vehicle, and the way back. The
+classes, the vehicle page and its choice, START RACE and TIME TRIAL with and without a vehicle, the ghosts, and the way back. The
 race setup asks for its description and its grid as the game does. Outside of this mode, and without the
 switch, each function is the one of the game. Each mutant changes one line, and the check must fail with
 it. No game runs and no game file is read. The word in the main menu is part of check_pc_options.py, the
@@ -34,7 +34,7 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-STATES = ("pages-off", "pages-options", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-trial", "pages-pictures", "pages-question", "pages-catch-up", "pages-festival")
+STATES = ("pages-off", "pages-options", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-trial", "pages-ghosts", "pages-pictures", "pages-question", "pages-catch-up", "pages-festival")
 MUTANTS = (  # file, original, replacement, state that must fail
     # the page
     (PAGE, "    if (!wreckreation::enabled()) {\n        game_original_wreck_menu_items(context);\n        return;\n    }\n", "", "pages-off"),
@@ -141,6 +141,22 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (RACE, "    store(load(pages + kNextParams) + 8, kOptionsPage);", "    ;", "pages-trial"),
     (RACE, "    for (int i = 0; i < kGhostCount; ++i) store(kGhosts", "    for (int i = 0; i < 0; ++i) store(kGhosts", "pages-trial"),
     (RACE, "kGhostCount = 7;", "kGhostCount = 6;", "pages-trial"),
+    # its ghosts
+    (RACE, "    if (!wreckreation::enabled() || !trial || !name || std::strcmp(guest::chars(name), \"GHOST\")) {", "    if (!name || std::strcmp(guest::chars(name), \"GHOST\")) {", "pages-ghosts"),
+    (RACE, "    if (!wreckreation::enabled() || !trial || !name || std::strcmp(guest::chars(name), \"GHOST\")) {", "    if (!trial || !name) {", "pages-ghosts"),
+    (RACE, "    if (ghost != kNoGhost && without_lap(vehicle)) {", "    if (ghost != kNoGhost) {", "pages-ghosts"),
+    (RACE, "    if (ghost != kNoGhost && without_lap(vehicle)) {", "    if (without_lap(vehicle)) {", "pages-ghosts"),
+    (RACE, "    if (ghost != kNoGhost && without_lap(vehicle)) {", "    if (0) {", "pages-ghosts"),
+    (RACE, "    game_original_create_player(context);\n    guest::complete_calls(context);\n", "    game_original_create_player(context);\n", "pages-ghosts"),
+    (RACE, "    ghost = kNoGhost;\n", "", "pages-ghosts"),
+    (RACE, "    if (!wreckreation::enabled() || !trial) return;\n    guest::complete_calls(context);\n    hide_ghosts", "    guest::complete_calls(context);\n    hide_ghosts", "pages-ghosts"),
+    (RACE, "    if (!wreckreation::enabled() || !trial) return;\n    guest::complete_calls(context);\n    hide_ghosts", "    if (!wreckreation::enabled() || !trial) return;\n    hide_ghosts", "pages-ghosts"),
+    (RACE, "    if (!table || static_cast<std::int32_t>(track) < 0) return;\n", "", "pages-ghosts"),
+    (RACE, "load(lap + kLapWay) && load(lap + kLapShown);", "load(lap + kLapWay);", "pages-ghosts"),
+    (RACE, "load(lap + kLapWay) && load(lap + kLapShown);", "load(lap + kLapShown);", "pages-ghosts"),
+    (RACE, "        bool drives = ghost_of(i) == kNoGhost;", "        bool drives = false;", "pages-ghosts"),
+    (RACE, "drives || (shown[j] && ghost_of(j) == ghost_of(i));", "drives || (shown[j] && i == j);", "pages-ghosts"),
+    (RACE, "        if (!drives) call(context, func_00306F24, {mode, i});\n", "", "pages-ghosts"),
     # its pictures
     (PICTURES, "    if (!wreckreation::enabled()) {\n        original(context);\n        return;\n    }\n", "", "pages-off"),
     (PICTURES, "            if (load(mode_ + kPictures[i].at) != kMissing) continue;\n", "", "pages-pictures"),
