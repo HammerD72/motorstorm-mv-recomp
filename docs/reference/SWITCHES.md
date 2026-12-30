@@ -571,6 +571,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_FRAME_TIME_LOG` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_LARGE_FIRST` | env | src/motorstorm/havok_queue.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |
+| `MS_HUD_PLACE` | env | src/motorstorm/hud_place.h |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_MEMORY_GIVEN` | env | src/motorstorm/graphics_memory.cpp |  | `docs/OPERATIONS.md` |

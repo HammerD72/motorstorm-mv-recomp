@@ -31,8 +31,8 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
 SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA",
-            "RSX_DISPLAY_MODE", "RSX_ASPECT")
-OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nnothing\n"
+            "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE")
+OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nnothing\n"
 # name, content of the file before the start, switches of the launcher
 STATES = {
     "off": (None, {}),
@@ -63,6 +63,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "menu"),
     (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "menu"),
     (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "menu"),
+    (OPTIONS, "{ hud_place::choose(value); }", "{ (void)value; }", "menu"),
     (MENU, "    if (!pc_options::enabled()) return;\n", "", "off"),
     (MENU, "    page.options = items(menu);\n", "    page.options = 3;\n", "menu"),
     (MENU, "    page.quit = page.options + 1;\n", "    page.quit = page.options;\n", "question"),
@@ -125,14 +126,14 @@ def build(folder, texts, strict=True):
     files = [str(FIXTURE), str(folder / OPTIONS.relative_to(ROOT)), str(folder / MENU.relative_to(ROOT))]
     target = folder / "options.exe"
     if windows:
-        command = [name, "/nologo", "/std:c++17", "/O1", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", f"/I{folder}", f"/I{folder / 'src'}"]
+        command = [name, "/nologo", "/std:c++17", "/O1", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", f"/I{folder}", f"/I{folder / 'src'}", f"/I{ROOT / 'src'}"]
         for number, file in enumerate(files):   # one object each: two files have the same name
             files[number] = str(folder / f"{number}.obj")
             run([*command, "/c", file, f"/Fo{files[number]}"], folder)
         run([name, "/nologo", *files, f"/Fe:{target}"], folder)
     else:
         warnings = ["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]
-        command = [name, "-std=c++17", "-O1", *warnings, "-DPC_OPTIONS_CHECK", f"-I{folder}", f"-I{folder / 'src'}"]
+        command = [name, "-std=c++17", "-O1", *warnings, "-DPC_OPTIONS_CHECK", f"-I{folder}", f"-I{folder / 'src'}", f"-I{ROOT / 'src'}"]
         for number, file in enumerate(files):
             files[number] = str(folder / f"{number}.o")
             run([*command, "-c", file, "-o", files[number]], folder)

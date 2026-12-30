@@ -69,6 +69,8 @@ PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('ac75110565afa0c03576549e6842b223d3f4ef44a209fc00fea1988f35815e1d', 'func_0075D078', 'prim2d_corners'),
         ('3a630464ddd111a5c6274a61cde503dc88620daa8727d02ce539e41034d4dd3f', 'func_00858BD0', 'scene_object'),
         ('8a61cf0f320ae5e84192b1f0b06e74c284c37fbf1484cddda7442545834d89e5', 'func_008521FC', 'scene_text'),
+        ('e2c35e71470aabf52688727f3d3efbae3f5d309f91a1c5a5721beffde4c30828', 'func_004C7520', 'hud_parts'),
+        ('fb22c6c83dfe94561790cfdc14c595dde7449f565b5bd2dad680e7b27a9015bd', 'func_00853310', 'hud_text'),
     ))
 # Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
 STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,

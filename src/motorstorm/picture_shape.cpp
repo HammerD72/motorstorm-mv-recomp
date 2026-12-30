@@ -16,12 +16,18 @@
 // beside the page as a whole is not drawn. One that crosses its edge is drawn whole. The dark bars of the menus go from
 // edge to edge of the page and have one colour. They are drawn in three parts, the outer ones up to the edges of the
 // picture.
+//
+// The parts of the race HUD can stand at the edges of the picture instead of the edges of the page (hud_place.h). The game
+// has a list of them, OsdSystemEntity, and puts each into a group by its name (SetMeshFlags). A part of the groups at the
+// left or the right is moved sideways for the time of its drawing.
+#include "motorstorm/hud_place.h"
 #include "ppu_recomp.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <vector>
 
 #if defined(_WIN32) || defined(PICTURE_SHAPE_CHECK)
 extern "C" float rsx_d3d12_picture_aspect(void);   // 0: the picture has the shape of the title's display
@@ -39,6 +45,8 @@ void game_original_prim2d_scissor(ppu_context*);     // Prim2D::SetScissorWindow
 void game_original_prim2d_corners(ppu_context*);     // Prim2D::DrawSprite(4 corners from -1 to 1, colour): the videos
 void game_original_scene_object(ppu_context*);       // GuiSceneMeshRenderable::Render(RenderCommandExecutor&)
 void game_original_scene_text(ppu_context*);         // FontRenderable::pushCommands(technique, glyphs, font, scale, matrix)
+void game_original_hud_parts(ppu_context*);          // OsdSystemComponent::RenderOSD(list, view): collects what the HUD shows
+void game_original_hud_text(ppu_context*);           // FontRenderable::Draw3D(string, font, scale, matrix, ...): one line
 void func_0079F320(ppu_context*);                    // RenderSystemATG::CurrentViewSet(intrusive_ptr<View>)
 void func_007BC87C(ppu_context*);                    // Technique::UnBind()
 
@@ -55,8 +63,19 @@ constexpr std::uint32_t kObjectWorld = 0x10, kObjectTechnique = 0x70, kObjectMes
 constexpr std::uint32_t kMeshBox = 0xB0, kBoxCentre = 0x10, kBoxExtents = 0x20;
 constexpr std::uint32_t kSamplers = 0xD0, kSamplersEnd = 0xD4;         // of a technique: one for each texture of its shader
 constexpr std::uint32_t kExecutorSystem = 0x8, kSystemWorldChanged = 0x19, kSystemView = 0x10, kSystemTechnique = 0x24;
+constexpr std::uint32_t kSystemWorld = 0x30, kTechniqueWorldChanged = 0x29;   // the matrix of the object that is drawn, a copy
 constexpr std::uint32_t kViewTarget = 0x8, kViewX = 0x1C, kViewY = 0x20, kViewSize = 0x8, kViewMatrix = 0xF0, kTargetTurned = 0x68;
 constexpr std::uint32_t kFontGlyphs = 0x6C, kFontScene = 0x88, kGlyph = 0x50, kGlyphLast = 0x28;   // the end of the glyphs so far; the technique for scenes
+
+// OsdSystemComponent, the HUD of a race. Its entities are the pictures and the texts of its scene, in that order each.
+constexpr std::uint32_t kHud = 0x10138D98;                             // g_pOsdSystem
+constexpr std::uint32_t kHudScene = 0x0, kHudEntities = 0x664, kHudEntitiesEnd = 0x668;
+constexpr std::uint32_t kEntity = 0x94, kEntityGroup = 0x40, kEntityKind = 0x44, kEntityText = 0x84;   // the size of one; kind 0: a picture, 1: a text
+constexpr std::uint32_t kSceneObjects = 0x30, kSceneObjectsEnd = 0x34, kSceneResource = 0x4C;          // GuiScene
+constexpr std::uint32_t kResourceTexts = 0x6C, kText = 0x70, kTextString = 0x8, kTextRoom = 0x1C;      // SceneResource, its texts
+constexpr std::uint32_t kShortString = 15;                             // up to this room a string lies in the text itself
+// The groups of SetMeshFlags: lap 0x2, position 0x4, boost 0x8 and 0x100000, time 0x20, best time 0x200000.
+constexpr std::uint32_t kLeftGroups = 0x100008, kRightGroups = 0x200026;
 
 thread_local bool whole_width;   // DrawRect draws a box over the whole width
 
@@ -136,6 +155,89 @@ bool one_colour(std::uint32_t object) {   // no texture, so it can be drawn out
     const std::uint32_t technique = load(object + kObjectTechnique);
     return technique && load(technique + kSamplers) == load(technique + kSamplersEnd);
 }
+
+// The parts of the HUD that stand at an edge of the picture. The game collects its HUD once in each frame, draws the texts
+// at once and the pictures later in the same frame.
+class HudParts {
+public:
+    void collect(std::uint32_t component) {
+        clear();
+        const std::uint32_t scene = load(component + kHudScene), resource = scene ? load(scene + kSceneResource) : 0;
+        if (!resource) return;
+        scene_ = scene;
+        const std::uint32_t objects = load(scene + kSceneObjects), texts = load(resource + kResourceTexts);
+        const std::uint32_t count = (load(scene + kSceneObjectsEnd) - objects) / 4;
+        std::uint32_t picture = 0;
+        for (std::uint32_t entity = load(component + kHudEntities), end = load(component + kHudEntitiesEnd); entity != end; entity += kEntity) {
+            const std::uint32_t kind = load(entity + kEntityKind), group = load(entity + kEntityGroup);
+            const int side = group & kLeftGroups ? -1 : group & kRightGroups ? 1 : 0;
+            if (kind == 0) {
+                if (side && picture < count) pictures_.push_back({objects + 4 * picture, load(objects + 4 * picture), side});
+                ++picture;
+            } else if (kind == 1 && side) {
+                texts_.push_back({texts + kText * load(entity + kEntityText), 0, side});
+            }
+        }
+    }
+    void clear() {
+        pictures_.clear();
+        texts_.clear();
+    }
+    void end_of_texts() { texts_.clear(); }
+    // -1: at the left edge, 1: at the right one, 0: no such part.
+    int side_of_picture(std::uint32_t object) const {
+        for (const Part& part : pictures_) {
+            if (part.object != object) continue;
+            const std::uint32_t component = load(kHud);   // the game throws its HUD away after the race
+            return component && load(component + kHudScene) == scene_ && load(part.at) == object ? part.side : 0;
+        }
+        return 0;
+    }
+    int side_of_text(std::uint32_t string) const {
+        for (const Part& part : texts_)
+            if (string == (load(part.at + kTextRoom) > kShortString ? load(part.at + kTextString) : part.at + kTextString)) return part.side;
+        return 0;
+    }
+
+private:
+    struct Part { std::uint32_t at, object; int side; };
+    std::uint32_t scene_ = 0;
+    std::vector<Part> pictures_, texts_;
+};
+thread_local HudParts hud;       // the main thread draws the scenes
+thread_local int text_side;      // of the line that Draw3D draws
+
+// A part of the HUD stands at its edge of the picture until this ends. world is the matrix that the drawing takes.
+class AtEdge {
+public:
+    AtEdge(std::uint32_t world, int side, float part) : place_(world + 0x30), before_(load(place_)) {
+        const float distance = load_float(load(kCameraSystem) + kGuiEye + 8) - load_float(world + 0x38);
+        store_float(place_, load_float(place_) + static_cast<float>(side) * (1.0f / part - 1.0f) * distance * kHalfPage);
+    }
+    ~AtEdge() { store(place_, before_); }
+    AtEdge(const AtEdge&) = delete;
+    AtEdge& operator=(const AtEdge&) = delete;
+
+private:
+    std::uint32_t place_, before_;
+};
+
+// The same for a picture. RenderCommandExecutor::Execute gives the renderer a copy of the matrix of an object, and marks the
+// products with the old one, right before the object draws itself.
+class PictureAtEdge {
+public:
+    PictureAtEdge(std::uint32_t system, int side, float part) : system_(system), moved_(system + kSystemWorld, side, part) {}
+    ~PictureAtEdge() {   // the products with the moved one are old too
+        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;
+        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;
+    }
+    PictureAtEdge(const PictureAtEdge&) = delete;
+    PictureAtEdge& operator=(const PictureAtEdge&) = delete;
+
+private:
+    std::uint32_t system_;
+    AtEdge moved_;
+};
 
 // The view of the scenes shows a part of the page in some of its columns, until this ends.
 class PartOfPage {
@@ -253,11 +355,21 @@ void motorstorm_scene_object(ppu_context* context) {
     const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]), executor = static_cast<std::uint32_t>(context->gpr[4]);
     const float part = middle();
     Reach reach;
-    if (part == 1.0f || !object_on_page(object, reach) || !(reach.beside_page() || (reach.whole_page() && one_colour(object)))) {
+    if (part == 1.0f || !object_on_page(object, reach)) {
         game_original_scene_object(context);
         return;
     }
     if (reach.beside_page()) return;
+    if (const int side = hud.side_of_picture(object)) {
+        const PictureAtEdge moved(load(executor + kExecutorSystem), side, part);
+        game_original_scene_object(context);
+        complete_calls(context);
+        return;
+    }
+    if (!reach.whole_page() || !one_colour(object)) {
+        game_original_scene_object(context);
+        return;
+    }
     PartOfPage view(context, load(executor + kExecutorSystem));
     const auto draw = [&](int first, int end, float from, float to) {
         view.show(first, end, from, to);
@@ -277,7 +389,8 @@ void motorstorm_scene_object(ppu_context* context) {
 void motorstorm_scene_text(ppu_context* context) {
     const std::uint32_t font = static_cast<std::uint32_t>(context->gpr[3]), technique = static_cast<std::uint32_t>(context->gpr[4]);
     const int glyphs = static_cast<int>(context->gpr[5]);
-    if (technique == font + kFontScene && middle() < 1.0f) {
+    const float part = middle();
+    if (technique == font + kFontScene && part < 1.0f) {
         const std::uint32_t first = load(font + kFontGlyphs) - static_cast<std::uint32_t>(glyphs) * kGlyph;
         const float scale = static_cast<float>(context->fpr[1]);
         float low[3] = {1e30f, 1e30f, 0.0f}, high[3] = {-1e30f, -1e30f, 0.0f};
@@ -294,6 +407,31 @@ void motorstorm_scene_text(ppu_context* context) {
             store(font + kFontGlyphs, first);   // the next text takes the place of its glyphs
             return;
         }
+        if (text_side) {
+            const AtEdge moved(static_cast<std::uint32_t>(context->gpr[8]), text_side, part);
+            game_original_scene_text(context);
+            complete_calls(context);
+            return;
+        }
     }
     game_original_scene_text(context);
+}
+
+void motorstorm_hud_parts(ppu_context* context) {
+    if (middle() < 1.0f && hud_place::edges()) hud.collect(static_cast<std::uint32_t>(context->gpr[3]));
+    else hud.clear();
+    struct Texts {
+        ~Texts() { hud.end_of_texts(); }
+    } const drawn_until_here;
+    game_original_hud_parts(context);
+    complete_calls(context);
+}
+
+void motorstorm_hud_text(ppu_context* context) {
+    struct Line {
+        explicit Line(int side) { text_side = side; }
+        ~Line() { text_side = 0; }
+    } const line(hud.side_of_text(static_cast<std::uint32_t>(context->gpr[4])));
+    game_original_hud_text(context);
+    complete_calls(context);
 }
