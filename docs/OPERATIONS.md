@@ -2114,6 +2114,11 @@ polls before the first helper sleeps (default 2000), and the others take an
 eighth of it. It does not limit the renderer wait. See
 [Vertex helper thread](VENDOR.md#vertex-helper-thread).
 
+`--rsx-switch RSX_RT_FILL_THREADS=4` fills a new render target of a million texels
+or more on four threads. The map of the tracks in the mud needs that while the race
+runs. The default is one thread. See
+[First fill of a render target on several threads](VENDOR.md#first-fill-of-a-render-target-on-several-threads-rsx_rt_fill_threads).
+
 `RSX_VP_RAW=1` turns on stage D0 of GPU-side vertex fetch. The default is
 off. An indexed strip or fan that passes the admission rule then also
 writes the raw bytes of its vertex arrays and a triangle index list next
