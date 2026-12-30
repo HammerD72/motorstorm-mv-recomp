@@ -10,3 +10,5 @@ void wreckreation_back_in_menu(const ppu_context* context);
 
 // START RACE. False: the player has no vehicle for it yet.
 bool wreckreation_start(const ppu_context* context);
+// TIME TRIAL on the same track, under the same sky and with the same vehicle: against the clock and the ghosts of the game.
+bool wreckreation_time_trial(const ppu_context* context);

@@ -1,7 +1,7 @@
 """Check the options page and the race of WRECKREATION (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp, wreckreation_race.cpp)
 
 An authored game with the memory layout of the real one goes through the page: each option, the list of
-classes, the vehicle page and its choice, START RACE with and without a vehicle, and the way back. The
+classes, the vehicle page and its choice, START RACE and TIME TRIAL with and without a vehicle, and the way back. The
 race setup asks for its description and its grid as the game does. Outside of this mode, and without the
 switch, each function is the one of the game. Each mutant changes one line, and the check must fail with
 it. No game runs and no game file is read. The word in the main menu is part of check_pc_options.py, the
@@ -24,6 +24,7 @@ import native_game_binding as binding  # noqa: E402
 
 PAGE = ROOT / "src/motorstorm/wreckreation_page.cpp"
 RACE = ROOT / "src/motorstorm/wreckreation_race.cpp"
+PICTURES = ROOT / "src/motorstorm/wreckreation_pictures.cpp"
 CORE = ROOT / "src/wreckreation.cpp"
 CALL = ROOT / "src/motorstorm/guest_call.h"
 HEADERS = (ROOT / "src/wreckreation.h", ROOT / "src/motorstorm/wreckreation_menu.h")
@@ -33,7 +34,7 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-STATES = ("pages-off", "pages-options", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-catch-up", "pages-festival")
+STATES = ("pages-off", "pages-options", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-trial", "pages-pictures", "pages-question", "pages-catch-up", "pages-festival")
 MUTANTS = (  # file, original, replacement, state that must fail
     # the page
     (PAGE, "    if (!wreckreation::enabled()) {\n        game_original_wreck_menu_items(context);\n        return;\n    }\n", "", "pages-off"),
@@ -108,7 +109,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (RACE, "    if (ours() && guest::string(path) ==", "    if (guest::string(path) ==", "pages-off"),
     (RACE, "    if (ours() && guest::string(path) ==", "    if (guest::string(path) ==", "pages-race"),
     (RACE, 'guest::string(path) == "data\\\\events\\\\00.rac"', "true", "pages-race"),
-    (RACE, "wreckreation::enabled() && organiser && pages && load(organiser + kMode) == kWreckreationMode &&", "wreckreation::enabled() && organiser && pages &&", "pages-race"),
+    (RACE, "!trial && organiser && pages && load(organiser + kMode) == kWreckreationMode &&", "!trial && organiser && pages &&", "pages-race"),
     (RACE, "    call(context, func_00031BA8, {kPictureOfPages, kPictureOfFestival, 0, -1});\n", "", "pages-race"),
     (RACE, "    call(context, func_00031BA8, {kPictureOfFestival, kPictureOfPages, 0, -1});\n", "", "pages-race"),
     (RACE, "    game_original_loading_picture(context);\n    guest::complete_calls(context);\n", "    game_original_loading_picture(context);\n", "pages-race"),
@@ -128,6 +129,43 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (RACE, "    store(organiser + kPlayerClass, festival.player_class);\n", "", "pages-festival"),
     (RACE, "    festival.held = false;\n", "", "pages-festival"),
     (RACE, "    if (!festival.held) return;\n", "", "pages-festival"),
+    # the Time Trial
+    (PAGE, "option == kStart ? wreckreation_start(context) : wreckreation_time_trial(context)", "wreckreation_start(context)", "pages-trial"),
+    (PAGE, "option == kStart ? wreckreation_start(context) : wreckreation_time_trial(context)", "wreckreation_time_trial(context)", "pages-race"),
+    (RACE, "    trial = true;\n", "", "pages-trial"),
+    (RACE, "    trial = false;\n", "", "pages-trial"),
+    (RACE, "    call(context, func_003571F0, {organiser, w.vehicle.c_str()});\n    const std::uint32_t page", "    const std::uint32_t page", "pages-trial"),
+    (RACE, "    store(page + kTrialPages, pages);\n", "", "pages-trial"),
+    (RACE, "load(kWorldNames + 4 * static_cast<std::uint32_t>(w.track))", "load(kWorldNames + 4)", "pages-trial"),
+    (RACE, "store(page + kTrialSky, load(ticket + kInfo + kInfoSky));", "store(page + kTrialSky, load(load(organiser + kTickets) + kInfo + kInfoSky));", "pages-trial"),
+    (RACE, "    store(load(pages + kNextParams) + 8, kOptionsPage);", "    ;", "pages-trial"),
+    (RACE, "    for (int i = 0; i < kGhostCount; ++i) store(kGhosts", "    for (int i = 0; i < 0; ++i) store(kGhosts", "pages-trial"),
+    (RACE, "kGhostCount = 7;", "kGhostCount = 6;", "pages-trial"),
+    # its pictures
+    (PICTURES, "    if (!wreckreation::enabled()) {\n        original(context);\n        return;\n    }\n", "", "pages-off"),
+    (PICTURES, "            if (load(mode_ + kPictures[i].at) != kMissing) continue;\n", "", "pages-pictures"),
+    (PICTURES, " if (lent_ >> i & 1) store(", " store(", "pages-pictures"),
+    (PICTURES, "    ~Numbers() {\n        for", "    void back() {\n        for", "pages-pictures"),
+    (PICTURES, "    original(context);\n    guest::complete_calls(context);\n", "    original(context);\n", "pages-pictures"),
+    (PICTURES, "    if (picture >= kCount) {", "    if (picture == kCount) {", "pages-pictures"),
+    (PICTURES, "    {0x54C, kBrush},", "    {0x53C, kBrush},", "pages-pictures"),
+    (PICTURES, "y + height * 5 / 16", "y", "pages-pictures"),
+    (PICTURES, "        paint.fill(left, top + size - line, size, line, 0xE884B8FF);\n", "", "pages-pictures"),
+    (PICTURES, "for (int i = 0; i + line <= size;", "for (int i = 0; i + line <= size / 2;", "pages-pictures"),
+    (PICTURES, "        store(paint, colour);", "        ;", "pages-pictures"),
+    (PICTURES, "const int down = std::min(i, size / 3)", "const int down = 0", "pages-pictures"),
+    (PICTURES, "const int down = std::min(i, size / 3)", "const int down = i", "pages-pictures"),
+    # its quit question
+    (PICTURES, "    if (!wreckreation::enabled()) {\n        game_original_trial_pause(context);\n        return;\n    }\n", "", "pages-off"),
+    (PICTURES, "    const Covered covered(static_cast<std::uint32_t>(context->gpr[3]));\n", "", "pages-question"),
+    (PICTURES, "if (open || asked == mode) *byte_ = 0;", "if (open) *byte_ = 0;", "pages-question"),
+    (PICTURES, "if (open || asked == mode) *byte_ = 0;", "if (open || asked) *byte_ = 0;", "pages-question"),
+    (PICTURES, "        asked = open ? mode : 0;\n", "        if (open) asked = mode;\n", "pages-question"),
+    (PICTURES, "screen ? load(screen + kDisplayMode) : 0;", "load(screen + kDisplayMode);", "pages-question"),
+    (PICTURES, "shows == kOpens || shows == kQuestion;", "shows == kOpens;", "pages-question"),
+    (PICTURES, "shows == kOpens || shows == kQuestion;", "shows == kQuestion;", "pages-question"),
+    (PICTURES, "shows == kOpens || shows == kQuestion;", "shows >= kOpens;", "pages-question"),
+    (PICTURES, "~Covered() { *byte_ = was_; }", "~Covered() {}", "pages-question"),
     # the call
     (CALL, "std::min<std::size_t>(std::strlen(argument.text), kFrame - kText - 1)", "std::strlen(argument.text)", "pages-options"),
     (CALL, "kFrame = 0x300, kRoom = 0x80", "kFrame = 0x300, kRoom = 0x40", "pages-vehicle"),
@@ -153,7 +191,7 @@ def build(folder, texts, strict=True):
     (folder / "ppu_recomp.h").write_text(RECOMP, encoding="utf-8", newline="\n")
     for path, text in texts.items():
         (folder / path.relative_to(ROOT)).write_text(text, encoding="utf-8", newline="\n")
-    files = [str(FIXTURE), *(str(folder / path.relative_to(ROOT)) for path in (PAGE, RACE, CORE))]
+    files = [str(FIXTURE), *(str(folder / path.relative_to(ROOT)) for path in (PAGE, RACE, PICTURES, CORE))]
     target = folder / "pages.exe"
     if windows:
         command = [name, "/nologo", "/std:c++17", "/O1", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", f"/I{folder}", f"/I{folder / 'src'}"]
@@ -186,14 +224,14 @@ def passes(target, state):
 
 
 def check_lines():
-    text = PAGE.read_text(encoding="utf-8") + RACE.read_text(encoding="utf-8")
+    text = "".join(path.read_text(encoding="utf-8") for path in (PAGE, RACE, PICTURES))
     for contract in binding.WRECKREATION:
         if f"void {contract.native}(ppu_context* context)" not in text or f"void {contract.original}(ppu_context*);" not in text:
             raise SystemExit(f"{contract.symbol} is not connected")
     if len(re.findall(r"^void motorstorm_\w+\(", text, re.M)) != len(binding.WRECKREATION):
         raise SystemExit("a function of the modules has no binding")
     cmake = (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8")
-    if cmake.count("/wreckreation_page.cpp") != 1 or cmake.count("/wreckreation_race.cpp") != 1 \
+    if cmake.count("/wreckreation_page.cpp") != 1 or cmake.count("/wreckreation_race.cpp") != 1 or cmake.count("/wreckreation_pictures.cpp") != 1 \
             or (ROOT / "CMakeLists.txt").read_text(encoding="utf-8").count("src/wreckreation.cpp") != 1:
         raise SystemExit("a module is not in the build")
     main_text = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
@@ -204,7 +242,7 @@ def check_lines():
 
 def main():
     check_lines()
-    texts = {path: path.read_text(encoding="utf-8") for path in (PAGE, RACE, CORE, CALL, *HEADERS)}
+    texts = {path: path.read_text(encoding="utf-8") for path in (PAGE, RACE, PICTURES, CORE, CALL, *HEADERS)}
     with tempfile.TemporaryDirectory(prefix="wreckreation-pages-") as folder:
         folder = Path(folder)
         target = build(folder / "good", texts)

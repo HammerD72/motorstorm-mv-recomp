@@ -8,6 +8,9 @@
 //
 // What this mode leaves open is closed here, only while it runs (`ours`): the rubber band
 // of the rivals, the loading picture, and the vehicles that the festival has not given yet.
+//
+// TIME TRIAL is a mode that the game has complete, with ghosts and best times. It belongs to
+// the same pages, and only its own page starts it (wreckreation_time_trial).
 #include "guest_call.h"
 #include "wreckreation_menu.h"
 #include "../wreckreation.h"
@@ -26,6 +29,7 @@ void func_00031BA8(ppu_context*);   // std::string::assign(const std::string&, u
 void func_00151C60(ppu_context*);   // AIDriverState::SetCatchup(bool)
 void func_002C63DC(ppu_context*);   // PageManager::Show(DLCPage, const PageParams*)
 void func_002DF090(ppu_context*);   // operator new(size)
+void func_002E17AC(ppu_context*);   // DLC_TimeTrial::HandleEvent(Event)
 void func_003571F0(ppu_context*);   // Organiser::SetPlayerVehicleFilename(const char*)
 void func_00357B60(ppu_context*);   // Organiser::GetCharacterRecord(const char*, const CharacterRecord**)
 void func_00517060(ppu_context*);   // LoadGameState::SetupGame()
@@ -40,8 +44,13 @@ constexpr std::uint32_t kPageManager = 0x10138CD0, kOrganiser = 0x10138D18;
 constexpr std::uint32_t kStates = 0x10139F14, kStatesInside = 0x29B0, kLoadState = 0xD0;   // the state machine; its LoadGameState
 constexpr std::uint32_t kPictureOfFestival = 0x1013BB8C, kPictureOfPages = 0x10139EF4;     // std::string: the picture that is in the scene
 constexpr std::uint32_t kParamsTable = 0x10063168, kParamsBytes = 0xC;                      // PageParams: its virtual functions
-constexpr std::uint32_t kPageShown = 0x28;                                                  // PageManager
+constexpr std::uint32_t kPageShown = 0x28, kNextParams = 0x38;                              // PageManager
 constexpr int kLoadingPage = 2, kVehiclePage = 3, kOptionsPage = 4, kNoPage = -1;
+constexpr std::uint32_t kNothing = 0x30;                                                    // an event
+constexpr std::uint32_t kWorldNames = 0x100663B8;                                           // eight texts, by the number of the track
+constexpr std::uint32_t kGhosts = 0x1013A7A0;                                                // g_ghostEntityID: one of each class, or -1
+constexpr int kGhostCount = 7;
+constexpr std::uint32_t kTrialPages = 0x58, kTrialWorld = 0x6C, kTrialSky = 0x70;           // DLC_TimeTrial
 
 // The Organiser: the mode, the ticket and its race; the player's class and vehicle.
 constexpr std::uint32_t kMode = 0x4, kTicket = 0x8, kRace = 0xC, kPlayerClass = 0x2C, kPlayerVehicle = 0x30;
@@ -57,6 +66,7 @@ constexpr std::uint32_t kTicketBytes = 0x40, kInfo = 0x18, kInfoBytes = 0x28, kI
 constexpr std::uint32_t kDriverState = 0x25C, kAhead = 0x94, kTopSpeed = 0xBC, kCatchesUp = 0x4;
 
 bool setting_up;                   // SetupGame runs for our race
+bool trial;                        // the last start was a Time Trial: that race is the one of the game
 std::vector<std::uint32_t> grid;   // names of the rivals, the player, and "none"
 struct {
     bool held;
@@ -66,7 +76,7 @@ struct {
 
 bool ours() {
     const std::uint32_t organiser = load(kOrganiser), pages = load(kPageManager);
-    return wreckreation::enabled() && organiser && pages && load(organiser + kMode) == kWreckreationMode &&
+    return wreckreation::enabled() && !trial && organiser && pages && load(organiser + kMode) == kWreckreationMode &&
            load(pages + kPageShown) == static_cast<std::uint32_t>(kLoadingPage);
 }
 
@@ -92,6 +102,19 @@ bool draw_grid(std::uint32_t organiser) {
     return true;
 }
 
+// A race needs a vehicle of an allowed class and a sky. The tickets of the festival have each sky: the row of the first
+// race under it, or 0.
+std::uint32_t ready(const ppu_context* context, std::uint32_t organiser, const wreckreation::Choice& w) {
+    if (!wreckreation::vehicle_fits() ||
+        !call(context, func_00357B60, {organiser, w.vehicle.c_str(), guest::room(context)})) return 0;
+    std::uint32_t ticket = load(organiser + kTickets);
+    const std::uint32_t end = load(organiser + kTickets + 4);
+    while (ticket < end && std::strcmp(guest::chars(load(ticket + kInfo + kInfoSky)), w.sky)) ticket += kTicketBytes;
+    if (ticket < end) return ticket;
+    std::fprintf(stderr, "[wreck] no race with %s\n", w.sky);
+    return 0;
+}
+
 struct Setup {
     Setup() { setting_up = true; }
     ~Setup() { setting_up = false; }
@@ -101,16 +124,9 @@ struct Setup {
 
 bool wreckreation_start(const ppu_context* context) {
     const wreckreation::Choice w = wreckreation::choice();
-    const std::uint32_t organiser = load(kOrganiser);
-    if (!wreckreation::vehicle_fits() ||
-        !call(context, func_00357B60, {organiser, w.vehicle.c_str(), guest::room(context)})) return false;
-    std::uint32_t ticket = load(organiser + kTickets);
-    const std::uint32_t end = load(organiser + kTickets + 4);
-    while (ticket < end && std::strcmp(guest::chars(load(ticket + kInfo + kInfoSky)), w.sky)) ticket += kTicketBytes;
-    if (ticket >= end || !draw_grid(organiser)) {
-        std::fprintf(stderr, "[wreck] no race with %s\n", w.sky);
-        return false;
-    }
+    const std::uint32_t organiser = load(kOrganiser), ticket = ready(context, organiser, w);
+    if (!ticket || !draw_grid(organiser)) return false;
+    trial = false;
     call(context, func_003571F0, {organiser, w.vehicle.c_str()});
     std::memcpy(vm_base + organiser + kOwnRace, vm_base + ticket + kInfo, kInfoBytes);
     store(organiser + kOwnRace + kInfoLaps, static_cast<std::uint32_t>(w.laps));
@@ -128,6 +144,29 @@ bool wreckreation_start(const ppu_context* context) {
     for (const std::uint32_t name : grid) if (wreckreation::class_of(guest::chars(name)) >= 0) rivals += std::string(" ") + guest::chars(name);
     std::fprintf(stderr, "[wreck] race on track %d, %s, %d laps, %s against%s, catch-up %s\n", w.track, w.sky, w.laps, w.vehicle.c_str(),
                  rivals.c_str(), w.catch_up ? "on" : "off");
+    return true;
+}
+
+// The page of the game for this mode has a row with the tracks. After the choice of a vehicle it starts the race, and it
+// takes the page manager, the world and the sky for that out of itself, nothing else. So a few bytes with these three
+// stand in for the page. Its own row gives every track the sky of Coyote Rage, and Sidewinder Gulch a world with a
+// misspelt name.
+bool wreckreation_time_trial(const ppu_context* context) {
+    const wreckreation::Choice w = wreckreation::choice();
+    const std::uint32_t organiser = load(kOrganiser), pages = load(kPageManager), ticket = ready(context, organiser, w);
+    if (!ticket) return false;
+    trial = true;
+    call(context, func_003571F0, {organiser, w.vehicle.c_str()});
+    const std::uint32_t page = guest::room(context);
+    store(page + kTrialPages, pages);
+    store(page + kTrialWorld, load(kWorldNames + 4 * static_cast<std::uint32_t>(w.track)));
+    store(page + kTrialSky, load(ticket + kInfo + kInfoSky));
+    // The game fills the empty places of this list and empties it in every other race, also in the one behind its page for
+    // the vehicle, which comes first there. With the zeros of a new process no ghost comes, and the player becomes one.
+    for (int i = 0; i < kGhostCount; ++i) store(kGhosts + 4 * static_cast<std::uint32_t>(i), 0xFFFFFFFF);
+    call(context, func_002E17AC, {page, kNothing});
+    store(load(pages + kNextParams) + 8, kOptionsPage);   // the page after the race
+    std::fprintf(stderr, "[wreck] time trial on track %d, %s, %s\n", w.track, w.sky, w.vehicle.c_str());
     return true;
 }
 

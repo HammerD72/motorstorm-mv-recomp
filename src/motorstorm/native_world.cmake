@@ -208,6 +208,7 @@ function(motorstorm_configure_world_transforms target)
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/pc_options_menu.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_page.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_race.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_pictures.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/picture_shape.cpp")
     endif()
     if(PORT_NATIVE_FRAME_TIME)

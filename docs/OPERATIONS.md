@@ -484,6 +484,14 @@ the save:
 | CATCH UP | ON: the rivals keep near the player, as in the festival. OFF: each drives at its own pace |
 | VEHICLE | each vehicle and each livery of an allowed class |
 
+START RACE begins that race. TIME TRIAL begins a race against the clock on the same track,
+at the same time of day and with the same vehicle: a mode that the game has complete, with
+split times, best times and ghosts. The disc does not have some of its pictures, so
+`wreckreation_pictures.cpp` draws simple ones: the bar behind the chosen word of the pause menu
+and behind the chosen ghost, the boxes, the tick and the two buttons.
+The pause menu of that mode also stays while the game asks whether to quit; here it goes away, as in
+the festival.
+
 Left and right choose a word, up and down change its value, and the accept button
 takes the next value or opens the list. A panel shows all choices. The choices are
 kept in `wreckreation.txt` in the userdata folder, one `key=value` per line. A line
