@@ -89,6 +89,7 @@ def main():
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
     ap.add_argument('--pc-options',choices=('0','1'),default='0',help='1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0|1 and --fps-limit N win over them (default 0)')
+    ap.add_argument('--wreckreation',choices=('0','1'),default='0',help='1: WRECKREATION in the main menu of the game, a race of the own choice against the AI; wreckreation.txt in the userdata folder keeps the choices')
     ap.add_argument('--vsync',choices=('0','1'),default=None,help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
     ap.add_argument('--headless',action='store_true',help='Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)')
     ap.add_argument('--profile-textures',action='store_true',help='Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead')
@@ -514,6 +515,8 @@ def main():
     env.update(RSX_TEXTURE_RETENTION=args.texture_retention,RSX_TEXTURE_CACHE_MIB=str(args.texture_cache_mib),RSX_TEX_MIPS=args.texture_mips)
     env.pop('MS_PC_OPTIONS',None)
     if args.pc_options=='1':env['MS_PC_OPTIONS']=str(c['userdata']/'pc_options.txt')
+    env.pop('MS_WRECKREATION',None)
+    if args.wreckreation=='1':env['MS_WRECKREATION']=str(c['userdata']/'wreckreation.txt')
     if args.vsync or args.pc_options=='0':env['RSX_VSYNC']=args.vsync or '1'
     else:env.pop('RSX_VSYNC',None)   # the choice of the player
     if args.headless:env['RSX_HEADLESS']='1'
@@ -622,6 +625,7 @@ def main():
     record['d3d12_debug']=args.d3d12_debug
     record['vsync']=args.vsync or ('player' if args.pc_options=='1' else '1')
     record['pc_options']=args.pc_options
+    record['wreckreation']=args.wreckreation
     record['headless']=args.headless
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds

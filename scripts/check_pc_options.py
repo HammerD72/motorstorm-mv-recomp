@@ -1,8 +1,9 @@
-"""Check PC OPTIONS and QUIT TO DESKTOP in the main menu (MS_PC_OPTIONS, src/pc_options.cpp, src/motorstorm/pc_options_menu.cpp)
+"""Check PC OPTIONS, QUIT TO DESKTOP and WRECKREATION in the main menu (MS_PC_OPTIONS, MS_WRECKREATION, src/pc_options.cpp, src/motorstorm/pc_options_menu.cpp)
 
 An authored main menu with the memory layout of the game goes through the new word: open, choose
 values, back, leave with the options open, and the other menus of the game. The second word asks
-first, and only YES closes the window. The settings part reads
+first, and only YES closes the window. WRECKREATION is a word behind the first one, so the numbers of
+the words of the game move; its pages have a check of their own. The settings part reads
 and writes its file; a switch of the launcher wins over the file and never gets into it. Each mutant changes one line, and
 the check must fail with it. No game runs and no game file is read.
 
@@ -24,6 +25,8 @@ import native_game_binding as binding  # noqa: E402
 MENU = ROOT / "src/motorstorm/pc_options_menu.cpp"
 OPTIONS = ROOT / "src/pc_options.cpp"
 HEADER = ROOT / "src/pc_options.h"
+SHARED = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/guest_call.h", "src/motorstorm/wreckreation_menu.h"))
+CALL = SHARED[1]
 FIXTURE = ROOT / "scripts/fixtures/pc_options.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
@@ -42,6 +45,8 @@ STATES = {
     "launcher-limit": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "read-only": (None, {}),
     "question": (None, {}),
+    "wreckreation": (None, {}),
+    "wreckreation-only": (None, {}),
 }
 MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "if (given && *given) chosen[i] = find(kOptions[i], given);", "if (0) ;", "launcher"),
@@ -63,11 +68,11 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "menu"),
     (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "menu"),
     (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "menu"),
-    (MENU, "    if (!pc_options::enabled()) return;\n", "", "off"),
+    (MENU, "    if (!pc_options::enabled()) return;\n", "", "wreckreation-only"),
     (MENU, "    page.options = items(menu);\n", "    page.options = 3;\n", "menu"),
     (MENU, "    page.quit = page.options + 1;\n", "    page.quit = page.options;\n", "question"),
-    (MENU, " || load(state + kChoice) != 0xFFFFFFFFu", "", "menu"),
-    (MENU, "state != page.state || ", "", "menu"),
+    (MENU, "    if (load(state + kChoice) != kNoChoice) {", "    if (0) {", "menu"),
+    (MENU, "    if (!page.state || state != page.state) {", "    if (!page.state) {", "menu"),
     (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "event != kAccept", "menu"),
     (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "(selected != page.options && selected != page.quit)", "menu"),
     (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "event != kAccept || selected != page.options", "question"),
@@ -88,18 +93,37 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "    page.state = 0;\n    page.open = kGame;\n", "", "menu"),
     (MENU, "event == kRight || (event == kLeft && ", "event == kRight || (false && ", "menu"),
     (MENU, "        pc_options::next(selected);\n", "", "menu"),
-    (MENU, "option_text(selected).c_str(), 5);", "option_text(selected).c_str(), 4);", "menu"),
+    (MENU, "{menu, selected, option_text(selected).c_str()}", "{menu, option_text(selected).c_str(), selected}", "menu"),
     (MENU, "    context->gpr[3] = kNothing;", "    ;", "menu"),
     (MENU, "page.open == kOptions ? page.options : page.quit", "page.quit", "menu"),
     (MENU, "page.open == kOptions ? page.options : page.quit", "page.options", "question"),
-    (MENU, "    call(context, func_00596958, menu);\n", "", "menu"),
+    (MENU, "    call(context, func_00596958, {menu});\n", "", "menu"),
     (MENU, "        if (!w.help.empty())", "        if (0)", "menu"),
     (MENU, "        std::memcpy(vm_base + load(menu + kItemsEnd) - kItemBytes + kItemFlags, w.flags, sizeof w.flags);\n", "", "menu"),
-    (MENU, "load(string + kTextRoom) > 15 ? load(string + kTextInside) : string + kTextInside", "string + kTextInside", "menu"),
-    (MENU, "    c.gpr[1] = frame;\n", "", "menu"),
-    (MENU, "c.gpr[text_register] = frame + kFrameText;", "c.gpr[text_register] = frame;", "menu"),
-    (MENU, "    function(&c);\n    complete_calls(&c);\n", "    function(&c);\n", "menu"),
-    (MENU, "- kFrame;\n    store(frame, 0);", "+ 0x20;\n    store(frame, 0);", "menu"),
+    (CALL, "room > 15 ? load(inside) : inside", "inside", "menu"),
+    (CALL, "    c.gpr[1] = frame;\n", "", "menu"),
+    (CALL, "            c.gpr[reg] = frame + kText;\n", "            c.gpr[reg] = frame;\n", "menu"),
+    (CALL, "    function(&c);\n    complete_calls(&c);\n", "    function(&c);\n", "menu"),
+    (CALL, "frame = above - kFrame;", "frame = above + 0x20;", "menu"),
+    (MENU, "    if (old) store(old + kSelection, ", "    if (0) store(old + kSelection, ", "menu"),
+    (MENU, "    if (old) show(context, menu, selection);\n", "", "menu"),
+    (MENU, "std::min(selection, page.game - 1)", "selection", "menu"),
+    # WRECKREATION
+    (MENU, "wreckreation::enabled() && selection > kWreckreation", "false", "wreckreation"),
+    (MENU, "selection > kWreckreation) --selection;", "selection > 0) --selection;", "wreckreation"),
+    (MENU, "        wreckreation_back_in_menu(context);\n", "", "wreckreation"),
+    (MENU, "            wreckreation_leave_menu();\n", "", "wreckreation"),
+    (MENU, "            context->gpr[3] = kWreckreationMode;\n", "", "wreckreation"),
+    (MENU, "selected == kWreckreation && load(state + kChoice) == kNoChoice", "selected == kWreckreation", "wreckreation"),
+    (MENU, "selected == kWreckreation && load(state + kChoice) == kNoChoice", "load(state + kChoice) == kNoChoice", "wreckreation"),
+    (MENU, "    ~Counted() { store(place, static_cast<std::uint32_t>(selection)); }\n", "", "wreckreation"),
+    (MENU, "        const Counted counted(menu, selected);\n", "", "wreckreation"),
+    (MENU, "    vm_base[item(menu, kOnline + 1) + kItemUsable] = vm_base[item(menu, kOnline) + kItemUsable];\n", "", "wreckreation"),
+    (MENU, "    vm_base[item(menu, kWreckreation) + kItemUsable] = 1;\n", "", "wreckreation"),
+    (MENU, "!wreckreation::enabled() || page.state != state) return;", "!wreckreation::enabled()) return;", "wreckreation"),
+    (MENU, "!wreckreation::enabled() || page.state != state) return;", "page.state != state) return;", "menu"),
+    (MENU, "        fill(context, menu, row, selection);\n", "        fill(context, menu, row, 0);\n", "wreckreation-only"),
+    (MENU, "{\"WRECKREATION\", \"\", {0, 0, 1}}", "{\"WRECKREATION\", \"\", {0, 0, 0}}", "wreckreation"),
 )
 
 
@@ -120,6 +144,8 @@ def build(folder, texts, strict=True):
     name, windows = compiler()
     (folder / "src/motorstorm").mkdir(parents=True)
     (folder / "ppu_recomp.h").write_text(RECOMP, encoding="utf-8", newline="\n")
+    for path in SHARED:
+        (folder / path.relative_to(ROOT)).write_text(path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     for path, text in texts.items():
         (folder / path.relative_to(ROOT)).write_text(text, encoding="utf-8", newline="\n")
     files = [str(FIXTURE), str(folder / OPTIONS.relative_to(ROOT)), str(folder / MENU.relative_to(ROOT))]
@@ -149,7 +175,7 @@ def passes(target, state):
     if content is not None:
         file.write_bytes(content.encode())
     environment = {key: text for key, text in os.environ.items() if key not in SWITCHES}
-    if state != "off":
+    if state not in ("off", "wreckreation-only"):
         environment["MS_PC_OPTIONS"] = str(file)
     done = subprocess.run([str(target), state, str(file)], env={**environment, **switches}, capture_output=True, text=True,
                           timeout=60)
@@ -180,7 +206,7 @@ def check_lines():
 
 def main():
     check_lines()
-    texts = {path: path.read_text(encoding="utf-8") for path in (MENU, OPTIONS, HEADER)}
+    texts = {path: path.read_text(encoding="utf-8") for path in (MENU, OPTIONS, HEADER, CALL)}
     with tempfile.TemporaryDirectory(prefix="pc-options-") as folder:
         folder = Path(folder)
         target = build(folder / "good", texts)
