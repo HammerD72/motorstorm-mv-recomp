@@ -30,9 +30,22 @@ MUTANTS = (
     ("!settings || ", ""),
     ("!vm_base[client + kPadDrives]", "vm_base[client + kPadDrives] < 2"),
     ("kDriverIsAi) == 1", "kDriverIsAi) < 2"),
-    ("    context->gpr[3] = god;\n", ""),
+    ("    context->gpr[3] = god;\n    context->gpr[4]", "    context->gpr[4]"),
+    ("    context->gpr[3] = god;\n    func_0014C9B4", "    func_0014C9B4"),
     ("context->gpr[4] = 1;", "context->gpr[4] = 0;"),
     ("|| !god", ""),
+    ("        leave_spot(context, god, manager + driver * kDriverBytes + kPlace);\n", ""),
+    ("manager + driver * kDriverBytes + kPlace", "manager + kPlace"),
+    ("kPlace = 0x10 + 0xE0", "kPlace = 0xE0"),
+    ("i < 3; ++i", "i < 2; ++i"),
+    ("way < 1.0f", "way < 4.0f"),
+    ("way < 1.0f", "way < 0.1f"),
+    ("        waited = 0;\n        return;\n", "        return;\n"),
+    ("waited += std", "waited = std"),
+    ("kRaceStep + 4", "kRaceStep"),
+    ("waited < kPatience", "waited <= kPatience"),
+    ("    waited = 0;\n    context->gpr[3] = god;\n", "    context->gpr[3] = god;\n"),
+    ("    if (!globals) return;\n", ""),
 )
 
 

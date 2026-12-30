@@ -449,6 +449,8 @@ wall gives a much lower load than one that drives in the pack.
   `AIRaceGod::Update` (`0x14ECB4`) in `src/motorstorm/ai_drive.cpp` calls it, and
   calls it again when a reset to the track or a death cam turns the pad on.
 - Each such call writes a `[ai-drive]` line to the log.
+- A vehicle that rolled over stands where it landed, and the AI does not get it away from there. After
+  four seconds of race time on one spot it goes back on the track, as after a press of SELECT.
 - The result of the race counts for the profile. Use a separate save folder.
 - Runs differ more than runs with a standing vehicle, because each race
   develops in its own way. Compare several runs of each arm.

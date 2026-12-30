@@ -10,7 +10,7 @@ extern "C" { std::uint8_t* vm_base = memory.data(); }
 
 static const std::uint32_t kGod = 0x1000, kManager = 0x20000, kClient = 0x40000, kSettings = 0x50000;
 static const std::uint32_t kConstruct = 0x2000, kFlow = 0x3000;
-static int updates, calls;
+static int updates, calls, resets;
 static std::uint64_t seen_this, seen_value;
 
 static void put32(std::uint32_t at, std::uint32_t v) {
@@ -31,13 +31,23 @@ void func_0014C68C(ppu_context* context) {
     put32(driver_word(std::uint32_t(p[2]) << 8 | p[3]), 1);
     memory[kClient + 0x11] = 0;
 }
+void func_0014C9B4(ppu_context* context) {   // the pad drives again after it
+    ++resets; seen_this = context->gpr[3];
+    memory[kClient + 0x11] = 1;
+}
+static const std::uint32_t kGlobals = 0x58000;
+static void at(std::uint32_t driver, float x, float y, float z) {
+    const float place[] = {x, y, z};
+    for (std::uint32_t i = 0; i < 3; ++i) { std::uint32_t bits; std::memcpy(&bits, &place[i], 4); put32(kManager + driver * 0x450 + 0xF0 + 4 * i, bits); }
+}
 static void race(std::uint32_t driver) {
     std::memset(memory.data(), 0, 0x60000);
     put32(0x10138DA8, kManager); put32(0x10138E00, kClient); put32(0x10138E48, kSettings);
     put32(kConstruct + 0x48, kFlow);
     put32(kFlow + 0x68, 14);
     put32(kGod + 0x114, driver); memory[kClient + 0x11] = 1;
-    updates = calls = 0; seen_this = seen_value = 0;
+    updates = calls = resets = 0; seen_this = seen_value = 0;
+    put32(0x10138E40, kGlobals); put32(kGlobals + 0x64, 16000);
 }
 static void frame(std::uint32_t god = kGod, std::uint32_t caller = 0x004EBF80) {
     ppu_context context{};
@@ -84,6 +94,28 @@ int main(int argc, char** argv) {
     race(3); put32(0x10138E48, 0); frame(); CHECK(calls == 0);                // no settings object
     race(3); put32(kSettings + 0xDC, 2); frame(); CHECK(calls == 0);         // unknown mode
     race(3); frame(0); CHECK(updates == 1 && calls == 0);
+    // A vehicle that stands still: 250 frames of 16 ms are the four seconds.
+    race(5); at(5, 100, 5, 7); frame(); frame();                             // the AI takes over; the spot
+    for (int i = 0; i < 249; ++i) { at(5, 100.5f, 5, 7.f + (i & 1) * 0.5f); frame(); }
+    CHECK(resets == 0 && calls == 1);
+    put32(kGlobals + 0x64, 0); for (int i = 0; i < 50; ++i) frame();         // a pause
+    CHECK(resets == 0);
+    put32(kGlobals + 0x64, 16000); frame();
+    CHECK(resets == 1 && calls == 1 && seen_this == kGod);
+    frame(); CHECK(calls == 2 && resets == 1);                               // the AI again
+    for (int i = 0; i < 249; ++i) frame();
+    CHECK(resets == 1); frame(); CHECK(resets == 2);
+    frame(); for (int i = 0; i < 240; ++i) frame();                          // it drives off in time, also straight up or down
+    at(5, 100, 6.6f, 7); frame(); for (int i = 0; i < 240; ++i) frame();
+    at(5, 101.5f, 6.6f, 7); frame(); for (int i = 0; i < 240; ++i) frame();
+    at(5, 101.5f, 6.6f, 5); frame(); for (int i = 0; i < 240; ++i) frame();
+    CHECK(resets == 2 && calls == 3);
+    for (int i = 0; i < 600; ++i) { at(5, 101.5f + i, 6.6f, 5); frame(); }
+    CHECK(resets == 2);
+    put32(kFlow + 0x68, 15); for (int i = 0; i < 600; ++i) frame();          // after the race
+    CHECK(resets == 2);
+    put32(kFlow + 0x68, 14); put32(0x10138E40, 0); put32(0x64, 16000); for (int i = 0; i < 600; ++i) frame();
+    CHECK(resets == 2);
     std::puts("ai drive: passed");
     return 0;
 }
