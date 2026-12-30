@@ -112,6 +112,17 @@ VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
 VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
     VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
     VEHICLE_STEP_BIKE_ACTION)
+# FuzzyDriver_GetAction 0x72A20, DRIVER::GetAvoidanceForces 0x8265C and DRIVER::Update 0x85EEC in unit 000
+# (MS_AI_STEER_TIME, src/motorstorm/ai_steering.cpp).
+AI_ACTION = Contract(PRODUCTION.elf_sha256,
+    '2d9aba5a5ad18e86a5959d5dcd813ce93f36d596ddd8b922f59d181a5f8dbff6',
+    'func_00072A20', 'game_original_ai_action', 'motorstorm_ai_action')
+AI_AVOIDANCE = Contract(PRODUCTION.elf_sha256,
+    '51b825763c183a2950988988694c0773c1564f9701e38371c8141fd61a500169',
+    'func_0008265C', 'game_original_ai_avoidance', 'motorstorm_ai_avoidance')
+AI_DRIVER_UPDATE = Contract(PRODUCTION.elf_sha256,
+    'dc4ff45c55dd95d91a1d4da3141a9119fec17237b4afb6f13bf3cefa4f2f9957',
+    'func_00085EEC', 'game_original_ai_driver_update', 'motorstorm_ai_driver_update')
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
@@ -535,6 +546,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 relative = path.relative_to(root)
                 if source_root(roots, relative) is root:
                     files[relative] = digest(path)
+    # The steering of the AI is known for the production ELF with and without its option.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE)))
     if not files or not (generated/'ppu/ppu_recomp.h').is_file():
         raise ValueError('Expected the selected generated tree with ppu/ppu_recomp.h')
     companion_targets = {(Path(entry.directory), entry.context, symbol)
@@ -726,6 +740,8 @@ def main():
         selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
+    if args.frame_time:
+        selected.extend((AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE))
     if args.queue_call_observation:
         selected.extend((QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB))
     if args.particle_random:
