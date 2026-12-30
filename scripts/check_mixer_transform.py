@@ -103,10 +103,11 @@ ADAPTER_FAULTS = (
     ("old overlap values", "    r[7] = before[2];\n", "    r[7] = before[0];\n"),
     ("registers of the division", "{0, 0, 19, 21, 24, 39, 42, 44}", "{0, 0, 21, 19, 24, 39, 42, 44}"),
     ("reciprocal of zero", "reciprocal._u32[i] = m.no_reciprocal;", "reciprocal._u32[i] = 0;"),
-    ("registers not compared", "if (std::memcmp(original->gpr, ctx->gpr, sizeof ctx->gpr))", "if (false)", "shadow", "register"),
-    ("local store not compared", "if (std::memcmp(original->ls_store, ctx->ls_store, SPU_LS_SIZE))", "if (false)", "shadow", "store"),
-    ("other fields not compared", "if (x[at] != y[at])", "if (false)", "shadow", "context"),
-    ("jump lost in shadow mode", "    g_spu_trampoline_fn = jump;\n", "", "shadow", "shadow"),
+    ("no comparison in shadow mode", "if (std::memcmp(original, native, sizeof *ctx)) {", "if (false) {", "shadow", "store"),
+    ("registers only", "std::memcmp(original, native, sizeof *ctx)", "std::memcmp(original, native, 2048)", "shadow", "store"),
+    ("lifted code not run", "    t.original(original);\n", "    leave(original);\n", "shadow", "shadow"),
+    ("result only in the copy", "        if (!reason) reason = t.native(ctx, m);\n",
+     "        if (!reason && control.mode == Mode::native) reason = t.native(ctx, m);\n", "shadow", "shadow"),
 )
 
 
@@ -215,7 +216,7 @@ def check_adapter(program, without_vectors):
     for value in ("2", "", "on"):
         result = start(program, "original", value)
         assert result.returncode and f"{SWITCH} must be 0, shadow or 1" in result.stderr, result.stderr
-    for fault, place in (("register", "register 4D differs"), ("store", "local store 3BFF0 differs"), ("context", "field of the context at")):
+    for fault, place in (("register", "register 4D differs"), ("store", "local store 3BFF0 differs"), ("context", "context byte")):
         result = start(program, fault, "shadow")
         assert result.returncode and place in result.stderr and "NATIVE_MIXER_ERROR inverse at call 1" in result.stderr, result.stderr
 

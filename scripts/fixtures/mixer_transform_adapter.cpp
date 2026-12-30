@@ -391,7 +391,7 @@ spu_context* prepare(const Call& call, float scale = 1.0f) {
 void enter(spu_context* ctx, bool forward) { forward ? motorstorm_mixer_forward(ctx) : motorstorm_mixer_inverse(ctx); }
 
 // Runs the adapter and the stand-in from one state and compares the contexts. `lifted`: how often
-// the adapter has to call the stand-in. In shadow mode it does that on a copy.
+// the adapter has to call the stand-in. In shadow mode it does that on a copy of the context.
 void compare(spu_context* ctx, const Call& call, unsigned lifted) {
     static auto expected = std::make_unique<spu_context>();
     std::memcpy(expected.get(), ctx, sizeof *ctx);

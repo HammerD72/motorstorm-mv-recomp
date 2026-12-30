@@ -16,8 +16,8 @@
 
    MS_NATIVE_MIXER_TRANSFORMS selects the mode. It is read once.
      0 or absent  the lifted code
-     shadow       the native form, and the lifted code on a copy of the context. A difference is
-                  an error and ends the program.
+     shadow       both forms run on copies of the context. A difference is an error and ends
+                  the program. Then the native form runs on the context itself.
      1            the native form */
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -31,7 +31,6 @@
 #include "spu_native_owned.h"
 
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -114,7 +113,7 @@ struct Mixer {
     unsigned calls_left = 0;               // calls until the next one
     Count* kind = nullptr;                 // what the last native transform was
     bool silent = false;                   // and whether its input was zero
-    std::unique_ptr<spu_context> original, before; // the copies of the shadow mode
+    std::unique_ptr<spu_context> original, native; // the copies of the shadow mode
 };
 Mixer& mixer() {
     static thread_local std::unique_ptr<Mixer> value;
@@ -437,47 +436,46 @@ constexpr Transform kInverse{"inverse", native_inverse, game_original_mixer_inve
     std::abort();
 }
 
-// Runs the native form on the context and the lifted code on a copy of it, and compares them: the
-// registers, the local store and pc. The other fields of a context are the channels and the state of
-// the runtime, and another thread may write to some of them at any time. The native form touches
-// none of them. The comparison with the state before the call shows that the lifted code also does not.
-const char* compare_forms(spu_context* ctx, Mixer& m, const Transform& t) {
+// Runs both forms on copies of the context and compares all of it. Another thread may write to the
+// context itself at any time, so nothing is compared there. The native form refuses in the same
+// states as on the context.
+const char* compare_forms(const spu_context* ctx, Mixer& m, const Transform& t) {
     if (!m.original) {
         m.original = std::make_unique<spu_context>();
-        m.before = std::make_unique<spu_context>();
+        m.native = std::make_unique<spu_context>();
     }
-    spu_context *const original = m.original.get(), *const before = m.before.get();
-    std::memcpy(original, ctx, sizeof *ctx);
+    spu_context *const original = m.original.get(), *const native = m.native.get();
+    std::memcpy(native, ctx, sizeof *ctx);
+    native->ls = native->ls_store;
+    // An event may have arrived since the test of the context.
+    if (const char* const reason = check_state(native)) return reason;
+    std::memcpy(original, native, sizeof *ctx);
     original->ls = original->ls_store;
-    const std::size_t rest = sizeof *ctx - offsetof(spu_context, ls);
-    std::memcpy(&before->ls, &original->ls, rest);
-    if (const char* const reason = t.native(ctx, m)) return reason;
-
     // The bracket that lifted code puts around a call. It runs the jumps until the return.
-    void (*const jump)(spu_context*) = g_spu_trampoline_fn;
-    g_spu_trampoline_fn = nullptr;
+    const std::uint32_t link = native->gpr[0]._u32[0];
+    ++native->host_depth;
+    if (const char* const reason = t.native(native, m)) return reason;
+    spu_drain_call(native, link);
+    --native->host_depth;
     ++original->host_depth;
     t.original(original);
-    spu_drain_call(original, ctx->gpr[0]._u32[0]);
+    spu_drain_call(original, link);
     --original->host_depth;
-    g_spu_trampoline_fn = jump;
-
-    if (std::memcmp(original->gpr, ctx->gpr, sizeof ctx->gpr))
+    // The runtime counts the jumps of a context. The native form makes fewer.
+    original->steps = native->steps;
+    original->ls = native->ls;
+    if (std::memcmp(original, native, sizeof *ctx)) {
         for (unsigned i = 0; i < 128; ++i)
-            if (std::memcmp(original->gpr + i, ctx->gpr + i, 16))
-                difference(t, "register", i, original->gpr + i, ctx->gpr + i, 16);
-    if (std::memcmp(original->ls_store, ctx->ls_store, SPU_LS_SIZE))
+            if (std::memcmp(original->gpr + i, native->gpr + i, 16))
+                difference(t, "register", i, original->gpr + i, native->gpr + i, 16);
         for (unsigned at = 0; at < SPU_LS_SIZE; at += 16)
-            if (std::memcmp(original->ls_store + at, ctx->ls_store + at, 16))
-                difference(t, "local store", at, original->ls_store + at, ctx->ls_store + at, 16);
-    if (original->pc != ctx->pc) difference(t, "pc", 0, &original->pc, &ctx->pc, 4);
-    // pc and the notes of the runtime about its jumps.
-    original->pc = before->pc;
-    original->steps = before->steps;
-    original->drain_ret_pc = before->drain_ret_pc;
-    const auto *x = reinterpret_cast<const std::uint8_t*>(&original->ls), *y = reinterpret_cast<const std::uint8_t*>(&before->ls);
-    for (std::size_t at = 0; at < rest; ++at)
-        if (x[at] != y[at]) difference(t, "field of the context at", unsigned(offsetof(spu_context, ls) + at), x + at, y + at, 1);
+            if (std::memcmp(original->ls_store + at, native->ls_store + at, 16))
+                difference(t, "local store", at, original->ls_store + at, native->ls_store + at, 16);
+        const auto *x = reinterpret_cast<const std::uint8_t*>(original), *y = reinterpret_cast<const std::uint8_t*>(native);
+        unsigned at = 0;
+        while (x[at] == y[at]) ++at;
+        difference(t, "context byte", at, x + at, y + at, 1);
+    }
     g_compared.add();
     return nullptr;
 }
@@ -493,7 +491,8 @@ void run(spu_context* ctx, const Transform& t) {
     if (!reason) {
         Mixer& m = mixer();
         reason = check_program(ctx, m);
-        if (!reason) reason = control.mode == Mode::shadow ? compare_forms(ctx, m, t) : t.native(ctx, m);
+        if (!reason && control.mode == Mode::shadow) reason = compare_forms(ctx, m, t);
+        if (!reason) reason = t.native(ctx, m);
         if (!reason) {
             m.kind->add();
             if (m.silent) g_silent.add();

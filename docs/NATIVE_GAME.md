@@ -454,10 +454,9 @@ Build with `--native-pcm-cubic`. The option binds the resampler above and the tw
 each with its own switch. `MS_NATIVE_MIXER_TRANSFORMS` is read once:
 
 - `0` or absent: the lifted code (default).
-- `shadow`: the native form runs, and the lifted code runs on a copy of the context. The
-  registers, the local store and pc must be equal, and the lifted code must not change any other
-  field. A difference prints `NATIVE_MIXER_ERROR` with the place and both values, and ends the
-  program.
+- `shadow`: both forms run on copies of the context and all of it is compared. A difference
+  prints `NATIVE_MIXER_ERROR` with the place and both values, and ends the program. Then the
+  native form runs on the context itself.
 - `1`: the native form.
 
 `scripts/run.py` has no flag for it: set the variable in the environment of the run. With
