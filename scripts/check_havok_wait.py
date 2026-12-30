@@ -29,7 +29,8 @@ PLATFORM = ROOT / "vendor/ps3recomp/runtime/platform"
 SWITCH = "MS_HAVOK_WAIT"
 MUTANTS = (  # file, original, replacement, the mode that must fail
     (PPU, "text && text[0] == '1' && !text[1]", "text != nullptr", "off"),
-    (PPU, "if (!havok_wait::enabled) { game_original_havok_semaphore_acquire(context); return; }", "", "off"),
+    (PPU, "bool enabled() {\n    static const bool on = [] {", "bool enabled();\nstatic const bool at_the_start = enabled();\nbool enabled() {\n    static const bool on = [] {", "on"),
+    (PPU, "if (!havok_wait::enabled()) { game_original_havok_semaphore_acquire(context); return; }", "", "off"),
     (PPU, "vm_base + sysmem_spu_alias_fixup(counter)", "vm_base + counter", "on"),
     (PPU, "count.load() == 0) return;", "count.load() <= 1) return;", "on"),
     (PPU, "if (number % 16384 == 0) report();", "if (number % 16384 == 1) report();", "on"),
@@ -44,18 +45,18 @@ MUTANTS = (  # file, original, replacement, the mode that must fail
     (PPU, "            context->reserve_addr = 0;\n", "", "on"),
     (PPU, "& 0x0FFFFFF0u", "& 0xFFFFFFF0u", "on"),
     (PPU, "< 0 ? 8u : 4u", "< 0 ? 4u : 4u", "on"),
-    (SPU, "havok_wait::enabled && ctx->gpr[6]", "ctx->gpr[6]", "off"),
+    (SPU, "havok_wait::enabled() && ctx->gpr[6]", "ctx->gpr[6]", "off"),
     (SPU, "ctx->gpr[6]._u32[0] == 0 && ctx->gpr[7]._u32[0] == 1000", "true", "on"),
     (SPU, "ctx->gpr[80]._u32[0] + 4", "ctx->gpr[80]._u32[0]", "on"),
     (SPU, "ctx->gpr[6]._u32[i] = 999;", "ctx->gpr[6]._u32[i] = 998;", "on"),
     (SPU, "i < 4; ++i) ctx", "i < 1; ++i) ctx", "on"),
-    (SPU, "    if (havok_wait::enabled) havok_wait::released(counter, 1);\n", "", "on"),
+    (SPU, "    if (havok_wait::enabled()) havok_wait::released(counter, 1);\n", "", "on"),
     (SPU, "ctx->gpr[7]._u32[0] | (ctx->gpr[3]._u32[0] & 124u)", "ctx->gpr[7]._u32[0]", "on"),
     (SPU, "    game_original_havok_spu_ticket(ctx);\n", "", "on"),
 )
 if os.name == "nt":   # win32_compat.c wakes every sleeper of an address
     MUTANTS += ((PPU, "if (count == 1) WakeByAddressSingle(word); else WakeByAddressAll(word);", "WakeByAddressSingle(word);", "on"),)
-MODES = {"off": (None, "0", "10"), "on": ("1",)}
+MODES = {"off": (None, "0", "10"), "on": ("1", "late")}   # late: main() sets the switch
 
 
 def compiler():
@@ -98,7 +99,9 @@ def run(command, folder):
 
 def passes(target, mode, value):
     environment = {key: text for key, text in os.environ.items() if key != SWITCH}
-    if value is not None:
+    if value == "late":
+        environment["SET_LATE"] = "1"
+    elif value is not None:
         environment[SWITCH] = value
     done = subprocess.run([str(target), mode], env=environment, capture_output=True, text=True, timeout=120)
     slept = "[havok-wait] sleeps=1 " in done.stderr

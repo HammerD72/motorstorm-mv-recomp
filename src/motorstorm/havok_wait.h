@@ -21,7 +21,7 @@
 #include <immintrin.h>
 
 namespace havok_wait {
-extern const bool enabled;
+bool enabled();   // MS_HAVOK_WAIT=1, read at the first wait
 
 // One pause takes 30 to 45 ns on a desktop processor and 21 ns on a Steam Deck.
 constexpr unsigned kPauses = 800;

@@ -277,6 +277,13 @@ static void ticket() {
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
+    if (std::getenv("SET_LATE")) {   // as a preset of the title
+#ifdef _WIN32
+        _putenv_s("MS_HAVOK_WAIT", "1");
+#else
+        setenv("MS_HAVOK_WAIT", "1", 1);
+#endif
+    }
     std::thread([] { std::this_thread::sleep_for(std::chrono::seconds(30)); std::puts("a thread waits for ever"); std::_Exit(1); }).detach();
     put(kObject + 4, kCounter);
     if (std::string(argv[1]) == "off") off();
