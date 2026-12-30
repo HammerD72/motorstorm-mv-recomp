@@ -245,9 +245,12 @@ def main():
                 "return 0;\n    if(s_cpu_surface_recording)return 0;",
             ),
             (
+                # The barrier never holds, but the loop still reads `behind`: a
+                # mutant must fail at run time, not by an unused variable
+                # (-Werror=unused-but-set-variable on clang).
                 "flush-bypasses-snapshot-barrier",
                 "        if(behind && request->write!=CPU_SURFACE_GIVEN)continue;\n",
-                "",
+                "        if((behind && request->write!=CPU_SURFACE_GIVEN) && 0)continue;\n",
             ),
             (
                 "store-served-as-a-read",
