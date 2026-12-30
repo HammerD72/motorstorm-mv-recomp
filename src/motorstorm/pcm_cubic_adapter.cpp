@@ -9,7 +9,6 @@
 #include "pcm_cubic.h"
 
 #include <atomic>
-#include <cfenv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,20 +56,12 @@ struct Policy {
 };
 Policy& policy() { static Policy value; return value; }
 
-// The complete float state of the host, for the comparison of the shadow mode.
-// The native path does not need it: it uses no x87 state, and the resampler
-// restores the MXCSR of its caller.
-struct HostFpState {
-    std::fenv_t environment;
-    unsigned csr;
-    HostFpState() : csr(_mm_getcsr()) {
-        if (std::fegetenv(&environment)) throw std::runtime_error("Cannot read caller FP state");
-    }
-    void restore() const {
-        if (std::fesetenv(&environment)) throw std::runtime_error("Cannot restore caller FP state");
-        _mm_setcsr(csr);
-    }
-};
+// The registers that hold intermediate values of the last pass when the routine
+// returns. The native form leaves them as they were. Nothing reads them: a scan
+// of the whole mixer from the return address on, through every call and every
+// caller, finds only code that writes them first. r16 to r18 are not in this
+// list, because the debug print of the mixer stores them.
+constexpr bool scratch(unsigned r) { return (r >= 2 && r <= 15) || (r >= 19 && r <= 61); }
 
 bool overlaps(std::uint32_t a, std::uint32_t an, std::uint32_t b, std::uint32_t bn) {
     return a < std::uint64_t(b) + bn && b < std::uint64_t(a) + an;
@@ -78,7 +69,7 @@ bool overlaps(std::uint32_t a, std::uint32_t an, std::uint32_t b, std::uint32_t 
 
 struct Prepared {
     PcmCubicState phase;
-    std::uint32_t source, bytes, destination;
+    std::uint32_t stack, source, bytes, destination;
 };
 
 const char* prepare(spu_context* ctx, Prepared& p) {
@@ -105,11 +96,14 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     for (unsigned i = 0; i < 4; ++i) if (ctx->gpr[74]._u32[i]) return "loop entry";
     const auto stack = ctx->gpr[1]._u32[0], source = ctx->gpr[80]._u32[0];
     const auto table = ctx->gpr[81]._u32[0];
+    p.stack = stack;
     p.source = source;
     p.destination = ctx->gpr[69]._u32[0];
     if ((stack | source | table | p.destination) & 15u ||
         stack > SPU_LS_SIZE - 368 || table > SPU_LS_SIZE - 224 ||
         source >= SPU_LS_SIZE || p.destination > SPU_LS_SIZE - 4096) return "LS bounds/alignment";
+    // The only call of the routine returns here, and scratch() is about this place.
+    if (spu_ls_read32(ctx, stack + 352) != 0xa5e0) return "return address";
     for (auto pair : {std::pair{63u, 0xf9f0u}, {66u, 0xf9e0u}, {67u, 0xf9d0u}, {68u, 0xf9c0u}}) {
         const auto expected = spu_ls_read128(ctx, pair.second);
         if (std::memcmp(&expected, &ctx->gpr[pair.first], 16)) return "shuffle state";
@@ -119,7 +113,6 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     for (unsigned group = 0; group < 4; ++group)
         std::memcpy(p.phase.positions.data() + group * 4, &ctx->gpr[73 - group], 16);
     std::memcpy(p.phase.advance.data(), &ctx->gpr[65], 16);
-    // The window covers all 64 passes: the original makes the last one.
     const auto count = pcm_cubic_window(p.phase, 64);
     if (!count) return "positions";
     if (count > (SPU_LS_SIZE - source) / 2) return "PCM window";
@@ -135,19 +128,50 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     return nullptr;
 }
 
+// The end of the routine: its stack frame closes, the registers of the caller
+// come back, and it returns as lifted code does.
+void leave(spu_context* ctx) {
+    for (auto& word : ctx->gpr[1]._u32) word += 336;
+    const auto stack = ctx->gpr[1]._u32[0];
+    for (unsigned i = 0; i < 4; ++i) ctx->gpr[80 + i] = spu_ls_read128(ctx, stack - 16 * (i + 1));
+    ctx->gpr[0] = spu_ls_read128(ctx, stack + 16);
+    SPU_RET(ctx);
+}
+
 // The admitted sound, from the local store to the local store. The rules of
 // prepare include every rule of the resampler, so it changes nothing or all.
 void commit(spu_context* ctx, const Prepared& p) {
+    const std::span<const std::uint8_t> source(ctx->ls + p.source, p.bytes);
+    const std::span<std::uint8_t> output(ctx->ls + p.destination, 4096);
     auto phase = p.phase;
-    resample_pcm16_cubic(std::span(ctx->ls + p.source, p.bytes), phase,
-                         std::span(ctx->ls + p.destination, 4032));
+    resample_pcm16_cubic(source, phase, output.first(4032));
+    const auto last = phase.positions;
+    resample_pcm16_cubic(source, phase, output.last(64));
+
+    // r16 and r17: half the difference of the source samples around each of the
+    // last eight samples. r18: the source sample before each of the last four.
+    // All of them are exact.
+    const auto csr = _mm_getcsr();
+    const auto sample = [&](unsigned i, unsigned k) {
+        const auto at = 2 * (static_cast<std::size_t>(last[i]) + k);
+        return static_cast<std::int16_t>(source[at] << 8 | source[at + 1]);
+    };
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        ctx->gpr[16]._f32[lane] = 0x1p-16f * float(sample(8 + lane, 2) - sample(8 + lane, 0));
+        ctx->gpr[17]._f32[lane] = 0x1p-16f * float(sample(12 + lane, 2) - sample(12 + lane, 0));
+        ctx->gpr[18]._f32[lane] = 0x1p-15f * float(sample(12 + lane, 1));
+    }
+    _mm_setcsr(csr);
+
     for (unsigned group = 0; group < 4; ++group)
         std::memcpy(ctx->gpr[73 - group]._u32, phase.positions.data() + group * 4, 16);
-    for (unsigned lane = 0; lane < 4; ++lane) ctx->gpr[69]._u32[lane] += 4032;
-    for (auto& bits : ctx->gpr[74]._u32) bits = 63;
-    // Preserve observable scratch lanes, stack restoration and the real return.
-    // Only this final 16-sample iteration still uses the original operation.
-    game_original_pcm_cubic(ctx);
+    spu_ls_write128(ctx, p.stack + 32, ctx->gpr[73]);
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        ctx->gpr[69]._u32[lane] += 4096;
+        ctx->gpr[74]._u32[lane] = 64;
+        ctx->gpr[62]._u32[lane] = ~0u;
+    }
+    leave(ctx);
 }
 
 void execute(spu_context* ctx) {
@@ -159,31 +183,33 @@ void execute(spu_context* ctx) {
         game_original_pcm_cubic(ctx); return;
     }
     if (control.mode == Mode::shadow) {
-        const HostFpState incoming;
+        const auto csr = _mm_getcsr();
         auto reference = std::make_unique<spu_context>();
         auto native = std::make_unique<spu_context>();
         std::memcpy(reference.get(), ctx, sizeof(*ctx));
         std::memcpy(native.get(), reference.get(), sizeof(*ctx));
         reference->ls = reference->ls_store; native->ls = native->ls_store;
-        incoming.restore();
         const auto queued = g_spu_trampoline_fn;
         game_original_pcm_cubic(reference.get());
         const auto reference_queue = g_spu_trampoline_fn;
         const auto reference_csr = _mm_getcsr();
-        const auto reference_exceptions = std::fetestexcept(FE_ALL_EXCEPT);
         g_spu_trampoline_fn = queued;
-        incoming.restore();
+        _mm_setcsr(csr);
         commit(native.get(), prepared);
+        // Everything but the scratch registers must agree: the other registers, the
+        // whole local store and the rest of the context. The low six bits of the
+        // MXCSR collect the exceptions of the host. The guest cannot read them: its
+        // own status register always gives zero (spu_fscrrd).
         reference->ls = native->ls;
+        for (unsigned r = 0; r < 128; ++r) if (scratch(r)) native->gpr[r] = reference->gpr[r];
         if (std::memcmp(reference.get(), native.get(), sizeof(*ctx)) ||
-            g_spu_trampoline_fn != reference_queue || _mm_getcsr() != reference_csr ||
-            std::fetestexcept(FE_ALL_EXCEPT) != reference_exceptions)
+            g_spu_trampoline_fn != reference_queue || (_mm_getcsr() ^ reference_csr) & ~0x3fu)
             throw std::runtime_error("PCM cubic shadow state/FP/return mismatch");
         // External mailbox producers may update the live context while these
         // pure operations run. Compare identical private snapshots, then write
         // only the operation's actual outputs to the live context once.
         g_spu_trampoline_fn = queued;
-        incoming.restore();
+        _mm_setcsr(csr);
         commit(ctx, prepared);
         ++control.compared;
     } else commit(ctx, prepared);

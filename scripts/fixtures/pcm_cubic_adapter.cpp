@@ -3,7 +3,8 @@
 // The routine of the game is written out below in whole-number arithmetic. It takes the place of the lifted
 // code, and it is the reference of this test. One pass makes 16 samples; a call makes passes until the counter
 // in r74 is 64, restores the registers of its caller and returns. The same context goes through the routine and
-// through the adapter. Every register, every byte of the local store and the rest of the context must agree.
+// through the adapter. The registers, every byte of the local store and the rest of the context must agree.
+// The native form leaves the scratch registers r2 to r15 and r19 to r61 as they were, and nothing else.
 // No code and no data of the game is here: the tables that the adapter compares hold random bytes.
 //
 // Modes: native, refused, reference, shadow, once, and "lie N": shadow with a routine that leaves one wrong value.
@@ -120,10 +121,9 @@ void tell(spu_context* ctx, u32 destination, u32 stack) {
 
 extern "C" {
 void game_original_pcm_cubic(spu_context* ctx) {
-    const bool complete = !ctx->gpr[74]._u32[0];
     const u32 destination = ctx->gpr[69]._u32[0], stack = ctx->gpr[1]._u32[0];
     routine(ctx);
-    if (complete && lie >= 0) tell(ctx, destination, stack);
+    if (lie >= 0) tell(ctx, destination, stack);
 }
 void spu_0000_at_00EDE500_spu_func_00009D5C(spu_context* ctx) { motorstorm_pcm_cubic(ctx); }
 int game_pcm_cubic_code_matches(const spu_context*) { return code_matches; }
@@ -228,8 +228,8 @@ Place somewhere() {
     return {stack, 0x12000 + 16 * rng.below(0x800), stack + 48, 0x24000 + 16 * rng.below(0x800)};
 }
 
-// The adapter must give what the routine gives, with the wanted number of passes left to the routine.
-bool same(Context& start, int expected_passes, const char* what) {
+// The adapter must give what the routine gives. native: only the scratch registers stay as they were.
+bool same(Context& start, bool native, int expected_passes, const char* what) {
     static Context expected = std::make_unique<Machine>(), actual = std::make_unique<Machine>();
     copy(expected, start);
     copy(actual, start);
@@ -237,6 +237,8 @@ bool same(Context& start, int expected_passes, const char* what) {
     lie = -1;
     g_spu_trampoline_fn = nullptr;
     routine(&expected->context);
+    for (int r = 2; native && r < 62; ++r)
+        if (r < 16 || r > 18) expected->context.gpr[r] = start->context.gpr[r];
     const auto queued = g_spu_trampoline_fn;
     lie = told;
     g_spu_trampoline_fn = nullptr;
@@ -251,7 +253,7 @@ bool same(Context& start, int expected_passes, const char* what) {
     return wrong.empty();
 }
 
-int run_native(int cases, int expected_passes) {
+int run_random(int cases, bool native, int expected_passes) {
     static const char* const names[] = {"rates of the game", "any position", "tiny positions", "backwards", "negative zeros"};
     Context start = std::make_unique<Machine>();
     for (int n = 0; n < cases; ++n) {
@@ -265,7 +267,7 @@ int run_native(int cases, int expected_passes) {
         }
         const unsigned mode = _mm_getcsr();
         if (n % 3) _mm_setcsr(0xffc0);                                                  // the mode of the lifted code
-        same(start, expected_passes, names[kind]);
+        same(start, native, expected_passes, names[kind]);
         _mm_setcsr(mode);
     }
     return cases;
@@ -328,6 +330,7 @@ int run_refused() {
         {"samples over a table elsewhere", [](spu_context& c, Place&) { std::memcpy(c.ls + 0x30000, c.ls + 0xfa50, 224); c.gpr[81]._u32[0] = 0x30000; c.gpr[69]._u32[0] = 0x30000 + 208; }},
         {"samples over the program", [](spu_context& c, Place&) { c.gpr[69]._u32[0] = 0x3000 - 4080; }},
         {"samples over the tables of the program", [](spu_context& c, Place&) { c.gpr[69]._u32[0] = 0x10390; }},
+        {"another return address", [](spu_context& c, Place& p) { spu_ls_write32(&c, p.stack + 352, return_address + 4); }},
         {"changed code", [](spu_context&, Place&) { code_matches = 0; }},
         {"an observer", [](spu_context&, Place&) { observed = 1; }},
         {"the lockstep mode", [](spu_context&, Place&) { lockstep = 1; }},
@@ -342,7 +345,7 @@ int run_refused() {
             Place place = somewhere();
             fill(start, place, n % 2);
             refusal.change(start->context, place);
-            same(start, 64, refusal.name);
+            same(start, false, 64, refusal.name);
             code_matches = 1;
             observed = lockstep = g_spu_ls_watch_n = g_spu_ls_probe = g_spu_smc_watch = 0;
         }
@@ -365,20 +368,20 @@ int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     g_spu_ls_gate = g_spu_ls_probe = g_spu_smc_watch = 0;
     int count = 0;
-    if (mode == "native") count = run_native(1500, 1);
+    if (mode == "native") count = run_random(1500, true, 0);
     else if (mode == "refused") count = run_refused();
-    else if (mode == "reference") count = run_native(200, 64);
-    else if (mode == "statistics") count = run_native(100, 64);          // SPU_INTERP_STATS was set before the start
-    else if (mode == "shadow") count = run_native(300, 64 + 2);          // the reference, and the last pass of the two native runs
+    else if (mode == "reference") count = run_random(200, false, 64);
+    else if (mode == "statistics") count = run_random(100, false, 64);   // SPU_INTERP_STATS was set before the start
+    else if (mode == "shadow") count = run_random(300, true, 64);        // the routine runs on a copy
     else if (mode == "once") {
         // An option is read when the first sound arrives, not for every sound.
-        count = run_native(20, 1);
+        count = run_random(20, true, 0);
         set_option("SPU_INTERP_STATS", "1");
-        count += run_native(20, 1);
+        count += run_random(20, true, 0);
     } else if (mode == "lie" && argc > 2) {
         lie = std::atoi(argv[2]);
         if (lie >= lies) { std::printf("lies: %d\n", lies); return 3; }
-        count = run_native(5, 64 + 2);
+        count = run_random(5, true, 64);
     } else return 2;
     std::printf(failures ? "%s: %d contexts, %d failures\n" : "%s: passed, %d contexts, %d failures\n", mode.c_str(), count, failures);
     return failures ? 1 : 0;

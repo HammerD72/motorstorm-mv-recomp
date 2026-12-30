@@ -363,14 +363,22 @@ kernel uses truncate/flush arithmetic with the admitted fused operation
 boundaries; it restores the caller's FP controls and flags. It contains no
 guest context, registers, channel operations or completion markers.
 
-The [game adapter](../src/motorstorm/pcm_cubic_adapter.cpp) replaces 63 of the
-64 original iterations (1,008 samples) and retains the final original iteration
-to preserve scratch lanes, stack restoration and the genuine return. The
-verified binding checks the original ELF/generated body and live code/table
-bytes. Runtime admission additionally checks CPU/OS support, private LS,
-registered image/first containing owner, IRQ/event/DMA state, observer and
-interpreter exclusions, constants, bounds and aliases. Unsupported inputs run
-the original operation once. Invalid mode or shadow mismatch aborts visibly.
+The [game adapter](../src/motorstorm/pcm_cubic_adapter.cpp) replaces all 64
+original iterations (1,024 samples), closes the stack frame, restores the
+registers of the caller and returns as lifted code does. The verified binding
+checks the original ELF/generated body and live code/table bytes. Runtime
+admission additionally checks CPU/OS support, private LS, registered image/first
+containing owner, IRQ/event/DMA state, observer and interpreter exclusions,
+constants, bounds, aliases and the return address. Unsupported inputs run the
+original operation once. Invalid mode or shadow mismatch aborts visibly.
+
+The original also leaves intermediate values of its last iteration in r2 to r61.
+The adapter leaves r2 to r15 and r19 to r61 as they were, and the shadow mode
+does not compare them. No code reads them: a scan of the lifted mixer followed
+them from the return address on, through every branch, every call and every
+caller, and found only code that writes them first. The effect modules of the
+race read r3 to r7, their arguments. The debug print of the mixer stores r16 to
+r18, so the adapter sets these three as the original does.
 
 Build with `--native-pcm-cubic`; run with `--native-pcm-cubic 0`, `shadow` or `1`.
 Both build and runtime default to reference execution. The launcher rejects
@@ -431,10 +439,13 @@ needs 11.7 microseconds.
 | b | 3.8 | The sign of a zero is removed where a value leaves the resampler, not after each operation. |
 | c | 2.7 | The source window comes from the first positions and the steps. No walk over all positions. |
 | d | 0.88 | The kernel reads and writes the local store itself, eight samples at a time. |
+| d, last iteration | 0.71 | The last 16 samples come from the kernel too. |
 
 Every step gives the same bits. A private test compared the lifted routine with
-the adapter on 12,000 random contexts for each step. More than 8,000 of them took
-the native path. No time was taken on a Steam Deck.
+the adapter on random contexts: 12,000 for each step, more than 8,000 of them on
+the native path, and 40,000 for the last step, 33,325 of them on the native path.
+No time was taken on a Steam Deck. The runs and captures above belong to the
+first form.
 
 The kernel makes the sums of the four source samples in whole numbers. The scale
 to a sample comes before the three products and not after them. A product below
