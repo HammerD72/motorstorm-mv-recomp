@@ -1233,7 +1233,8 @@ Limits:
 - A copy has only the body of the game for each function. When another module binds a wrapper to
   one of them, `list_worker_functions.txt` says what the copy does. `same`: the wrapper gives what the
   body gives (`BindAutoParams` in native code, `memcpy` and `FwMemcpy` with `memmove`), and the copy
-  runs the body. `stop`: it does not, and the generator leaves the function out. A copy that reaches it
+  runs the body. `stop`: it does not (the tone map setup with the exposure for the time of the frame),
+  and the generator leaves the function out. A copy that reaches it
   stops, and the main thread runs that list with the wrapper (`stopped=` in the report). A wrapper
   without a name stops the copy too, and `check_list_worker.py` asks for the name: nearly every list
   calls `BindAutoParams`, so one missing name can cost the whole gain.
