@@ -525,6 +525,90 @@ in a build without a profile:
 
 No race has run with it yet, and nothing was measured on a Steam Deck.
 
+## Small loops of the sound mixer and its race filter
+
+The sound mixer is SPU image 1. For each voice and each bus it runs small loops over 4 KB
+of samples: multiply with a gain, multiply and add to a buffer, copy, clear. A race adds an
+effect, a filter with two loops over 512 samples each (SPU image 24). In their lifted form
+these loops need 14 to 27 instructions for one operation on four samples, depending on the
+build options.
+[mixer_loops.cpp](../src/motorstorm/mixer_loops.cpp) does the same work with AVX2 and FMA,
+eight samples at a time. The recursive half of the filter needs its last two outputs for
+each new one, so that half still goes one sample at a time.
+
+| Work | Functions (local store address) |
+| --- | --- |
+| gain and add | `B3C8` (voice into a speaker channel), `B230`, `B6A8`, `B9E0`, `BD18`, `CBD0`, `CF18` |
+| gain | `AFB0`, `CB28` |
+| copy | `AEE8`, `C8A8`, `C93C`, `C9D0`, `CA6C`, `40E0`, `425C` |
+| clear | `7E48`, `B918`, `BC58` |
+| volume of a voice, eight gains for each channel | `4400` |
+| race filter | `2F210`, `2F4F0` |
+
+**The lifted code keeps the end of each loop.**
+[mixer_loops_adapter.cpp](../src/motorstorm/mixer_loops_adapter.cpp) does all passes of a loop
+but the last one and moves the addresses and the counter on. Then it calls the lifted loop,
+which does the last pass and the lines after the loop. So all registers end with the values of
+the lifted loop, and no register had to be studied. For `4400` the adapter sets the twelve
+registers that the inner loop at `4450` needs and goes on there.
+
+**A native part stops in time.** The SPU goes on counting above 2^128, an x86 processor does not.
+A pass with a result of 2^127 or more is not stored. The native part ends before it, and the
+lifted loop goes on with that pass. The filter stops at samples of 2^63, because then no
+sum inside the pass can come near the limit.
+
+**The race filter.** Three effects share its address, and the mixer loads one over the other. The
+adapter tests the loaded bytes against the fingerprint of the module (image 24 in
+[SPU inventory](research/SPU_INVENTORY.md)). The lifted filter works with one sample in the first
+word of a register. The other three words repeat the sums with wrong factors. The native part
+does not repeat them, so these three words end differently in registers r4, r6, r8 to r12, r28
+and r40. A scan of the mixer from both return points of an effect found one reader of them: the
+debug print at `EC80` stores its argument registers on the stack.
+
+Not every generated tree has the captured module of the race filter. Without it the build leaves
+out these two functions.
+
+Build with `--native-pcm-cubic`. The environment variable `MS_NATIVE_MIXER_LOOPS` selects the
+mode at the first call:
+
+- unset or `0`: only the lifted loops run.
+- `shadow`: both forms run on copies of the registers and of the memory that the loop uses. Each
+  64th comparison of a loop takes the whole context. The game gets the lifted result. The race
+  filter starts a transfer to main memory after its loop, and that must happen once: there the
+  native form writes to a buffer, and the samples and the last inputs and outputs are compared.
+  A difference prints `NATIVE_MIXER_DIFFERENCE` with the registers and addresses and ends the
+  program.
+- `1`: the native loops run.
+
+The log has `[native-mixer-loops] mode=1 cpu=1` at the first call. After 16,384 calls, about half a
+second of sound, and after each million calls it has a line with the calls of each loop, the native
+passes, the loops that stopped early, the refused calls and the comparisons. A refused call runs
+the lifted loop alone: registers or addresses with an unusual form, a watched local store,
+interrupts or lockstep for `4400`, another module at the address of the filter. The first one is
+logged with its reason.
+
+`python scripts/check_mixer_loops.py` compares both files with a reference that does the
+arithmetic of the SPU with whole numbers, and it rejects broken versions of both files.
+Outside of the repository the native loops also ran against the lifted functions of the game: 6,000 cases
+for each function, with special numbers, overlapping ranges and early stops. The whole
+context was equal for the 20 functions of the mixer. For the filter the memory, the parameter
+block and the first word of each register were equal.
+
+Time of one call in microseconds, Core i7-12700K, clang 23, best of 400 calls, median of 15
+series, three runs of the program:
+
+| Loop | Lifted | Native |
+| --- | --- | --- |
+| gain and add, 4 KB | 0.42 | 0.11 |
+| gain, 4 KB | 0.37 | 0.10 |
+| copy, 4 KB | 0.15 | 0.045 |
+| clear, 4 KB | 0.11 | 0.046 |
+| clear, 32 KB (`7E48`) | 0.90 | 0.15 |
+| volume, one channel | 0.83 | 0.12 |
+| race filter, one channel, both loops with their transfers | 36.6 | 2.4 |
+
+No game ran with these loops yet.
+
 ## Particle threshold scan (#204, acceptance pending)
 
 The guarded threshold operation under [#155](https://github.com/robbe1912/motorstorm-mv-recomp/issues/155)

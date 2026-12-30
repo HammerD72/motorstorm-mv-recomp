@@ -343,6 +343,15 @@ function(motorstorm_configure_world_transforms target)
         list(APPEND baseline_sources "${mixer_adapter}")
         list(APPEND math_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform.cpp")
         set_source_files_properties("${pcm_adapter}" "${mixer_adapter}" PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+        # So do its small loops.
+        set(loops_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_loops_adapter.cpp")
+        list(APPEND baseline_sources "${loops_adapter}")
+        list(APPEND math_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_loops.cpp")
+        set_source_files_properties("${loops_adapter}" PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+        # The binding takes the race filter when the generated tree has its module.
+        if(IS_DIRECTORY "${SPU_DIR}/mstream_dsp_dbg_race_b2EF80")
+            set_source_files_properties("${loops_adapter}" PROPERTIES COMPILE_DEFINITIONS MOTORSTORM_RACE_FILTER=1)
+        endif()
     endif()
     if(PORT_NATIVE_VEHICLE_UPDATE OR PORT_NATIVE_VEHICLE_BATCH)
         set(vehicle_kernel "${MOTORSTORM_NATIVE_SOURCE_DIR}/vehicle_update.c")
@@ -419,9 +428,10 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_NATIVE_PCM_CUBIC AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # clang-cl forwards /clang flags after driver /O flags. Override the
-        # checked build's forwarded O1 for these four handwritten DSP units.
+        # checked build's forwarded O1 for these handwritten DSP units.
         set_property(SOURCE "${pcm_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/pcm_cubic.cpp"
             "${mixer_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform.cpp"
+            "${loops_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_loops.cpp"
             APPEND PROPERTY COMPILE_OPTIONS "/clang:-O2")
     endif()
     if(PORT_NATIVE_VISIBILITY AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")

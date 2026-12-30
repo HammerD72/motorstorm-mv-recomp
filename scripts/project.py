@@ -91,7 +91,7 @@ def main():
     b.add_argument('--native-visibility-batch',action='store_true',
                    help='Build the debug-US native visibility batch trial (default off)')
     b.add_argument('--native-pcm-cubic',action=argparse.BooleanOptionalAction,default=False,
-                   help='Bind verified PCM cubic DSP and the Fourier transforms of the sound mixer (default off; explicit runtime reference/shadow/native modes)')
+                   help='Bind verified PCM cubic DSP, the Fourier transforms and the small loops of the sound mixer (default off; explicit runtime reference/shadow/native modes: MS_NATIVE_PCM_CUBIC, MS_NATIVE_MIXER_TRANSFORMS, MS_NATIVE_MIXER_LOOPS)')
     b.add_argument('--native-particle-collisions',action=argparse.BooleanOptionalAction,default=False,
                    help='Build the verified standalone particle-box collision batch (default off)')
     b.add_argument('--native-particle-random',action=argparse.BooleanOptionalAction,default=False,

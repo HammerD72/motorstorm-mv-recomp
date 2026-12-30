@@ -406,6 +406,55 @@ MIXER_INVERSE = Contract(PRODUCTION.elf_sha256,
     context='spu_context', directory='spu/spu_0000_at_00EDE500')
 # What --pcm-cubic binds: the native work of the sound mixer.
 MIXER = (PCM_CUBIC, MIXER_FORWARD, MIXER_INVERSE)
+# The small loops of the sound mixer (MS_NATIVE_MIXER_LOOPS, src/motorstorm/mixer_loops_adapter.cpp),
+# by their address in the SPU program.
+MIXER_LOOPS = tuple(Contract(PRODUCTION.elf_sha256, digest, 'spu_0000_at_00EDE500_spu_func_0000' + address,
+                             'game_original_mixer_' + address.lower(), 'motorstorm_mixer_' + address.lower(),
+                             context='spu_context', directory='spu/spu_0000_at_00EDE500')
+    for digest, address in (
+        ('e0cabe0efe2427af7cdb89fadbe264554d8194abd23e1fa2fb7739dcc5e86d46', 'B3C8'),
+        ('2711c8ac44c50b942d084deb8128e8f30c910299477df1fa3042b453627b4323', 'B230'),
+        ('e63424e1b72529e44b0d637ba75fc770117e6694e1979917e518c1fc1a374af9', 'B6A8'),
+        ('2a05c146ab4e5d54f718b6c3e74c6e39fe684a7e0ad63005419f7e2e188a31dd', 'B9E0'),
+        ('c1d9b87041d9eb0ab6f0c68aeb66240f3ca2902d06aca99e0eee954c6f5fc113', 'BD18'),
+        ('a52f2dcfc05c931852b02038f71aba167b62c385f3524c5ce0327816450f6f72', 'CBD0'),
+        ('2ffb63f3fb8f4874a1b23be005889f5b695c4268bc416a1599fec56137b47d5c', 'CF18'),
+        ('3262188e7a5183d35becbf9204ee1038fbf6eb2bb4ff9da65a7df25f9d1706f3', 'AFB0'),
+        ('1622792a7dc92687b3deb0844f61efc0ea1e0bef7e08f44f91545f36bcd74145', 'CB28'),
+        ('a036f55d74963c38b30cbc22b8d98eef8eecd57b70ba8bd45e3278472cb6c4cb', 'AEE8'),
+        ('5dc26a74bdbfc10d92ccc8c91a05df2a6076cecdea6c5904f866cbe60264b70d', 'C8A8'),
+        ('ff40b2572b43b5fa88613b423438415cffe6c23fd58281ac27786a3d25a61f27', 'C93C'),
+        ('98f84667988e3a5c05cda7ff076ac7e23f0918dfc0e87b9750ca5006efed4ed4', 'C9D0'),
+        ('274c0cad0b0bccce184e5815d5dd279dd12c6c4d12108e798cd3ce15049e1a07', 'CA6C'),
+        ('641d3948bc4f2b6e34179d495cff34c23d8597516aab789df424018c6c582f94', '40E0'),
+        ('a65a0fab95e71991dd7414b5380c1483b1d1a085380e8972d1c9cea5339080ed', '425C'),
+        ('b12da84ffb7d7673beaa459a1945227ae7b6d0f9364e81bbac0c17ab9ca7c286', '7E48'),
+        ('aeac94f4a73a45b0e1a6b72ba4d976da06dbe9d9b995b4c4737bef8206f54159', 'B918'),
+        ('3a8d3c06bf1be0d92993aa76331060dffb3de6062854c1a7defe5cd66e4e2e8b', 'BC58'),
+    ))
+# The volume of a voice. The native part hands over at 0x4450, inside the loops of the function,
+# so the other parts of the function belong to the contract too.
+MIXER_ENVELOPE = Contract(PRODUCTION.elf_sha256,
+    'ca73a0bfce83215e9c54b6edd49f5586a824e2cd4070721c4aa0e2bf6d218de6',
+    'spu_0000_at_00EDE500_spu_func_00004400', 'game_original_mixer_4400', 'motorstorm_mixer_4400',
+    context='spu_context', directory='spu/spu_0000_at_00EDE500',
+    companions=(
+        ('spu_0000_at_00EDE500_spu_func_00004430', 'c5f6a1dcbae29765caf5781b6fa9db8633882a56e4a9d95b7da9d51b267609a2'),
+        ('spu_0000_at_00EDE500_spu_func_00004438', '0d0d687fbaacea44ef42a26de41093b3da31aca3ed52963fd0a5e9724a11c1bc'),
+        ('spu_0000_at_00EDE500_spu_func_00004450', '5f1ad3b4ad02f4611f7f3a0a3ea426220d35edaad57db1ca92f4ad66dce5dbbd'),
+        ('spu_0000_at_00EDE500_spu_func_00004464', '4c57750bb7dc44382f77e233a1db8d00c2981eaefefc57ada0a82cad7b3abb1b'),
+        ('spu_0000_at_00EDE500_spu_func_000044D4', 'bcdb2f55ac7fa0fb44b0f488248e283b4f6f27691e6a4020cfa9b70f95b23aae'),
+    ))
+# The two loops of the race filter, an effect of the mixer. Three effects share its address, so
+# mixer_loops_adapter.cpp tests the fingerprint of the loaded module. The module is a capture:
+# not every generated tree has it.
+RACE_FILTER = tuple(Contract(PRODUCTION.elf_sha256, digest, 'mstream_dsp_dbg_race_b2EF80_spu_func_000' + address,
+                             'game_original_race_filter_' + address.lower(), 'motorstorm_race_filter_' + address.lower(),
+                             context='spu_context', directory='spu/mstream_dsp_dbg_race_b2EF80')
+    for digest, address in (
+        ('90f81319fcc81b2b6f445068916e63922acca71b4aedea71fef42aef7016edfe', '2F210'),
+        ('3c7f27fad6b14074d6bed74883551fc55fa27c7c960fd38e26b7f2a7ca506ba6', '2F4F0'),
+    ))
 # Particle ports of SPU image 213 (jobmod_556b30b5e654_e12e20).
 PARTICLE_RANDOM = Contract(PRODUCTION.elf_sha256,
     '84dc7ff8a5a43c9eafed59de63a9e0a61a96fab485ec6a054b7159d0811e99aa',
@@ -714,6 +763,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     # The waits of a Havok step too. They have a directory of their own.
     if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_WAIT[0] not in known:
         known = (*known, *HAVOK_WAIT)
+    # The loops of the sound mixer are known too, with and without their option.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, *MIXER_LOOPS, MIXER_ENVELOPE, *RACE_FILTER)))
     directories = {Path(entry.directory) for entry in known}
     # The camera shake is known for the production ELF with and without its option. Its
     # directory is the one of the frame time contracts, so the check above covers it.
@@ -909,6 +961,10 @@ def main():
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + (list(MIXER) if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
+    if args.pcm_cubic:
+        selected.extend((*MIXER_LOOPS, MIXER_ENVELOPE))
+        if ((args.spu_generated or args.generated)/RACE_FILTER[0].directory).is_dir():
+            selected.extend(RACE_FILTER)
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *PICTURE_SHAPE))
     if args.frame_time:

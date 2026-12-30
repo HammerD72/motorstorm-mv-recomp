@@ -239,6 +239,8 @@ jobs:
         run: python scripts/check_pcm_cubic_adapter.py
       - name: Native transforms of the sound mixer, plain integer form and faulty copies
         run: python scripts/check_mixer_transform.py
+      - name: Native loops of the sound mixer and its race filter
+        run: python scripts/check_mixer_loops.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
@@ -910,6 +912,8 @@ jobs:
         run: python scripts/check_native_visibility_batch.py
       - name: Native occluder stage of the visibility job
         run: python scripts/check_native_occluders.py
+      - name: Native loops of the sound mixer and its race filter
+        run: python scripts/check_mixer_loops.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
