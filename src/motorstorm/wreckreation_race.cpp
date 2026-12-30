@@ -11,6 +11,13 @@
 //
 // TIME TRIAL is a mode that the game has complete, with ghosts and best times. It belongs to
 // the same pages, and only its own page starts it (wreckreation_time_trial).
+//
+// It has a ghost of each class, which drives the best lap of that class. The game also puts in
+// those without a lap. Nobody drives them, and it hides them only until the start: then seven
+// vehicles stand around or roll down the hills. A lap of this race can only be one of the
+// player's class. So the other ghosts without a lap do not come at all (their places show the
+// ghost of the player's class, because the game looks at all seven), and that one stays hidden
+// until it has a lap.
 #include "guest_call.h"
 #include "wreckreation_menu.h"
 #include "../wreckreation.h"
@@ -25,11 +32,14 @@ void game_original_event_file(ppu_context*);           // AIHelperSystems::FileP
 void game_original_loading_picture(ppu_context*);      // DLC_Loading::showLoadingScreen()
 void game_original_vehicle_liveries(ppu_context*);     // Organiser::GetLiveries(int, int, std::vector<int>&, LiveryMask, bool) const
 void game_original_flocking_response(ppu_context*);    // DRIVER::GetFlockingResponse(float&, float&, float&, float&)
+void game_original_create_player(ppu_context*);        // GameManager::CreatePlayer(bool, const char* name, const char*, const char* vehicle, const char*)
+void game_original_trial_execute(ppu_context*);        // TimeAttack::execute()
 void func_00031BA8(ppu_context*);   // std::string::assign(const std::string&, unsigned, unsigned)
 void func_00151C60(ppu_context*);   // AIDriverState::SetCatchup(bool)
 void func_002C63DC(ppu_context*);   // PageManager::Show(DLCPage, const PageParams*)
 void func_002DF090(ppu_context*);   // operator new(size)
 void func_002E17AC(ppu_context*);   // DLC_TimeTrial::HandleEvent(Event)
+void func_00306F24(ppu_context*);   // TimeAttack::turnGhostOff(int)
 void func_003571F0(ppu_context*);   // Organiser::SetPlayerVehicleFilename(const char*)
 void func_00357B60(ppu_context*);   // Organiser::GetCharacterRecord(const char*, const CharacterRecord**)
 void func_00517060(ppu_context*);   // LoadGameState::SetupGame()
@@ -48,8 +58,12 @@ constexpr std::uint32_t kPageShown = 0x28, kNextParams = 0x38;                  
 constexpr int kLoadingPage = 2, kVehiclePage = 3, kOptionsPage = 4, kNoPage = -1;
 constexpr std::uint32_t kNothing = 0x30;                                                    // an event
 constexpr std::uint32_t kWorldNames = 0x100663B8;                                           // eight texts, by the number of the track
-constexpr std::uint32_t kGhosts = 0x1013A7A0;                                                // g_ghostEntityID: one of each class, or -1
+constexpr std::uint32_t kGhosts = 0x1013A7A0, kNoGhost = 0xFFFFFFFF;                         // g_ghostEntityID: one of each class, or -1
+constexpr std::uint32_t kGhostVehicles = 0x100658C0;                                         // g_defaultGhostVehicleName: for a class without a lap
 constexpr int kGhostCount = 7;
+constexpr std::uint32_t kBestLaps = 0x1013A12C, kTrackBytes = 0x7B0, kLapBytes = 0x5C;       // g_pBestTrackTimes: the best lap of each class on each track
+constexpr std::uint32_t kLapWay = 0x74, kLapShown = 0x7C;                                    // where its way is, or 0; and whether its ghost is switched on
+constexpr std::uint32_t kTrialTrack = 0xAC8;                                                 // TimeAttack: the number of the track in that table
 constexpr std::uint32_t kTrialPages = 0x58, kTrialWorld = 0x6C, kTrialSky = 0x70;           // DLC_TimeTrial
 
 // The Organiser: the mode, the ticket and its race; the player's class and vehicle.
@@ -67,6 +81,7 @@ constexpr std::uint32_t kDriverState = 0x25C, kAhead = 0x94, kTopSpeed = 0xBC, k
 
 bool setting_up;                   // SetupGame runs for our race
 bool trial;                        // the last start was a Time Trial: that race is the one of the game
+std::uint32_t ghost = kNoGhost;    // one that is there
 std::vector<std::uint32_t> grid;   // names of the rivals, the player, and "none"
 struct {
     bool held;
@@ -113,6 +128,28 @@ std::uint32_t ready(const ppu_context* context, std::uint32_t organiser, const w
     if (ticket < end) return ticket;
     std::fprintf(stderr, "[wreck] no race with %s\n", w.sky);
     return 0;
+}
+
+std::uint32_t ghost_of(int number) { return load(kGhosts + 4 * static_cast<std::uint32_t>(number)); }
+// The vehicle comes from the list that the game takes for the places without a lap, not from a lap or from the player.
+bool without_lap(std::uint32_t vehicle) {
+    for (int i = 0; i < kGhostCount; ++i)
+        if (vehicle == load(kGhostVehicles + 4 * static_cast<std::uint32_t>(i))) return true;
+    return false;
+}
+void hide_ghosts(const ppu_context* context, std::uint32_t mode) {
+    const std::uint32_t table = load(kBestLaps), track = load(mode + kTrialTrack);
+    if (!table || static_cast<std::int32_t>(track) < 0) return;
+    bool shown[kGhostCount];
+    for (int i = 0; i < kGhostCount; ++i) {
+        const std::uint32_t lap = table + track * kTrackBytes + static_cast<std::uint32_t>(i) * kLapBytes;
+        shown[i] = load(lap + kLapWay) && load(lap + kLapShown);
+    }
+    for (int i = 0; i < kGhostCount; ++i) {
+        bool drives = ghost_of(i) == kNoGhost;
+        for (int j = 0; j < kGhostCount; ++j) drives = drives || (shown[j] && ghost_of(j) == ghost_of(i));
+        if (!drives) call(context, func_00306F24, {mode, i});
+    }
 }
 
 struct Setup {
@@ -163,7 +200,8 @@ bool wreckreation_time_trial(const ppu_context* context) {
     store(page + kTrialSky, load(ticket + kInfo + kInfoSky));
     // The game fills the empty places of this list and empties it in every other race, also in the one behind its page for
     // the vehicle, which comes first there. With the zeros of a new process no ghost comes, and the player becomes one.
-    for (int i = 0; i < kGhostCount; ++i) store(kGhosts + 4 * static_cast<std::uint32_t>(i), 0xFFFFFFFF);
+    for (int i = 0; i < kGhostCount; ++i) store(kGhosts + 4 * static_cast<std::uint32_t>(i), kNoGhost);
+    ghost = kNoGhost;
     call(context, func_002E17AC, {page, kNothing});
     store(load(pages + kNextParams) + 8, kOptionsPage);   // the page after the race
     std::fprintf(stderr, "[wreck] time trial on track %d, %s, %s\n", w.track, w.sky, w.vehicle.c_str());
@@ -257,4 +295,28 @@ void motorstorm_flocking_response(ppu_context* context) {
     store(boost, 0x3F800000);   // 1: a rival boosts whenever its own checks allow it
     if (vm_base[state + kCatchesUp]) call(context, func_00151C60, {state, 0});
     context->gpr[3] = 0;
+}
+
+// The game first makes the ghosts of the laps and the one of the player's class. Then it fills each empty place.
+void motorstorm_create_player(ppu_context* context) {
+    const std::uint32_t name = static_cast<std::uint32_t>(context->gpr[5]), vehicle = static_cast<std::uint32_t>(context->gpr[7]);
+    if (!wreckreation::enabled() || !trial || !name || std::strcmp(guest::chars(name), "GHOST")) {
+        game_original_create_player(context);
+        return;
+    }
+    if (ghost != kNoGhost && without_lap(vehicle)) {
+        context->gpr[3] = ghost;
+        return;
+    }
+    game_original_create_player(context);
+    guest::complete_calls(context);
+    ghost = static_cast<std::uint32_t>(context->gpr[3]);
+}
+
+void motorstorm_trial_execute(ppu_context* context) {
+    const std::uint32_t mode = static_cast<std::uint32_t>(context->gpr[3]);
+    game_original_trial_execute(context);
+    if (!wreckreation::enabled() || !trial) return;
+    guest::complete_calls(context);
+    hide_ghosts(context, mode);
 }

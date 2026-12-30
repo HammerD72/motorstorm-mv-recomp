@@ -75,6 +75,8 @@ WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origi
         ('871a5b5f2995da8e31601e8687b69499dbfb18af6573bda4fc5de124be23c6c2', 'func_00075D48', 'flocking_response'),
         ('81a8ac216168b5abf01a8f9fb21feea7b1a1953ff6a1c71ef2f5e3025809bb66', 'func_00305338', 'trial_pause'),
         ('c62792711d1de181c18ff8cf35ba473f06822a2ba103036c56ab88515c7d5424', 'func_0030B140', 'trial_ghosts'),
+        ('5ce2cacd04327c41fbf1d93294cff857c1b9d924f86210332a37e7c9e6709fae', 'func_00479A24', 'create_player'),
+        ('d619d6c95d8f3fcc69da225c5469e39b49209640fba82e07ebbefb579c70b2be', 'func_003083FC', 'trial_execute'),
         ('5e120c6352db90f23f0abcb151d4cd47cb20269a25812246355d489b7275d115', 'func_008DFA20', 'draw_bitmap'),
     ))
 # A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
