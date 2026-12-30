@@ -114,7 +114,7 @@ static void fills(int clears)
         const u32 at = 0x240000u + c * 0x8000u, bytes = SIDE * SIDE * cases[c].bytes;
         for (u32 i = 0; i < bytes; i++) vm_base[at + i] = cases[c].texel[i % cases[c].bytes];
         if (cases[c].odd) vm_base[at + bytes - 1u] ^= 0x80u;                          /* the last byte of the last row */
-        open_list(); const int slot = off_rt_get(at, SIDE, SIDE, cases[c].format, SIDE * cases[c].bytes); run_list();
+        open_list(); const int slot = off_rt_get(at, SIDE, SIDE, cases[c].format, SIDE * cases[c].bytes, 0); run_list();
         REQUIRE(slot >= 0 && !s_d3d.off_rt[slot].up == (cases[c].clear && clears));
         REQUIRE(s_d3d.off_rt[slot].st == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         read_slice(s_d3d.off_rt[slot].res, 0, SIDE);
@@ -128,7 +128,7 @@ static void fills(int clears)
     for (u32 c = 0; c < 2; c++) {
         const u32 at = 0x280000u + c * 0x10000u;
         for (u32 i = 0; i < SIDE * SIDE * 8u; i++) vm_base[at + i] = c && !(i & 1u) ? 0x3C : 0;
-        open_list(); const int slot = off_rt_get(at, SIDE, SIDE, 0x0B, SIDE * 8u); run_list();
+        open_list(); const int slot = off_rt_get(at, SIDE, SIDE, 0x0B, SIDE * 8u, 0); run_list();
         REQUIRE(slot >= 0 && !s_d3d.off_rt[slot].up == (!c && clears));
         drop_target(slot);
     }
@@ -138,7 +138,7 @@ static void copies(void)
 {
     enum { FACE = 32 };
     guest_fill(0x2C0000u, 21);
-    open_list(); int slot = off_rt_get(0x2C0000u, SIDE, SIDE, 8, 0);
+    open_list(); int slot = off_rt_get(0x2C0000u, SIDE, SIDE, 8, 0, 0);
     const u64 placed = s_heap_pool.placed;
     REQUIRE(off_rt_snapshot_res(slot) && s_heap_pool.placed == placed + 1u);
     off_rt_snapshot_take(slot); run_list();
@@ -153,7 +153,7 @@ static void copies(void)
             const u32 v = texel(30u + f, i); u8* p = vm_base + at + f * 0x1000u + i * 4u;
             p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[2] = (u8)(v >> 8); p[3] = (u8)v;
         }
-        face[f] = off_rt_get(at + f * 0x1000u, FACE, FACE, 8, 0); REQUIRE(face[f] >= 0);
+        face[f] = off_rt_get(at + f * 0x1000u, FACE, FACE, 8, 0, 0); REQUIRE(face[f] >= 0);
     }
     const int c = rt_cube_get(at, face[0]); REQUIRE(c >= 0 && s_heap_pool.placed == placed + 1u + 13u);
     /* No refresh: these are the faces of a draw into all six targets. */
@@ -220,14 +220,14 @@ int main(int argc, char** argv)
     /* Targets. The second and the third one get memory that holds ones. */
     REQUIRE(off_rt_grow() == 0);
     guest_fill(0x200000u, 7);
-    open_list(); int slot = off_rt_get(0x200000u, SIDE, SIDE, 8, 0); run_list();
+    open_list(); int slot = off_rt_get(0x200000u, SIDE, SIDE, 8, 0, 0); run_list();
     REQUIRE(slot >= 0); expect(s_d3d.off_rt[slot].res, 7);
     dirty(slot); drop_target(slot);
     guest_fill(0x208000u, 9);
-    open_list(); slot = off_rt_get(0x208000u, SIDE, SIDE, 8, 0); run_list();
+    open_list(); slot = off_rt_get(0x208000u, SIDE, SIDE, 8, 0, 0); run_list();
     REQUIRE(slot >= 0); expect(s_d3d.off_rt[slot].res, 9);
     dirty(slot); drop_target(slot);
-    open_list(); slot = off_rt_get(NO_GUEST, SIDE, SIDE, 8, 0); run_list();
+    open_list(); slot = off_rt_get(NO_GUEST, SIDE, SIDE, 8, 0, 0); run_list();
     REQUIRE(slot >= 0 && !s_d3d.off_rt[slot].up); expect(s_d3d.off_rt[slot].res, 0);
     REQUIRE(s_d3d.off_rt[slot].st == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     drop_target(slot);
