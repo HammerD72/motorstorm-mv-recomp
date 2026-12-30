@@ -111,6 +111,7 @@ def main():
     ap.add_argument('--spu-getllar-wait',choices=('0','1'),default='1',help='1: an SPU task can wait after 1024 repeat reads at one address with the same first 16 bytes, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-substeps',choices=('0','8','all'),default=None,help='all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
+    ap.add_argument('--menu-travel',choices=('0','1'),default='0',help='1: MS_MENU_TRAVEL=1: a direction that stays pressed goes on through the menus, and a new press at the end of a row goes on at its other end; needs a build with the native menu boot; 0: one step per press, and the rows end (default 0)')
     ap.add_argument('--camera-path-time',choices=('0','1'),default='0',help='1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
@@ -507,6 +508,8 @@ def main():
     if args.dynamic_fps is not None:env['MS_DYNAMIC_FPS']=args.dynamic_fps
     env.pop('MS_CAMERA_FOLLOW_TIME',None)
     if args.camera_follow_time=='1':env['MS_CAMERA_FOLLOW_TIME']=args.camera_follow_time
+    env.pop('MS_MENU_TRAVEL',None)
+    if args.menu_travel=='1':env['MS_MENU_TRAVEL']='1'
     env.pop('MS_CAMERA_LOG',None)
     if args.camera_log=='1':env['MS_CAMERA_LOG']=args.camera_log
     env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
@@ -617,6 +620,7 @@ def main():
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     for name in ('MS_SHORT_STEPS','MS_STEP_SMOOTH','MS_RIDER_NEXT_STEP','MS_RIDER_FALL_TIME','MS_RIDER_FALL_LOG','MS_BIKE_FILTER_TIME','MS_RIDER_LEAN_TIME','MS_CAMERA_SHAKE_TIME','MS_VEHICLE_GRAVITY_TIME','MS_AI_TICK','MS_CAMERA_FOLLOW_TIME','MS_CAMERA_PATH_TIME'):
         if name in env:record['environment'][name]=env[name]
+    if 'MS_MENU_TRAVEL' in env:record['environment']['MS_MENU_TRAVEL']=env['MS_MENU_TRAVEL']
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
     if 'MS_REPLAY_TICKET' in env:record['environment']['MS_REPLAY_TICKET']=env['MS_REPLAY_TICKET']
     if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
