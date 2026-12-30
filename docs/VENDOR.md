@@ -7197,7 +7197,8 @@ Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
 ## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
 
 New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
-multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers.
+multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers,
+or a ratio such as `10/9` in this range, for 800 lines instead of 720.
 All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
 of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
 give the size of the host resource. A scale has a ratio for each axis
@@ -7268,7 +7269,9 @@ size that `RSX_RES_SCALE` gives, and DXGI stretches it over the window.
   swap chain to black and copies the picture into its place, with the present.
 - `rsx_window_picture_scale` gives the targets of the picture the lines of
   `RSX_RES_SCALE` and as many columns as make the pixels square on the screen,
-  an even number: `RSX_RES_SCALE=2` at 3440 x 1440 draws 3440 x 1440.
+  an even number: `RSX_RES_SCALE=2` at 3440 x 1440 draws 3440 x 1440, and
+  `RSX_RES_SCALE=10/9` at 1280 x 800 draws 1280 x 800. The same in the shape of
+  the title where the factor gives no whole number: 1422 x 800.
 - The title must draw for the shape: `rsx_d3d12_picture_aspect` tells it, 0 while
   the picture has the shape of its display.
 - `borderless` is a popup window over the monitor. `exclusive` adds

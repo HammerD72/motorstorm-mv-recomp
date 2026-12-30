@@ -38,8 +38,8 @@ const char* const kSwitchValues[] = {"0", "1"};
 const char* const kLimitNames[] = {"OFF", "30", "60", "90", "120", "144", "165"};
 const char* const kLimitValues[] = {"0", "30", "60", "90", "120", "144", "165"};
 // The lines of the picture, and its scale: the game draws 1280 x 720.
-const char* const kLinesNames[] = {"720", "1080", "1440", "2160"};
-const char* const kLinesValues[] = {"1", "1.5", "2", "3"};
+const char* const kLinesNames[] = {"720", "800", "1080", "1440", "2160"};   // 800: the Steam Deck
+const char* const kLinesValues[] = {"1", "10/9", "1.5", "2", "3"};
 const char* const kShadowNames[] = {"NORMAL", "HIGH", "ULTRA"};
 const char* const kShadowValues[] = {"1", "2", "4"};
 const char* const kEdgeNames[] = {"OFF", "FXAA"};
@@ -55,7 +55,7 @@ const Option kOptions[] = {
      [](const char* value) { rsx_d3d12_set_vsync(*value == '1'); }},
     {"FPS LIMIT", "fps_limit", "GCM_FLIP_LIMIT_FPS", kLimitNames, kLimitValues, 7, 0,
      [](const char* value) { cellGcm_set_flip_limit_fps(static_cast<unsigned>(std::atoi(value))); }},
-    {"RESOLUTION", "resolution", "RSX_RES_SCALE", kLinesNames, kLinesValues, 4, 0,
+    {"RESOLUTION", "resolution", "RSX_RES_SCALE", kLinesNames, kLinesValues, 5, 0,
      [](const char* value) { rsx_d3d12_set_res_scale(value); }},
     {"SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
      [](const char* value) { rsx_d3d12_set_shadow_scale(value); }},

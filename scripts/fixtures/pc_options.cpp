@@ -275,11 +275,11 @@ static void menu(const char* file) {
     event(0); event(0);
     CHECK(get(ROW + SELECTED) == 2 && scales.empty());
     event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 1080|SHADOWS NORMAL|ANTI-ALIASING OFF" + kWindow);
-    event(4); event(4); event(4);
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 800|SHADOWS NORMAL|ANTI-ALIASING OFF" + kWindow);
+    event(4); event(4); event(4); event(4);
     event(0); event(4); event(4);
     CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS ULTRA|ANTI-ALIASING OFF" + kWindow);
-    CHECK((scales == std::vector<std::string>{"picture 1.5", "picture 2", "picture 3", "picture 1", "shadows 2", "shadows 4"}));
+    CHECK((scales == std::vector<std::string>{"picture 10/9", "picture 1.5", "picture 2", "picture 3", "picture 1", "shadows 2", "shadows 4"}));
     CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=4\nanti_aliasing=0\n" + kWindowFile);
     event(4);
     CHECK(scales.back() == "shadows 1" && syncs.size() == 2 && limits.size() == 7);
