@@ -118,6 +118,7 @@ def main():
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
     ap.add_argument('--screen-mud',choices=('0','1'),default='1',help='1: the mud and dust on the camera lens take 30 steps per second, as on the console (default 1); 0: MS_SCREEN_MUD=0 gives them one step per frame, so they go away sooner at a higher frame rate; needs a build with the native frame time')
     ap.add_argument('--console-frames',choices=('0','1'),default='1',help='1: the parts of the game that count their calls as time (AI actions, the revving at the start, the strong start of a boost, blinking, flashes, the mud on the vehicles, the animations of the HUD, the look to the side, light and dark, explosions, some sounds) keep the pace of the console (default 1); 0: MS_CONSOLE_FRAMES=0 counts each frame; needs a build with the native frame time')
+    ap.add_argument('--disc-shaders',choices=('0','1'),default='0',help='1: MS_DISC_SHADERS=1 compiles the shaders of the whole disc in the background at the start, not only those that the game loads; it needs --rsx-switch RSX_SHADER_PREPARE=1 and the disk cache (docs/SHADER_PIPELINE_CACHE.md) (default 0)')
     ap.add_argument('--ai-steer-time',choices=('0','1'),default='0',help='1: MS_AI_STEER_TIME=1 scales AI steering by the last race step, up to one console frame per call. Longer steps do not catch up. 0: one step per call (default)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
@@ -496,6 +497,8 @@ def main():
     if args.screen_mud=='0':env['MS_SCREEN_MUD']='0'
     env.pop('MS_CONSOLE_FRAMES',None)
     if args.console_frames=='0':env['MS_CONSOLE_FRAMES']='0'
+    env.pop('MS_DISC_SHADERS',None)
+    if args.disc_shaders=='1':env['MS_DISC_SHADERS']='1'
     env.pop('MS_AI_STEER_TIME',None)
     if args.ai_steer_time=='1':env['MS_AI_STEER_TIME']=args.ai_steer_time
     env.pop('PPU_WAIT_PROFILE',None)
@@ -584,6 +587,7 @@ def main():
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
     if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
     if 'MS_CONSOLE_FRAMES' in env:record['environment']['MS_CONSOLE_FRAMES']=env['MS_CONSOLE_FRAMES']
+    if 'MS_DISC_SHADERS' in env:record['environment']['MS_DISC_SHADERS']=env['MS_DISC_SHADERS']
     if 'MS_AI_STEER_TIME' in env:record['environment']['MS_AI_STEER_TIME']=env['MS_AI_STEER_TIME']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']
