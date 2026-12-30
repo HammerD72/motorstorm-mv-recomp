@@ -3,8 +3,8 @@
  * GCM_FLIP_LIMIT_FPS=N alone holds a frame that comes early, and nothing helps
  * a frame that comes late: the title starts its next frame only when the screen
  * gets this one, so one slow frame is one frame that stays too long. On a Steam
- * Deck a race needs 28 ms a frame on average and more than 33 ms for each
- * seventh, and each of them was visible at 30 frames a second.
+ * Deck a race needs 25 ms a frame on average and more than 33 ms for 3 % of the
+ * frames, and each of them was visible at 30 frames a second.
  *
  * With the reserve the title may be ahead. When the refresh rate of the screen
  * is 1 to 4 times N, each frame is shown for that many refreshes, and up to so
@@ -50,7 +50,8 @@ typedef struct {
     uint64_t turn_ns;     /* the turn of the last frame */
     uint64_t period_ns;
     uint64_t frames, late;
-    unsigned doubts;      /* frames in a row that speak against the rate of the screen */
+    unsigned full;        /* so many frames in a row had to wait for their place */
+    uint64_t full_from_ns, full_last_ns;   /* the first of them, and the last frame */
 } rsx_reserve_turns;
 
 #define RSX_RESERVE_LATE_NS 1000000ull       /* a refresh takes longer than this to miss */
@@ -63,6 +64,7 @@ static inline int rsx_reserve_frame(rsx_reserve_turns* t, uint64_t now_ns, uint6
     const int first = !t->frames || t->period_ns != period_ns || now_ns > turn + RSX_RESERVE_PAUSE_NS;
     const int late = !first && now_ns > turn + RSX_RESERVE_LATE_NS;
     t->turn_ns = first || now_ns > turn ? now_ns : turn;
+    if (t->period_ns != period_ns) t->full = 0;
     t->period_ns = period_ns;
     t->frames++;
     t->late += (uint64_t)late;
@@ -71,17 +73,34 @@ static inline int rsx_reserve_frame(rsx_reserve_turns* t, uint64_t now_ns, uint6
 
 /* A compositor can report one refresh rate and show the frames at another. The
  * reserve would then run the title too fast or too slow, because the swap chain
- * sets the pace. Two signs, for the frame that rsx_reserve_frame has just counted:
- *   1: faster. Its turn is further away than the reserve and two more periods.
- *      The queue cannot hold so many frames, so the screen has taken some early.
- *  -1: slower. It `waited` for a place in the queue, and still its turn had passed.
- * One such frame can be chance. Returns 0 until RSX_RESERVE_DOUBTS come in a row. */
-#define RSX_RESERVE_DOUBTS 30u
-static inline int rsx_reserve_wrong_rate(rsx_reserve_turns* t, uint64_t now_ns, unsigned reserve, int waited, int late)
+ * sets the pace. The rate shows while the title is ahead: each frame `waited`
+ * for its place then, and a place gets free when the screen takes a frame. So
+ * RSX_RESERVE_SPAN such frames in a row take as many turns of the screen.
+ * Returns 1 when they took less than nine tenths of that time (the screen is
+ * faster), -1 for more than eleven tenths (slower), else 0. A screen of 59.94 Hz
+ * that reports 60, or one of 90.06 Hz that reports 90, runs at its rate.
+ *
+ * To be called after rsx_reserve_frame. It also brings the turn back to the
+ * screen: a frame that waited is shown after those in the queue, `reserve`
+ * periods from now at most. Without that the small difference between the two
+ * clocks would add up, and a late frame would pass for one in time. */
+#define RSX_RESERVE_SPAN 30u
+static inline int rsx_reserve_wrong_rate(rsx_reserve_turns* t, uint64_t now_ns, unsigned reserve, int waited)
 {
-    const int faster = t->turn_ns > now_ns + (reserve + 2u) * t->period_ns;
-    const int slower = waited && late;
-    t->doubts = faster || slower ? t->doubts + 1u : 0u;
-    return t->doubts < RSX_RESERVE_DOUBTS ? 0 : faster ? 1 : -1;
+    const uint64_t most = now_ns + reserve * t->period_ns, since = now_ns - t->full_last_ns;
+    t->full_last_ns = now_ns;
+    if (!waited) { t->full = 0; return 0; }
+    if (t->turn_ns > most) t->turn_ns = most;
+    /* The first of a span. The machine can also have slept, or its screen. */
+    if (!t->full || since > RSX_RESERVE_INTERVALS * t->period_ns) {
+        t->full = 1;
+        t->full_from_ns = now_ns;
+        return 0;
+    }
+    if (t->full++ < RSX_RESERVE_SPAN) return 0;
+    const uint64_t took = now_ns - t->full_from_ns, due = RSX_RESERVE_SPAN * t->period_ns;
+    t->full = 1;
+    t->full_from_ns = now_ns;
+    return took * 10u < due * 9u ? 1 : took * 10u > due * 11u ? -1 : 0;
 }
 #endif

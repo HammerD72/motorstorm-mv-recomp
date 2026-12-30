@@ -26,7 +26,7 @@ static struct {
     int latency, places, queued, refused;
     unsigned waits, long_waits, monitor_reads, closed;
     unsigned hz;           /* what the screen reports */
-    unsigned real_hz;      /* what it does, if that is another rate */
+    double real_hz;        /* what it does, if that is another rate */
     int no_monitor;
     u64 now_ns, next_ns;
 } chain;
@@ -35,7 +35,7 @@ static unsigned interval_of_present;
 static void screen_until(u64 at) {
     while (chain.queued && chain.next_ns <= at) {
         chain.queued--; chain.places++;
-        chain.next_ns += interval_of_present * 1000000000ull / (chain.real_hz ? chain.real_hz : chain.hz);
+        chain.next_ns += (u64)(interval_of_present * 1e9 / (chain.real_hz > 0 ? chain.real_hz : chain.hz));
     }
     chain.now_ns = at;
 }
@@ -103,7 +103,7 @@ static int offer(unsigned fps, u64 at) {
     if (!place) return 0;
     interval_of_present = s_reserve.interval ? s_reserve.interval : 1;
     reserve_present();
-    if (!chain.queued) chain.next_ns = chain.now_ns + interval_of_present * 1000000000ull / (chain.real_hz ? chain.real_hz : chain.hz);
+    if (!chain.queued) chain.next_ns = chain.now_ns + (u64)(interval_of_present * 1e9 / (chain.real_hz > 0 ? chain.real_hz : chain.hz));
     chain.queued++;
     return 1;
 }
@@ -232,7 +232,8 @@ static unsigned play(unsigned fps, unsigned work_ms, unsigned time_ms) {
         interval_of_present = s_reserve.interval;
         reserve_present();
         if (s_reserve.other_rate) want("the reserve ends with that frame", s_reserve.interval, 0);
-        if (!chain.queued) chain.next_ns = chain.now_ns + interval_of_present * 1000000000ull / (chain.real_hz ? chain.real_hz : chain.hz);
+        /* The frame on the screen keeps its turn. After that the next refresh takes this one. */
+        if (!chain.queued && chain.next_ns <= chain.now_ns) chain.next_ns = chain.now_ns + (u64)(1e9 / (chain.real_hz > 0 ? chain.real_hz : chain.hz));
         chain.queued++; frames++;
         at += work_ms * MS;
     }
@@ -259,11 +260,40 @@ static void other_rates(void) {
     start(90); chain.real_hz = 60;             /* the title is slower still, so nothing waits: no sign, and no harm */
     want("a slow title sees no other rate", play(30, 90, 20000) >= 220, 1);
     want("its reserve stays", s_reserve.interval, 3);
-    rsx_reserve_turns t = {0};
-    for (unsigned i = 0; i < 400; i++) {       /* now and then one frame looks wrong */
-        const u64 at = (i + 1) * 33333333ull + (i + 1) / 7 * 3 * MS;   /* each seventh frame comes 3 ms late */
-        want("single signs do not count", rsx_reserve_wrong_rate(&t, at, 2, 1, rsx_reserve_frame(&t, at, 33333333ull)), 0);
+}
+/* The refresh rate of a screen is never the round number that it reports. In ten minutes the difference must not end
+ * the reserve, nor hide a late frame. */
+static void true_rates(void) {
+    static const struct { unsigned hz; double real_hz; unsigned fps, interval; } screens[] = {
+        {90, 90.06, 30, 3}, {60, 59.94, 30, 2}, {59, 59.94, 60, 1}, {60, 60.3, 60, 1}, {144, 143.86, 72, 2}};
+    for (unsigned i = 0; i < sizeof screens / sizeof *screens; i++) {
+        start(screens[i].hz);
+        chain.real_hz = screens[i].real_hz;
+        want("ten minutes ahead", play(screens[i].fps, 5, 600000) >= 597 * screens[i].fps, 1);
+        want("the reserve stays", s_reserve.interval, screens[i].interval);
+        const u64 late = s_reserve.turns.late;
+        want("no frame was late", late <= 1, 1);
+        screen_until(chain.now_ns + 250 * MS);           /* one slow frame, longer than the reserve */
+        play(screens[i].fps, 5, 100);
+        want("a late frame is seen", s_reserve.turns.late - late >= 1, 1);
     }
+    start(90);                                           /* a slow frame now and then: the span begins again */
+    for (unsigned i = 0; i < 60; i++) { play(30, 5, 900); screen_until(chain.now_ns + 120 * MS); }
+    want("stutters are no other rate", s_reserve.interval, 3);
+    start(90);                                           /* the machine sleeps while a frame waits */
+    for (unsigned i = 0; i < 40; i++) {
+        play(30, 5, 700);
+        while (rsx_d3d12_frame_place(30) > 0) { interval_of_present = 3; reserve_present(); chain.queued++; }
+        chain.now_ns += 900 * MS; chain.next_ns += 900 * MS;
+        screen_until(chain.now_ns + 40 * MS);
+    }
+    want("nor is a sleep", s_reserve.interval, 3);
+    start(90); chain.real_hz = 11.4;                     /* a screen that is off can take 262 ms for a frame */
+    play(30, 5, 60000);
+    want("nor a screen that is off", s_reserve.interval, 3);
+    start(60);
+    for (unsigned i = 0; i < 20; i++) { play(30, 5, 700); play(60, 5, 700); }
+    want("nor another limit", s_reserve.interval, 1);
 }
 static void off(void) {
     start(60);
@@ -290,7 +320,7 @@ static void refused(void) {
 
 int main(int argc, char** argv) {
     static const struct { const char* name; void (*run)(void); } states[] = {
-        {"rules", rules}, {"turns", turns}, {"ahead", ahead}, {"balance", balance}, {"other_screens", other_screens}, {"other_rates", other_rates},
+        {"rules", rules}, {"turns", turns}, {"ahead", ahead}, {"balance", balance}, {"other_screens", other_screens}, {"other_rates", other_rates}, {"true_rates", true_rates},
         {"off", off}, {"zero", off}, {"rejected", off}, {"refused", refused}};
     for (unsigned i = 0; argc == 2 && i < sizeof states / sizeof *states; i++)
         if (!strcmp(argv[1], states[i].name)) {

@@ -22,7 +22,7 @@ BACKEND = VIDEO / 'rsx_d3d12_backend.c'
 SWITCH = 'GCM_FLIP_LIMIT_RESERVE'
 FIRST = '/* GCM_FLIP_LIMIT_RESERVE: finished frames wait for their turn (rsx_frame_reserve.h).'
 LAST = 'static void reserve_present(void)'
-# state, value of the switch, the lines that the log must have
+# state, value of the switch, the lines that the log must have; None: no line may say that the reserve is off
 STATES = (
     ('rules', None, ()), ('turns', None, ()),
     ('ahead', '2', ('[FPSRESERVE] fps=30 refresh=90 interval=3 reserve=2', '[FPSRESERVE] frames=5 late=1')),
@@ -37,13 +37,14 @@ STATES = (
                           '[FPSRESERVE] fps=30 refresh=90 interval=3 reserve=2',
                           '[FPSRESERVE] off: the screen shows the frames slower than its 90 Hz; the limit holds them',
                           '[FPSRESERVE] fps=30 refresh=90 interval=3 reserve=2')),
+    ('true_rates', '1', None),
     ('off', None, ()), ('zero', '0', ()),
     ('rejected', '4', ('[D3D12] GCM_FLIP_LIMIT_RESERVE must be 0 to 3; there is no reserve',)),
     ('refused', '2', ('[D3D12] no reserve of frames: 0xFFFFFFFF',)),
 )
 # file, original, replacement, state that must fail
 MUTANTS = {
-    'a rate that is not a whole number': ('header', 'return off * 50u <= shown ? n : 0u;', 'return n;', 'rules'),
+    'a rate that is not a whole number': ('header', 'return off * 50u <= shown ? n : 0u;', '(void)off; return n;', 'rules'),
     'no tolerance for 59.94 Hz': ('header', 'off * 50u <= shown', '!off', 'rules'),
     'five refreshes': ('header', '#define RSX_RESERVE_INTERVALS 4u', '#define RSX_RESERVE_INTERVALS 5u', 'rules'),
     'four frames': ('header', '#define RSX_RESERVE_MOST 3u', '#define RSX_RESERVE_MOST 4u', 'rules'),
@@ -65,16 +66,22 @@ MUTANTS = {
     'the interval stays without vsync': ('backend', '{ s_reserve.interval = 0; return -1; }', 'return -1;', 'other_screens'),
     'the default rate of a driver': ('backend', 'mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 0', 'mode.dmDisplayFrequency', 'other_screens'),
     'on without the switch': ('backend', 'return frames > 0 ? (unsigned)frames : 0u;', 'return frames > 0 ? (unsigned)frames : 1u;', 'off'),
-    'single signs add up': ('header', 't->doubts + 1u : 0u;', 't->doubts + 1u : t->doubts;', 'other_rates'),
-    'a full queue is too fast': ('header', '(reserve + 2u) * t->period_ns', '0u', 'other_rates'),
-    'a faster screen is not noticed': ('header', 'const int faster = t->turn_ns >', 'const int faster = 0 && t->turn_ns >', 'other_rates'),
-    'a slow title is a slow screen': ('header', 'waited && late;', 'late;', 'other_rates'),
+    'a small difference adds up': ('header', '    if (t->turn_ns > most) t->turn_ns = most;\n', '    (void)most;\n', 'true_rates'),
+    'the distance of the turn is the rate': ('header', '    if (t->turn_ns > most) t->turn_ns = most;\n', '    if (t->turn_ns > most + 2u * t->period_ns) return 1;\n', 'true_rates'),
+    'a hair faster is another rate': ('header', 'took * 10u < due * 9u', 'took < due', 'true_rates'),
+    'a hair slower is another rate': ('header', 'took * 10u > due * 11u', 'took > due', 'true_rates'),
+    'a sleep is a slow screen': ('header', 'since > RSX_RESERVE_INTERVALS * t->period_ns', 'since > ~0ull / 2u', 'true_rates'),
+    'a span with two limits': ('header', '    if (t->period_ns != period_ns) t->full = 0;\n', '', 'true_rates'),
+    'one frame gives the rate': ('header', '#define RSX_RESERVE_SPAN 30u', '#define RSX_RESERVE_SPAN 100000u', 'other_rates'),
+    'a faster screen is not noticed': ('header', 'took * 10u < due * 9u ? 1 :', '0 ? 1 :', 'other_rates'),
+    'a slower screen is not told': ('header', 'took * 10u > due * 11u ? -1 : 0', '0', 'other_rates'),
+    'a slow title is a slow screen': ('header', '    if (!waited) { t->full = 0; return 0; }\n', '    (void)waited;\n', 'other_rates'),
     'a slower screen is not noticed': ('backend', '    if (!s_reserve.place) s_reserve.held = 1;\n', '', 'other_rates'),
     'a wait counts for ever': ('backend', 's_reserve.place = s_reserve.held = 0;', 's_reserve.place = 0;', 'other_rates'),
     'another limit has no chance': ('backend', '        if (changed) s_reserve.other_rate = 0;\n', '', 'other_rates'),
     'the reserve comes back': ('backend', 's_reserve.other_rate ? 0u : ', '', 'other_rates'),
     'the last frame keeps its refreshes': ('backend', '        s_reserve.interval = 0;\n    }\n', '    }\n', 'other_rates'),
-    'the object stays open': ('backend', '    if (s_reserve.ready) CloseHandle(s_reserve.ready);\n', '', 'ahead'),
+    'the object stays open': ('backend', '    if (s_reserve.ready) CloseHandle(s_reserve.ready);\n', '    if (0) CloseHandle(s_reserve.ready);\n', 'ahead'),
 }
 
 
@@ -123,7 +130,7 @@ def main():
         for state, value, lines in STATES:
             r = run(exe, state, value)
             assert r.returncode == 0 and r.stdout.strip() == 'ok', (state, r.returncode, r.stderr)
-            assert tuple(r.stderr.splitlines()) == lines, (state, r.stderr)
+            assert '] off: ' not in r.stderr if lines is None else tuple(r.stderr.splitlines()) == lines, (state, r.stderr)
         values = {state: value for state, value, _ in STATES}
         for name, (part, old, new, state) in MUTANTS.items():
             assert texts[part].count(old) == 1, (name, texts[part].count(old))

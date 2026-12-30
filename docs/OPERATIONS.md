@@ -1408,8 +1408,9 @@ lets the title be ahead instead:
 - The mean time of a frame must be below the period. A run that is slower than
   the limit has no reserve and looks as before.
 - The swap chain sets the pace, so the screen has to run at the rate that it
-  reports. When 30 frames in a row show that it runs faster or slower, the reserve
-  ends and the limit holds the frames as before:
+  reports. While the title is ahead, each frame waits for its place, and 30 such
+  frames take 30 turns of the screen. When they take less than 90 % or more than
+  110 % of that time, the reserve ends and the limit holds the frames as before:
   `[FPSRESERVE] off: the screen shows the frames faster than its 60 Hz; the limit
   holds them`. Another limit, or another screen, is tried again.
 
