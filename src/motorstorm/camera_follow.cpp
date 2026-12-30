@@ -14,6 +14,7 @@
 // on the same thread). No step is longer than that of the game: the first spring (900 and 80)
 // swings up by itself from 1.33 frames of the console on. So at 30 frames per second and
 // below nothing changes. Guest addresses are those of the debug ELF.
+#include "camera_log.h"
 #include "race_clock.h"
 #include <atomic>
 #include <cstdio>
@@ -117,11 +118,8 @@ void follow(const Eye& before, bool valid) {
         race_clock::write_float(kOffset + 4 * i, static_cast<float>(kept * before.offset[i] + (1.0 - kept) * damping / (1.0 - damping) * way));
     }
 }
-}  // namespace
 
-void motorstorm_vehicle_camera(ppu_context* context) { run(context, game_original_vehicle_camera); }
-
-void motorstorm_fixed_camera(ppu_context* context) {
+void fixed_camera(ppu_context* context) {
     if (!enabled()) return game_original_fixed_camera(context);
     const Eye before = eye_now();
     const bool valid = vm_read8(kPlaceValid) != 0;
@@ -129,4 +127,14 @@ void motorstorm_fixed_camera(ppu_context* context) {
     run(context, game_original_fixed_camera);
     // A look back or to the side is another view: the game starts the offset anew.
     if (vm_read32(kView) == view) follow(before, valid);
+}
+}  // namespace
+
+// The vehicle is the first argument of UpdateCameraVehicle after `this`, and the second one of UpdateFixedCamera.
+void motorstorm_vehicle_camera(ppu_context* context) {
+    camera_log::around("vehicle", static_cast<std::uint32_t>(context->gpr[4]), [&] { run(context, game_original_vehicle_camera); });
+}
+
+void motorstorm_fixed_camera(ppu_context* context) {
+    camera_log::around("fixed", static_cast<std::uint32_t>(context->gpr[5]), [&] { fixed_camera(context); });
 }

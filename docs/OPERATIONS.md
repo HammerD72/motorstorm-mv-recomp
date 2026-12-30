@@ -617,10 +617,47 @@ executable then holds both arms of an A/B test.
   | `GagActionOnStartLine::revEngine` (`0x1AF474`) | The recorded pedal of the AI at the start line | Same value |
   | `GagActionOnStartLine::Update` (`0x1AF7CC`), `GagActionLockWheels::Update` (`0x1A83F0`), `GagActionIndecision::UpdateTime` (`0x1A6B50`) | The length of the action | Counter stays |
   | `GagActionStayInverted::Update` (`0x1D13C8`) | More than 120 calls on the roof | Counter stays |
+  | `OsdSystemComponent::ShowRacePosition` (`0x4C5790`, `0x4C5F54`) | The place on the screen changes no sooner than 30 calls after its last change | Counter stays |
+  | `OsdSystemComponent::onMsgPostScriptEvent` (`0x4D32DC`) | The menu after a race goes away after 150 calls without a button | Counter stays. A button counts at once. |
+  | `VehicleComponent::BulbState` (`0x325358`) | The brake lights of the other vehicles go on after 4 calls and off after 7 | Counter stays |
+  | `ExhaustFlame::Process` (`0x317BCC`) | A new random length of the flame of a boost per call | Same length |
+  | `AIRaceGod::FadeoutBoostExention` (`0x14DAE8`) | 0.05 off the volume of the sounds of a long boost per call | Does not run |
+
+- Numbers per frame. Other functions move a value by a fixed amount or by a fixed
+  part of the way in each call. `src/motorstorm/console_rates.cpp` gives them the
+  number for the time of the frame, on T3: an amount becomes amount x f, a part
+  becomes 1 - (1 - part)^f, with f = the frame in frames of 1/30 s, at most 1.
+
+  | Function | Number per call | At 150 FPS without the wrapper |
+  |---|---|---|
+  | `OsdSystemEntity::Update` (`0x4C1D50`), `GuiSystemComponent::UpdateAnims` (`0x4875F0`) | In a race the HUD animations go on by 1/60 s, the step of the time mode at `g_pConfig` + 8 | A digit of the countdown shows for 0.2 s, not 1 s; FINAL LAP for 0.8 s, not 4 s, and it pulses ten times per second, not twice |
+  | `CameraSystem::PivotCamera` (`0x1F1A30`) | 0.2 of the way of the look to the side (right stick) | 0.07 s, not 0.34 s |
+  | `ToneMapSetup::PassSetup` (`0x7400B0`) | A part of the way of the exposure, 0.2 on most tracks | 0.07 s, not 0.34 s |
+  | `CameraSystem::UpdateVehicleViewerCamera` (`0x20447C`) | 0.1, 0.05 and 0.01 of the way | Five times as fast |
+  | `Character::UpdateDrivingState` (`0x2328EC`) | The hold of a rider rises by 10 in the air and falls by 20 on the ground | A rider falls more easily after a long jump |
+  | `VehicleComponent::UpdateContinualEffects` (`0x32BA58`) | The wind on a loose part: a push of 0.1 x speed | Five times the drag, also for the vehicle. In a pause the pushes added up: none there now above 30 FPS. |
+  | `MotorStormRender::audioUpdate` (`0x271168`) | The engine comes back after a boost by 0.0125, the wheels of others fade by 0.1 | 0.4 s, not 2 s |
+  | `VehicleSoundParams::Evaluate` (`0x8B4318`) | The engine of a bike in the air loses 0.005 | 1.3 s, not 6.7 s |
+
+  The hold of a rider is part of the game simulation, not only of the picture: it decides when a
+  rider falls off. Without the switch it changes half as fast at 15 FPS and twice as fast at 60 FPS.
+  With it the hold has the pace of the console at each rate, so away from 30 FPS a rider falls at
+  other moments than without it. At 30 FPS both are equal.
+
+  The explosion of a vehicle is the other way round. Its four effects make rate x
+  step particles in one frame, so at 150 FPS a fifth of them came out.
+  `ParticleEffects::Imp::Generate` (`0x3EE708`) marks the four, and
+  `ParticleSystem::Source` (`0x70EB78`) gets their rate / f. The particles of a
+  frame have the step of the frame before, so f is that of the frame before.
+  In the menus T1 has the time mode at `g_pConfig` + 8. When it measures its time,
+  the animations get the measured step there.
+  `python scripts/check_console_rates.py` checks all of these.
 
   `MS_CONSOLE_FRAMES=0` (launcher `--console-frames 0`) and `MS_FRAME_TIME=0`
-  count each call. `MS_CONSOLE_FRAMES_LOG=1` writes a `[pace]` line every 10
-  seconds with the counted calls and all calls of each part.
+  leave both groups as in the game. `MS_CONSOLE_FRAMES_LOG=1` writes two lines every
+  10 seconds: `[pace]` with the counted calls and all calls of each part, and
+  `[rates]` with the calls that got other numbers and all calls of each function.
+  At 30 FPS all calls count, and no call gets other numbers.
   `python scripts/check_console_frames.py` checks how long each part lasts at
   seven frame rates.
 
@@ -1095,6 +1132,42 @@ values on one axis, not distances measured in a race.
 `scripts/check_camera_follow.py` lets a vehicle weave for 4 s and a bike brake at 15,
 20, 30, 60 and 175 FPS and at uneven frame times, and compares the camera with the
 console.
+
+### Log of the race camera
+
+`python scripts/run.py --camera-log 1` (`MS_CAMERA_LOG=1`, off by default) writes one
+line to `native.err` for each picture of a race:
+
+```
+[camera] n=412 view=vehicle id=00F0C102 us=8123456 t1=8021 p=x,y,z v=x,y,z c=x,y,z f=x,y,z
+```
+
+| Field | Value |
+|---|---|
+| `n` | number of the camera update since the start of the game; an update without a vehicle counts and has no line |
+| `view` | `vehicle` (`UpdateCameraVehicle`, `0x216F1C`) or `fixed` (`UpdateFixedCamera`, `0x20E808`: the view from the vehicle) |
+| `id` | id of the vehicle in `GameVehicleSystem` |
+| `us` | clock of the host since the first line, in microseconds |
+| `t1` | step of the race (T1) for this picture, in microseconds; 0 in a pause |
+| `p`, `v` | place and speed of the body of the vehicle |
+| `c`, `f` | place and direction of the camera (`g_pCamera`) |
+
+The log needs a `--frame-time` build. It works with and without `--camera-follow-time 1`
+and reads guest memory only. It writes about 30 KB per second at 150 FPS: do not use it in
+a speed test.
+
+`python scripts/analysis/camera_report.py <native.err>...` measures how steadily the camera
+follows. It prints for each view the step, the distance to the vehicle, `jump` and `follow`:
+
+- `jump`: the vehicle jumps in the view. It is the change of the way from the camera to the
+  vehicle between two updates, less the mean of that change before and after it (root mean
+  square, in millimetres).
+- `follow`: what the vehicle moves in the view for each metre of extra way in an uneven step.
+  0: the camera takes the time of the race. 1: the camera takes the same step each time.
+
+A longer step holds a larger jump, so compare rides at about the same frame rate. `--speed`
+sets the least speed (12 m/s), `--window FROM TO` a part of the ride in seconds, and `--json`
+writes the numbers for a script. `scripts/check_camera_log.py` checks the lines and the report.
 
 ### Native vehicle batch verify
 
