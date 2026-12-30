@@ -24,6 +24,8 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Festival starts on a chosen ticket
         run: python scripts/check_replay_ticket.py
+      - name: PC OPTIONS in the main menu
+        run: python scripts/check_pc_options.py
       - name: Lift manifest gate
         run: python scripts/check_lift_manifest.py
       - name: Camera shake at the speed of the console
@@ -592,6 +594,8 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Festival starts on a chosen ticket
         run: python scripts/check_replay_ticket.py
+      - name: PC OPTIONS in the main menu
+        run: python scripts/check_pc_options.py
       - name: Camera shake at the speed of the console
         run: python scripts/check_camera_shake.py
       - name: Native frame time countdown and UI step

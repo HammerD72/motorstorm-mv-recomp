@@ -362,7 +362,7 @@ def source_checks(text):
     # init_d3d12 swap chain creation and MakeWindowAssociation order.
     init_start = text.index('static int init_d3d12(u32 width, u32 height)')
     init_body = text[init_start:text.index('\n}\n', init_start) + 3]
-    q_at = init_body.index('s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync, &tearing_supported);')
+    q_at = init_body.index('s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync && !s_vsync_can_change, &tearing_supported);')
     f_at = init_body.index('sc_desc.Flags = s_d3d.swap_chain_flags;')
     log_at = init_body.index('[D3D12] Present sync: vsync=%d tearing_supported=%d swap_chain_flags=0x%X')
     create_at = init_body.index('CreateSwapChainForHwnd(')
