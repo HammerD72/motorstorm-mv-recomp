@@ -31,7 +31,7 @@ inline bool readSwitch(const char* name) {
 }
 
 // MS_SHORT_STEPS=1 turns on each correction for one physics step per frame that
-// has no value of its own, but not the two for the forces on a vehicle
+// has no value of its own, but not the three for the forces on a vehicle
 // (docs/OPERATIONS.md).
 inline bool readCorrection(const char* name) { return std::getenv(name) ? readSwitch(name) : readSwitch("MS_SHORT_STEPS"); }
 

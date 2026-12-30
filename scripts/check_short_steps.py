@@ -66,16 +66,20 @@ MUTANTS = {
     "gravity taken twice": ("short_steps.cpp", "            missing.speed = 0;\n", ""),
     "gravity of another vehicle": ("short_steps.cpp", "if (entry.action == action) return entry;", "if (entry.action || action) return entry;"),
     "gravity of a long step": ("short_steps.cpp", "step < consoleFrame - 2e-5 ?", "step < 1.0 ?"),
-    "AI in each frame": ("short_steps.cpp", "aiClock.rests = step && aiClock.owed < 1.0 - 1e-6", "aiClock.rests = step && aiClock.owed < 0.0"),
-    "AI without the rest": ("short_steps.cpp", "step ? aiClock.owed - 1.0 : 0.0", "step ? 0.0 : 0.0"),
-    "AI with the time of a frame": ("short_steps.cpp", "aiClock.stepUs = aiClock.elapsedUs", "aiClock.stepUs = step"),
-    "AI in race time": ("short_steps.cpp", "aiClock.owed += consoleFrames()", "aiClock.owed += static_cast<double>(step) * 30e-6 + 0 * consoleFrames()"),
+    "AI in each frame": ("short_steps.cpp", "const bool rests = step && owed < 1.0 - 1e-6", "const bool rests = step && owed < 0.0"),
+    "AI without the rest": ("short_steps.cpp", "step ? owed - 1.0 : 0.0", "step ? 0.0 : 0.0"),
+    "AI with the time of a frame": ("short_steps.cpp", "aiClock.stepUs = elapsed", "aiClock.stepUs = step"),
+    "AI in race time": ("short_steps.cpp", "aiClock.owed + consoleFrames()", "aiClock.owed + static_cast<double>(step) * 30e-6 + 0 * consoleFrames()"),
     "AI rests in one half": ("short_steps.cpp", "        waits = waits || pressed;\n        return;\n", "        waits = waits || pressed;\n"),
     "a press between two runs lost": ("short_steps.cpp", "waits = waits || pressed;", "waits = false;"),
-    "a press seen again": ("short_steps.cpp", "    waits = false;\n    if (gives)", "    if (gives)"),
-    "a press stays": ("short_steps.cpp", "    if (gives) vm_write8(press, 0);\n", ""),
-    "AI rests in a pause": ("short_steps.cpp", "aiClock.rests = step && aiClock", "aiClock.rests = aiClock"),
-    "AI time after the run": ("short_steps.cpp", "    original(ctx);\n    aiStepUs = 0;\n", "    original(ctx);\n"),
+    "a press seen again": ("short_steps.cpp", "    waits = false;\n    const GivenPress", "    const GivenPress"),
+    "a press stays": ("short_steps.cpp", "    ~GivenPress() { if (address_) vm_write8(address_, 0); }\n", ""),
+    "a press stays after a throw": ("short_steps.cpp", "    ~GivenPress() { if (address_)", "    ~GivenPress() { if (address_ && !std::uncaught_exceptions())"),
+    "AI rests in a pause": ("short_steps.cpp", "const bool rests = step && owed", "const bool rests = owed"),
+    "AI time after the run": ("short_steps.cpp", "    ~AiTime() { aiStepUs = 0; }\n", ""),
+    "AI time after a throw": ("short_steps.cpp", "    ~AiTime() { aiStepUs = 0; }", "    ~AiTime() { if (!std::uncaught_exceptions()) aiStepUs = 0; }"),
+    "AI keeps the time of a run": ("short_steps.cpp", "aiClock.elapsedUs = rests ? elapsed : 0;", "aiClock.elapsedUs = elapsed;"),
+    "filters as a part of the set": ("short_steps.cpp", 'readSwitch("MS_BIKE_FILTER_TIME")', 'readCorrection("MS_BIKE_FILTER_TIME")'),
     "AI time of each clock": ("short_steps.cpp", "if (aiStepUs && static_cast<std::uint32_t>(ctx->gpr[3]) == mainStepAddress())", "if (aiStepUs)"),
     "gravity as a part of the set": ("short_steps.cpp", 'readSwitch("MS_VEHICLE_GRAVITY_TIME")', 'readCorrection("MS_VEHICLE_GRAVITY_TIME")'),
     "set without its members": ("step_smooth.h", 'std::getenv(name) ? readSwitch(name) : readSwitch("MS_SHORT_STEPS")', 'readSwitch(name)'),
@@ -224,6 +228,8 @@ def main():
                 expect(ai["press"][0] > 4 and ai["press"][0] - 1 <= ai["press"][1] <= ai["press"][0] and ai["press"][2] == 1,
                        f"presses of SELECT at {rate} {slow}: {text}")
         expect(float(run(exe, "ai", "175")[1].split()[1]) > 0.3, "the model of the AI swings without the switch")
+        text = run(exe, "ai", "175", "throws", MS_AI_TICK="1")[1]
+        expect(text.splitlines()[-1] == "throw 2 1 1 0", f"after a throw in the AI: {text}")
         for rate in ("30", "20"):
             on, off = (run(exe, "ai", rate, MS_AI_TICK=switch)[1] for switch in "10")
             expect(on == off, f"AI at {rate}: {on} {off}")
@@ -272,14 +278,15 @@ def main():
         expect(code == 0 and text == "speed 1.0000\n", f"crowd: {code} {text}")
         expect(re.findall(r"more than (\d+ \w+)", log) == ["64 vehicles", "32 riders"], f"full tables: {log}")
         # The switch of the set: each correction without a value of its own, but not the forces on a vehicle.
-        for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("filter", "MS_BIKE_FILTER_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
+        for mode, name in (("fall", "MS_RIDER_FALL_TIME"), ("drive", "MS_RIDER_NEXT_STEP"),
                            ("shake", "MS_CAMERA_SHAKE_TIME"), ("lean", "MS_RIDER_LEAN_TIME"),
                            ("ai", "MS_AI_TICK"), ("camera", "MS_CAMERA_FOLLOW_TIME"), ("path", "MS_CAMERA_PATH_TIME")):
             alone, both, none, off = (run(exe, mode, "175", **values)[1] for values in (
                 {name: "1"}, {"MS_SHORT_STEPS": "1"}, {}, {"MS_SHORT_STEPS": "1", name: "0"}))
             expect(alone == both != none == off, f"MS_SHORT_STEPS and {name}")
-        alone, both, none = (run(exe, "rest", "175", **values)[1] for values in ({"MS_VEHICLE_GRAVITY_TIME": "1"}, {"MS_SHORT_STEPS": "1"}, {}))
-        expect(alone != both == none, "MS_SHORT_STEPS changes a force")
+        for mode, name in (("rest", "MS_VEHICLE_GRAVITY_TIME"), ("filter", "MS_BIKE_FILTER_TIME")):
+            alone, both, none = (run(exe, mode, "175", **values)[1] for values in ({name: "1"}, {"MS_SHORT_STEPS": "1"}, {}))
+            expect(alone != both == none, f"MS_SHORT_STEPS changes a force: {name}")
         code, text, _ = run(exe, "smooth")
         largest, farthest, end, step, hold, faster = (int(v) for v in re.findall(r"-?\d+", text))
         # Frames of 4.9 to 18 ms: two steps in a row differ by less than 1.5 ms.

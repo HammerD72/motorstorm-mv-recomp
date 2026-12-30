@@ -5,6 +5,7 @@
 #include "chosen_step.h"
 #include "step_smooth.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -53,8 +54,10 @@ bool fallTime() {
 //   stick six times faster.
 // - Weightshift::CalculateNewCMPos 0x656C00: pull = 0.8 x pull + 0.2 x force
 //   (0x656C30). 75 ms on the console, 13 ms at 175 frames per second.
+//
+// They change the forces on a bike, so MS_SHORT_STEPS=1 does not turn them on.
 bool filterTime() {
-    static const bool value = step_smooth::readCorrection("MS_BIKE_FILTER_TIME");
+    static const bool value = step_smooth::readSwitch("MS_BIKE_FILTER_TIME");
     return value;
 }
 
@@ -238,12 +241,12 @@ double consoleFrames() {
 
 // The AI drivers. PreUpdate runs on the thread of the AI or on the main thread,
 // and Update later in the same frame on the main thread. The semaphores of the
-// game order them.
+// game order them, which the compiler does not know: the numbers are atomic.
 struct AiClock {
-    double owed = 0;              // frames of the console since the last run
-    std::uint64_t elapsedUs = 0;  // T1 of these frames
-    std::uint64_t stepUs = 0;     // the time of this run
-    bool rests = false;           // this frame has no run
+    std::atomic<double> owed{0};              // frames of the console since the last run
+    std::atomic<std::uint64_t> elapsedUs{0};  // T1 of these frames
+    std::atomic<std::uint64_t> stepUs{0};     // the time of this run
+    std::atomic<bool> rests{false};           // this frame has no run
 };
 AiClock aiClock;
 // The time that GetSeconds gives this thread for T1. 0: no AI code runs in it.
@@ -254,10 +257,30 @@ std::uint32_t mainStepAddress() {
     return globals ? globals + mainStepOffset : 0;
 }
 
+// While it lives, T1 gives this thread the time of the run. A throw ends it too.
+class AiTime {
+public:
+    AiTime() { aiStepUs = aiClock.stepUs; }
+    ~AiTime() { aiStepUs = 0; }
+    AiTime(const AiTime&) = delete;
+    AiTime& operator=(const AiTime&) = delete;
+};
+
+// While it lives, the byte of a press of SELECT is 1. 0: no press to give.
+class GivenPress {
+public:
+    explicit GivenPress(std::uint32_t address) : address_(address) { if (address_) vm_write8(address_, 1); }
+    ~GivenPress() { if (address_) vm_write8(address_, 0); }
+    GivenPress(const GivenPress&) = delete;
+    GivenPress& operator=(const GivenPress&) = delete;
+
+private:
+    const std::uint32_t address_;
+};
+
 void runAi(ppu_context* ctx, void (*original)(ppu_context*)) {
-    aiStepUs = aiClock.stepUs;
+    const AiTime time;
     original(ctx);
-    aiStepUs = 0;
 }
 
 // GameVehicleAction: the vehicle and its body. Vehicle: the vertical velocity of
@@ -449,14 +472,15 @@ void motorstorm_ai_race_pre_update(ppu_context* ctx) {
     }
     const std::uint32_t address = mainStepAddress();
     const std::uint64_t step = address ? vm_read64(address) : 0;
-    aiClock.owed += consoleFrames();
-    aiClock.elapsedUs += step;
+    const double owed = aiClock.owed + consoleFrames();
+    const std::uint64_t elapsed = aiClock.elapsedUs + step;
     // A frame without time (a pause) and a frame of the console run as in the game.
-    aiClock.rests = step && aiClock.owed < 1.0 - 1e-6;
-    if (aiClock.rests) return;
-    aiClock.owed = std::clamp(step ? aiClock.owed - 1.0 : 0.0, 0.0, 1.0);
-    aiClock.stepUs = aiClock.elapsedUs;
-    aiClock.elapsedUs = 0;
+    const bool rests = step && owed < 1.0 - 1e-6;
+    aiClock.rests = rests;
+    aiClock.owed = rests ? owed : std::clamp(step ? owed - 1.0 : 0.0, 0.0, 1.0);
+    aiClock.elapsedUs = rests ? elapsed : 0;
+    if (rests) return;
+    aiClock.stepUs = elapsed;
     runAi(ctx, game_original_ai_race_pre_update);
 }
 
@@ -477,9 +501,8 @@ void motorstorm_ai_race_update(ppu_context* ctx) {
     }
     const bool gives = waits && press && !pressed;
     waits = false;
-    if (gives) vm_write8(press, 1);
+    const GivenPress given(gives ? press : 0);
     runAi(ctx, game_original_ai_race_update);
-    if (gives) vm_write8(press, 0);
 }
 
 // Time::GetSeconds 0x67173C: microseconds to seconds, in the steps of the game.

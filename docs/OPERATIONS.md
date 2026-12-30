@@ -759,10 +759,10 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 The game makes one Havok step per frame, and the step has the length of the frame
 before. Some code of the game assumes that a frame is 1/30 s, or that two frames
 in a row have the same length. Ten switches correct that code. **`MS_SHORT_STEPS=1`
-turns on nine of them**; a switch with a value of its own keeps that value. The
-tenth, `MS_VEHICLE_GRAVITY_TIME`, and `MS_VEHICLE_SUBSTEPS=all` (above) change the
-forces on a vehicle at each rate but 30 frames per second, so the set leaves them
-off. Each switch is off by default (`0` or unset), takes `0` or `1`, and has no
+turns on eight of them**; a switch with a value of its own keeps that value. The
+other two, `MS_BIKE_FILTER_TIME` and `MS_VEHICLE_GRAVITY_TIME`, and
+`MS_VEHICLE_SUBSTEPS=all` (above) change the forces on a vehicle at each rate but
+30 frames per second, so the set leaves them off. Each switch is off by default (`0` or unset), takes `0` or `1`, and has no
 effect on the physics rate:
 
 | Switch | What it does |
@@ -784,6 +784,17 @@ for one step per displayed frame, for example without a limit of the frame rate.
 
 In the slow motion of a crash a frame of the console holds less time of the race
 (the time rate of T1). The switches count such frames there, as the console does.
+
+The switches are for frames that are shorter than those of the console. With fewer
+than 30 frames per second they have limits:
+
+- `MS_AI_TICK=1` runs the AI at most once per frame, so it thinks as often as there
+  are frames, as in the game.
+- `MS_CAMERA_FOLLOW_TIME=1` gives the camera at most one frame of the console per
+  call, so it follows as slowly as in the game.
+- `HavokUpdate` cuts a step at 50.8 ms. Below 20 frames per second the race runs
+  slower than the wall clock, at 15 frames per second with 76 % of its speed. The
+  physics of the console needs two steps per frame there (#535).
 
 `MS_RIDER_FALL_LOG=1` prints one `[fall]` line per rider and second, and one per
 fall: `change` is the velocity change per second of the fall test, `most` the

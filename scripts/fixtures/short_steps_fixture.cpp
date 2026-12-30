@@ -161,11 +161,13 @@ static double ai_seconds = 0;
 static unsigned ai_runs[2] = {};
 static bool ai_other = true;
 static unsigned ai_presses = 0; // runs that saw a press of SELECT
+static bool ai_throws = false;
 static std::uint32_t select() { return vm_read32(0x1F00) + 0x1EC; }
 void game_original_ai_race_pre_update(ppu_context*) {
     ai_seconds += seconds_of(t1());
     ai_other = ai_other && seconds_of(0x80) == 7.0;
     ++ai_runs[0];
+    if (ai_throws) throw 1;
 }
 void game_original_ai_race_update(ppu_context* ctx) {
     const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
@@ -175,6 +177,7 @@ void game_original_ai_race_update(ppu_context* ctx) {
     ai_seconds += seconds_of(t1());
     ++ai_runs[1];
     ai_presses += memory[select()] != 0;
+    if (ai_throws) throw 1;
 }
 
 // The chase camera: the two springs of UpdateFinalChaseCamera on one axis, and the
@@ -486,7 +489,7 @@ int main(int argc, char** argv) {
         motorstorm_vehicle_phase3(&ctx);
         std::printf("pause %.4f\nphases %u\n", get(vehicle + 0x1384), phases % 2);
     } else if (mode == "ai") {
-        slow = argc > 3 ? 0.25 : 1.0;
+        slow = argc > 3 && !std::strcmp(argv[3], "slow") ? 0.25 : 1.0;
         rider();
         put(target + 0x70, 1.0);
         put(target + 0x74, 0.0);
@@ -527,6 +530,28 @@ int main(int argc, char** argv) {
             motorstorm_ai_race_update(&ctx);
         }
         std::printf("pause %u %d\n", ai_runs[1] - before, ai_seconds < 0.08);
+        // Both halves throw, the second one with a press of the frame before: T1 and the byte are those of the game again.
+        if (argc > 3 && !std::strcmp(argv[3], "throws")) {
+            int thrown = 0;
+            bool clean = true;
+            const auto half = [&](void (*run)(ppu_context*)) {
+                ppu_context ctx{};
+                ctx.gpr[3] = target;
+                try { run(&ctx); } catch (int) { ++thrown; }
+                clean = clean && std::fabs(seconds_of(t1()) - static_cast<double>(main_step) * 1e-6) < 1e-7;
+            };
+            main_step = 5714; // 175 frames per second: this frame rests, and the press waits
+            half(motorstorm_ai_race_pre_update);
+            memory[select()] = 1;
+            half(motorstorm_ai_race_update);
+            memory[select()] = 0;
+            main_step = 33333;
+            ai_throws = true;
+            const unsigned seen = ai_presses;
+            half(motorstorm_ai_race_pre_update);
+            half(motorstorm_ai_race_update);
+            std::printf("throw %d %d %u %d\n", thrown, clean, ai_presses - seen, memory[select()]);
+        }
     } else if (mode == "camera") {
         slow = argc > 3 ? 0.25 : 1.0;
         rider();
