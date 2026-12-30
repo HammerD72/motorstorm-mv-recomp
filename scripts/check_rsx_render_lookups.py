@@ -19,8 +19,9 @@
    and "lookups only" steps. The previous-lookup memo (last_off, last_slot)
    must answer only over a fresh index, only for the same offset, and must
    die with every rebuild. Three memo mutants must fail.
-3. Wiring. Every write of a slot's res or off happens in off_rt_get and is
-   followed by off_rt_changed(); no other video source writes them.
+3. Wiring. Every write of a slot's res or off happens in off_rt_get or in
+   off_rt_drop and is followed by off_rt_changed(); no other video source
+   writes them.
 
 Mutants of each part must fail. No GPU, no game data, no performance claim.
 Run: python scripts/check_rsx_render_lookups.py
@@ -369,24 +370,29 @@ WRITE = re.compile(r'(?:off_rt\[[^\]]*\]\.|\br->)(?:res|off)\s*=(?!=)|\(void\*\*
 
 
 def wiring(backend, others):
-    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
-    lines = get.split('\n')
-    writes = 0
-    for i, line in enumerate(lines):
-        if WRITE.search(line):
-            writes += 1
-            follow = '\n'.join(lines[i:i + 3])
-            if 'off_rt_changed();' not in follow:
-                return f'off_rt_get writes a slot without off_rt_changed(): {line.strip()}'
-    if writes < 4:
-        return f'off_rt_get: expected the res/off writes, found {writes}'
-    rest = backend.replace(get, '')
+    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address)')
+    drop = function(backend, 'static void off_rt_drop(int slot)\n{')
+    writes = {}
+    for name, body in [('off_rt_get', get), ('off_rt_drop', drop)]:
+        lines = body.split('\n')
+        writes[name] = 0
+        for i, line in enumerate(lines):
+            if WRITE.search(line):
+                writes[name] += 1
+                follow = '\n'.join(lines[i:i + 3])
+                if 'off_rt_changed();' not in follow:
+                    return f'{name} writes a slot without off_rt_changed(): {line.strip()}'
+    if writes['off_rt_get'] < 2 or writes['off_rt_drop'] < 1:
+        return f'expected the res/off writes of a new and of a released slot, found {writes}'
+    if get.count('off_rt_drop(slot);') != 2:
+        return 'off_rt_get releases a resized and an evicted slot through off_rt_drop'
+    rest = backend.replace(get, '').replace(drop, '')
     for name, text in [('rsx_d3d12_backend.c', rest)] + others:
         if re.search(r'off_rt\[[^\]]*\]\.(?:res|off)\s*=(?!=)', text):
-            return f'{name} writes an off_rt slot outside off_rt_get'
+            return f'{name} writes an off_rt slot outside off_rt_get and off_rt_drop'
         for var in set(re.findall(r'OffRT\s*\*\s*(\w+)', text)):
             if re.search(r'\b' + var + r'->(?:res|off)\s*=(?!=)', text):
-                return f'{name} writes {var}->res/off outside off_rt_get'
+                return f'{name} writes {var}->res/off outside off_rt_get and off_rt_drop'
     grow = function(backend, 'static int off_rt_grow(void)')
     if 'off_rt_changed();' not in grow:
         return 'off_rt_grow does not call off_rt_changed()'
@@ -394,8 +400,10 @@ def wiring(backend, others):
 
 
 WIRING_MUTANTS = [
-    ('wiring-evict-unannounced', 's_d3d.off_rt[slot].res = NULL;\n                off_rt_changed();\n',
-     's_d3d.off_rt[slot].res = NULL;\n'),
+    ('wiring-evict-unannounced', 'r->res->lpVtbl->Release(r->res); r->res = NULL;\n    off_rt_changed();\n',
+     'r->res->lpVtbl->Release(r->res); r->res = NULL;\n'),
+    ('wiring-evict-elsewhere', '                wait_for_gpu_required();\n                off_rt_drop(slot);\n',
+     '                wait_for_gpu_required();\n                s_d3d.off_rt[slot].res = NULL;\n                off_rt_changed();\n'),
     ('wiring-off-unannounced', 'r->dxgi = (u32)want_fmt;\n    off_rt_changed();\n', 'r->dxgi = (u32)want_fmt;\n'),
 ]
 

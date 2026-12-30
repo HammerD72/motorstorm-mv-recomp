@@ -33,9 +33,6 @@ typedef struct {
 static int rsx_surface_readback_rows(void *guest, size_t guest_bytes, unsigned guest_pitch,
                                      const void *gpu, size_t gpu_bytes, unsigned gpu_pitch,
                                      unsigned width, unsigned height, unsigned format);
-/* The bind of the production tail marks the last coherent read (our branch).
- * The model owns the memo; no test reads it. */
-static rsx_read_sync_memo s_cpu_surface_mark_memo;
 /* PRODUCTION_REGION */
 /* PRODUCTION_TAIL */
 /* PRODUCTION_PENDING */
@@ -272,9 +269,15 @@ static void stores(void) {
   REQUIRE(r->cpu_generation != r->gpu_generation, "a store beside a surface copies nothing");
   /* The store: the GPU bytes land, then the guest writes. */
   u64 noted = cpu_surface_view_load(&cpu_surface_view_entry(0)->noted);
+  RsxCpuSurfaceProfile record = {0};
+  s_cpu_surface_profile_active = &record;
   cpu_surface_write(at, 4);
+  s_cpu_surface_profile_active = NULL;
   REQUIRE(vm_base[at] == 0x66 && vm_base[0x1000] == 0x66, "the pending bytes land before the store");
   REQUIRE(cpu_surface_view_load(&cpu_surface_view_entry(0)->noted) == noted, "a store asks for no prefetch");
+  /* Without the match, the record of the copy is not valid and ends the process. */
+  REQUIRE(record.copies == 1 && record.matched == 1 && rsx_cpu_surface_profile_valid(&record),
+          "the profile record of a store counts its surface");
   memset(vm_base + at, 0xEE, 4);
   REQUIRE(cpu_surface_write_clear(at + 4, 4), "the next store of the surface is clear");
   serve(at, 4);
