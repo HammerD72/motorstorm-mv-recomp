@@ -7991,3 +7991,25 @@ Game source commit: this branch.
 
 On Windows and Linux the functions do what they did. The check is
 `check_host_wait.py` (both CI jobs).
+
+### Half registers keep their extra bits (RSX_FP_HALF_ROUND=0)
+
+Game source commit: this branch. Each write to a half register of a fragment
+program rounds to 16 bits with `f16tof32(f32tof16(x))`. In the 230 programs of
+the scene on the disc the two conversions are 48 % of all operations, counted for
+each lane, and a host has no cheaper way to write them.
+
+`rsx_fp_decompiler.c`:
+
+- `RSX_FP_HALF_ROUND=0`: a write keeps the 32 bits. `fp_reads_exact_half` names
+  the operations that round where they read, because a small difference can become
+  a large one there. A condition code of a half register rounds too. The packed
+  view of the register (`emit_alias_lane`) has the 16 bits as before.
+- `fp_rounded_lanes` goes through the program from its end to its start and finds
+  the lanes that a position in a flat or a volume picture is made of. These round
+  at the write, as before. A program with branches, one with at most 8 half lanes
+  and what comes after 1024 instructions keep every rounding.
+- Unset or 1, the text of each program is the text of before, so the names in the
+  shader cache stay valid. The switch changes the text, and with it the name.
+
+The check is `check_rsx_fp_half_round.py` (both CI jobs).
