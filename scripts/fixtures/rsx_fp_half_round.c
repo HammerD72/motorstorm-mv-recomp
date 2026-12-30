@@ -1,7 +1,12 @@
 /* RSX_FP_HALF_ROUND, as text from the production fragment decompiler. The
  * program reads the switch from its environment, as the title does. --all
  * prints the HLSL of every program: the text without the switch must be the
- * text of a decompiler that does not know it. */
+ * text of a decompiler that does not know it.
+ *
+ * With 0 most writes of a half register keep the extra bits. These round:
+ *   - what a position in a flat or a volume picture is made of (positions);
+ *   - a program that writes few half lanes, one with branches, and what comes
+ *     after 1024 instructions (whole_programs). */
 #include "rsx_fp_decompiler.h"
 #include "rsx_fp_raw_move_programs.h"
 #include <assert.h>
@@ -15,10 +20,17 @@
 #define XYZW (0xFu << 9)
 #define X (1u << 9)
 #define SWZ (0xE4u << 9)
+#define LANES(x, y, z, w) (SWZ ^ ((x) << 9 | (y) << 11 | (z) << 13 | (w) << 15))   /* a source with another swizzle */
+#define UNIT(n) ((n) << 17)              /* texture unit */
+#define CUBE(n) (1u << (n))              /* `pictures`: a cube map, a volume picture */
+#define VOLUME(n) (1u << (16 + (n)))
+#define CONSTANT 2u                      /* source: the constant behind the instruction */
+#define BRANCH (1u << 31)                /* in the word of SRC1 */
 #define NEGATE (1u << 17)
 #define ABS1 (1u << 18)                  /* |SRC1| */
 #define EXEC (7u << 18)
 #define WHEN_GT (1u << 20)
+#define NEVER 0u
 #define HD(n) (((n) << 1) | (1u << 7))   /* destination: H n */
 #define RD(n) ((n) << 1)                 /* destination: R n */
 #define HS(n) (((n) << 2) | (1u << 8))   /* source: H n */
@@ -28,22 +40,28 @@
 
 enum { MOV = 1, MUL, ADD, MAD, DP3, DP4, MIN = 8, MAX, SLT, SGE, SLE, SGT, SNE, SEQ, FRC, FLR,
        TEX = 0x17, RCP = 0x1A, RSQ, EX2, LG2, LRP = 0x1F, COS = 0x22, SIN, PK2H, POW = 0x26,
-       UP4UB = 0x28, TXL = 0x2F, TXB = 0x31, DP2 = 0x38, NRM, DIV, DIVSQ, LIF };
+       TXP = 0x18, UP4UB = 0x28, TXL = 0x2F, TXB = 0x31, DP2 = 0x38, NRM, DIV, DIVSQ, LIF, IFE = 2 };
 
-static char hlsl[65536];
+static char hlsl[1 << 19];
 static unsigned checks, failures;
-static int rounds;   /* the switch: 1 = unset or 1, 0 = the lanes keep their extra bits */
+static int rounds;     /* the switch: 1 = unset or 1, 0 = the lanes keep their extra bits */
+static u32 pictures;   /* the units with a cube map or a volume picture */
 
 static void op(u8 **p, u32 opcode, u32 dst, u32 a, u32 b, u32 c, u32 exec) {
     raw_move_word(*p, (opcode << 24) | INPUT_COL0 | dst);
-    raw_move_word(*p + 4, a | SWZ | exec);
-    raw_move_word(*p + 8, b | SWZ);
-    raw_move_word(*p + 12, c | SWZ);
+    raw_move_word(*p + 4, (a ^ SWZ) | exec);
+    raw_move_word(*p + 8, b ^ SWZ);
+    raw_move_word(*p + 12, c ^ SWZ);
     *p += 16;
 }
 
+/* Twelve half lanes that nothing reads: a program with few lanes rounds them all. */
+static void fill(u8 **p) {
+    for (u32 n = 30; n < 33; ++n) op(p, MOV, HD(n) | XYZW, COL0, 0, 0, EXEC);
+}
+
 static void decompile(const u8 *code, const u8 *end) {
-    const int n = rsx_fp_decompile(code, (u32)(end - code), 0x40, hlsl, sizeof hlsl);
+    const int n = rsx_fp_decompile_ex(code, (u32)(end - code), 0x40, pictures, hlsl, sizeof hlsl);
     assert(n == (int)((end - code) / 16));
 }
 
@@ -74,15 +92,32 @@ static int half_lane(unsigned index, char lane) {
     return count(packed) == 1 && count(round) == (unsigned)rounds && count(both) == (unsigned)rounds;
 }
 
+/* The lanes `keep` of H `index` round where the program writes them. With the
+ * switch on all written lanes do. */
+static int rounding(unsigned index, const char *written, const char *keep) {
+    int ok = 1;
+    for (const char *lane = "xyzw"; *lane; ++lane) {
+        char line[96];
+        unsigned writes_of_it = 0, kept = 0;
+        for (const char *c = written; *c; ++c) writes_of_it += *c == *lane;
+        for (const char *c = keep; *c; ++c) kept += *c == *lane;
+        snprintf(line, sizeof line, "      h[%u].%c = f16tof32(f32tof16(h[%u].%c));\n", index, *lane, index, *lane);
+        ok &= count(line) == (rounds ? writes_of_it : kept);
+    }
+    return ok;
+}
+
 static u32 program(unsigned n, u8 *code);
 
 static void writes(void) {
-    u8 code[64], *p = code;
+    u8 code[128], *p = code;
+    fill(&p);
     op(&p, MOV, HD(5) | XYZW | END, COL0, 0, 0, EXEC);
     decompile(code, p);
     check("a half register gets its four lanes", half_lane(5, 'x') && half_lane(5, 'y') && half_lane(5, 'z') && half_lane(5, 'w'));
 
     p = code;
+    fill(&p);
     op(&p, MOV, HD(2) | X | CC, COL0, 0, 0, EXEC);
     op(&p, MOV, HD(7) | X | END, COL0, 0, 0, WHEN_GT);
     decompile(code, p);
@@ -103,17 +138,24 @@ static void writes(void) {
     check("no rounding without a half register", count("f32tof16(h[") == 0);
 }
 
+/* Each operation: how many sources it reads, whether its reads round, and which
+ * lanes of each source one lane of the result is made of ("=": the same lane). */
+static const struct { u32 opcode; const char *name; unsigned sources; int exact; const char *lanes[3]; } ops[] = {
+    {MOV, "MOV", 1, 0, {"="}}, {MUL, "MUL", 2, 0, {"=", "="}}, {ADD, "ADD", 2, 0, {"=", "="}},
+    {MAD, "MAD", 3, 0, {"=", "=", "="}}, {DP3, "DP3", 2, 0, {"xyz", "xyz"}}, {DP4, "DP4", 2, 0, {"xyzw", "xyzw"}},
+    {MIN, "MIN", 2, 0, {"=", "="}}, {MAX, "MAX", 2, 0, {"=", "="}}, {TEX, "TEX", 1, 0, {"xy"}},
+    {RCP, "RCP", 1, 0, {"x"}}, {RSQ, "RSQ", 1, 0, {"x"}}, {EX2, "EX2", 1, 0, {"x"}}, {LG2, "LG2", 1, 0, {"x"}},
+    {LRP, "LRP", 3, 0, {"=", "=", "="}}, {COS, "COS", 1, 0, {"x"}}, {SIN, "SIN", 1, 0, {"x"}},
+    {POW, "POW", 2, 0, {"x", "x"}}, {TXL, "TXL", 2, 0, {"xy", "x"}}, {TXB, "TXB", 2, 0, {"xy", "x"}},
+    {TXP, "TXP", 1, 0, {"xyw"}}, {DP2, "DP2", 2, 0, {"xy", "xy"}}, {NRM, "NRM", 1, 0, {"xyz"}},
+    {DIV, "DIV", 2, 0, {"=", "x"}},
+    {SLT, "SLT", 2, 1, {"=", "="}}, {SGE, "SGE", 2, 1, {"=", "="}}, {SLE, "SLE", 2, 1, {"=", "="}},
+    {SGT, "SGT", 2, 1, {"=", "="}}, {SNE, "SNE", 2, 1, {"=", "="}}, {SEQ, "SEQ", 2, 1, {"=", "="}},
+    {FRC, "FRC", 1, 1, {"="}}, {FLR, "FLR", 1, 1, {"="}}, {PK2H, "PK2H", 1, 1, {"xy"}},
+    {UP4UB, "UP4UB", 1, 1, {"x"}}, {DIVSQ, "DIVSQ", 2, 1, {"=", "x"}}, {LIF, "LIF", 1, 1, {"yw"}}};
+
 /* Each operation with half sources, with full sources, and with a sign. */
 static void reads(void) {
-    static const struct { u32 opcode; const char *name; unsigned sources; int exact; } ops[] = {
-        {MOV, "MOV", 1, 0}, {MUL, "MUL", 2, 0}, {ADD, "ADD", 2, 0}, {MAD, "MAD", 3, 0}, {DP3, "DP3", 2, 0},
-        {DP4, "DP4", 2, 0}, {MIN, "MIN", 2, 0}, {MAX, "MAX", 2, 0}, {TEX, "TEX", 1, 0}, {RCP, "RCP", 1, 0},
-        {RSQ, "RSQ", 1, 0}, {EX2, "EX2", 1, 0}, {LG2, "LG2", 1, 0}, {LRP, "LRP", 3, 0}, {COS, "COS", 1, 0},
-        {SIN, "SIN", 1, 0}, {POW, "POW", 2, 0}, {TXL, "TXL", 2, 0}, {TXB, "TXB", 2, 0}, {DP2, "DP2", 2, 0},
-        {NRM, "NRM", 1, 0}, {DIV, "DIV", 2, 0},
-        {SLT, "SLT", 2, 1}, {SGE, "SGE", 2, 1}, {SLE, "SLE", 2, 1}, {SGT, "SGT", 2, 1}, {SNE, "SNE", 2, 1},
-        {SEQ, "SEQ", 2, 1}, {FRC, "FRC", 1, 1}, {FLR, "FLR", 1, 1}, {PK2H, "PK2H", 1, 1}, {UP4UB, "UP4UB", 1, 1},
-        {DIVSQ, "DIVSQ", 2, 1}, {LIF, "LIF", 1, 1}};
     char label[96], plain[40], rounded[64];
     for (unsigned i = 0; i < sizeof ops / sizeof *ops; ++i) {
         u8 code[64], *p = code;
@@ -143,6 +185,189 @@ static void reads(void) {
               count("abs((f16tof32(f32tof16(h[12]))).xyzw)") == 1);
 }
 
+/* A position in a picture and all that it is made of. H1, H2 and so on are
+ * written once with four lanes, if nothing else is said. */
+static void positions(void) {
+    static const struct { const char *name; u32 opcode, pictures; const char *lanes; } kinds[] = {
+        {"a flat picture", TEX, 0, "xy"}, {"a volume picture", TEX, VOLUME(3), "xyz"},
+        {"a cube map", TEX, CUBE(3), ""}, {"a flat picture beside a cube map", TEX, CUBE(2), "xy"},
+        {"a flat picture beside a volume picture", TEX, VOLUME(2), "xy"},
+        {"a flat picture, divided", TXP, 0, "xyw"}, {"a volume picture, divided", TXP, VOLUME(3), "xyzw"},
+        {"a cube map, divided", TXP, CUBE(3), ""},
+        {"a flat picture with a bias", TXB, 0, "xy"}, {"a flat picture with a level", TXL, 0, "xy"},
+        {"a volume picture with a level", TXL, VOLUME(3), "xyz"}, {"a cube map with a bias", TXB, CUBE(3), ""}};
+    char label[128];
+    u8 code[512], *p;
+    for (unsigned i = 0; i < sizeof kinds / sizeof *kinds; ++i) {
+        p = code;
+        fill(&p);
+        op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, MOV, HD(2) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, kinds[i].opcode, HD(3) | XYZW | UNIT(3), HS(1), HS(2), 0, EXEC);
+        op(&p, ADD, HD(4) | XYZW | END, HS(3), HS(3), 0, EXEC);
+        pictures = kinds[i].pictures;
+        decompile(code, p);
+        snprintf(label, sizeof label, "%s: the position rounds, the rest not", kinds[i].name);
+        check(label, rounding(1, "xyzw", kinds[i].lanes) && rounding(2, "xyzw", "") && rounding(3, "xyzw", "") &&
+                     rounding(4, "xyzw", "") && rounding(30, "xyzw", ""));
+    }
+    pictures = 0;
+
+    static rsx_depth_sample_view view[16];
+    static rsx_fp_constant_block block;
+    u32 constants = 0;
+    view[3].enabled = view[3].compare = 1;
+    view[3].width = view[3].height = 1024;
+    view[3].resource_width = view[3].resource_height = 2048;
+    p = code;
+    fill(&p);
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, TEX, HD(3) | XYZW | UNIT(3) | END, HS(1), 0, 0, EXEC);
+    assert(rsx_fp_decompile_buffered_native_depth(code, (u32)(p - code), 0x40, 0, view, hlsl, sizeof hlsl, &constants, &block) == 5);
+    check("the depth of a shadow map: the place and the depth round", rounding(1, "xyzw", "xyz") && rounding(3, "xyzw", ""));
+
+    /* Each operation between a register and a position. */
+    for (unsigned i = 0; i < sizeof ops / sizeof *ops; ++i)
+        for (unsigned lane = 0; lane < 2; ++lane) {
+            const char same[2] = {"xy"[lane], 0};
+            int ok = 1;
+            p = code;
+            fill(&p);
+            for (u32 n = 11; n < 14; ++n) op(&p, MOV, HD(n) | XYZW, COL0, 0, 0, EXEC);
+            op(&p, ops[i].opcode, HD(14) | X << lane, HS(11), HS(12), HS(13), EXEC);
+            op(&p, TEX, HD(15) | XYZW | END, HS(14), 0, 0, EXEC);
+            decompile(code, p);
+            for (unsigned s = 0; s < 3; ++s) {
+                const char *lanes = s < ops[i].sources ? ops[i].lanes[s] : "";
+                ok &= rounding(11 + s, "xyzw", *lanes == '=' ? same : lanes);
+            }
+            snprintf(label, sizeof label, "%s between a register and the lane %s of a position", ops[i].name, same);
+            check(label, ok && rounding(14, same, same) && rounding(15, "xyzw", ""));
+        }
+
+    p = code;
+    fill(&p);
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(5) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MUL, HD(2) | XYZW, HS(1), HS(1) | LANES(3, 2, 1, 0), 0, EXEC);
+    op(&p, TEX, HD(3) | XYZW, HS(2) | LANES(2, 3, 2, 2), 0, 0, EXEC);
+    op(&p, MAD, HD(4) | XYZW | END, HS(3), HS(5), HS(2), EXEC);
+    decompile(code, p);
+    check("a chain with swizzles", rounding(2, "xyzw", "zw") && rounding(1, "xyzw", "xyzw") &&
+          rounding(5, "xyzw", "") && rounding(3, "xyzw", "") && rounding(4, "xyzw", ""));
+
+    for (unsigned cube = 0; cube < 2; ++cube) {
+        p = code;
+        fill(&p);
+        op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, TEX, HD(2) | XYZW | UNIT(1), HS(1), 0, 0, EXEC);
+        op(&p, ADD, HD(3) | XYZW, HS(2), HS(2), 0, EXEC);
+        op(&p, TEX, HD(4) | XYZW | END, HS(3), 0, 0, EXEC);
+        pictures = cube ? CUBE(1) : 0;
+        decompile(code, p);
+        check(cube ? "a position from the colour of a cube map" : "a position from the colour of another picture",
+              rounding(1, "xyzw", cube ? "xyz" : "xy") && rounding(2, "xyzw", "xy") &&
+              rounding(3, "xyzw", "xy") && rounding(4, "xyzw", ""));
+    }
+    pictures = 0;
+
+    p = code;
+    fill(&p);
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MUL, RD(4) | XYZW, HS(1), HS(1), 0, EXEC);
+    op(&p, MOV, HD(2) | XYZW, RS(4), 0, 0, EXEC);
+    op(&p, TEX, HD(3) | XYZW, HS(2), 0, 0, EXEC);
+    op(&p, MOV, HD(5) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, RD(6) | XYZW, HS(5), 0, 0, EXEC);
+    op(&p, TEX, HD(7) | XYZW | END, RS(6), 0, 0, EXEC);
+    decompile(code, p);
+    check("a position through a full register", rounding(1, "xyzw", "xy") && rounding(2, "xyzw", "xy") && rounding(3, "xyzw", ""));
+    check("a position in a full register", rounding(5, "xyzw", "xy") && rounding(7, "xyzw", ""));
+
+    p = code;   /* H4 and H5 are the halves of R2 */
+    fill(&p);
+    op(&p, MOV, HD(4) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(5) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(9) | XYZW, RS(2), 0, 0, EXEC);
+    op(&p, TEX, HD(10) | XYZW | END, HS(9) | LANES(1, 2, 0, 0), 0, 0, EXEC);
+    decompile(code, p);
+    check("a full register that is made of halves", rounding(9, "xyzw", "yz") && rounding(4, "xyzw", "zw") && rounding(5, "xyzw", "xy"));
+
+    p = code;
+    fill(&p);
+    op(&p, MOV, HD(7) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MUL, RD(2) | XYZW, HS(7), HS(7), 0, EXEC);
+    op(&p, TEX, HD(10) | XYZW, HS(4), 0, 0, EXEC);
+    op(&p, TEX, HD(11) | XYZW | END, HS(5) | LANES(2, 3, 0, 0), 0, 0, EXEC);
+    decompile(code, p);
+    check("the halves of a full register", rounding(7, "xyzw", "xw") && rounding(10, "xyzw", "") && rounding(11, "xyzw", ""));
+
+    static const struct { const char *name; u32 exec; const char *keep; } again[] = {
+        {"a second write ends the chain", EXEC, "xy"}, {"a second write under a condition does not", WHEN_GT, "xyxy"},
+        {"a second write that never happens does not", NEVER, "xy"}};
+    for (unsigned i = 0; i < sizeof again / sizeof *again; ++i) {
+        p = code;
+        fill(&p);
+        op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, MOV, HD(2) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, MOV, HD(2) | XYZW, HS(1), 0, 0, again[i].exec);
+        op(&p, TEX, HD(3) | XYZW, HS(2), 0, 0, EXEC);
+        op(&p, MOV, HD(2) | XYZW | END, HS(3), 0, 0, EXEC);
+        decompile(code, p);
+        check(again[i].name, rounding(2, again[i].exec == NEVER ? "xyzwxyzw" : "xyzwxyzwxyzw", again[i].keep) &&
+              rounding(1, "xyzw", again[i].exec == NEVER ? "" : "xy") && rounding(3, "xyzw", ""));
+    }
+
+    p = code;
+    fill(&p);
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MUL, HD(2) | XYZW, HS(1), CONSTANT, 0, EXEC);
+    op(&p, MOV, HD(2) | XYZW | END, COL0, 0, 0, EXEC);   /* the constant: words of an instruction */
+    op(&p, TEX, HD(3) | XYZW | END, HS(2), 0, 0, EXEC);
+    assert(rsx_fp_decompile(code, (u32)(p - code), 0x40, hlsl, sizeof hlsl) == 6);
+    check("a constant is not an instruction", rounding(1, "xyzw", "xy") && rounding(2, "xyzw", "xy") && rounding(3, "xyzw", ""));
+}
+
+/* Programs that round every write. */
+static void whole_programs(void) {
+    static u8 code[1100 * 16];
+    u8 *p = code;
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, RD(5) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(2) | END, COL0, 0, 0, EXEC);          /* no mask: four lanes */
+    decompile(code, p);
+    check("eight half lanes round", rounding(1, "xyzw", "xyzw") && rounding(2, "xyzw", "xyzw"));
+    p = code;
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(3) | X, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(2) | END, COL0, 0, 0, EXEC);
+    decompile(code, p);
+    check("nine do not", rounding(1, "xyzw", "") && rounding(2, "xyzw", "") && rounding(3, "x", ""));
+
+    p = code;
+    fill(&p);
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    const u32 end = 6 * 16 / 4;                          /* the block ends behind the next write */
+    raw_move_word(p, IFE << 24 | NO_DEST);
+    raw_move_word(p + 4, SWZ | EXEC);
+    raw_move_word(p + 8, BRANCH | end);
+    raw_move_word(p + 12, end);
+    p += 16;
+    op(&p, MOV, HD(2) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(3) | XYZW | END, COL0, 0, 0, EXEC);
+    decompile(code, p);
+    check("a program with a branch rounds", count("    if (true) {\n") == 1 && rounding(1, "xyzw", "xyzw") &&
+          rounding(2, "xyzw", "xyzw") && rounding(3, "xyzw", "xyzw") && rounding(30, "xyzw", "xyzw"));
+
+    p = code;
+    fill(&p);
+    while (p < code + 1023 * 16) op(&p, MOV, RD(5) | X, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(2) | XYZW | END, COL0, 0, 0, EXEC);
+    decompile(code, p);
+    check("what comes after 1024 instructions rounds", rounding(1, "xyzw", "") && rounding(2, "xyzw", "xyzw"));
+}
+
 /* Programs for the comparison of whole texts. */
 static u32 program(unsigned n, u8 *code) {
     u8 *p = code;
@@ -151,6 +376,11 @@ static u32 program(unsigned n, u8 *code) {
         op(&p, n % 2 ? SGE : MUL, HD(3) | XYZW, HS(n & 7), HS(3), 0, n & 16 ? WHEN_GT : EXEC);
         op(&p, n % 3 ? FRC : ADD, (n & 32 ? RD(2) : HD(4)) | XYZW, HS(3), RS(1), 0, EXEC);
         op(&p, LRP, HD(0) | XYZW | END, HS(4), HS(3), RS(0), EXEC);
+    } else {
+        op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, n & 1 ? MUL : ADD, HD(2) | (n % 15 + 1) << 9, HS(1), HS(1) | LANES(1, 2, 3, 0), 0, n & 4 ? WHEN_GT : EXEC);
+        op(&p, n & 8 ? TXP : TEX, (n & 2 ? RD(4) : HD(6)) | XYZW, HS(2), 0, 0, EXEC);
+        op(&p, MAD, HD(0) | XYZW | END, n & 2 ? RS(4) : HS(6), HS(1), HS(2), EXEC);
     }
     return (u32)(p - code);
 }
@@ -159,7 +389,7 @@ int main(int argc, char **argv) {
     const char *value = getenv("RSX_FP_HALF_ROUND");
     rounds = !value || strcmp(value, "0") != 0;
     if (argc == 2 && !strcmp(argv[1], "--all")) {
-        for (unsigned n = 0; n < 0x40; ++n) {
+        for (unsigned n = 0; n < 0x60; ++n) {
             u8 code[64];
             decompile(code, code + program(n, code));
             printf("--- %u\n%s", n, hlsl);
@@ -168,6 +398,8 @@ int main(int argc, char **argv) {
     }
     writes();
     reads();
+    positions();
+    whole_programs();
     printf("checks=%u failures=%u\n", checks, failures);
     return failures ? 1 : 0;
 }
