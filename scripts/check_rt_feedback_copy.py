@@ -12,13 +12,15 @@ HELPERS = 'static int rt_feedback_copy_on(void)\n{'
 TAKE = 'static void off_rt_snapshot_take(int slot)'
 RECORD_END = '} D3D12DrawRecord;'
 TEX_FIELDS = ('u32 raw;', 'int set;')
-FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];', 'u32 aa_mask;')
+FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];', 'u32 aa_mask;', 'u32 paint_known;',
+          'rsx_paint_box paint[RSX_PAINT_DRAW_BOXES];')
 DETECT = 'int _fb = 0;\n        unsigned _fb_units = 0;'
 DETECT_IF = 'if (rt_feedback_copy_on() && (dr->rt_off'
 USE = 'ID3D12Resource* _src = s_d3d.off_rt[rt].res;'
 USE_END = 'D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);'
 MISS_IF = 'if (rt_feedback_copy_on()) {'
 PARTS = ('OFFRT', 'TEX', 'RECORD', 'HELPERS', 'DETECT', 'USE', 'MISS')
+BOXES_OFF = 'box: with the switch off'   # the state that runs with RSX_RT_FEEDBACK_BOXES=0
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS   /* the runtime build uses /wd4996 */
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +31,7 @@ typedef uint64_t u64;
 typedef int HRESULT;
 typedef int DXGI_FORMAT;
 typedef unsigned UINT;
+#include "rsx_paint_boxes.h"   /* the production header; the runner copies it next to the unit */
 /* The part of the D3D12 surface that the feedback code uses. A resource is an
  * opaque pointer; the constants only have to differ from each other. */
 typedef struct ID3D12Resource ID3D12Resource;
@@ -63,6 +66,9 @@ typedef struct {
     D3D12_RESOURCE_BARRIER_FLAGS Flags;
     D3D12_RESOURCE_TRANSITION_BARRIER Transition;
 } D3D12_RESOURCE_BARRIER;
+typedef struct { UINT left, top, front, right, bottom, back; } D3D12_BOX;
+typedef enum { D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX = 0 } D3D12_TEXTURE_COPY_TYPE;
+typedef struct { ID3D12Resource* pResource; D3D12_TEXTURE_COPY_TYPE Type; UINT SubresourceIndex; } D3D12_TEXTURE_COPY_LOCATION;
 #define D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES 0xffffffffu
 #define FAILED(hr) ((hr) < 0)
 #define D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING 0x1688u
@@ -89,6 +95,8 @@ typedef struct { const DevVtbl* lpVtbl; } Dev;
 typedef struct {
     void (*ResourceBarrier)(void* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers);
     void (*CopyResource)(void* self, ID3D12Resource* dst, ID3D12Resource* src);
+    void (*CopyTextureRegion)(void* self, const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z,
+                              const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box);
 } CmdVtbl;
 typedef struct { const CmdVtbl* lpVtbl; } Cmd;
 static struct { Dev* device; Cmd* cmd_list; OffRT off_rt[POOL]; } s_d3d;
@@ -111,9 +119,26 @@ static HRESULT stub_create(void* self, const void* props, D3D12_HEAP_FLAGS flags
 static void stub_barrier(void* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
     (void)self; (void)count; (void)barriers;
 }
+/* The bytes of the target MAP and of its snapshot: the copies move them. */
+enum { MAP = 5, SIDE = 1024 };
+static uint8_t s_map[SIDE][SIDE], s_shot[SIDE][SIDE];
+static int region_calls;
+static u64 region_texels;
+static void stub_region(void* self, const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z,
+                        const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box) {
+    (void)self;
+    region_calls++;
+    if (src->pResource != RES(MAP) || dst->pResource != s_d3d.off_rt[MAP].snap || src->SubresourceIndex || dst->SubresourceIndex ||
+        z || box->front || box->back != 1u || s_d3d.off_rt[MAP].st != D3D12_RESOURCE_STATE_COPY_SOURCE ||
+        box->left >= box->right || box->top >= box->bottom || box->right > SIDE || box->bottom > SIDE ||
+        x + box->right - box->left > SIDE || y + box->bottom - box->top > SIDE) abort();
+    for (UINT r = box->top; r < box->bottom; r++) memcpy(&s_shot[y + r - box->top][x], &s_map[r][box->left], box->right - box->left);
+    region_texels += (u64)(box->right - box->left) * (box->bottom - box->top);
+}
 static void stub_copy(void* self, ID3D12Resource* dst, ID3D12Resource* src) {
     (void)self;
     copy_calls++;
+    if (src == RES(MAP) && dst == s_d3d.off_rt[MAP].snap) memcpy(s_shot, s_map, sizeof s_shot);
     s_copy_dst = dst;
     s_copy_src = src;
     s_copy_src_state = (D3D12_RESOURCE_STATES)0;
@@ -121,7 +146,7 @@ static void stub_copy(void* self, ID3D12Resource* dst, ID3D12Resource* src) {
         if (s_d3d.off_rt[k].res == src) s_copy_src_state = s_d3d.off_rt[k].st;
 }
 static const DevVtbl s_dev_vtbl = { stub_create };
-static const CmdVtbl s_cmd_vtbl = { stub_barrier, stub_copy };
+static const CmdVtbl s_cmd_vtbl = { stub_barrier, stub_copy, stub_region };
 static Dev s_device = { &s_dev_vtbl };
 static Cmd s_cmd = { &s_cmd_vtbl };
 /* The backend functions that the production code calls, as plain models. */
@@ -190,7 +215,8 @@ static void reset(void) {
         r->st = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
     create_result = 0;
-    create_calls = copy_calls = 0;
+    create_calls = copy_calls = region_calls = 0;
+    region_texels = 0;
     s_mask = 0;
     s_written = s_copy_dst = s_copy_src = NULL;
     s_copy_src_state = (D3D12_RESOURCE_STATES)0;
@@ -411,8 +437,8 @@ static const char* st_take_without(void) {
 }
 static const char* st_copy_per_target(void) {
     CHECK(off_rt_snapshot_res(0) != NULL && off_rt_snapshot_res(1) != NULL);
-    off_rt_snapshot_take(0); off_rt_snapshot_take(0); off_rt_snapshot_take(0);
-    off_rt_snapshot_take(1); off_rt_snapshot_take(1);
+    for (int i = 0; i < 3; i++) { off_rt_snapshot_take(0); s_d3d.off_rt[0].replay_writes++; }
+    for (int i = 0; i < 2; i++) { off_rt_snapshot_take(1); s_d3d.off_rt[1].replay_writes++; }
     CHECK(copy_calls == 5);
     CHECK(s_copy_dst == s_d3d.off_rt[1].snap && s_copy_src == RES(1));
     CHECK(s_copy_src_state == D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -420,7 +446,7 @@ static const char* st_copy_per_target(void) {
 }
 static const char* st_copy_print_rule(void) {
     CHECK(off_rt_snapshot_res(0) != NULL);
-    for (int i = 0; i < 196609; i++) off_rt_snapshot_take(0);   /* 3 * 65536 + 1 copies */
+    for (int i = 0; i < 196609; i++) { off_rt_snapshot_take(0); s_d3d.off_rt[0].replay_writes++; }   /* 3 * 65536 + 1 copies */
     CHECK(copy_calls == 196609);
     CHECK(s_d3d.off_rt[0].st == D3D12_RESOURCE_STATE_RENDER_TARGET);   /* the state of the target is restored */
     return NULL;
@@ -501,7 +527,147 @@ static const char* st_miss_switch_off(void) {
     replay(&dr, -1, cur_m, NULL, 0);
     return NULL;
 }
+/* One write of a draw into the target MAP: other bytes in each box, and the record that tells them, or does not. */
+static void draw_boxes(const rsx_paint_box* boxes, u32 count, int told) {
+    static uint8_t value;
+    static D3D12DrawRecord dr;
+    OffRT* r = &s_d3d.off_rt[MAP];
+    u32 n = 0;
+    record(&dr, OFFS(MAP), 0, 0, 0);
+    value++;
+    for (u32 i = 0; i < count; i++) {
+        for (u32 y = boxes[i].y0; y < boxes[i].y1; y++) memset(&s_map[y][boxes[i].x0], value + (int)i, (size_t)(boxes[i].x1 - boxes[i].x0));
+        rsx_paint_add(dr.paint, &n, RSX_PAINT_DRAW_BOXES, boxes[i]);
+    }
+    if (told) dr.paint_known = n + 1u;
+    r->replay_writes++;             /* as cpu_surface_replayed counts the write */
+    off_rt_painted(r, &dr);
+}
+static int box_draw(u32 x0, u32 y0, u32 x1, u32 y1, int told) {
+    const rsx_paint_box b = {(uint16_t)x0, (uint16_t)y0, (uint16_t)x1, (uint16_t)y1};
+    draw_boxes(&b, 1, told);
+    return 1;
+}
+static int box_start(void) {         /* a snapshot, and the first copy of it */
+    for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { s_map[y][x] = (uint8_t)(x * 7 + y * 13); s_shot[y][x] = 0xEE; }
+    s_d3d.off_rt[MAP].w = s_d3d.off_rt[MAP].h = SIDE;
+    s_d3d.off_rt[MAP].replay_writes = 40;   /* the target had writes before */
+    if (!off_rt_snapshot_res(MAP)) return 0;
+    off_rt_snapshot_take(MAP);
+    return copy_calls == 1 && region_calls == 0;
+}
+static int box_equal(void) { return !memcmp(s_map, s_shot, sizeof s_map); }
+static const char* st_box_marks(void) {           /* two marks far apart, and the next ones */
+    CHECK(box_start() && box_equal());
+    CHECK(box_draw(10, 20, 30, 50, 1) && box_draw(900, 1000, 910, 1024, 1));
+    off_rt_snapshot_take(MAP);
+    CHECK(box_equal() && copy_calls == 1 && region_calls == 2 && region_texels == 20 * 30 + 10 * 24);
+    CHECK(s_d3d.off_rt[MAP].st == D3D12_RESOURCE_STATE_RENDER_TARGET && s_d3d.off_rt[MAP].snap_st == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    CHECK(box_draw(500, 500, 504, 501, 1));
+    off_rt_snapshot_take(MAP);
+    CHECK(box_equal() && copy_calls == 1 && region_calls == 3 && region_texels == 20 * 30 + 10 * 24 + 4);
+    CHECK(s_rt_feedback_stat[0].copies == 3 && s_rt_feedback_stat[0].parts == 2 && s_rt_feedback_stat[0].same == 0);
+    return NULL;
+}
+static const char* st_box_same(void) {            /* nobody wrote, or a draw that covers no pixel */
+    CHECK(box_start());
+    off_rt_snapshot_take(MAP);
+    draw_boxes(NULL, 0, 1);
+    off_rt_snapshot_take(MAP);
+    CHECK(box_equal() && copy_calls == 1 && region_calls == 0 && s_rt_feedback_stat[0].same == 2);
+    CHECK(s_d3d.off_rt[MAP].st == D3D12_RESOURCE_STATE_RENDER_TARGET);
+    return NULL;
+}
+static const char* st_box_untold(void) {          /* a clear, or a draw of another kind, between two marks */
+    CHECK(box_start() && box_draw(1, 1, 9, 9, 1) && box_draw(300, 300, 700, 600, 0) && box_draw(20, 1, 29, 9, 1));
+    off_rt_snapshot_take(MAP);
+    CHECK(box_equal() && copy_calls == 2 && region_calls == 0);
+    CHECK(box_draw(20, 1, 29, 9, 1));
+    off_rt_snapshot_take(MAP);
+    CHECK(box_equal() && copy_calls == 2 && region_calls == 1 && region_texels == 9 * 8);
+    CHECK(box_draw(20, 1, 29, 9, 1));
+    s_d3d.off_rt[MAP].replay_writes++;           /* a write without a record of its own: a second colour target */
+    off_rt_snapshot_take(MAP);
+    CHECK(copy_calls == 3 && region_calls == 1);
+    return NULL;
+}
+static const char* st_box_new_snapshot(void) {    /* the target went away: off_rt_drop. The new snapshot can have the old address */
+    CHECK(box_start() && box_draw(1, 1, 9, 9, 1));
+    s_d3d.off_rt[MAP].snap = NULL;
+    s_d3d.off_rt[MAP].snap_of = NULL;
+    memset(s_shot, 0xEE, sizeof s_shot);
+    CHECK(off_rt_snapshot_res(MAP) != NULL);
+    off_rt_snapshot_take(MAP);
+    CHECK(box_equal() && copy_calls == 2 && region_calls == 0);
+    return NULL;
+}
+static const char* st_box_off(void) {             /* RSX_RT_FEEDBACK_BOXES=0 */
+    CHECK(box_start() && box_draw(1, 1, 9, 9, 1));
+    off_rt_snapshot_take(MAP);
+    off_rt_snapshot_take(MAP);
+    CHECK(box_equal() && copy_calls == 3 && region_calls == 0);
+    return NULL;
+}
+static u32 box_random(u32 limit) {
+    static u32 seed = 12345u;
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 8) % limit;
+}
+static const char* st_box_many(void) {            /* more marks than places in the lists, with all kinds of writes */
+    int whole = 0, takes = 0;
+    CHECK(box_start());
+    for (int i = 0; i < 6000; i++) {
+        rsx_paint_box b[9];
+        u32 n = 0;
+        const u32 want = box_random(10);
+        while (n < want) {
+            const u32 x = box_random(SIDE), y = box_random(SIDE);
+            const u32 w = 1 + box_random(box_random(8) ? 20 : 300), h = 1 + box_random(box_random(8) ? 20 : 300);
+            const rsx_paint_box m = {(uint16_t)x, (uint16_t)y, (uint16_t)(x + w > SIDE ? SIDE : x + w), (uint16_t)(y + h > SIDE ? SIDE : y + h)};
+            b[n++] = m;
+        }
+        draw_boxes(b, n, box_random(50) != 0);
+        if (box_random(3)) {
+            const int before = copy_calls;
+            off_rt_snapshot_take(MAP);
+            takes++; whole += copy_calls != before;
+            if (!box_equal()) return "the snapshot is the target after each copy";
+        }
+        CHECK(s_d3d.off_rt[MAP].paint_n <= RSX_PAINT_TARGET_BOXES);
+    }
+    CHECK(whole > 20 && whole < takes / 10 && region_calls < 6 * takes && region_texels < (u64)takes * SIDE * SIDE / 30);
+    return NULL;
+}
+/* rsx_paint_add keeps each pixel and stays short. rsx_paint_box_of takes a pixel more on each side. */
+static const char* st_box_list(void) {
+    rsx_paint_box list[8];           /* more than the list may use */
+    u32 n = 0;
+    const rsx_paint_box a = {10, 10, 20, 20}, close = {22, 10, 30, 20}, far = {900, 900, 1000, 1000}, near_far = {0, 980, 10, 1020}, none = {5, 5, 5, 9}, flat = {5, 9, 9, 9};
+    rsx_paint_add(list, &n, 3, none); rsx_paint_add(list, &n, 3, flat); CHECK(n == 0);
+    rsx_paint_add(list, &n, 3, a); rsx_paint_add(list, &n, 3, close);
+    CHECK(n == 1 && list[0].x0 == 10 && list[0].x1 == 30 && list[0].y0 == 10 && list[0].y1 == 20);
+    rsx_paint_add(list, &n, 3, far); rsx_paint_add(list, &n, 3, near_far); CHECK(n == 3);
+    const rsx_paint_box more = {890, 700, 895, 705};
+    rsx_paint_add(list, &n, 3, more);
+    CHECK(n == 3 && list[1].x0 == 890 && list[1].y0 == 700 && list[1].x1 == 1000 && list[1].y1 == 1000);
+    CHECK(list[0].x1 == 30 && list[2].x1 == 10 && rsx_paint_area(list[1]) == 110 * 300);
+    rsx_paint_box b = rsx_paint_box_of(10.25, 20.0, 30.0, 40.75, 100, 100);
+    CHECK(b.x0 == 9 && b.y0 == 19 && b.x1 == 31 && b.y1 == 42);
+    b = rsx_paint_box_of(-5.0, 0.5, 99.5, 200.0, 100, 90);
+    CHECK(b.x0 == 0 && b.y0 == 0 && b.x1 == 100 && b.y1 == 90);
+    b = rsx_paint_box_of(-9.0, 3.0, -2.0, 5.0, 100, 100); CHECK(b.x0 >= b.x1);
+    b = rsx_paint_box_of(3.0, 120.0, 5.0, 130.0, 100, 100); CHECK(b.y0 >= b.y1);
+    b = rsx_paint_box_of(4095.0, 4095.5, 4096.0, 4096.0, 4096, 4096); CHECK(b.x0 == 4094 && b.y0 == 4094 && b.x1 == 4096 && b.y1 == 4096);
+    return NULL;
+}
 static const struct { const char* name; const char* (*run)(void); } STATES[] = {
+    {"box: marks far apart", st_box_marks},
+    {"box: no write", st_box_same},
+    {"box: a write that does not tell", st_box_untold},
+    {"box: a new snapshot", st_box_new_snapshot},
+    {"box: with the switch off", st_box_off},
+    {"box: many marks", st_box_many},
+    {"box: the list", st_box_list},
     {"switch on by default", st_switch_on},
     {"switch 0 off", st_switch_0},
     {"switch 1 on", st_switch_1},
@@ -614,6 +780,13 @@ FAILED_LINE = f'[RTFB] snapshot creation failed for RT 2 ({off(2)} 960x180, hr '
 MADE_LINE = f'[RTFB] snapshot for RT 2 ({off(2)} 960x180)'
 # name: (RSX_RT_FEEDBACK_COPY, None = unset; what stderr must hold)
 STATES = {
+    'box: marks far apart': (None, copies((off(5), 1, 1), (off(5), 1, 2), made=1)),
+    'box: no write': (None, copies((off(5), 1, 1), made=1)),
+    'box: a write that does not tell': (None, copies((off(5), 1, 1), (off(5), 1, 2), (off(5), 1, 4), made=1)),
+    'box: a new snapshot': (None, copies((off(5), 1, 1), (off(5), 2, 2), made=2)),
+    'box: with the switch off': (None, copies((off(5), 1, 1), (off(5), 1, 2), made=1)),
+    'box: many marks': (None, copies(*[(off(5), 1, 1 << p) for p in range(12)], made=1)),
+    'box: the list': (None, log()),
     'switch on by default': (None, log()),
     'switch 0 off': ('0', log()),
     'switch 1 on': ('1', log()),
@@ -656,7 +829,18 @@ STATES = {
 MUTANTS = (
     ('snapshot in pixels of the title', 'td.Width = off_rt_host_w(r); td.Height = off_rt_host_h(r);', 'td.Width = r->w; td.Height = r->h; (void)off_rt_host_w; (void)off_rt_host_h;',
      'snapshot created'),
-    ('default off', "on = !(e && e[0] == '0');", "on = (e && e[0] != '0');", 'switch on by default'),
+    ('a write that does not tell is forgotten', 'if (!dr->paint_known || r->paint_writes', 'if (r->paint_writes', 'box: a write that does not tell'),
+    ('boxes after a write that does not tell', ' || r->paint_writes + 1u != r->replay_writes', '', 'box: a write that does not tell'),
+    ('only the first box of a draw', 'i + 1u < dr->paint_known; i++', 'i + 1u < dr->paint_known && !i; i++', 'box: many marks'),
+    ('a new snapshot gets a part', 'r->snap_of == r->snap && ', '', 'box: a new snapshot'),
+    ('a write without a record is not seen', ' && r->paint_writes == r->replay_writes;', ';', 'box: a write that does not tell'),
+    ('the boxes stay for the next copy', '    r->paint_n = 0;\n', '', 'box: marks far apart'),
+    ('the whole target each time', 'const int part = rt_feedback_boxes_on() && ', 'const int part = 0 && ', 'box: marks far apart'),
+    ('the switch is not read', 'const int part = rt_feedback_boxes_on() && ', 'const int part = ', 'box: with the switch off'),
+    ('a copy without a write', '    if (part && !boxes) { st->same++; return; }', '    if (0) { st->same++; return; }', 'box: no write'),
+    ('the pixels in the corner of the snapshot', '&to, p.x0, p.y0, 0, &from, &box);', '&to, 0, 0, 0, &from, &box);', 'box: marks far apart'),
+    ('default off', '"RSX_RT_FEEDBACK_COPY"); on = !(e && e[0] == \'0\');', '"RSX_RT_FEEDBACK_COPY"); on = (e && e[0] != \'0\');', 'switch on by default'),
+    ('boxes off by default', '"RSX_RT_FEEDBACK_BOXES"); on = !(e && e[0] == \'0\');', '"RSX_RT_FEEDBACK_BOXES"); on = (e && e[0] != \'0\');', 'box: marks far apart'),
     ('is-draw-target without the MRT entries',
      '    for (int m = 0; m < 3; m++)\n        if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;\n',
      '', 'MRT entries are draw targets'),
@@ -676,6 +860,16 @@ MUTANTS = (
     ('miss check without the program mask', '(dr->fb_units & (1u << _u)) && ', '', 'miss silent outside the record mask'),
     ('miss check without the pipeline mask', '(!dpso || (dsampler_mask & (1u << _u))) &&', '1 &&',
      'miss silent below the pipeline mask'),
+)
+# The same for rsx_paint_boxes.h.
+HEADER_MUTANTS = (
+    ('a join without an edge', 'a.x1 > b.x1 ? a.x1 : b.x1', 'a.x1', 'box: many marks'),
+    ('a list without an end', '*count >= room || ', '', 'box: the list'),
+    ('any box takes the new one', 'least = more; best = i;', 'least = more;', 'box: the list'),
+    ('each mark in a box of its own', ' || least <= rsx_paint_area(b) + RSX_PAINT_SPARE)', ')', 'box: the list'),
+    ('an edge inside a pixel', '(double)(uint32_t)bottom < bottom ? (uint32_t)bottom + 1u : (uint32_t)bottom', '(uint32_t)bottom', 'box: the list'),
+    ('no pixel more on each side', '    left -= 1.0; top -= 1.0; right += 1.0; bottom += 1.0;\n', '', 'box: the list'),
+    ('a box outside of the target', '    if (right > (double)w) right = (double)w;\n', '', 'box: the list'),
 )
 
 
@@ -740,9 +934,13 @@ def main():
         def run(state, environment):
             env = os.environ.copy()
             env.pop('RSX_RT_FEEDBACK_COPY', None)
+            env.pop('RSX_RT_FEEDBACK_BOXES', None)
+            if state == BOXES_OFF:
+                env['RSX_RT_FEEDBACK_BOXES'] = '0'
             if environment is not None:
                 env['RSX_RT_FEEDBACK_COPY'] = environment
             return subprocess.run([str(exe), state], capture_output=True, text=True, timeout=30, env=env)
+        shutil.copy(VIDEO / 'rsx_paint_boxes.h', out / 'rsx_paint_boxes.h')
         build('production', texts)
         listed = subprocess.run([str(exe), '--list'], capture_output=True, text=True, timeout=30).stdout.splitlines()
         if listed != list(STATES):
@@ -760,7 +958,16 @@ def main():
             if why is None:
                 raise RuntimeError(f'{name} mutant was not exposed by "{state}"')
             print(f'exposed: {name} ({why})')
-    print(f'PASS: render-target feedback snapshot decisions hold in {len(STATES)} states; {len(MUTANTS)} mutants exposed')
+        header = (VIDEO / 'rsx_paint_boxes.h').read_text(encoding='utf-8')
+        for i, (name, old, new, state) in enumerate(HEADER_MUTANTS):
+            assert header.count(old) == 1, name
+            (out / 'rsx_paint_boxes.h').write_text(header.replace(old, new), encoding='utf-8')
+            build(f'header{i}', texts)
+            why = failure(state, run(state, STATES[state][0]), STATES[state][1])
+            if why is None:
+                raise RuntimeError(f'{name} mutant was not exposed by "{state}"')
+            print(f'exposed: {name} ({why})')
+    print(f'PASS: render-target feedback snapshot decisions hold in {len(STATES)} states; {len(MUTANTS) + len(HEADER_MUTANTS)} mutants exposed')
 
 
 if __name__ == '__main__':

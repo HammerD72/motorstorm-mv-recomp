@@ -6812,14 +6812,31 @@ Switch: `RSX_RT_FEEDBACK_COPY` is on by default. `run.py --rsx-switch
 RSX_RT_FEEDBACK_COPY=0` keeps the direct binding. The launcher clears an
 inherited value. The backend reads the switch once per process.
 
+Only the changed pixels (`RSX_RT_FEEDBACK_BOXES`, on by default; 0 copies the
+whole target each time). The snapshot stays from one feedback draw to the next,
+and it differs from the target only where something was drawn since.
+`rsx_deform_surface.inc` knows the place of each triangle of a paint draw,
+because it paints the same triangles into guest memory. It writes up to six
+boxes into the draw record (`paint_known`, `paint`), one texel larger on each
+side. `off_rt_painted` adds them to the list of the target, at most 16 boxes
+(`rsx_paint_boxes.h`), right after `cpu_surface_written` counts the write.
+`off_rt_snapshot_take` then copies one of three things:
+- nothing, when no write came since the last copy;
+- the boxes, when each write since then told its boxes (`paint_writes` is
+  `gpu_generation`);
+- the whole target in each other case: the first copy, a clear, a second colour
+  target, a draw of another program or one that the painter leaves to the GPU,
+  and a target without the CPU buffer (`RSX_DEFORM_BUFFER`).
+
 Log lines on `stderr`, prefix `[RTFB]`:
 - `snapshot for RT <slot> (<offset> <width>x<height>)`: the snapshot of one
   target exists. At most 8 lines.
 - `snapshot creation failed for RT <slot> (<offset> <width>x<height>, hr
   <hr>)`: the creation of the snapshot failed. At most 8 lines.
-- `target <offset> <width>x<height> made=<n> copies=<n>`: the copy count of
-  one target. One line per power of two up to 65536 copies, then one line per
-  65536th copy.
+- `target <offset> <width>x<height> made=<n> copies=<n> parts=<n> same=<n>`:
+  the copy count of one target, how many of them took boxes only, and how many
+  draws needed no copy. One line per power of two up to 65536 copies, then one
+  line per 65536th copy.
 - `unit <unit> samples bound RT <slot> without a snapshot (raw <offset>,
   rt_off <offset>)`: a sampled unit reads a bound colour target without a
   snapshot. At most 4 lines.
@@ -6830,7 +6847,7 @@ Measured facts: on the MotorStorm race line 4 to 5 targets get a snapshot.
 The 4096x4096 deformation target gets about one copy per frame.
 
 Check: `check_rt_feedback_copy.py` compiles the production helpers and the
-three inline blocks of `render_frame` (35 states, 9 mutants). The states cover
+three inline blocks of `render_frame` (42 states, 27 mutants). The states cover
 the switch, the draw-target test, the detection, the unit use, the snapshot
 resource, the copy count and the miss report. The mutants are: default off;
 detection without the program mask; unit use without the program mask; unit
