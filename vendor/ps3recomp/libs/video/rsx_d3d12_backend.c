@@ -5962,10 +5962,9 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
  * one offset), which sidesteps guessing the surface's context DMA location. */
 #define CPU_SURFACE_CAPACITY s_d3d.off_rt_cap
 #define CPU_SURFACE_SCALE(r) ((r)->scale)
+#include "rsx_surface_samples.h"
 #include "rsx_cpu_surface.inc"
 #include "rsx_deform_surface.inc"
-
-#include "rsx_surface_samples.h"
 
 static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
 {
