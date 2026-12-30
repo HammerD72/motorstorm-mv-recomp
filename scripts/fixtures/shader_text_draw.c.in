@@ -32,6 +32,8 @@ static int gated_load(rsx_shader_disk_cache* cache,const rsx_shader_key* key,voi
     return hit;
 }
 
+#include "rsx_vp_const_list.h"
+#define RSX_DRAWS_LIMIT 64
 @TYPES@
 static struct {
     ID3D12Device* device;

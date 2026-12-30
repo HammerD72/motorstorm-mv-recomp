@@ -6475,13 +6475,14 @@ static int vp_cb_equal(const D3D12DrawRecord* pv, const D3D12DrawRecord* dr,
     /* RSX_VP_CONST_LIST: the registers that the program reads. */
     const int list_mode = vp_const_list_mode();
     const rsx_const_list* const list = list_mode ? vp_const_list(vs_idx) : NULL;
-    const int listed = list && s_cb_list.vs_idx == vs_idx && rsx_const_list_equal(list, st->vertex_constants, s_cb_list.value);
+    const int known = list && s_cb_list.vs_idx == vs_idx;   /* 0: the record of pv was made without a list */
+    const int listed = known && rsx_const_list_equal(list, st->vertex_constants, s_cb_list.value);
     if (list && list_mode == 1) return listed;
     /* The copy holds the bytes of the slot of pv. Each slot written since
      * that record has them or starts the slot of the next new record. */
     if (!s_cb_bank_ok) return 0;
     s_cb_bank_ok = vp_bank_sync(st);
-    if (list) { s_vp_const.old_only += (u64)(s_cb_bank_ok && !listed); s_vp_const.list_only += (u64)(listed && !s_cb_bank_ok); }
+    if (known) { s_vp_const.old_only += (u64)(s_cb_bank_ok && !listed); s_vp_const.list_only += (u64)(listed && !s_cb_bank_ok); }
     return s_cb_bank_ok;
 }
 /* The constant slot of the new record at index slot, written by vp_record_cb.

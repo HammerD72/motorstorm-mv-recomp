@@ -178,11 +178,12 @@ def main():
                 assert not why, f'mode {mode}, seed {seed}: {why}'
                 total[mode] += numbers['registers']
                 reused[mode] += numbers['reused']
+                assert reused[1] >= reused[0] or mode != 1, (seed, reused)
                 assert (f'[VPCONST] mode={mode} ' in numbers['log']) == (mode > 0), (mode, numbers['log'][-300:])
                 if mode == 2:
                     assert numbers['old_only'] == 0, numbers
                 if mode == 1:
-                    assert numbers['listed'] and numbers['fallbacks'], numbers
+                    assert (numbers['listed'] > 0) == (seed % 6 != 5) and numbers['fallbacks'], numbers      # 5: the primary program can read each register
         assert total[1] * 2 < total[0] == total[2] and reused[1] >= reused[0] == reused[2] > 0, (total, reused)
         caught = 0
         if not args.no_mutants:
@@ -197,6 +198,10 @@ def main():
                     if why:
                         break
                     why = records_wrong(mutant, environment, 1, seed, 3000)[0]
+                if not why:      # right bits: does it use the slot of the record before as often as without the lists?
+                    for seed in range(5, 8):      # 5: no program has a list
+                        new, old = (records_wrong(mutant, environment, mode, seed, 3000)[1]['reused'] for mode in (1, 0))
+                        why = why or (f'the slot before is used again {new} times, {old} without the lists' if new < old else '')
                 return name, why
             with ThreadPoolExecutor(2) as pool:
                 for name, why in pool.map(one, enumerate(MUTANTS.items())):
