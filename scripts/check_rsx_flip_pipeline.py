@@ -34,7 +34,8 @@ OUT = ROOT / "build/self-tests/rsx-flip-pipeline"
 
 START = "typedef struct CpuSurfaceRequest {"
 STOP = "static void cpu_surface_snapshot_trace("
-SERVICE = "static void cpu_surface_service("
+GIVEN = "/* Renderer thread. The marks of the pages of [begin,end) that no target"   # the service and what it calls follow
+CLIENTS = ("static void cpu_surface_queue(", "static void cpu_surface_given_request(", "static void cpu_surface_request(")
 CAPACITY = "static void submit_record_capacity(void* context, int present)"
 MODEL_CUT = "typedef struct {\n  ID3D12Resource *res;"
 MODEL_RESUME = "uint8_t *vm_base;"
@@ -174,12 +175,14 @@ def compose(unit, backend):
     model = MODEL.read_text(encoding="utf-8")
     model = model[:model.index("/* PRODUCTION */")]
     assert model.count(MODEL_CUT) == 1 and model.count(MODEL_RESUME) == 1
-    for marker in (START, STOP, SERVICE):
+    for marker in (START, STOP, GIVEN):
         assert unit.count(marker) == 1, marker
     region = unit[unit.index(START):unit.index(STOP)]
-    rest = unit[unit.index(SERVICE):]
-    rest = rest.replace(function(rest, "static void cpu_surface_request("), "")
-    assert "static void cpu_surface_request(" not in rest
+    rest = unit[unit.index(GIVEN):]
+    assert "static void cpu_surface_service(" in rest
+    for client in CLIENTS:
+        rest = rest.replace(function(rest, client), "")
+        assert client not in rest, client
     text = FIXTURE.read_text(encoding="utf-8")
     for marker, value in (("FLIP_MODEL_HEAD", model[:model.index(MODEL_CUT)]),
                           ("FLIP_MODEL_TAIL", model[model.index(MODEL_RESUME):]),

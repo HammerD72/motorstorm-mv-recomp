@@ -25,7 +25,7 @@ OUT.mkdir(parents=True)
 source = RUNTIME / "libs/video/rsx_cpu_surface.inc"
 text = source.read_text()
 start = text.index("static int cpu_surface_snapshot(")
-end = text.index("\nstatic void cpu_surface_service(", start)
+end = text.index("\n}\n", start) + len("\n}\n")
 body = text[start:end]
 fixture = r"""
 #include <assert.h>

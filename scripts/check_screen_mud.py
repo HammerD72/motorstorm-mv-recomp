@@ -35,7 +35,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (PACE, "kSlack = 2000;", "kSlack = 0;", 0),
     (PACE, "kSlack = 2000;", "kSlack = 12000;", 0),
     (PACE, "kRealTime = 0x98;", "kRealTime = 0x58;", 0),
-    (PACE, "    std::memcpy(&time, vm_base + globals + kRealTime, 8);\n", "    time = 0; std::memcpy(reinterpret_cast<char*>(&time) + 4, vm_base + globals + kRealTime + 4, 4);\n", 0),
+    (PACE, "(load64(globals + kRealTime));\n    return true;", "(load(globals + kRealTime + 4));\n    return true;", 0),
     (SOURCE, "restart = cut || object", "restart = object", 0),
     (SOURCE, " || object != lens.object", "", 0),
     (PACE, " || passed < 0", "", 0),
