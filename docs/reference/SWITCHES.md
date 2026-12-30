@@ -67,7 +67,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py |  |  |
 | `--against` | flag | scripts/bench_spu_call_path.py | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
 | `--ai-drive` | flag | scripts/run.py | `1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)` | `docs/OPERATIONS.md` |
-| `--all` | flag | scripts/gen_hle_nids.py | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
+| `--ai-steer-time` | flag | scripts/run.py | `1: MS_AI_STEER_TIME=1 scales AI steering by the last race step, up to one console frame per call. Longer steps do not catch up. 0: one step per call (default)` | `docs/OPERATIONS.md` |
+| `--all` | flag | scripts/gen_hle_nids.py | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` | `docs/VENDOR.md` |
 | `--allow-stale-lift` | flag | scripts/project.py | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
 | `--backend` | flag | scripts/check_rsx_vertex_continuation.py |  |  |
@@ -80,7 +81,9 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--build-dir` | flag | scripts/project.py | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
 | `--cache` | flag | scripts/bench_spu_call_path.py | `measure the admission cache fixture of scripts/fixtures/spu_owned_cache.h in the gate of the hop loop against the worktree` |  |
 | `--camera-follow-time` | flag | scripts/run.py | `1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)` | `docs/OPERATIONS.md` |
+| `--camera-log` | flag | scripts/run.py | `1: MS_CAMERA_LOG=1 writes a line [camera] to native.err for each picture of a race: number, clock, step of the race, place of the vehicle and of the camera. scripts/analysis/camera_report.py measures the jumps of the view. Not for speed ...` | `docs/OPERATIONS.md` |
 | `--camera-path-time` | flag | scripts/run.py | `1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)` | `docs/OPERATIONS.md` |
+| `--camera-shake-time` | flag | scripts/run.py | `1: MS_CAMERA_SHAKE_TIME=1 lets the camera shake at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
 | `--capture-bike` | flag | scripts/run.py | `Prepare bike observer; arm with the owned bike/arm.txt before observed input` | `docs/OPERATIONS.md` |
 | `--capture-burst-frames` | flag | scripts/run.py | `Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm` | `docs/OPERATIONS.md` |
 | `--capture-havok` | flag | scripts/run.py | `Existing Havok plus graphics/audio diagnostic profile` | `docs/OPERATIONS.md` |
@@ -98,6 +101,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--compiler` | flag | scripts/check_compressor_block.py |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--compiler-style` | flag | scripts/check_native_world_properties.py | `compiler command syntax; Windows MinGW clang++ can use gnu` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--configure-only` | flag | scripts/project.py |  |  |
+| `--console-frames` | flag | scripts/run.py | `1: the parts of the game that count their calls as time (AI actions, the revving at the start, the strong start of a boost, blinking, flashes, the mud on the vehicles, the animations of the HUD, the look to the side, light and dark, expl...` | `docs/OPERATIONS.md` |
 | `--count` | flag | scripts/check_ppu_fp_console.py |  |  |
 | `--cpu` | flag | scripts/bench_spu_call_path.py | `pin the thread to this CPU (default: no affinity)` |  |
 | `--cpu-surface-fast` | flag | scripts/run.py | `Serve current-generation CPU surface reads on the calling thread (default 0); 1 enables the fast path` | `docs/OPERATIONS.md` |
@@ -142,7 +146,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--functions` | flag | scripts/check_ppu_jumptables.py | `function list of the lift (named.functions.json); default: the header` |  |
 | `--generated` | flag | scripts/check_havok_threads.py | `lifted tree, the directory that holds ppu_recomp.h` |  |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py |  | `docs/NATIVE_GAME.md` |
-| `--hardware` | flag | scripts/check_rsx_headless.py | `Use default hardware adapter instead of WARP.` |  |
+| `--hardware` | flag | scripts/check_memory_owner.py | `draw the frames on the graphics card` |  |
 | `--harness` | flag | scripts/check_spurs_wait_priority.py |  |  |
 | `--havok-threads` | flag | scripts/native_game_binding.py |  | `docs/BUILDING.md` |
 | `--header` | flag | scripts/check_bike_observer.py | `Observer header; use a private old copy to demonstrate the original failure` |  |
@@ -168,7 +172,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--jobmod-header-fnv` | flag | scripts/run.py | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
 | `--jobs` | flag | scripts/check_pvs_kernel.py | `number of complete jobs (default: all)` | `docs/BUILDING.md` |
-| `--json` | flag | scripts/spu/lift_coverage.py | `also write the full result to this file` |  |
+| `--json` | flag | scripts/analysis/camera_report.py | `write a list of results` | `docs/OPERATIONS.md` |
 | `--keep` | flag | scripts/prune_latest_runs.py |  |  |
 | `--keys-dir` | flag | scripts/project.py | `Private headers and optional keys.json` | `docs/BUILDING.md` |
 | `--label` | flag | scripts/native_pad.py |  |  |
@@ -213,6 +217,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-visibility` | flag | scripts/project.py | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
 | `--native-visibility-batch` | flag | scripts/project.py | `Build the debug-US native visibility batch trial (default off)` | `docs/OPERATIONS.md` |
 | `--native-world-transforms` | flag | scripts/project.py | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` |  |
+| `--no-broken` | flag | scripts/check_memory_owner.py | `skip the broken versions` |  |
 | `--no-frame-time` | flag | scripts/project.py | `Bind the measured game step, race countdown and UI step` | `docs/BUILDING.md` |
 | `--no-menu-boot` | flag | scripts/project.py | `Boot supported original targets directly to PLAY` | `docs/OPERATIONS.md` |
 | `--no-mutants` | flag | scripts/check_no_dialogs.py | `run the audit and the fixture only` |  |
@@ -296,6 +301,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--runs` | flag | scripts/check_spu_dma_fast.py | `comma list of run names` |  |
 | `--runtime` | flag | scripts/check_fp_snapshot.py |  |  |
 | `--samplers` | flag | scripts/check_rsx_draw_profile.py |  |  |
+| `--screen-mud` | flag | scripts/run.py | `1: the mud and dust on the camera lens take 30 steps per second, as on the console (default 1); 0: MS_SCREEN_MUD=0 gives them one step per frame, so they go away sooner at a higher frame rate; needs a build with the native frame time` | `docs/OPERATIONS.md` |
 | `--sdk` | flag | scripts/check_spu_interp_count.py |  |  |
 | `--seconds` | flag | scripts/run.py |  | `docs/OPERATIONS.md` |
 | `--seed` | flag | scripts/check_native_world_properties.py |  | `docs/NATIVE_WORLD_PROPERTIES.md` |
@@ -306,6 +312,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py | `only the audit and the actual adapter` |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py | `read each production file below this directory when it exists there` | `docs/VENDOR.md` |
+| `--speed` | flag | scripts/analysis/camera_report.py | `least speed of the vehicle in metres per second (default 12)` | `docs/OPERATIONS.md` |
 | `--spu-dma-fast` | flag | scripts/run.py | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py | `Second generated tree that holds the lifted SPU images` |  |
@@ -350,7 +357,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--vehicle-batch` | flag | scripts/run.py | `Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build` | `docs/NATIVE_GAME.md` |
 | `--vehicle-step-log` | flag | scripts/native_game_binding.py | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
 | `--vehicle-substep-uncap` | flag | scripts/run.py | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
-| `--vehicle-substeps` | flag | scripts/run.py | `8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)` | `docs/OPERATIONS.md` |
+| `--vehicle-substeps` | flag | scripts/run.py | `all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console...` | `docs/OPERATIONS.md` |
 | `--vendor` | flag | scripts/check_deform_cpu_buffer.py | `folder of the runtime source` |  |
 | `--vertex-cache` | flag | scripts/run.py | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
 | `--video-dir` | flag | scripts/check_rsx_surface_layout.py |  |  |
@@ -361,7 +368,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--warp-only` | flag | scripts/check_rsx_depth_admission.py |  |  |
 | `--watch-compare` | flag | scripts/run.py | `With --texture-watch or --vertex-cache: a guest page that faults this many times within two seconds stays writable and is compared with a copy (PS3RECOMP_VM_WATCH_COMPARE; 0 = off, the default; 8 is the tested value)` | `docs/OPERATIONS.md` |
 | `--width` | flag | scripts/check_spu_csflt.py | `width of the exhaustive sweeps: every magnitude below 2^width (default 32, every int32 value; without --quick the complete sweep runs at the scales 155 and 255)` | `docs/VENDOR.md` |
-| `--window` | flag | scripts/analysis/cpu_surface_report.py | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
+| `--window` | flag | scripts/analysis/camera_report.py | `seconds of the host clock since the first line` | `docs/CPU_SURFACE_REPORT.md` |
 | `--window-state` | flag | scripts/run.py | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
 | `--without-world-transforms` | flag | scripts/native_game_binding.py |  |  |
 | `--write-expected` | flag | scripts/check_native_bind_auto.py | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
@@ -541,20 +548,28 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MS_AI_DRIVE` | env | src/motorstorm/ai_drive.cpp |  | `docs/OPERATIONS.md` |
+| `MS_AI_STEER_TIME` | env | src/motorstorm/ai_steering.cpp |  | `docs/OPERATIONS.md` |
+| `MS_AI_TICK` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
+| `MS_BIKE_FILTER_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_FOLLOW_TIME` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CAMERA_LOG` | env | src/motorstorm/camera_log.h |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_PATH_TIME` | env | src/motorstorm/camera_path.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CAMERA_SHAKE_TIME` | env | src/motorstorm/camera_shake.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CONSOLE_FRAMES` | env | src/motorstorm/console_pace.h |  | `docs/OPERATIONS.md` |
+| `MS_CONSOLE_FRAMES_LOG` | env | src/motorstorm/console_pace.h |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
-| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp |  | `docs/BUILDING.md` |
+| `MS_FRAME_TIME` | env | src/motorstorm/console_pace.h |  | `docs/BUILDING.md` |
 | `MS_FRAME_TIME_LOG` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_LARGE_FIRST` | env | src/motorstorm/havok_queue.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
+| `MS_MEMORY_GIVEN` | env | src/motorstorm/graphics_memory.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp |  |  |
@@ -577,11 +592,21 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_PARTICLE_BOX_REJECT` | env | src/motorstorm/particle_box_collision_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_LEAN_TIME` | env | src/motorstorm/rider_lean.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_NEXT_STEP` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SCREEN_MUD` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SCREEN_MUD_LOG` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SHORT_STEPS` | env | src/motorstorm/race_clock.h |  | `docs/OPERATIONS.md` |
+| `MS_STEP_SMOOTH` | env | src/motorstorm/step_smooth.h |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
+| `MS_VEHICLE_GRAVITY_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
+| `MS_VIDEO_PACE` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
+| `MS_VIDEO_PACE_LOG` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
@@ -683,6 +708,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_CALLTRACE_R5` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_CALLTRACE_TO` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `PS3_CAMERA` | env | vendor/ps3recomp/libs/hardware/cellCamera.c |  |  |
+| `PS3_CLOSE_EXIT` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
 | `PS3_COND_PEEK` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c |  | `docs/VENDOR.md` |
 | `PS3_COND_SPURIOUS_MS` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c |  | `docs/VENDOR.md` |
 | `PS3_DEV_FLASH` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c |  |  |
@@ -791,6 +817,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_CPU_SURFACE_PROMPT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  |  |
 | `RSX_CPU_SURFACE_SNAPSHOT_FAST` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/VENDOR.md` |
 | `RSX_CPU_SURFACE_STALE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/OPERATIONS.md` |
+| `RSX_CPU_SURFACE_WRITE_SYNC` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/OPERATIONS.md` |
 | `RSX_CUBE_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_D3D12_WARP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_D3D_DEBUG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
@@ -830,6 +857,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FP_CTRL_AUTO` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FP_DEPTH_EXPORT` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c |  | `docs/OPERATIONS.md` |
+| `RSX_FP_TEXT_STORE` | env | vendor/ps3recomp/libs/video/rsx_shader_prepare_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_FXC_THREADS` | env | vendor/ps3recomp/libs/video/rsx_shader_pool_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
@@ -1226,7 +1254,7 @@ switches of the game.
 | `INCLUDE` | env host | scripts/check_ppu_fp_console.py |  |  |
 | `LIB` | env host | scripts/check_ppu_fp_console.py |  |  |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py |  | `docs/NATIVE_GAME.md` |
-| `MV_CLANGXX` | env host | scripts/check_ppu_fp_console.py |  |  |
+| `MV_CLANGXX` | env host | scripts/check_cpu_surface_display_rows.py |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py |  | `docs/NATIVE_GAME.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py |  |  |
 | `VCINSTALLDIR` | env host | scripts/check_spu_stage_probe.py |  |  |
