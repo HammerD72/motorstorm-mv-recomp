@@ -57,6 +57,36 @@ void low_priority() {
 #endif
 }
 
+// The data file without a buffer: each read is one read of the disk. A std::ifstream of Windows asks for 4 KB at a time.
+class DataFile {
+public:
+    explicit DataFile(const std::filesystem::path& path) {
+#ifdef _WIN32
+        file_ = _wfopen(path.c_str(), L"rb");
+#else
+        file_ = std::fopen(path.c_str(), "rb");
+#endif
+        if (file_) std::setvbuf(file_, nullptr, _IONBF, 0);
+    }
+    ~DataFile() {
+        if (file_) std::fclose(file_);
+    }
+    DataFile(const DataFile&) = delete;
+    DataFile& operator=(const DataFile&) = delete;
+    bool read(std::uint64_t at, std::uint8_t* out, std::size_t size) {
+        if (!file_) return false;
+#ifdef _WIN32
+        if (_fseeki64(file_, static_cast<long long>(at), SEEK_SET)) return false;
+#else
+        if (fseeko(file_, static_cast<off_t>(at), SEEK_SET)) return false;
+#endif
+        return std::fread(out, 1, size, file_) == size;
+    }
+
+private:
+    std::FILE* file_ = nullptr;
+};
+
 class Pack {
 public:
     bool open(const std::filesystem::path& folder) {
@@ -79,13 +109,11 @@ public:
     const std::filesystem::path& path() const { return path_; }
 
     // Unpacks `count` blocks to `out`. A damaged block is zeros. False when the file cannot be read.
-    bool unpack(std::ifstream& file, std::uint32_t first, std::uint32_t count, std::vector<std::uint8_t>& packed, std::vector<std::uint8_t>& out) const {
+    bool unpack(DataFile& file, std::uint32_t first, std::uint32_t count, std::vector<std::uint8_t>& packed, std::vector<std::uint8_t>& out) const {
         const std::uint64_t begin = at_[first], size = at_[first + count] - begin;
         packed.resize(static_cast<std::size_t>(size));
         out.assign(std::size_t(count) * kBlock, 0);
-        file.clear();
-        file.seekg(static_cast<std::streamoff>(begin));
-        if (!file.read(reinterpret_cast<char*>(packed.data()), static_cast<std::streamsize>(size))) return false;
+        if (!file.read(begin, packed.data(), packed.size())) return false;
         for (std::uint32_t i = 0; i < count; ++i) {
             const std::uint64_t from = at_[first + i] - begin, to = at_[first + i + 1] - begin;
             std::uint8_t* const block = out.data() + std::size_t(i) * kBlock;
@@ -117,7 +145,7 @@ public:
 private:
     void work() {
         rsx_shader_prepare_ahead(1);
-        std::ifstream file(pack_.path(), std::ios::binary);
+        DataFile file(pack_.path());
         std::vector<std::uint8_t> packed, out;
         for (std::uint32_t first; !failed_ && (first = next_.fetch_add(kRun)) < pack_.blocks();) {
             const std::uint32_t own = std::min(kRun, pack_.blocks() - first), count = std::min(own + 1, pack_.blocks() - first);
@@ -193,7 +221,7 @@ void write_list(const std::filesystem::path& path, const Pack& pack, const std::
 }
 // Hands over the programs of the list. False when one is not at its place.
 bool prepare_list(const Pack& pack, const std::vector<Place>& places) {
-    std::ifstream file(pack.path(), std::ios::binary);
+    DataFile file(pack.path());
     std::vector<std::uint8_t> packed, out;
     std::uint32_t first = 0, count = 0;                    // blocks in `out`
     for (const Place& place : places) {

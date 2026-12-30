@@ -115,7 +115,8 @@ tracks, vehicles and menus are prepared at the start, not only those that the
 game loads. The disc of BCUS98137 has 350 different ones.
 
 src/motorstorm/disc_shaders.cpp reads cache_ps3.dat, the packed file of the game,
-once: 91753 blocks of 32 KB. evo_pack.h unpacks them, and shader_blob.h knows the
+once: 91753 blocks of 32 KB, in runs of 64 blocks with one read each (a std::ifstream
+of Windows asks for 4 KB at a time). evo_pack.h unpacks them, and shader_blob.h knows the
 programs by their mark, their kind and their lengths. That happens on up to 8
 threads in the background mode of Windows (low priority for the processor and the
 disk), after the game has read its first shader. The

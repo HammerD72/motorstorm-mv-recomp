@@ -65,6 +65,8 @@ MUTANTS = (
     ("disc_shaders.cpp", "!= at_.back() || error", "== 0 || error"),
     ("disc_shaders.cpp", "std::memset(block, 0, kBlock);", "{}"),
     ("disc_shaders.cpp", "if (!std::filesystem::exists(disc / \"cache_ps3.cnk\", error) && std::filesystem::exists(flat / \"cache_ps3.cnk\", error)) return flat;", ""),
+    ("disc_shaders.cpp", "SEEK_SET)) return false;\n#else", "SEEK_CUR)) return false;\n#else") if os.name == "nt" else
+    ("disc_shaders.cpp", "SEEK_SET)) return false;\n#endif", "SEEK_CUR)) return false;\n#endif"),
 )
 
 
@@ -321,6 +323,8 @@ class Test:
         data, self.programs = disc(rng)
         self.disc = folder / "disc"
         self.usrdir = write_disc(self.disc, data)
+        self.flat = folder / "flat"
+        shutil.copytree(self.usrdir, self.flat / "USRDIR")
         self.places = {program: data.index(program) for program in self.programs}
         self.damaged = folder / "damaged"
         write_disc(self.damaged, data, damage=(2, 150), late=(128,))
@@ -341,6 +345,8 @@ class Test:
             run = subprocess.run([str(target), str(disc), str(cache), wait], env=dict(environment, DISC_SHADERS_LOG=str(log)), stdout=subprocess.PIPE, stderr=stream,
                                  text=True, timeout=120)
         lines = [line.split() for line in run.stdout.splitlines()]
+        self.reads = next((int(line[1]) for line in lines if line[0] == "reads"), None)
+        lines = [line for line in lines if line[0] == "program"]
         return [(line[1], int(line[2])) for line in lines], run.returncode == 0 and all(line[3] == "1" for line in lines), log.read_text()
 
     def failure(self, target, folder):
@@ -358,6 +364,8 @@ class Test:
         found, calm, log = self.start(target, self.disc, cache, wait="hold")
         if sorted(found) != wanted or not calm or "from all blocks" not in log:
             return f"first start: {len(found)} programs, wanted {len(wanted)}; {calm} {log}"
+        if self.reads is None or self.reads > 24:             # 4 runs of 64 blocks, the table, the list, and what a new thread loads
+            return f"first start: {self.reads} reads of files"
         listed = cache / "disc-shaders.txt"
         text = listed.read_text()
         for name, change in (("second start", None), ("a torn list", lambda t: t[:-4]), ("a list cut in a line", lambda t: t[:len(t) // 2]),
@@ -376,6 +384,9 @@ class Test:
         found, calm, log = self.start(target, self.disc / "PS3_GAME", folder / "cache5")   # the launcher config: the root is PS3_GAME
         if sorted(found) != wanted or not calm or "from all blocks" not in log:
             return f"PS3_GAME as the root: {len(found)} programs; {calm} {log}"
+        found, calm, log = self.start(target, self.flat, folder / "cache6")   # a tree without PS3_GAME
+        if sorted(found) != wanted or not calm:
+            return f"a tree without PS3_GAME: {len(found)} programs; {calm} {log}"
         found, calm, log = self.start(target, self.damaged, folder / "cache2")
         lost = {f"{fnv(program):016x}" for program in self.programs if self.places[program] // BLOCK in (2, 128, 150)}
         if len(lost) != 3 or {h for h, _ in found} != {h for h, _ in wanted} - lost:
