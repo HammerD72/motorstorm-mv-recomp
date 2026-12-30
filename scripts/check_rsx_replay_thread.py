@@ -137,6 +137,7 @@ MUTANTS = [
     ('overflow-stays', '    s_cpu_surface_pending_overflow_new=0;\n', ''),
     ('overflow-not-noted', 'count==CPU_SURFACE_PENDING_MAX){s_cpu_surface_pending_overflow_new=1;', 'count==CPU_SURFACE_PENDING_MAX){'),
     ('hint-in-the-other-batch', 'hit<count && hit>=s_cpu_surface_pending_split && ', 'hit<count && '),
+    ('held-by-the-batch-before', 'for(u64 i=s_cpu_surface_pending_split;i<count;i++)\n        if(', 'for(u64 i=0;i<count;i++)\n        if('),
     ('split-stays', '    s_cpu_surface_pending_split=0;\n', ''),
     ('split-not-set', '    s_cpu_surface_pending_split=cpu_surface_view_load(&s_cpu_surface_pending_count);\n', ''),
     ('whole-capture', 'picture_only && !strcmp(picture_only, "1") && ', ''),
