@@ -32,6 +32,7 @@ static struct {
     struct { u32 off, raw, w, h, fmt, ctrl1, cube, mips, depth; int set; } cur_texs[16];
 } s_d3d;
 
+static u32 vp_segments(void) { return 2u; }   /* RSX_BATCHES_IN_FLIGHT off */
 static u32 s_test_rt_off = DEFORM_RT_OFF;
 static u32 s_test_rt_addr = 0x00900000u; /* local VRAM: DEFORM_RT_OFF + 0x800000 */
 static u32 s_test_rt_w = DEFORM_TEST_W;
@@ -106,7 +107,26 @@ static void deform_capture_record(int which, const D3D12DrawRecord* dr, const rs
 { (void)which; (void)dr; (void)st; (void)first; (void)count; (void)indexed; }
 static FILE* deform_dump_open(void) { return NULL; }
 
+/* The brush cases count the decodes and the comparisons of deform_brush_get. */
+static u32 s_brush_decodes, s_brush_compares;
+static int brush_memcmp(const void* a, const void* b, size_t bytes)
+{
+    s_brush_compares++;
+    return memcmp(a, b, bytes);
+}
+static void brush_decode(void* dst, u32 dst_pitch, const u8* src, u32 w, u32 h,
+                         const rsx_tex_layout* tl, int argb_as_rgba)
+{
+    s_brush_decodes++;
+    rsx_texture_decode(dst, dst_pitch, src, w, h, tl, argb_as_rgba);
+}
+#define memcmp brush_memcmp
+#define rsx_texture_decode brush_decode
+
 @PRODUCTION@
+
+#undef memcmp
+#undef rsx_texture_decode
 
 /* ---- test driver -------------------------------------------------------- */
 
@@ -402,8 +422,113 @@ static int verify_split(const char* mode, const char* label, const u32* splits, 
     return 0;
 }
 
+#define BRUSH_CHECK(ok, text) \
+    do { if (!(ok)) { fprintf(stderr, "FAIL brush: %s\n", text); return 1; } } while (0)
+
+/* The target after one draw of the mesh in this frame, with the brush texture at this offset. */
+static void paint_with_brush(u32 brush_off, u64 frame, u8* l0)
+{
+    reset_env(0, DEFORM_RT_OFF);
+    s_d3d.frame_count = frame;
+    s_deform_batch = frame;
+    state.textures[1].offset = brush_off;
+    load_mesh_array(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    memcpy(l0, guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), DEFORM_TEST_PITCH * DEFORM_TEST_H);
+}
+
+/* Another track can put another brush with the same texture words at the same
+ * address. The stamps follow the guest bytes, at the price of one comparison a frame. */
+static int brush_cases(void)
+{
+    enum { TEXELS = DEFORM_BRUSH_W * DEFORM_BRUSH_H, PITCH = 64, ROWS = 4 };
+    enum { BOTH_TRACKS = DEFORM_BRUSH_OFF + 0x1000u, SECOND_TRACK = DEFORM_BRUSH_OFF + 0x2000u,
+           LOADED_LATE = DEFORM_BRUSH_OFF + 0x3000u, SHEET = DEFORM_BRUSH_OFF + 0x4000u,
+           MORTON = DEFORM_BRUSH_OFF + 0x5000u };
+    u8 flat[TEXELS], slope[TEXELS], other = 77u;
+    u8 first[DEFORM_TEST_PITCH * DEFORM_TEST_H], second[sizeof first], wanted[sizeof first];
+    const DeformBrush* b;
+    memset(flat, 200, sizeof flat);
+    for (u32 i = 0; i < TEXELS; i++) slope[i] = (u8)i;
+
+    guest_write(cellGcmResolveLocated(1, BOTH_TRACKS), flat, sizeof flat);
+    paint_with_brush(BOTH_TRACKS, 1u, first);
+    guest_write(cellGcmResolveLocated(1, BOTH_TRACKS), slope, sizeof slope);
+    paint_with_brush(BOTH_TRACKS, 2u, second);
+    guest_write(cellGcmResolveLocated(1, SECOND_TRACK), slope, sizeof slope);
+    paint_with_brush(SECOND_TRACK, 2u, wanted);
+    BRUSH_CHECK(memcmp(first, wanted, sizeof first) != 0, "both brushes paint the same");
+    BRUSH_CHECK(memcmp(second, wanted, sizeof second) == 0, "the second track is stamped with the brush of the first");
+
+    /* The same bytes. Nothing was written here: an unmapped range of the game reads as zeros too. */
+    rsx_texture_state t = state.textures[1];
+    t.offset = LOADED_LATE;
+    s_brush_decodes = s_brush_compares = 0;
+    for (u32 frame = 0; frame < 3u; frame++, s_d3d.frame_count++, s_deform_batch++) {
+        for (u32 use = 0; use < 2u; use++) {
+            b = deform_brush_get(&t);
+            BRUSH_CHECK(b && !b->bytes[0] && !b->bytes[TEXELS - 1], "an empty range is not a brush of zeros");
+            BRUSH_CHECK(s_brush_decodes == 1u, "the same bytes are decoded again");
+            BRUSH_CHECK(s_brush_compares == frame, "not one comparison in each later frame");
+        }
+    }
+    /* The last texel arrives. */
+    guest_write(cellGcmResolveLocated(1, LOADED_LATE) + TEXELS - 1u, &other, 1u);
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && b->bytes[TEXELS - 1] == other && !b->bytes[TEXELS - 2], "bytes that arrive late are missed");
+
+    /* Rows of 64 bytes with 16 texels each. The range ends at the last texel. */
+    const u32 sheet = cellGcmResolveLocated(1, SHEET);
+    t.offset = SHEET;
+    t.image_rect = ((u32)DEFORM_BRUSH_W << 16) | ROWS;
+    t.control3 = PITCH;
+    guest_write(sheet, slope, PITCH * ROWS);
+    s_brush_decodes = 0;
+    b = deform_brush_get(&t);
+    for (u32 i = 0; i < DEFORM_BRUSH_W * ROWS; i++)
+        BRUSH_CHECK(b && b->bytes[i] == i / DEFORM_BRUSH_W * PITCH + i % DEFORM_BRUSH_W,
+                    "the rows of a brush with a pitch");
+    guest_write(sheet + PITCH * (ROWS - 1u) + DEFORM_BRUSH_W, flat, PITCH - DEFORM_BRUSH_W);
+    s_d3d.frame_count++, s_deform_batch++;
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && s_brush_decodes == 1u, "the bytes behind the last texel count");
+    guest_write(sheet + PITCH * (ROWS - 1u) + DEFORM_BRUSH_W - 1u, &other, 1u);
+    s_d3d.frame_count++, s_deform_batch++;
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && b->bytes[DEFORM_BRUSH_W * ROWS - 1u] == other, "the last row of a brush with a pitch is not compared");
+
+    /* Texels in Morton order: no pitch, the range is every texel. */
+    t = state.textures[1];
+    t.offset = MORTON;
+    t.format = (0x81u << 8) | 1u;
+    guest_write(cellGcmResolveLocated(1, MORTON), slope, sizeof slope);
+    b = deform_brush_get(&t);
+    for (u32 i = 0; i < TEXELS; i++)
+        BRUSH_CHECK(b && b->bytes[i] == rsx_swizzle_offset(i % DEFORM_BRUSH_W, i / DEFORM_BRUSH_W, 4u, 4u),
+                    "a brush in Morton order");
+    guest_write(cellGcmResolveLocated(1, MORTON) + TEXELS - 1u, &other, 1u);
+    s_d3d.frame_count++, s_deform_batch++;
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && b->bytes[TEXELS - 1] == other, "the last texel in Morton order is not compared");
+
+    /* d3d12_present sets s_d3d.frame_count to 0 about once a second. The first use in the
+     * next batch compares also when that count is the count of the last note. */
+    guest_write(cellGcmResolveLocated(1, SECOND_TRACK), slope, sizeof slope);
+    paint_with_brush(SECOND_TRACK, 2u, second);
+    guest_write(cellGcmResolveLocated(1, SECOND_TRACK), flat, sizeof flat);
+    s_brush_compares = s_brush_decodes = 0;
+    rsx_deform_batch_end();                 /* the batch with the note ends */
+    s_d3d.frame_count = 2u;                 /* the count repeats */
+    b = deform_brush_get(&state.textures[1]);
+    BRUSH_CHECK(s_brush_compares == 1u && s_brush_decodes == 1u && b && b->bytes[0] == flat[0],
+                "the first use in the next batch does not compare when the frame count repeats");
+    printf("PASS: the brush follows the guest bytes, with one decode for the same bytes and one comparison a frame\n");
+    return 0;
+}
+
 int main(void)
 {
+    if (brush_cases() != 0) return 1;
     init_brush();
 
     /* 1. Compute unsplit reference for k_mesh (12 vertices, 4 overlapping triangles). */

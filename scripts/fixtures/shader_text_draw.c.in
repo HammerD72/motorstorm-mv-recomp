@@ -1,0 +1,521 @@
+/* Authored sampler program, real FXC, worker, disk, bytecode and PSO caches.
+ * The device records the bytes at CreateGraphicsPipelineState. No GPU is needed. */
+#include <windows.h>
+#include <initguid.h>
+#include <d3d12.h>
+#include <d3d12sdklayers.h>
+#include "rsx_shader_disk_cache.h"
+static int gated_load(rsx_shader_disk_cache*,const rsx_shader_key*,void**,size_t*);
+#define rsx_shader_disk_load gated_load
+#define main prepare_fixture_main
+#include "shader_prepare.c"
+#undef main
+#undef rsx_shader_disk_load
+#include "rsx_env_once.h"
+#include "rsx_texture_alias.h"
+#include "rsx_vp_layout.h"
+#include "rsx_mrt_masks.h"
+#include "rsx_d3d12_mrt.h"
+#include "rsx_d3d12_fallback.h"
+
+/* Hold a real disk hit after the read has released the disk lock. */
+static int late;
+static int gated_load(rsx_shader_disk_cache* cache,const rsx_shader_key* key,void** out,size_t* bytes)
+{
+    int hit=rsx_shader_disk_load(cache,key,out,bytes);
+    if(hit && late && GetCurrentThreadId()!=owner_thread){
+        CHECK(SetEvent(entered));
+        CHECK(WaitForSingleObject(release_worker,10000)==WAIT_OBJECT_0);
+    }
+    return hit;
+}
+
+@TYPES@
+static struct {
+    ID3D12Device* device;
+    ID3D12RootSignature* vp_root_sig;
+    ID3DBlob* vp_vs_blob;
+    VPVSEntry vp_vs[1]; int vp_vs_n;
+    struct { DXGI_FORMAT dxgi; } off_rt[1];
+    u32 vp_gen; VPFPEntry* vp_fp; rsx_pipeline_cache vp_fp_store;
+} s_d3d;
+typedef struct {
+    struct { u32 set,fmt,ctrl1; } tex[16];
+    int tex_rt[16]; u32 depth_sample_mask,fp_const_n;
+    rsx_depth_sample_view depth_view[16];
+} D3D12DrawRecord;
+static int s_perf_pso_hashbytes,s_perf_pso_calls,s_perf_pso_miss;
+static unsigned s_vp_fp_evictions;
+static struct { unsigned pso_calls; } s_phase;
+static int phase_on(void){return 1;}
+static double perf_now(void){return (double)GetTickCount64()/1000.;}
+static rsx_guest_sampler_mask_slot s_sampler_masks[RSX_GUEST_SAMPLER_MASKS];
+uint8_t* vm_base=code;
+u32 cellGcmResolveLocated(int local,u32 offset){CHECK(local && !offset);return offset;}
+static HRESULT retry_compile(const rsx_shader_key*,ID3DBlob**,ID3DBlob**);
+#define fp_compile_uncached retry_compile
+#include "rsx_shader_pso_recovery.h"
+#undef fp_compile_uncached
+static HRESULT reference_compile(const rsx_shader_key*,ID3DBlob**,ID3DBlob**);
+#define fp_compile_uncached reference_compile
+@RENDERER@
+#undef fp_compile_uncached
+
+static ID3DBlob *disk_code,*fresh_code,*expected;
+static int reject_first,fail_vs,stale;
+static const char red[]="float4 main():SV_Target{return float4(1,0,0,1);}";
+enum reference_result { REFERENCE_OK,FAILED_REFERENCE,MISSING_REFERENCE,EMPTY_REFERENCE };
+static enum reference_result reference;
+static ID3DBlob* diagnostic;
+static ULONG empty_releases;
+static ULONG STDMETHODCALLTYPE release_empty(ID3DBlob* blob){(void)blob;empty_releases++;return 0;}
+static SIZE_T STDMETHODCALLTYPE empty_size(ID3DBlob* blob){(void)blob;return 0;}
+static ID3D10BlobVtbl empty_methods={.Release=release_empty,.GetBufferSize=empty_size};
+static ID3DBlob empty_blob={&empty_methods};
+static ULONG refs(ID3DBlob* blob)
+{
+    blob->lpVtbl->AddRef(blob);return blob->lpVtbl->Release(blob);
+}
+static HRESULT reference_compile(const rsx_shader_key* key,ID3DBlob** blob,ID3DBlob** error)
+{
+    CHECK(GetCurrentThreadId()==owner_thread);
+    if(reference==FAILED_REFERENCE){
+        rsx_shader_key bad=*key;bad.source="!";bad.bytes=1;
+        HRESULT hr=fp_compile_uncached(&bad,blob,error);
+        CHECK(FAILED(hr) && !*blob && *error);
+        diagnostic=*error;diagnostic->lpVtbl->AddRef(diagnostic);
+        /* Even a failure can hand the caller a result to release. */
+        fresh_code->lpVtbl->AddRef(fresh_code);*blob=fresh_code;
+        return hr;
+    }
+    HRESULT hr=fp_compile_uncached(key,blob,error);
+    if(reference==MISSING_REFERENCE || reference==EMPTY_REFERENCE){
+        CHECK(SUCCEEDED(hr) && *blob);
+        (*blob)->lpVtbl->Release(*blob);
+        *blob=reference==EMPTY_REFERENCE?&empty_blob:NULL;
+    }
+    return hr;
+}
+static u32 draw_control=0x440u;
+static unsigned creates;
+static ID3D12PipelineState pipeline,blended;
+static int same(ID3DBlob* blob,const void* bytes,size_t length)
+{
+    return length==blob->lpVtbl->GetBufferSize(blob) &&
+           !memcmp(bytes,blob->lpVtbl->GetBufferPointer(blob),length);
+}
+static HRESULT STDMETHODCALLTYPE create(ID3D12Device* device,const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
+                                       REFIID iid,void** out)
+{
+    (void)iid;CHECK(device==s_d3d.device && GetCurrentThreadId()==owner_thread);
+    const D3D12_SHADER_BYTECODE* ps=&desc->PS;
+    CHECK(same(expected,ps->pShaderBytecode,ps->BytecodeLength));
+    creates++;
+    if(reject_first && creates==1){
+        CHECK(expected==disk_code);expected=fresh_code;*out=NULL;return E_INVALIDARG;
+    }
+    if(stale && creates==2){
+        CHECK(s_fp_text_mismatches==1 && s_fp_bytecode_hits==2);
+        CHECK(s_fp_text.count==1 && !strcmp(s_fp_text.entries[0]->text,text));
+        CHECK(s_fp_text.entries[0]->sampler_mask==4u);
+        CHECK(!s_fp_text.entries[0]->code_bytes);
+    }
+    if(late && creates==2){
+        /* Publish the old read before the renderer can save the new bytes. */
+        CHECK(SetEvent(release_worker));drain(1);
+        CHECK(s_shader_prepare.cached==1 && s_fp_text.count==1 && !s_fp_text.entries[0]->code_bytes);
+    }
+    if(stale && creates==2){
+        /* A later job with the same program key must also match its translation. */
+        rsx_fp_text_key program_key=s_fp_text.entries[0]->key;
+        fp_text_keep(&program_key,code,s_fp_text.entries[0]->program_bytes,red,1,4u,
+                     disk_code->lpVtbl->GetBufferPointer(disk_code),disk_code->lpVtbl->GetBufferSize(disk_code),NULL);
+        CHECK(!strcmp(s_fp_text.entries[0]->text,text) && !s_fp_text.entries[0]->code_bytes);
+    }
+    *out=desc->BlendState.RenderTarget[0].BlendEnable?&blended:&pipeline;return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE query(ID3D12Device* device,REFIID iid,void** out)
+{
+    (void)iid;CHECK(device==s_d3d.device && fail_vs);*out=NULL;return E_NOINTERFACE;
+}
+static HRESULT STDMETHODCALLTYPE removed(ID3D12Device* device){CHECK(device==s_d3d.device);return S_OK;}
+static ID3D12DeviceVtbl methods={.QueryInterface=query,.CreateGraphicsPipelineState=create,.GetDeviceRemovedReason=removed};
+static ID3D12Device device={&methods};
+static ID3DBlob* compile_reference(const char* source)
+{
+    ID3DBlob *blob=NULL,*error=NULL;
+    HRESULT hr=D3DCompile(source,strlen(source),"guest_fp",NULL,NULL,"main","ps_5_0",0,0,&blob,&error);
+    if(error){if(FAILED(hr))fprintf(stderr,"%s\n",(char*)error->lpVtbl->GetBufferPointer(error));error->lpVtbl->Release(error);}
+    CHECK(SUCCEEDED(hr) && blob);return blob;
+}
+static rsx_shader_key key_for(const char* source)
+{
+    rsx_shader_key key={source,strlen(source),"guest_fp","main","ps_5_0",0,0};return key;
+}
+static HANDLE reader;
+static wchar_t seed_path[1200];
+static int released,locked,held;
+static HANDLE open_reader(const rsx_shader_key* key,wchar_t path[1200])
+{
+    unsigned char *data=NULL,digest[32];size_t size=0;
+    CHECK(rsx_shader_disk_key(&s_shader_disk,key,&data,&size,digest));free(data);
+    CHECK(rsx_shader_disk_path(&s_shader_disk,digest,path));
+    HANDLE file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+    CHECK(file!=INVALID_HANDLE_VALUE);return file;
+}
+static void seed_disk(const rsx_shader_key* key,ID3DBlob* blob)
+{
+    CHECK(rsx_shader_disk_store(&s_shader_disk,key,blob->lpVtbl->GetBufferPointer(blob),blob->lpVtbl->GetBufferSize(blob)));
+}
+static void check_unrelated(void)
+{
+    rsx_shader_key other=key_for(red);void* bytes=NULL;size_t n=0;
+    CHECK(rsx_shader_disk_load(&s_shader_disk,&other,&bytes,&n) && same(disk_code,bytes,n));free(bytes);
+}
+/* Start the worker after removal and before the retry writes its result. */
+static HRESULT retry_compile(const rsx_shader_key* key,ID3DBlob** blob,ID3DBlob** error)
+{
+    if(locked || released || held){
+        CHECK(GetCurrentThreadId()==owner_thread && !owner_compiles);
+        if(locked)CHECK(CloseHandle(reader));
+        CHECK((GetFileAttributesW(seed_path)!=INVALID_FILE_ATTRIBUTES)==!released);
+        check_unrelated();
+        CHECK(rsx_shader_prepare_fragment(code,sizeof code,0x440u,0,NULL));
+        drain(1);
+        CHECK(!s_shader_prepare.cached && worker_compiles==1);
+        CHECK(s_shader_prepare.failed==(unsigned)held && s_shader_prepare.compiled==(unsigned)!held);
+    }
+    return fp_compile_uncached(key,blob,error);
+}
+/* Fill the refusal table with actual files. Neither end may become readable. */
+static void blocked_limit(void)
+{
+    wchar_t path[1200];rsx_shader_key first=key_for(text),key=first;
+    for(unsigned i=0;i<=RSX_SHADER_DISK_BLOCKS;i++){
+        key.flags1=i;seed_disk(&key,disk_code);
+        HANDLE file=open_reader(&key,path);
+        shader_reject_fp(&key);CHECK(CloseHandle(file));
+        CHECK(GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES);
+    }
+    void* bytes=NULL;size_t n=0;
+    CHECK(!rsx_shader_disk_load(&s_shader_disk,&first,&bytes,&n));
+    CHECK(!rsx_shader_disk_load(&s_shader_disk,&key,&bytes,&n));
+    rsx_shader_key other=key_for(red);
+    CHECK(!rsx_shader_disk_load(&s_shader_disk,&other,&bytes,&n));
+    seed_disk(&first,fresh_code);
+    CHECK(!rsx_shader_disk_load(&s_shader_disk,&other,&bytes,&n));
+}
+static void empty_caches(const rsx_shader_key* key)
+{
+    rsx_shader_cache_clear(&s_fp_bytecode,&s_fp_blob_ops);
+    rsx_shader_disk_remove(&s_shader_disk,key);
+    void* bytes=NULL;size_t length=0;
+    CHECK(!s_fp_bytecode.count && !s_shader_pool && !rsx_shader_disk_load(&s_shader_disk,key,&bytes,&length));
+}
+static void cached(const rsx_shader_key* key,ID3DBlob* wanted)
+{
+    ID3DBlob* blob=rsx_shader_cache_get(&s_fp_bytecode,key,&s_fp_blob_ops);
+    CHECK(blob && same(wanted,blob->lpVtbl->GetBufferPointer(blob),blob->lpVtbl->GetBufferSize(blob)));
+    blob->lpVtbl->Release(blob);
+}
+static const u32 dims[16][2]={[2]={64,32}};
+static const u32 remap[16]={[2]=0xAAE4u};
+enum variant { PLAIN,ALPHA,SCALE,ALIAS };
+static void draw(enum variant variant,u32 blend,int prefetch)
+{
+    D3D12DrawRecord dr={0};
+    if(variant==ALIAS){dr.tex[2].set=1;dr.tex[2].fmt=0x9fu;dr.tex[2].ctrl1=remap[2];}
+    shader_prefetch_active=prefetch;
+    if(prefetch)rsx_prefetch_begin(&s_shader_seen);
+    ID3D12PipelineState* pso=vp_get_fp_pso(fail_vs?0:-1,1,blend,1,DXGI_FORMAT_R8G8B8A8_UNORM,draw_control,
+        variant==ALPHA?2u:0u,variant==SCALE?4u:0u,dims,15,0,0,0,0,1,NULL,&dr);
+    shader_prefetch_active=0;
+    if(prefetch){CHECK(!pso && !s_pso_resolved);return;}
+    if(fail_vs || reference!=REFERENCE_OK){CHECK(!pso && s_pso_resolved);return;}
+    CHECK(pso==(blend?&blended:&pipeline) && s_pso_resolved && s_pso_sampler_mask==(variant==ALIAS?0u:4u));
+}
+static void check_disk(const rsx_shader_key* key,ID3DBlob* wanted)
+{
+    void* bytes=NULL;size_t n=0;
+    CHECK(rsx_shader_disk_load(&s_shader_disk,key,&bytes,&n) && same(wanted,bytes,n));free(bytes);
+}
+/* Both stages come from disk. Only the VS source fails to compile. */
+static void joint_rejection(const rsx_shader_key* fp,int off)
+{
+    const char source[]="float4 main():SV_Position{return float4(0,0,0,1);}";
+    rsx_shader_key vs={"!",1,"guest_vp2","main","vs_5_0",0,0};
+    ID3DBlob *blob=NULL,*error=NULL;
+    CHECK(SUCCEEDED(D3DCompile(source,strlen(source),vs.name,NULL,NULL,vs.entry,vs.target,0,0,&blob,&error)));
+    seed_disk(&vs,blob);blob->lpVtbl->Release(blob);
+    VPVSEntry* entry=&s_d3d.vp_vs[0];s_d3d.vp_vs_n=1;
+    CHECK(SUCCEEDED(shader_compile_vs(vs.source,&entry->vs,&error,&entry->disk_source)) && entry->disk_source);
+    s_vs_disk_source_bytes+=vs.bytes+1;
+    CHECK(SUCCEEDED(fp_compile_cached(1,text,&blob,&error)) && blob && s_fp_disk_origin);
+    blob->lpVtbl->Release(blob);cached(fp,disk_code);
+    expected=disk_code;draw(PLAIN,0,0);
+    CHECK(creates==1 && owner_compiles==1 && !worker_compiles && !s_fp_bytecode_compiles);
+    void* bytes=NULL;size_t n=0;
+    CHECK(!rsx_shader_disk_load(&s_shader_disk,&vs,&bytes,&n));
+    if(off){
+        CHECK(s_fp_bytecode.count==1 && !s_fp_text.count);
+        cached(fp,disk_code);check_disk(fp,disk_code);
+    }else{
+        CHECK(!s_fp_bytecode.count && s_fp_text.count==1 && !s_fp_text.entries[0]->code_bytes);
+        CHECK(!rsx_shader_disk_load(&s_shader_disk,fp,&bytes,&n));
+    }
+    shader_forget_vs_source(entry->disk_source);entry->vs->lpVtbl->Release(entry->vs);
+}
+static void cold_draws(const rsx_shader_key* key,u32 blend,int wrong)
+{
+    expected=fresh_code;draw(PLAIN,0,0);
+    CHECK(creates==1 && owner_compiles==1 && s_fp_bytecode_compiles==1);
+    CHECK(s_fp_text_code_compared==(unsigned)wrong && s_fp_text_mismatches==(unsigned)wrong);
+    cached(key,fresh_code);check_disk(key,fresh_code);
+    CHECK(s_fp_text.count && same(fresh_code,s_fp_text.entries[s_fp_text.count-1]->code,
+                                  s_fp_text.entries[s_fp_text.count-1]->code_bytes));
+    draw(PLAIN,blend,0);
+    CHECK(creates==2 && owner_compiles==2 && s_fp_text_code_compared==1u+wrong);
+    draw(PLAIN,0,0);
+    CHECK(creates==2 && owner_compiles==2 && s_d3d.vp_fp_store.count==2);
+    CHECK(s_fp_text_mismatches==(unsigned)wrong && !s_fp_text_submits && !worker_compiles);
+}
+/* Change only the blend state. The fresh source still has valid memory and disk copies. */
+static void stale_draws(const rsx_shader_key* key,u32 blend,int with_code,int mask_only)
+{
+    expected=fresh_code;draw(PLAIN,0,0);
+    CHECK(creates==1 && s_fp_text.count==1 && s_fp_bytecode_hits==1 && !s_fp_text_compared);
+    rsx_fp_text_key program_key=s_fp_text.entries[0]->key;
+    u32 bytes=s_fp_text.entries[0]->program_bytes;
+    if(mask_only){
+        /* Keep the original instructions, text and code. Change only the texture unit. */
+        s_fp_text.entries[0]->sampler_mask=2u;
+    }else{
+        rsx_fp_text_drop(&s_fp_text,0);
+        fp_text_keep(&program_key,code,bytes,red,1,4u,with_code?disk_code->lpVtbl->GetBufferPointer(disk_code):NULL,
+                     with_code?disk_code->lpVtbl->GetBufferSize(disk_code):0,NULL);
+        CHECK(s_fp_text.count==1 && !strcmp(s_fp_text.entries[0]->text,red));
+        CHECK((s_fp_text.entries[0]->code_bytes!=0)==with_code);
+    }
+    /* Let a worker read an old file. Restore the fresh file before the draw. */
+    seed_disk(key,disk_code);late=1;
+    CHECK(rsx_shader_prepare_fragment(code,bytes,draw_control,0,NULL));
+    CHECK(WaitForSingleObject(entered,10000)==WAIT_OBJECT_0);
+    seed_disk(key,fresh_code);reader=open_reader(key,seed_path);
+    draw(PLAIN,blend,0);
+    CHECK(creates==2 && owner_compiles==2 && !worker_compiles && s_fp_text_compared==1);
+    CHECK(s_fp_text_code_compared==2 && !s_fp_text_submits && s_fp_text.bytes==kept_bytes());
+    CHECK(same(fresh_code,s_fp_text.entries[0]->code,s_fp_text.entries[0]->code_bytes));
+    CHECK(!shader_disk_stores && rsx_shader_cache_tag(&s_fp_bytecode,key)==1);
+    CHECK(CloseHandle(reader));check_disk(key,fresh_code);cached(key,fresh_code);
+    /* Another blend uses the repaired pair. The previous pipeline is still a hit. */
+    draw(PLAIN,blend^(3u<<6),0);draw(PLAIN,blend,0);
+    CHECK(creates==3 && owner_compiles==3 && s_fp_bytecode_compiles==3 && s_fp_bytecode_hits==2);
+    CHECK(s_fp_text_compared==2 && s_fp_text_code_compared==3 && s_fp_text_mismatches==1);
+    CHECK(s_fp_text.hits==2 && s_fp_text.misses==1 && !s_fp_bytecode_failures);
+    CHECK(kept_text(draw_control,0,NULL,1) && s_fp_text.bytes==kept_bytes());
+}
+static void failed_reference(const rsx_shader_key* key,u32 blend,int memory_only)
+{
+    ID3DBlob* original=rsx_shader_cache_get(&s_fp_bytecode,key,&s_fp_blob_ops);
+    CHECK(original && refs(original)==2 && refs(fresh_code)==1);
+    reader=open_reader(key,seed_path);
+    expected=fresh_code;draw(PLAIN,blend,0);
+    CHECK(!creates && owner_compiles==1 && s_fp_bytecode_compiles==1 && s_fp_bytecode_failures==1);
+    CHECK(!s_fp_text_code_compared && !s_fp_text_mismatches && !s_fp_text_submits);
+    CHECK(!s_d3d.vp_fp_store.count && !s_fp_text_generation && !shader_disk_stores);
+    CHECK(refs(fresh_code)==1 && empty_releases==(unsigned)(reference==EMPTY_REFERENCE));
+    CHECK(refs(original)==2 && rsx_shader_cache_tag(&s_fp_bytecode,key)==1);
+    if(reference==FAILED_REFERENCE)CHECK(diagnostic && diagnostic->lpVtbl->Release(diagnostic)==0);
+    CHECK(CloseHandle(reader));check_disk(key,fresh_code);cached(key,fresh_code);
+    CHECK(s_fp_text.count==1 && s_fp_text.bytes==kept_bytes());
+    CHECK(kept_text(draw_control,0,NULL,!memory_only));
+    reference=REFERENCE_OK;
+    draw(PLAIN,blend,0);draw(PLAIN,blend,0);
+    CHECK(creates==1 && owner_compiles==2 && s_fp_bytecode_compiles==2 && !worker_compiles);
+    CHECK(s_fp_text_compared==2u-memory_only && s_fp_text_code_compared==1 && !s_fp_text_mismatches);
+    CHECK(s_fp_bytecode_hits==2u*memory_only && s_fp_bytecode_failures==1);
+    CHECK(kept_text(draw_control,0,NULL,1) && original->lpVtbl->Release(original)==1);
+}
+static void patched(enum variant variant)
+{
+    static char source[RSX_SHADER_PREPARE_HLSL];strcpy(source,text);
+    if(variant==ALPHA)CHECK(rsx_fp_apply_alpha_test_buffered(source,sizeof source,0x201u)==1);
+    if(variant==SCALE)CHECK(rsx_fp_apply_unnorm_scale(source,sizeof source,4u,dims,0)==1);
+    if(variant==ALIAS)CHECK(rsx_texture_alias_apply(source,sizeof source,4u,remap,0,1)==1);
+    CHECK(strcmp(source,text));expected=compile_reference(source);
+    unsigned before=creates;LONG calls=owner_compiles;
+    draw(variant,0,0);
+    CHECK(creates==before+1 && owner_compiles==calls+1 && s_fp_text_submits==1);
+    rsx_shader_key key=key_for(source);cached(&key,expected);
+    CHECK(s_pso_sampler_mask==rsx_guest_sampler_mask(source));
+    expected->lpVtbl->Release(expected);
+}
+int main(int argc,char** argv)
+{
+    CHECK(argc==3);owner_thread=GetCurrentThreadId();
+    int off_locked=!strcmp(argv[2],"off-locked"),off_vs=!strcmp(argv[2],"off-vs");
+    fail_vs=off_vs || !strcmp(argv[2],"on-vs");
+    int off=off_locked || off_vs || !strcmp(argv[2],"off"),selection=!strcmp(argv[2],"selection");
+    int worker=!strcmp(argv[2],"worker"),renderer=!strcmp(argv[2],"draw");
+    int equal=!strcmp(argv[2],"equal"),verify_disk=!strcmp(argv[2],"verify-disk");
+    int memory=!strcmp(argv[2],"cold-memory"),prefetch=!strcmp(argv[2],"cold-prefetch");
+    int empty=!strcmp(argv[2],"cold-empty"),sentinel=!strcmp(argv[2],"sentinel");
+    int cold=memory || prefetch || empty || !strcmp(argv[2],"cold-disk");
+    int stale_code=!strcmp(argv[2],"stale-code"),memory_fail=!strcmp(argv[2],"verify-memory-fail");
+    int stale_mask=!strcmp(argv[2],"stale-mask");
+    stale=stale_code || stale_mask || !strcmp(argv[2],"stale-text");
+    if(memory_fail || !strcmp(argv[2],"verify-fail"))reference=FAILED_REFERENCE;
+    if(!strcmp(argv[2],"verify-missing"))reference=MISSING_REFERENCE;
+    if(!strcmp(argv[2],"verify-empty"))reference=EMPTY_REFERENCE;
+    int verify=cold || equal || verify_disk || stale || reference!=REFERENCE_OK || !strcmp(argv[2],"verify");
+    released=!strcmp(argv[2],"released");locked=!strcmp(argv[2],"locked");held=!strcmp(argv[2],"held");
+    int after_remove=released || locked || held;
+    late=!strcmp(argv[2],"late");reject_first=worker || renderer || late || after_remove || fail_vs || off_locked;
+    CHECK(off || selection || sentinel || verify || reject_first);
+    CHECK(SetEnvironmentVariableA("RSX_SHADER_DISK_CACHE",argv[1]));
+    CHECK(!_putenv_s("RSX_SHADER_PREPARE","1"));
+    CHECK(!_putenv_s("RSX_SHADER_CACHE_STATS","1") && !_putenv_s("RSX_FXC_THREADS","0"));
+    CHECK(!_putenv_s("RSX_FP_TEXT_STORE",off?"":verify?"verify":"1"));
+    CHECK(!_putenv_s("RSX_FP_DEPTH_EXPORT",sentinel?"1":""));
+    CHECK(!_putenv_s("FP_OFF","") && !_putenv_s("FP_ONE","") && !_putenv_s("FP_KILL","") && !_putenv_s("FP_FORCE",""));
+    CHECK(!_putenv_s("FP_DUMP","") && !_putenv_s("FP_PICK",""));
+    entered=CreateEventA(NULL,FALSE,FALSE,NULL);release_worker=CreateEventA(NULL,FALSE,FALSE,NULL);
+    CHECK(entered && release_worker);
+    u32 bytes=sampler(2);memcpy(s_fp_snap[0].bytes,code,bytes);
+    s_fp_snap[0].hash=rsx_fp_structural_hash_sized(code,bytes,0,&s_fp_snap[0].size);
+    CHECK(s_fp_snap[0].hash && s_fp_snap[0].size==bytes);
+    if(sentinel){
+        u32 constants=0;draw_control=0x44Eu;
+        CHECK(rsx_fp_decompile_buffered_ex(code,bytes,draw_control,0,text,sizeof text,&constants,&block)>0);
+        CHECK(strstr(text,"SV_DEPTH"));
+    }else renderer_text();
+    rsx_shader_key key=key_for(text);CHECK(rsx_guest_sampler_mask(text)==4u);
+    fresh_code=compile_reference(text);
+    disk_code=compile_reference(red);
+    CHECK(!same(fresh_code,disk_code->lpVtbl->GetBufferPointer(disk_code),disk_code->lpVtbl->GetBufferSize(disk_code)));
+    s_d3d.device=&device;s_d3d.off_rt[0].dxgi=DXGI_FORMAT_R8G8B8A8_UNORM;
+    CHECK(SUCCEEDED(D3DCreateBlob(16,&s_d3d.vp_vs_blob)));
+    shader_disk_ready();CHECK(s_shader_disk.enabled);
+    if(cold){
+        if(memory){
+            /* An ordinary entry need not have the disk tag. */
+            CHECK(rsx_shader_cache_put(&s_fp_bytecode,&key,disk_code,disk_code->lpVtbl->GetBufferSize(disk_code),&s_fp_blob_ops));
+        }else if(!empty)seed_disk(&key,disk_code);
+        if(prefetch){
+            draw(PLAIN,0,1);
+            CHECK(s_fp_text.count==1 && !s_fp_text.entries[0]->code_bytes && shader_disk_hits==1);
+            cached(&key,disk_code);
+        }else CHECK(!s_fp_text.count);
+    }else if(sentinel){
+        static char automatic[RSX_SHADER_PREPARE_HLSL];u32 constants=0;
+        CHECK(rsx_fp_decompile_buffered_ex(code,bytes,RSX_FP_CTRL_AUTO,0,automatic,sizeof automatic,&constants,&block)>0);
+        CHECK(!strstr(automatic,"SV_DEPTH"));
+        rsx_shader_key auto_key=key_for(automatic);
+        ID3DBlob* auto_code=compile_reference(automatic);
+        CHECK(!same(fresh_code,auto_code->lpVtbl->GetBufferPointer(auto_code),auto_code->lpVtbl->GetBufferSize(auto_code)));
+        seed_disk(&auto_key,auto_code);auto_code->lpVtbl->Release(auto_code);
+        CHECK(rsx_shader_prepare_fragment(code,bytes,RSX_FP_CTRL_AUTO,0,NULL));drain(1);
+        CHECK(s_shader_prepare.cached==1 && s_fp_text.count==1);
+    }else if(off_locked || off_vs){
+        seed_disk(&key,disk_code);
+        if(off_locked)reader=open_reader(&key,seed_path);
+    }else if(!off){
+        ID3DBlob* seed=equal || stale || reference!=REFERENCE_OK?fresh_code:disk_code;
+        seed_disk(&key,seed);
+        if(after_remove){
+            rsx_shader_key other=key_for(red);seed_disk(&other,disk_code);
+            reader=open_reader(&key,seed_path);
+            if(released)CHECK(CloseHandle(reader));
+        }
+        if(verify || late){
+            /* Prime ordinary memory before a held worker can make the draw wait. */
+            ID3DBlob *blob=NULL,*error=NULL;
+            CHECK(SUCCEEDED(fp_compile_cached(1,text,&blob,&error)) && blob && s_fp_disk_origin);
+            blob->lpVtbl->Release(blob);cached(&key,seed);
+        }
+        if(!renderer && !after_remove && !stale && !memory_fail){
+            CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));
+            if(late)CHECK(WaitForSingleObject(entered,10000)==WAIT_OBJECT_0);
+            else{
+                drain(1);CHECK(s_shader_prepare.cached==1 && s_fp_text.count==1);
+                CHECK(same(seed,s_fp_text.entries[0]->code,s_fp_text.entries[0]->code_bytes));
+            }
+        }
+    }
+    CHECK(!owner_compiles && !worker_compiles && !creates && !s_fp_text_submits && !s_fp_bytecode_compiles);
+    const u32 blend=1u|(2u<<1)|(1u<<6)|(2u<<11)|(1u<<16)|(1u<<21)|(1u<<24);
+    if(fail_vs){
+        joint_rejection(&key,off);
+    }else if(off_locked){
+        expected=disk_code;draw(PLAIN,0,0);
+        CHECK(creates==2 && owner_compiles==1 && !s_fp_text.count && CloseHandle(reader));
+        cached(&key,fresh_code);check_disk(&key,disk_code);
+    }else if(stale){
+        stale_draws(&key,blend,stale_code,stale_mask);
+    }else if(reference!=REFERENCE_OK){
+        failed_reference(&key,blend,memory_fail);
+    }else if(cold){
+        cold_draws(&key,blend,!empty);
+        CHECK(s_fp_text_compared==1u+prefetch);
+    }else if(sentinel){
+        expected=fresh_code;draw(PLAIN,0,0);
+        CHECK(s_fp_text.count==2 && kept_text(draw_control,0,NULL,1));
+        draw(PLAIN,blend,0);draw(PLAIN,0,0);
+        CHECK(creates==2 && owner_compiles==1 && s_fp_text_submits==1);
+        CHECK(rsx_shader_prepare_fragment(code,bytes,draw_control,0,NULL));drain(2);
+        CHECK(s_shader_prepare.cached==2);
+    }else if(off){
+        expected=fresh_code;draw(PLAIN,0,0);
+        CHECK(creates==1 && owner_compiles==1 && !s_fp_text.count && !s_fp_text_submits && s_fp_bytecode_compiles==1);
+    }else if(selection){
+        empty_caches(&key);expected=disk_code;draw(PLAIN,0,1);
+        CHECK(!creates && !s_fp_text_submits && !owner_compiles && !s_fp_bytecode.count);
+        draw(PLAIN,0,0);draw(PLAIN,0,0); /* PSO hits do not submit code again. */
+        CHECK(creates==1 && s_fp_text_submits==1 && !owner_compiles && !worker_compiles && !s_fp_bytecode.count);
+        patched(ALPHA);patched(SCALE);patched(ALIAS);
+        CHECK(creates==4 && s_fp_bytecode_compiles==3 && s_fp_text.count==1);
+        CHECK(same(disk_code,s_fp_text.entries[0]->code,s_fp_text.entries[0]->code_bytes));
+    }else if(verify){
+        expected=fresh_code;draw(PLAIN,0,0);
+        CHECK(creates==1 && owner_compiles==1 && !s_fp_text_submits && s_fp_bytecode_compiles==1);
+        CHECK(s_fp_text_compared==1 && s_fp_text_code_compared==1 && s_fp_text_mismatches==(unsigned)!equal);
+        if(!equal){
+            /* Evict only text for the memory hit. Also evict memory for the disk hit. */
+            CHECK(s_fp_text.count==1);
+            int corrected=same(fresh_code,s_fp_text.entries[0]->code,s_fp_text.entries[0]->code_bytes);
+            rsx_fp_text_drop(&s_fp_text,0);
+            if(verify_disk)rsx_shader_cache_clear(&s_fp_bytecode,&s_fp_blob_ops);
+            unsigned hits=shader_disk_hits;
+            draw(PLAIN,blend,0);
+            CHECK(s_fp_text_mismatches==1 && s_fp_text_compared==1);
+            CHECK(corrected && creates==2 && owner_compiles==2 && !worker_compiles && !s_fp_text_submits);
+            CHECK(shader_disk_hits==hits+(unsigned)verify_disk && s_fp_text_code_compared==2);
+            cached(&key,fresh_code);
+        }
+    }else{
+        expected=disk_code;draw(PLAIN,0,0);
+        CHECK(creates==2 && owner_compiles==1 && s_fp_text_submits==(unsigned)worker);
+        CHECK(s_fp_text.count==1 && same(fresh_code,s_fp_text.entries[0]->code,s_fp_text.entries[0]->code_bytes));
+        CHECK(s_fp_text.bytes==kept_bytes());cached(&key,fresh_code);
+        void* disk=NULL;size_t length=0;
+        if(held){
+            /* Both worker and retry failed to replace the locked file. */
+            CHECK(CloseHandle(reader) && GetFileAttributesW(seed_path)!=INVALID_FILE_ATTRIBUTES);
+            CHECK(!rsx_shader_disk_load(&s_shader_disk,&key,&disk,&length));
+            check_unrelated();seed_disk(&key,fresh_code);
+        }
+        CHECK(rsx_shader_disk_load(&s_shader_disk,&key,&disk,&length) && same(fresh_code,disk,length));free(disk);
+        empty_caches(&key);
+        draw(PLAIN,blend,0);
+        CHECK(creates==3 && owner_compiles==1 && worker_compiles==after_remove && s_fp_text_submits==1u+worker);
+        CHECK(s_d3d.vp_fp_store.count==2 && !s_fp_bytecode.count);
+        if(held)blocked_limit();
+    }
+    shader_prepare_finish();CloseHandle(entered);CloseHandle(release_worker);
+    rsx_shader_cache_clear(&s_fp_bytecode,&s_fp_blob_ops);
+    while(s_fp_text.count)rsx_fp_text_drop(&s_fp_text,0);
+    free(s_d3d.vp_fp_store.data);s_d3d.vp_vs_blob->lpVtbl->Release(s_d3d.vp_vs_blob);
+    disk_code->lpVtbl->Release(disk_code);fresh_code->lpVtbl->Release(fresh_code);
+    printf("PASS renderer %s creates=%u owner_compiles=%ld saved_submits=%llu\n",argv[2],creates,owner_compiles,s_fp_text_submits);
+    return 0;
+}
