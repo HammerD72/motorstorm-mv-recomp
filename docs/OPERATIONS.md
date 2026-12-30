@@ -2082,6 +2082,12 @@ keeps all 16 slots so the fallback pipelines can still draw. See
 on a helper thread. The default is off. `RSX_VERTEX_WORKER_SPIN` sets the
 number of idle polls before the helper sleeps (default 2000). It does not
 limit the renderer wait. See [Vertex helper thread](VENDOR.md#vertex-helper-thread).
+`--rsx-switch RSX_VERTEX_WORKER=<1..4>` converts the vertices of the larger
+array draws and the larger fills of the vertex cache on that many helper
+threads. The default is off. `RSX_VERTEX_WORKER_SPIN` sets the number of idle
+polls before the first helper sleeps (default 2000), and the others take an
+eighth of it. It does not limit the renderer wait. See
+[Vertex helper thread](VENDOR.md#vertex-helper-thread).
 
 `RSX_VP_RAW=1` turns on stage D0 of GPU-side vertex fetch. The default is
 off. An indexed strip or fan that passes the admission rule then also
