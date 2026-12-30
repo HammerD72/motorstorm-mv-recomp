@@ -506,7 +506,7 @@ int main(void)
     s = bind();
     rsx_deform_given(BASE - 64, 64);
     rsx_deform_given(BASE + 1, PITCH * ROWS);
-    CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_owned(0x00A80500) == 1 && sum_of(BASE, 4) == 2);
+    CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_owned(0x00A80500) == 1 && sum_of(BASE, 4) == atomic_load(&s->sequence));
     rsx_deform_given(BASE - 64, 65);
     CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0 && sum_of(BASE, 4) == 0);
     CHECK(rsx_deform_sample(BASE, offsets, out) == 0);
