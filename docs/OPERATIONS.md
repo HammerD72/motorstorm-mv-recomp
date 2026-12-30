@@ -1096,6 +1096,42 @@ values on one axis, not distances measured in a race.
 20, 30, 60 and 175 FPS and at uneven frame times, and compares the camera with the
 console.
 
+### Log of the race camera
+
+`python scripts/run.py --camera-log 1` (`MS_CAMERA_LOG=1`, off by default) writes one
+line to `native.err` for each picture of a race:
+
+```
+[camera] n=412 view=vehicle id=00F0C102 us=8123456 t1=8021 p=x,y,z v=x,y,z c=x,y,z f=x,y,z
+```
+
+| Field | Value |
+|---|---|
+| `n` | number of the camera update since the start of the game; an update without a vehicle counts and has no line |
+| `view` | `vehicle` (`UpdateCameraVehicle`, `0x216F1C`) or `fixed` (`UpdateFixedCamera`, `0x20E808`: the view from the vehicle) |
+| `id` | id of the vehicle in `GameVehicleSystem` |
+| `us` | clock of the host since the first line, in microseconds |
+| `t1` | step of the race (T1) for this picture, in microseconds; 0 in a pause |
+| `p`, `v` | place and speed of the body of the vehicle |
+| `c`, `f` | place and direction of the camera (`g_pCamera`) |
+
+The log needs a `--frame-time` build. It works with and without `--camera-follow-time 1`
+and reads guest memory only. It writes about 30 KB per second at 150 FPS: do not use it in
+a speed test.
+
+`python scripts/analysis/camera_report.py <native.err>...` measures how steadily the camera
+follows. It prints for each view the step, the distance to the vehicle, `jump` and `follow`:
+
+- `jump`: the vehicle jumps in the view. It is the change of the way from the camera to the
+  vehicle between two updates, less the mean of that change before and after it (root mean
+  square, in millimetres).
+- `follow`: what the vehicle moves in the view for each metre of extra way in an uneven step.
+  0: the camera takes the time of the race. 1: the camera takes the same step each time.
+
+A longer step holds a larger jump, so compare rides at about the same frame rate. `--speed`
+sets the least speed (12 m/s), `--window FROM TO` a part of the ride in seconds, and `--json`
+writes the numbers for a script. `scripts/check_camera_log.py` checks the lines and the report.
+
 ### Native vehicle batch verify
 
 `--vehicle-batch {0,verify}` enables shadow verification of standalone host
