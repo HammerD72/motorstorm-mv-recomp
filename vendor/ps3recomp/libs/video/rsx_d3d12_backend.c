@@ -261,7 +261,8 @@ typedef struct {
     u32                   off, w, h;   /* raw RSX offset + dims */
     u32                   dxgi;        /* DXGI_FORMAT of the resource */
     D3D12_RESOURCE_STATES st;          /* tracked resource state */
-    int                   used;        /* referenced this frame */
+    int                   used;        /* referenced by this batch */
+    u64                   last_batch;  /* last batch that used it (off_rt_batch_begin) */
     u32 cpu_address,cpu_pitch,cpu_format;
     u64 gpu_generation,cpu_generation;
     u64 gpu_fence;   /* RSX_FENCE_NONBLOCK=1: fence value that completes the last batch that wrote the surface */
@@ -6127,6 +6128,100 @@ static int off_rt_grow(void)
     return 0;
 }
 
+/* The render targets of earlier races stay in the pool. A frame is several
+ * batches (RSX_SUBMIT_DRAWS, CPU reads), and `used` holds for one batch only. A
+ * full pool that replaces the first target with used == 0 therefore replaces a
+ * target that the next batch needs: its picture is lost and it is made again,
+ * several times a frame (issue #551). The pool replaces the target that the
+ * longest time no batch used, and only when that is OFF_RT_KEEP_BATCHES or
+ * more batches ago. Else the pool grows.
+ * RSX_RT_POOL_MB=<MiB> (1024): a pool with that many bytes of targets replaces
+ * its oldest one instead, however young it is. A batch that uses the whole pool
+ * still gets a larger one.
+ * RSX_RT_POOL_LRU=0: the first target that this batch does not use, as before. */
+#define OFF_RT_KEEP_BATCHES 512u
+static u64 s_off_rt_batch = 1;
+static void off_rt_batch_begin(void)
+{
+    for (int i = 0; i < s_d3d.off_rt_cap; i++) {
+        if (s_d3d.off_rt[i].used) s_d3d.off_rt[i].last_batch = s_off_rt_batch;
+        s_d3d.off_rt[i].used = 0;
+    }
+    s_off_rt_batch++;
+}
+static int off_rt_pool_lru(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RSX_RT_POOL_LRU"); on = !(e && !strcmp(e, "0")); }
+    return on;
+}
+/* The bytes of the targets at the size of the game, without depth buffers and snapshots. */
+static u64 off_rt_pool_bytes(void)
+{
+    u64 bytes = 0;
+    for (int i = 0; i < s_d3d.off_rt_cap; i++) {
+        const OffRT* r = &s_d3d.off_rt[i];
+        const u32 bpp = r->dxgi == (u32)DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u :
+                        r->dxgi == (u32)DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : 4u;
+        if (r->res) bytes += (u64)r->w * r->h * bpp;
+    }
+    return bytes;
+}
+static u64 off_rt_pool_limit(void)
+{
+    static u64 mib = 0;
+    if (!mib) {
+        const char* e = getenv("RSX_RT_POOL_MB");
+        char* end = NULL;
+        mib = 1024;
+        if (e) {
+            const unsigned long value = strtoul(e, &end, 10);
+            if (*e >= '1' && *e <= '9' && !*end && value <= 65536ul) mib = value;
+            else fprintf(stderr, "[RTPOOL] RSX_RT_POOL_MB=%s is not 1 to 65536: %llu MiB\n", e, (unsigned long long)mib);
+        }
+    }
+    return mib << 20;
+}
+/* The target that the longest time no batch used, or -1: this batch uses all of them. */
+static int off_rt_oldest(void)
+{
+    int slot = -1;
+    for (int i = 0; i < s_d3d.off_rt_cap; i++) {
+        if (s_d3d.off_rt[i].used) continue;
+        if (!off_rt_pool_lru()) return i;
+        if (slot < 0 || s_d3d.off_rt[i].last_batch < s_d3d.off_rt[slot].last_batch) slot = i;
+    }
+    return slot;
+}
+/* The slot to replace in a full pool, or -1: grow. */
+static int off_rt_victim(void)
+{
+    static int full = 0;
+    const int slot = off_rt_oldest();
+    if (slot < 0 || !off_rt_pool_lru() ||
+        s_off_rt_batch - s_d3d.off_rt[slot].last_batch >= OFF_RT_KEEP_BATCHES) return slot;
+    if (off_rt_pool_bytes() < off_rt_pool_limit()) return -1;
+    if (!full)
+        fprintf(stderr, "[RTPOOL] %d targets have %llu MiB, the limit (RSX_RT_POOL_MB): recent targets are replaced\n",
+                s_d3d.off_rt_cap, (unsigned long long)(off_rt_pool_bytes() >> 20));
+    full = 1;
+    return slot;
+}
+/* One line for the replacements 1, 2, 4, 8 ..., and one for each growth. */
+static void off_rt_pool_log(u32 off, int slot)
+{
+    static u64 replaced = 0;
+    if (slot < 0) {
+        fprintf(stderr, "[RTPOOL] grew to %d targets for 0x%08X\n", s_d3d.off_rt_cap, off);
+        return;
+    }
+    replaced++;
+    if (!(replaced & (replaced - 1u)))
+        fprintf(stderr, "[RTPOOL] replaced=%llu: 0x%08X takes the slot of 0x%08X, unused for %llu batches\n",
+                (unsigned long long)replaced, off, s_d3d.off_rt[slot].off,
+                (unsigned long long)(s_off_rt_batch - s_d3d.off_rt[slot].last_batch));
+}
+
 /* The target of a slot goes. The caller waited for the GPU. What the target
  * still holds for guest memory lands first (cpu_surface_retire). */
 static void off_rt_drop(int slot)
@@ -6168,16 +6263,20 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
     } else {
         for (int i = 0; i < s_d3d.off_rt_cap; i++)
             if (!s_d3d.off_rt[i].res) { slot = i; break; }
-        if (slot < 0) {   /* evict an entry not used this frame */
-            for (int i = 0; i < s_d3d.off_rt_cap; i++)
-                if (!s_d3d.off_rt[i].used) { slot = i; break; }
-            if (slot < 0) {
-                slot = s_d3d.off_rt_cap;
-                if (off_rt_grow() < 0) {
+        if (slot < 0) {   /* the pool is full: replace a target or grow */
+            slot = off_rt_victim();
+            if (slot < 0 && off_rt_grow() < 0) {
+                slot = off_rt_oldest();   /* no larger pool */
+                if (slot < 0) {
                     fprintf(stderr, "[D3D12] Cannot allocate RT 0x%08X (pool=%d)\n",
                             off, s_d3d.off_rt_cap);
                     return -1;
                 }
+            }
+            off_rt_pool_log(off, slot);
+            if (slot < 0) {
+                for (int i = 0; i < s_d3d.off_rt_cap; i++)
+                    if (!s_d3d.off_rt[i].res) { slot = i; break; }
             } else {
                 wait_for_gpu_required();
                 off_rt_drop(slot);
@@ -6199,8 +6298,15 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
             D3D12_RESOURCE_STATE_COPY_DEST, &cv,
             &IID_ID3D12Resource, (void**)&r->res);
     off_rt_changed();
-    if (FAILED(created))
+    if (FAILED(created)) {
+        static u64 failed = 0;
+        failed++;
+        if (!(failed & (failed - 1u)))
+            fprintf(stderr, "[D3D12] no memory for RT 0x%08X %ux%u fmt=%u (0x%08lX, %llu so far): its draws are lost, the pool has %llu MiB\n",
+                    off, w, h, (unsigned)want_fmt, (unsigned long)created, (unsigned long long)failed,
+                    (unsigned long long)(off_rt_pool_bytes() >> 20));
         return -1;
+    }
     r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt;
     off_rt_changed();
     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -7874,7 +7980,7 @@ static void render_frame(void)
     /* Render-to-texture pre-pass: make sure an offscreen RT resource exists for
      * every non-display surface targeted this frame (so draws binding it as a
      * texture can resolve to it below, whatever the op order). */
-    for (int _i = 0; _i < s_d3d.off_rt_cap; _i++) s_d3d.off_rt[_i].used = 0;
+    off_rt_batch_begin();
     /* Pin every existing input and output before allocating any new target.
      * A later draw can still need a surface written in an earlier frame. */
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
