@@ -72,7 +72,7 @@ void pass(spu_context* ctx) {
     spu_ls_write128(ctx, ctx->gpr[1]._u32[0] + 32, ctx->gpr[73]);
     for (u32 group = 0; group < 4; ++group) {
         u128 value;
-        std::memcpy(&value, output + group * 4, 16);
+        std::memcpy(static_cast<void*>(&value), output + group * 4, 16);
         spu_ls_write128(ctx, ctx->gpr[69]._u32[0] + group * 16, value);
     }
     // r2 to r61 are the scratch of a pass. Three of them have a known meaning: the tangents of the last eight

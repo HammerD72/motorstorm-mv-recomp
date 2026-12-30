@@ -34,6 +34,7 @@ MUTANTS = (
     ("does not look at the table", 'if (std::memcmp(ctx->ls + table, ctx->ls + 0xfa50, 224)) return "sample permutation table";', "", "refused"),
     ("does not look at the code", 'if (!game_pcm_cubic_code_matches(ctx)) return "code/table identity";', "", "refused"),
     ("takes a sound that has begun", 'if (ctx->gpr[74]._u32[i]) return "loop entry";', "(void)i;", "refused"),
+    ("reads the option for every sound", "policy().statistics) return", 'std::getenv("SPU_INTERP_STATS")) return', "once"),
     ("compares nothing in the shadow mode", "if (std::memcmp(reference.get(), native.get(), sizeof(*ctx)) ||", "if (", "lies"),
 )
 
@@ -114,7 +115,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pcm-cubic-adapter-") as folder:
         build = Build(folder)
         program = build.program(ADAPTER, "production")
-        for mode in ("native", "refused", "shadow", "lies", "reference", "statistics"):
+        for mode in ("native", "refused", "once", "shadow", "lies", "reference", "statistics"):
             good, message = passes(program, mode)
             if not good:
                 raise SystemExit(f"{mode}: failed\n{message}")

@@ -32,9 +32,21 @@ void (*spu_lookup(std::uint32_t, int))(spu_context*);
 namespace {
 using namespace motorstorm::game;
 enum class Mode { reference, shadow, native };
+
+// A line of the log. The caller is lifted code: its float mode stays as it is.
+template <class... Values> void report(const char* format, Values... values) {
+    const auto csr = _mm_getcsr();
+    std::fprintf(stderr, format, values...);
+    _mm_setcsr(csr);
+}
+
 struct Policy {
     Mode mode = Mode::reference;
     bool cpu = supports_native_world_transforms();
+    // The statistics count lifted code. The option is read once: this adapter runs
+    // for every sound that plays, and getenv compares the name with each variable
+    // of the environment. That was a quarter of the time of a native call.
+    bool statistics = std::getenv("SPU_INTERP_STATS") != nullptr;
     std::atomic<unsigned long long> calls{0}, completed{0}, compared{0}, fallback{0};
     Policy() {
         const auto text = std::getenv("MS_NATIVE_PCM_CUBIC");
@@ -42,11 +54,14 @@ struct Policy {
         else if (!std::strcmp(text, "shadow")) mode = Mode::shadow;
         else if (!std::strcmp(text, "1")) mode = Mode::native;
         else throw std::invalid_argument("MS_NATIVE_PCM_CUBIC must be 0, shadow or 1");
-        std::fprintf(stderr, "[native-pcm] mode=%s cpu=%d\n", text ? text : "0", int(cpu));
+        report("[native-pcm] mode=%s cpu=%d\n", text ? text : "0", int(cpu));
     }
 };
 Policy& policy() { static Policy value; return value; }
 
+// The complete float state of the host, for the comparison of the shadow mode.
+// The native path does not need it: it uses no x87 state, and the resampler
+// restores the MXCSR of its caller.
 struct HostFpState {
     std::fenv_t environment;
     unsigned csr;
@@ -99,7 +114,7 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     if (ctx->interp_span_lo || ctx->interp_span_hi) return "interpreter scope";
     if (g_spu_ls_watch_n || g_spu_ls_probe || g_spu_smc_watch ||
         spu_native_owned_observed() || yz_lockstep_enabled() ||
-        std::getenv("SPU_INTERP_STATS")) return "execution observer";
+        policy().statistics) return "execution observer";
     if (!game_pcm_cubic_code_matches(ctx)) return "code/table identity";
     for (unsigned i = 0; i < 4; ++i) if (ctx->gpr[74]._u32[i]) return "loop entry";
     const auto stack = ctx->gpr[1]._u32[0], source = ctx->gpr[80]._u32[0];
@@ -170,15 +185,15 @@ void commit(spu_context* ctx, const Prepared& p) {
 }
 
 void execute(spu_context* ctx) {
-    const HostFpState incoming;
     auto& control = policy(); ++control.calls;
-    if (control.mode == Mode::reference) { incoming.restore(); game_original_pcm_cubic(ctx); return; }
+    if (control.mode == Mode::reference) { game_original_pcm_cubic(ctx); return; }
     thread_local Prepared prepared;
     if (const auto reason = prepare(ctx, prepared)) {
-        if (++control.fallback == 1) std::fprintf(stderr, "[native-pcm] fallback=%s\n", reason);
-        incoming.restore(); game_original_pcm_cubic(ctx); return;
+        if (++control.fallback == 1) report("[native-pcm] fallback=%s\n", reason);
+        game_original_pcm_cubic(ctx); return;
     }
     if (control.mode == Mode::shadow) {
+        const HostFpState incoming;
         auto reference = std::make_unique<spu_context>();
         auto native = std::make_unique<spu_context>();
         std::memcpy(reference.get(), ctx, sizeof(*ctx));
@@ -205,13 +220,11 @@ void execute(spu_context* ctx) {
         incoming.restore();
         commit(ctx, prepared);
         ++control.compared;
-    } else { incoming.restore(); commit(ctx, prepared); }
-    const HostFpState outgoing;
+    } else commit(ctx, prepared);
     const auto completed = ++control.completed;
     if (completed == 1 || completed % 4096 == 0)
-        std::fprintf(stderr, "[native-pcm] completed=%llu compared=%llu fallback=%llu\n",
+        report("[native-pcm] completed=%llu compared=%llu fallback=%llu\n",
             completed, control.compared.load(), control.fallback.load());
-    outgoing.restore();
 }
 } // namespace
 
