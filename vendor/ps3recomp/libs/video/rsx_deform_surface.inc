@@ -640,6 +640,7 @@ typedef struct DeformDrawFirst {
 
 typedef struct {
     double x, y;   /* window position in texels; texel (i, j) has its centre at (i + 0.5, j + 0.5) */
+    float  px, py; /* the same as the vertex stream has it: equal values are one place on each host */
     float  u, v, a;
     int    placed; /* 1: the position is finite, or not known */
 } DeformVertex;
@@ -1139,6 +1140,8 @@ static int deform_vertex(const rsx_state* st, u32 index, const float rect[4], De
     double x = rect[0] + ((double)p[0] + 1.0) * 0.5 * (double)rect[2];
     double y = rect[1] + (1.0 - (double)p[1]) * 0.5 * (double)rect[3];
     out->placed = x - x == 0.0 && y - y == 0.0;
+    out->px = p[0];
+    out->py = p[1];
     if (x - x != 0.0 || y - y != 0.0 || t[0] - t[0] != 0.0f || t[1] - t[1] != 0.0f
         || c[0] - c[0] != 0.0f)
         return 0;
@@ -1176,6 +1179,11 @@ static void deform_paint_note(RsxDeformSurface* s, u32 at, u32 dest, u32 brush, 
     p->ky = (int)floorf(v * (float)b->height);
 }
 
+static int deform_one_place(const DeformVertex* a, const DeformVertex* b)
+{
+    return a->px == b->px && a->py == b->py;
+}
+
 /* Paints one triangle with the top left rule of the host. clip is the
  * scissor: left, top, right, bottom. Right and bottom are outside. */
 static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* v0,
@@ -1183,8 +1191,9 @@ static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* 
                             const DeformBrush* brush, const RsxDeformOp* op, const int clip[4])
 {
     DeformVertex a = *v0, b = *v1, c = *v2, swap;
+    /* A stamp of a wheel that stands still. No host paints a texel for it. */
+    if (deform_one_place(&a, &b) || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;
     double area = deform_edge(&a, &b, c.x, c.y);
-    if (area == 0.0) return;
     if (area < 0.0) { swap = b; b = c; c = swap; area = -area; }
     /* Inside the triangle the three edge functions are positive. A pixel
      * centre on an edge is painted only when the edge is a top edge or a
@@ -1205,6 +1214,9 @@ static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* 
     if (minx <= maxx && miny <= maxy)
         rsx_paint_add(s->boxes, &s->box_count, RSX_PAINT_DRAW_BOXES,
                       rsx_paint_box_of(minx, miny, maxx, maxy, s->width, s->height));
+    /* A line here can be a thin triangle on a host that rounds a half step to
+     * the even one. So the box comes first. */
+    if (area == 0.0) return;
     int x0 = (int)ceil(minx - 0.5), x1 = (int)floor(maxx - 0.5);
     int y0 = (int)ceil(miny - 0.5), y1 = (int)floor(maxy - 0.5);
     int shadow = s->ops[0] != NULL;

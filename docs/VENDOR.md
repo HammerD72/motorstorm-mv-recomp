@@ -6563,8 +6563,12 @@ and it differs from the target only where something was drawn since.
 `rsx_deform_surface.inc` knows the place of each triangle of a paint draw,
 because it paints the same triangles into guest memory. It writes up to six
 boxes into the draw record (`paint_known`, `paint`), one texel larger on each
-side. `off_rt_painted` adds them to the list of the target, at most 16 boxes
-(`rsx_paint_boxes.h`), right after `cpu_surface_written` counts the write.
+side. A triangle that is a line for the painter has a box too: the painter
+rounds a half step of 1/256 texel up, a GPU rounds it to the even step, so the
+line can be a thin triangle there. Only a triangle with two corners in one
+place has none. `off_rt_painted` adds the boxes to the list of the target, at
+most 16 (`rsx_paint_boxes.h`), right after `cpu_surface_written` counts the
+write.
 `off_rt_snapshot_take` then copies one of three things:
 - nothing, when no write came since the last copy;
 - the boxes, when each write since then told its boxes (`paint_writes` is
@@ -6599,6 +6603,9 @@ detection without the program mask; unit use without the program mask; unit
 use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
+`check_rsx_vertex_continuation.py` compares the boxes of the records with the
+texels that the painter paints, and with those that a GPU paints for thin
+triangles.
 
 ## Cube textures rendered as six offscreen faces (#537)
 

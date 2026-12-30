@@ -118,6 +118,13 @@ BOX_MUTANTS = [
     ('texels of the GPU alone not told', '                boxes = 0;   /* the GPU covers texels, with a colour of its own */\n', '                ;\n',
      'a triangle that only the GPU paints is not in the boxes'),
     ('a later packet starts anew', '(!prior_vertices || known);', '1;', 'a later packet gives the record boxes again'),
+    ('width and height of the target swapped', 'maxy, s->width, s->height)', 'maxy, s->height, s->width)', 'a mark of a wide target is outside of the boxes'),
+    ('no box for a triangle that is a line for the painter', '    if (deform_one_place(&a, &b) || ',
+     '    if (deform_edge(&a, &b, c.x, c.y) == 0.0 || deform_one_place(&a, &b) || ', 'a texel of a thin triangle is outside of the boxes'),
+    ('a box for a stamp without a size', '    if (deform_one_place(&a, &b) || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;\n', '',
+     'a stamp without a size has a box'),
+    ('two corners in one place get a box', ' || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;', ') return;',
+     'a stamp without a size has a box'),
 ]
 
 
