@@ -61,7 +61,7 @@ BACKEND_MUTANTS = {
     'the color of the clear': ('color[i] = (float)texel[i] / 255.0f;', 'color[i] = (float)texel[3 - i] / 255.0f;'),
     'a float clear': ('for (unsigned i = 0; i < sizeof texel; i++) if (texel[i]) return 0;', ''),
     'old bytes in a new cube': ('for (int f = 0; f < 6; f++) rt_cube_copy(e, f, face[f]);', ''),
-    'no snapshot': ('s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list, r->snap, r->res);', ''),
+    'no snapshot': ('s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list, r->snap, r->res);', ';'),
 }
 
 
