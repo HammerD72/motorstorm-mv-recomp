@@ -85,9 +85,9 @@ int main(void) {
         for (unsigned depth = 0; depth < 2; ++depth) {
             D3D12DrawRecord record = {depth, 9, 1024, 256};
             ID3D12PipelineState* fallback = &objects[(depth ? 0 : 2) + !texture];
-            check(vp_select_draw_pso(&record, NULL) == fallback,
+            check(vp_select_draw_pso(&record, NULL, rsx_atlas_present(s_d3d.tex_ready, s_d3d.tex_skipped)) == fallback,
                   "missing or failed guest FP selects attachment-compatible fallback");
-            check(vp_select_draw_pso(&record, &objects[4]) == &objects[4],
+            check(vp_select_draw_pso(&record, &objects[4], rsx_atlas_present(s_d3d.tex_ready, s_d3d.tex_skipped)) == &objects[4],
                   "successfully compiled guest FP remains selected");
             production_draw(&record, NULL, &objects[!texture], 4);
             production_draw(&record, &objects[4], &objects[!texture], 4);
