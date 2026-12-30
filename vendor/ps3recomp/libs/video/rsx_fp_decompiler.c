@@ -351,6 +351,7 @@ typedef struct {
     int half;
     int negate;
     int abs;
+    int round;      /* a half register: this read rounds (RSX_FP_HALF_ROUND=0) */
     char swz[5];    /* e.g. "xyzw" */
 } Src;
 
@@ -362,6 +363,7 @@ static void decode_src(u32 w, int abs_bit, Src* s)
     s->half   = (w & FP_SRC_HALF) ? 1 : 0;
     s->negate = (w & FP_SRC_NEGATE) ? 1 : 0;
     s->abs    = abs_bit ? 1 : 0;
+    s->round  = 0;
     for (int i = 0; i < 4; i++)
         s->swz[i] = comp[(w >> (FP_SRC_SWZ_SHIFT + 2 * i)) & 3];
     s->swz[4] = '\0';
@@ -402,7 +404,8 @@ static void emit_src(const Src* s, u32 input_src, const float* k, int has_k,
 {
     char base[96];
     if (s->type == FP_REG_TYPE_TEMP) {
-        if (s->half) snprintf(base, sizeof(base), "h[%u]", s->index);
+        if (s->half) snprintf(base, sizeof(base),
+                              s->round ? "f16tof32(f32tof16(h[%u]))" : "h[%u]", s->index);
         else snprintf(base, sizeof(base), "asfloat(rb[%u])", s->index);
     } else if (s->type == FP_REG_TYPE_INPUT) {
         /* FOGC: the hardware hands a program the fog factor, not the raw
@@ -482,6 +485,42 @@ static int fp_depth_export_enabled(void)
     return enabled;
 }
 
+/* Half registers hold 16-bit floats. The translator keeps them as 32-bit
+ * floats, so each lane written to one is rounded with f32tof16 and f16tof32.
+ * In most programs of MotorStorm that is every third to second instruction
+ * that a graphics chip runs. RSX_FP_HALF_ROUND=0 keeps the extra bits:
+ *   - a write leaves the lane as it is computed;
+ *   - the packed view (rb, r) has the same 16 bits as before, so a program that
+ *     reads an R register from its halves gets the same value;
+ *   - where a small difference can become a large one, the read rounds as the
+ *     write did: a comparison, a fraction, a floor, a packed word, a condition
+ *     code.
+ * A lane past 65504 stays as it is, and a value below the smallest half does
+ * not become 0. Unset or 1: every program compiles as before. */
+static int fp_half_round_enabled(void)
+{
+    static FP_THREAD_LOCAL int enabled = -1;
+    if (enabled < 0) {
+        const char* e = getenv("RSX_FP_HALF_ROUND");
+        enabled = (e && strcmp(e, "0") == 0) ? 0 : 1;
+        if (!enabled)
+            fprintf(stderr, "[FPROUND] fragment programs keep the extra bits of half registers\n");
+    }
+    return enabled;
+}
+
+/* The operation can turn a small difference of its source into a large one. */
+static int fp_reads_exact_half(u32 opcode)
+{
+    switch (opcode) {
+    case OP_SLT: case OP_SGE: case OP_SLE: case OP_SGT: case OP_SNE: case OP_SEQ:
+    case OP_FRC: case OP_FLR: case OP_PK2H: case OP_UP4UB: case OP_DIVSQ: case OP_LIF:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* The four colour exports live at fixed register indices, one set per export
  * width: r0/r2/r3/r4 with 32-bit exports and h0/h4/h6/h8 with 16-bit ones
  * (rsx_commands.h, SHADER_CONTROL 0x40; RPCS3 FragmentProgramDecompiler's
@@ -511,15 +550,19 @@ static void emit_alias_lane(Out* o, u32 index, int half, char component, int raw
     const u32 ch = (u32)(strchr(lanes, component) - lanes);
     char line[600];
     if (half) {
+        if (fp_half_round_enabled()) {
+            snprintf(line, sizeof(line), "      h[%u].%c = f16tof32(f32tof16(h[%u].%c));\n",
+                     index, component, index, component);
+            out_puts(o, line);
+        }
         const u32 ri = index / 2;
         const char rc = lanes[(index & 1u) * 2 + ch / 2];
         const u32 shift = (ch & 1u) * 16;
         snprintf(line, sizeof(line),
-            "      h[%u].%c = f16tof32(f32tof16(h[%u].%c));\n"
             "      rb[%u].%c = (rb[%u].%c & 0x%08Xu) | "
             "((f32tof16(h[%u].%c) & 65535u) << %u);\n"
             "      r[%u].%c = asfloat(rb[%u].%c);\n",
-            index, component, index, component, ri, rc, ri, rc,
+            ri, rc, ri, rc,
             shift ? 0x0000ffffu : 0xffff0000u, index, component, shift, ri, rc, ri, rc);
     } else {
         const u32 hi = index * 2 + ch / 2;
@@ -671,6 +714,8 @@ static int rsx_fp_decompile_internal(
         decode_src(w1, w1 & FP_SRC0_ABS, &s0);
         decode_src(w2, w2 & FP_SRC1_ABS, &s1);
         decode_src(w3, w3 & FP_SRC2_ABS, &s2);
+        if (fp_reads_exact_half(opcode) && !fp_half_round_enabled())
+            s0.round = s1.round = s2.round = 1;
 
         /* Inline constant: any CONST source pulls the next 16 bytes as a
          * float4 literal and advances past it. */
@@ -1000,7 +1045,11 @@ static int rsx_fp_decompile_internal(
                 if (set_cond) {
                     /* CC receives the destination value (post-select), masked;
                      * for no-dest set_cond it receives the raw result. */
-                    if (has_dest)
+                    if (has_dest && dst_half && !fp_half_round_enabled())
+                        snprintf(buf, sizeof(buf),
+                                 "      cc%u.%s = f16tof32(f32tof16(h[%u].%s));\n",
+                                 cc_write, m, dst_idx, m);
+                    else if (has_dest)
                         snprintf(buf, sizeof(buf),
                                  "      cc%u.%s = %s[%u].%s;\n", cc_write, m, reg, dst_idx, m);
                     else
