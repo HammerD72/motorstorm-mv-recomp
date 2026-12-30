@@ -2432,6 +2432,27 @@ Unsupported geometry retains the interpreter. Set
 `MS_NATIVE_VISIBILITY_OCCLUDERS=0` to retain this stage for a same-executable
 comparison; the inherited selector is recorded with the other native options.
 
+`--native-occluders 1` (`MS_NATIVE_OCCLUDERS`, default `0`) runs two parts of
+each visibility job of a `--native-visibility-batch` build in native code. It is
+for builds that run the lifted jobs. The two leaves above serve the interpreter.
+
+- The occluder stage, `0x4C80` of SPU image 210. The lifted stage gets four
+  tables for each body with DMA commands and computes one value at a time. The
+  native stage reads them from main memory, computes four values at a time and
+  leaves the same bytes in the local store.
+- The test of each chosen occluder behind each other one, `0xF084` to `0xF337`.
+  The job does nothing with its result, so the native form goes past it.
+
+The first native run and each 65536th print
+`[native-occluders] completed=N fallbacks=N`. A run that the native stage does
+not take prints `[native-occluders] ORIGINAL fallback=N reason=<reason>` (the
+first 8, then each 4096) and runs lifted. With the reason `bodies or memory` a
+table of the list is unknown to the DMA code so far, or a count is outside of
+its limits. `--native-occluders shadow` runs the lifted parts, compares the
+whole local store with the native result and stops the process at a difference
+(`NATIVE_OCCLUDERS_SHADOW_MISMATCH`).
+`scripts/check_native_occluders.py` checks both parts with authored bodies.
+
 A profile may use a `kind: luminance_occupancy` secondary check for an animated
 preview, with explicit `luma_below`, `min_fraction` and `max_fraction` bounds.
 Every observed reference must qualify. The check cannot replace a primary
