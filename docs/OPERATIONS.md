@@ -488,6 +488,39 @@ the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
 one is one line of the table. Both belong to the menu boot group, so
 `--no-menu-boot` builds do not have the menu. Check: `scripts/check_pc_options.py`.
 
+### WRECKREATION: a race of the own choice
+
+`--wreckreation 1` (`MS_WRECKREATION=<file>`, off by default) adds the word
+WRECKREATION to the main menu, behind PLAY. It leads to a race against the AI
+drivers that the player puts together, without a ticket and without a result in
+the save:
+
+| Option | Values |
+|---|---|
+| TRACK | all eight |
+| TIME OF DAY | the 3 to 6 that the track has |
+| LAPS | 1 to 5 |
+| CLASSES | each vehicle class allowed or not, for the rivals and for the player. A class without driving lines on a track cannot be chosen there |
+| RIVALS MIN, RIVALS MAX | 1 to 14; the race draws a number between them, and the vehicles |
+| CATCH UP | ON: the rivals keep near the player, as in the festival. OFF: each drives at its own pace |
+| VEHICLE | each vehicle and each livery of an allowed class |
+
+Left and right choose a word, up and down change its value, and the accept button
+takes the next value or opens the list. A panel shows all choices. The choices are
+kept in `wreckreation.txt` in the userdata folder, one `key=value` per line. A line
+`seed=<number>` makes the draw the same after each start, for tests.
+
+The game still has a mode with this name, but nothing in it leads there: pages for
+options, class, vehicle, and loading, and the way back after a race.
+`src/motorstorm/pc_options_menu.cpp` puts the word into the menu and sends the event
+of that mode, `wreckreation_page.cpp` gives the options page its words, and
+`wreckreation_race.cpp` gives the race setup of the festival (`LoadGameState::SetupGame`)
+a race description and a start grid. `src/wreckreation.cpp` holds the rules between the
+options and the draw. A race never has more than 14 rivals and 12 different bodies: the
+game has places for 16 vehicles, and no race of the disc is heavier. All of it belongs to
+the menu boot group. A log line `[wreck] race on track ...` names each race. Checks:
+`scripts/check_wreckreation.py` and `scripts/check_wreckreation_pages.py`.
+
 ### Internal resolution and shadow maps
 
 `RSX_RES_SCALE=<n>` draws the picture with n times as many pixels in each

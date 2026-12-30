@@ -294,6 +294,7 @@ motorstorm_bind_world_transforms()
 add_executable(${PROJECT_NAME}
     src/main.cpp
     src/pc_options.cpp
+    src/wreckreation.cpp
     src/stubs.cpp
     src/motorstorm/spu_pm_services.cpp
     ${PS3RECOMP_SCAFFOLD}
