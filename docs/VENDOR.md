@@ -922,6 +922,38 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## Deformation brush compared with the guest bytes (#591)
+
+Game source commit: this branch. Not in the fork.
+
+The painter of the CPU deformation buffer kept its decoded brush by the texture
+words only (`deform_brush_get` in `libs/video/rsx_deform_surface.inc`). Another
+track can put another brush with the same words at the same address. The painter
+then stamped with the old brush until a draw used another texture, and the game
+read other ruts under the wheels than the GPU had painted.
+
+The brush now keeps the guest bytes that were decoded. Its first use in a frame
+compares them, and other bytes are decoded again. The comparison has the range
+of the decode: it follows the row pitch and ends at the last texel. An unmapped
+range reads as zeros, as in the decode.
+
+The note of the comparison is the number of the batch. `d3d12_present` sets the
+frame count of the backend to 0 about once a second, so a note on that count
+skips the comparison of a first use that lands on the count of the last note.
+
+`scripts/check_rsx_vertex_continuation.py` paints with two brushes at one
+address, counts the decodes and the comparisons, and covers a row pitch and
+Morton order. One case repeats the frame count of the last note. Seven broken
+versions fail. Not run in the game.
+
+The fork `robbe1912/ps3recomp` carries the vendor file on branch
+`review/ready90-lead`. Commit
+`ea004966fda2875f1247d348ddfa1917be0ba738` (the blob of the fix commit
+`2ed50e5f3e0ec04fd5764df4948af22b07379ca8`) holds
+`libs/video/rsx_deform_surface.inc` with the blob id
+`d94ebcdd01b3f90de9023b04072cc7ca796c9d46`, equal to the blob of the
+vendor file at the head of this branch.
+
 ## Deformation reads at the edge of the map (#346, #350)
 
 `rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
@@ -6759,6 +6791,53 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## New textures and targets in shared graphics heaps (RSX_HEAP_POOL)
+
+A committed D3D12 resource brings its own memory, and `CreateCommittedResource`
+waits until the driver mapped it for the graphics card. Measured alone on an
+RTX 4070 SUPER: 0.15 to 0.85 ms for a texture, 0.10 to 0.22 ms for its upload
+buffer, 0.003 to 0.011 ms for the same texture placed in an existing heap. The
+renderer creates these resources on the render thread, in the frame that uses
+them first. In MotorStorm that adds up at two places: the first frames of a race
+(several hundred textures and targets), and the first use of a mud map while the
+race runs (a B8 target of 4096 x 4096 is a host surface of 64 MiB, and its upload
+buffer alone took 52 ms).
+
+`RSX_HEAP_POOL=1` places them instead (`rsx_d3d12_heap_pool.inc`,
+`rsx_heap_map.h`). There are four classes of heaps, as resource heap tier 1
+asks: textures, colour targets, upload buffers and readback buffers. A heap has
+units of 64 KiB and a bit map of the free ones. The range of a resource goes back
+to its heap when the resource is destroyed: a private data interface of the
+resource carries it, so every existing `Release` stays as it is. A worker creates
+the next heap of a class in advance. What does not fit stays committed.
+
+A placed resource can hold old bytes where a committed one holds zeros. So the
+renderer records an aliasing barrier for it and writes every texel before the
+first use: the upload of a texture covers all of its levels, and a new target gets
+the guest bytes as before. A target whose guest bytes are all one value is now
+cleared on the card instead (`rsx_surface_uniform`, `RSX_RT_FILL_CLEAR=0` restores
+the upload). Most new targets of a race are such targets: the title cleared them,
+or they hold zeros.
+
+Measured on Coyote Rage (i7-12700K, RTX 4070 SUPER, four race starts each, warm
+caches): the first picture of the race takes 312 to 319 ms instead of 377 to 381,
+and the longest frame after it 37 to 40 ms instead of 45 to 48.
+
+The idea of shared heaps comes from sp00nznet/ps3recomp#931 by xuxinsss, which
+pools small block-compressed textures in eight heaps, and the shared upload memory
+from sp00nznet/ps3recomp#579 by rigaz29. The code is written for this renderer.
+
+[check_rsx_heap_pool.py](../scripts/check_rsx_heap_pool.py) runs the bit map
+against a plain model, and the pool on a D3D12 device (WARP, or the graphics card
+with `--hardware`) with the debug layer: contents after a range was used again,
+ranges that come back, whole heaps, the classes, a worker without memory and the
+shutdown. It also compiles the backend with changed copies.
+[check_rsx_surface_upload.py](../scripts/check_rsx_surface_upload.py),
+[check_rsx_rt_cube.py](../scripts/check_rsx_rt_cube.py),
+[check_rt_feedback_copy.py](../scripts/check_rt_feedback_copy.py) and
+[check_rsx_texture_gpu.py](../scripts/check_rsx_texture_gpu.py) cover the changed
+callers.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
@@ -7085,49 +7164,63 @@ adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
 
-## New textures and targets in shared graphics heaps (RSX_HEAP_POOL)
+## A guest store lands the pending bytes of its render target first (#572)
 
-A committed D3D12 resource brings its own memory, and `CreateCommittedResource`
-waits until the driver mapped it for the graphics card. Measured alone on an
-RTX 4070 SUPER: 0.15 to 0.85 ms for a texture, 0.10 to 0.22 ms for its upload
-buffer, 0.003 to 0.011 ms for the same texture placed in an existing heap. The
-renderer creates these resources on the render thread, in the frame that uses
-them first. In MotorStorm that adds up at two places: the first frames of a race
-(several hundred textures and targets), and the first use of a mud map while the
-race runs (a B8 target of 4096 x 4096 is a host surface of 64 MiB, and its upload
-buffer alone took 52 ms).
 
-`RSX_HEAP_POOL=1` places them instead (`rsx_d3d12_heap_pool.inc`,
-`rsx_heap_map.h`). There are four classes of heaps, as resource heap tier 1
-asks: textures, colour targets, upload buffers and readback buffers. A heap has
-units of 64 KiB and a bit map of the free ones. The range of a resource goes back
-to its heap when the resource is destroyed: a private data interface of the
-resource carries it, so every existing `Release` stays as it is. A worker creates
-the next heap of a class in advance. What does not fit stays committed.
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
 
-A placed resource can hold old bytes where a committed one holds zeros. So the
-renderer records an aliasing barrier for it and writes every texel before the
-first use: the upload of a texture covers all of its levels, and a new target gets
-the guest bytes as before. A target whose guest bytes are all one value is now
-cleared on the card instead (`rsx_surface_uniform`, `RSX_RT_FILL_CLEAR=0` restores
-the upload). Most new targets of a race are such targets: the title cleared them,
-or they hold zeros.
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
 
-Measured on Coyote Rage (i7-12700K, RTX 4070 SUPER, four race starts each, warm
-caches): the first picture of the race takes 312 to 319 ms instead of 377 to 381,
-and the longest frame after it 37 to 40 ms instead of 45 to 48.
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
 
-The idea of shared heaps comes from sp00nznet/ps3recomp#931 by xuxinsss, which
-pools small block-compressed textures in eight heaps, and the shared upload memory
-from sp00nznet/ps3recomp#579 by rigaz29. The code is written for this renderer.
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
 
-[check_rsx_heap_pool.py](../scripts/check_rsx_heap_pool.py) runs the bit map
-against a plain model, and the pool on a D3D12 device (WARP, or the graphics card
-with `--hardware`) with the debug layer: contents after a range was used again,
-ranges that come back, whole heaps, the classes, a worker without memory and the
-shutdown. It also compiles the backend with changed copies.
-[check_rsx_surface_upload.py](../scripts/check_rsx_surface_upload.py),
-[check_rsx_rt_cube.py](../scripts/check_rsx_rt_cube.py),
-[check_rt_feedback_copy.py](../scripts/check_rt_feedback_copy.py) and
-[check_rsx_texture_gpu.py](../scripts/check_rsx_texture_gpu.py) cover the changed
-callers.
+## Display draws and free memory no longer stop the guest after a race (#576)
+
+Game source commit: this branch. After a race the vehicle selection screen ran
+at 50 to 65 fps instead of 175, and the menu video was slow. Two causes, both
+in `rsx_cpu_surface.inc`:
+
+- A recorded draw to a display buffer has no row count, and 0 rows meant "can
+  be anywhere". Each frame ends with such draws, so every guest access of
+  marked memory waited for the renderer. `cpu_surface_recorded_height` now
+  takes the rows from the surface clip, in samples. An unknown layout stays
+  unknown. A store whose check met a change of the surface table checks again,
+  up to 8 times, before it waits.
+- An access of memory that is still marked, but that no surface uses, took the
+  queue each time. Each client thread now keeps the last range that the table
+  proved free, one for loads and one for stores, with the version of the table.
+  A change of the table or a recorded draw ends the range.
+
+The fork `robbe1912/ps3recomp` carries the two vendor files on branch
+`review/ready89-576-lead`. Commit
+`b11c23575e154b0aef918407027462d77c80c696` holds `libs/video/rsx_cpu_surface.inc`
+with the blob id `5276467f289fc79b125c953c17262e340a707ee3` and
+`libs/video/rsx_d3d12_backend.c` with the blob id
+`46198c71ff0f7318610ebedb489b1f32948fd4f5`, equal to the blobs of the game
+files on this branch.
+
+No switch. The checks are `check_cpu_surface_display_rows.py` and
+`check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
+the vehicle selection screen after a race runs at 175 fps.
