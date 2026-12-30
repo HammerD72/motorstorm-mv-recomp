@@ -452,6 +452,79 @@ to a sample comes before the three products and not after them. A product below
 2^-126 is zero in the guest, and with the scale after it another product would
 be zero. That shows in the samples of positions below 2^-55.
 
+## Fourier transforms of the sound mixer
+
+The sound mixer (SPU image `spu_0000_at_00EDE500`) changes its buses between sound and
+spectrum with two transforms of 1024 points: forward at LS `0x6E40`, inverse at LS
+`0x6450`. The inverse one either adds the overlap buffer of the last round or divides the
+result by the window. The master bus needs 8 inverse transforms for each 512 samples. The
+other buses and the voices need more.
+
+[mixer_transform.cpp](../src/motorstorm/mixer_transform.cpp) holds both transforms with
+AVX2 and FMA. Each value goes through the operations of the program in the same order and
+with the same rounding, so each result has the same bits. Only the walk through the data
+differs: the exchange of the columns, a loop of its own in the program, is part of the
+last stage. An input of zeros gives zeros, so a silent channel needs no stage.
+
+[mixer_transform_adapter.cpp](../src/motorstorm/mixer_transform_adapter.cpp) connects them
+with the program. A native transform leaves the state that the lifted code leaves: the
+output, both work arrays, the two array pointers, the stack words, the flag word that the
+last channel of a voice clears, and all 128 registers. Nothing in the program computes with
+the scratch registers after a transform. But its debug print stores them on the stack, so
+they are written too.
+
+The factors, the window and the order of the columns come from the local store. The program
+computes them when it starts. The adapter reads them at the first transform of a context and
+compares them, the code and the constants again at every 64th call, which is about one time
+per round. Other tables are read again.
+
+The lifted code runs instead, and gets the state of the call unchanged, when
+
+- the processor or the operating system lacks AVX2 or FMA;
+- the context was halted or waits for a channel, is inside an interrupt, or has a pending interrupt or
+  jump;
+- the code, the constants or the tables are not those that the native form is made for;
+- a buffer is not at a multiple of 16, leaves the local store, or touches another buffer,
+  the stack frame, the constants or the tables;
+- an input value is 2^63 or more. The SPU has a wider range of numbers than the host;
+- a watch, a probe, an observer or the lockstep gate follows the lifted code.
+
+An interrupt that arrives during a native transform is taken at the next jump of the lifted
+code, about a microsecond later.
+
+Build with `--native-pcm-cubic`. The option binds the resampler above and the two transforms,
+each with its own switch. `MS_NATIVE_MIXER_TRANSFORMS` is read once:
+
+- `0` or absent: the lifted code (default).
+- `shadow`: both forms run on copies of the context and all of it is compared. A difference
+  prints `NATIVE_MIXER_ERROR` with the place and both values, and ends the program. Then the
+  native form runs on the context itself.
+- `1`: the native form.
+
+`scripts/run.py` has no flag for it: set the variable in the environment of the run. With
+`shadow` or `1` the first transform prints `[native-mixer] mode=1 cpu=1`. The line
+`[native-mixer] calls=<n> forward=<n> inverse=<n> inverse_window=<n> silent=<n> compared=<n>
+original=<n>` follows at the first call and at every 65,536th, about every ten seconds.
+`original` counts the calls that went to the lifted code. Each new reason for that prints
+`[native-mixer] lifted code at call <n>: <reason>`, 16 lines at most.
+
+Check: `python scripts/check_mixer_transform.py`. It compares the transforms with a plain form
+that uses integer arithmetic only, runs the adapter against a stand-in for the lifted code, and
+rejects faulty copies of both files. No game file is needed.
+
+Compared with the lifted code outside of the repository: 136,000 native and 68,000 shadow calls
+from the six places where the program calls a transform, with random inputs, registers and stack
+places. The whole context was equal each time. Time per call on an i7-12700K, with the adapter,
+in a build without a profile:
+
+| Transform | Lifted | Native | Native, silent input |
+| --- | --- | --- | --- |
+| Forward | 12.4 us | 0.60 us | 0.12 us |
+| Inverse, with the overlap buffer | 13.9 us | 0.69 us | 0.17 us |
+| Inverse, divided by the window | 39.9 us | 0.82 us | 0.14 us |
+
+No race has run with it yet, and nothing was measured on a Steam Deck.
+
 ## Particle threshold scan (#204, acceptance pending)
 
 The guarded threshold operation under [#155](https://github.com/robbe1912/motorstorm-mv-recomp/issues/155)

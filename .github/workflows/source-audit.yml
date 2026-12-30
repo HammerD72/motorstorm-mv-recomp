@@ -237,6 +237,8 @@ jobs:
         run: python scripts/check_pcm_cubic.py
       - name: Adapter of the native PCM resampler on random contexts
         run: python scripts/check_pcm_cubic_adapter.py
+      - name: Native transforms of the sound mixer, plain integer form and faulty copies
+        run: python scripts/check_mixer_transform.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
@@ -936,6 +938,8 @@ jobs:
         run: python scripts/check_native_vehicle_batch.py
       - name: Native BindAutoParams binding, fixture and negative controls
         run: python scripts/check_native_bind_auto.py
+      - name: Native transforms of the sound mixer, plain integer form and faulty copies
+        run: python scripts/check_mixer_transform.py
       - name: SPURS marker wake on a job commit, fallback and launcher
         run: python scripts/check_spurs_marker_wake.py
       - name: SPURS marker wake filter, concurrent signaler and launcher

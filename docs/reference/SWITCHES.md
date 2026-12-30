@@ -219,7 +219,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-particle-kernel` | flag | scripts/native_game_binding.py | `Bind the verified native particle command kernel of SPU image 213` | `docs/OPERATIONS.md` |
 | `--native-particle-random` | flag | scripts/project.py | `Build the native random generator of SPU job image 213 (default off)` | `docs/OPERATIONS.md` |
 | `--native-particle-thresholds` | flag | scripts/project.py | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` | `docs/NATIVE_GAME.md` |
-| `--native-pcm-cubic` | flag | scripts/project.py | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` | `docs/NATIVE_GAME.md` |
+| `--native-pcm-cubic` | flag | scripts/project.py | `Bind verified PCM cubic DSP and the Fourier transforms of the sound mixer (default off; explicit runtime reference/shadow/native modes)` | `docs/NATIVE_GAME.md` |
 | `--native-policy-pass` | flag | scripts/run.py | `Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
 | `--native-pvs` | flag | scripts/native_game_binding.py | `Bind the native kernel of the PVS job main of SPU image 210` | `docs/OPERATIONS.md` |
 | `--native-vehicle-batch` | flag | scripts/native_game_binding.py | `Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture` | `docs/NATIVE_GAME.md` |
@@ -238,7 +238,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-native-particle-kernel` | flag | scripts/project.py | `Build the verified native particle command kernel of SPU image 213 (default off)` |  |
 | `--no-native-particle-random` | flag | scripts/project.py | `Build the native random generator of SPU job image 213 (default off)` |  |
 | `--no-native-particle-thresholds` | flag | scripts/project.py | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` |  |
-| `--no-native-pcm-cubic` | flag | scripts/project.py | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` |  |
+| `--no-native-pcm-cubic` | flag | scripts/project.py | `Bind verified PCM cubic DSP and the Fourier transforms of the sound mixer (default off; explicit runtime reference/shadow/native modes)` |  |
 | `--no-native-pvs` | flag | scripts/project.py | `Build the native kernel of the PVS job main of SPU image 210 (default off)` |  |
 | `--no-native-vehicle-update` | flag | scripts/project.py | `Build the verified native vehicle update kernel of SPU image 219 (default off)` |  |
 | `--no-native-visibility` | flag | scripts/project.py | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
@@ -266,7 +266,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--particle-collisions` | flag | scripts/native_game_binding.py | `Bind the verified particle-box collision loop of SPU image 213` |  |
 | `--particle-random` | flag | scripts/native_game_binding.py | `Bind the verified particle random generator of SPU image 213` |  |
 | `--pc-options` | flag | scripts/run.py | `1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0\|1 and --fps-limit N win over them (default 0)` | `docs/OPERATIONS.md` |
-| `--pcm-cubic` | flag | scripts/native_game_binding.py |  |  |
+| `--pcm-cubic` | flag | scripts/native_game_binding.py | `Bind the resampler and the Fourier transforms of the sound mixer` |  |
 | `--pdb-sha` | flag | scripts/analyze_native_stacks.py |  |  |
 | `--pgo-generate` | flag | scripts/project.py | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
 | `--pgo-use` | flag | scripts/project.py | `Profile-guided optimization, use step: optimize with DIR/default.profdata, the llvm-profdata merge of the raw profiles of a --pgo-generate run (default off)` | `docs/BUILDING.md` |
@@ -309,7 +309,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--rider-lean-time` | flag | scripts/run.py | `1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
 | `--roi` | flag | scripts/native_pad.py | `x,y,width,height of observed text` |  |
-| `--rounds` | flag | scripts/check_ppu_vmx_float.py |  |  |
+| `--rounds` | flag | scripts/check_mixer_transform.py | `Rounds of the first fixture, four transforms each (default 1000)` |  |
 | `--rsx-switch` | flag | scripts/run.py | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
 | `--run` | flag | scripts/native_pad.py |  |  |
 | `--runs` | flag | scripts/check_spu_dma_fast.py | `comma list of run names` |  |
@@ -606,6 +606,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp |  | `docs/BUILDING.md` |
 | `MS_NATIVE_MEMORY_COPY_PROFILE` | env | src/motorstorm/memory_copy.cpp |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_MIXER_TRANSFORMS` | env | src/motorstorm/mixer_transform_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_OCCLUDERS` | env | src/motorstorm/visibility_occluders_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_COLLISIONS` | env | src/motorstorm/particle_box_collision_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_KERNEL` | env | src/motorstorm/particle_kernel_adapter.cpp |  | `docs/OPERATIONS.md` |

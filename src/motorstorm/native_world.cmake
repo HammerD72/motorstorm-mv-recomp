@@ -338,7 +338,11 @@ function(motorstorm_configure_world_transforms target)
         set(pcm_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/pcm_cubic_adapter.cpp")
         list(APPEND baseline_sources "${pcm_adapter}" "${cpu}")
         list(APPEND math_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/pcm_cubic.cpp")
-        set_source_files_properties("${pcm_adapter}" PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+        # The Fourier transforms belong to the same program, the sound mixer.
+        set(mixer_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform_adapter.cpp")
+        list(APPEND baseline_sources "${mixer_adapter}")
+        list(APPEND math_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform.cpp")
+        set_source_files_properties("${pcm_adapter}" "${mixer_adapter}" PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
     endif()
     if(PORT_NATIVE_VEHICLE_UPDATE OR PORT_NATIVE_VEHICLE_BATCH)
         set(vehicle_kernel "${MOTORSTORM_NATIVE_SOURCE_DIR}/vehicle_update.c")
@@ -415,8 +419,9 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_NATIVE_PCM_CUBIC AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # clang-cl forwards /clang flags after driver /O flags. Override the
-        # checked build's forwarded O1 for these two handwritten DSP units.
+        # checked build's forwarded O1 for these four handwritten DSP units.
         set_property(SOURCE "${pcm_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/pcm_cubic.cpp"
+            "${mixer_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform.cpp"
             APPEND PROPERTY COMPILE_OPTIONS "/clang:-O2")
     endif()
     if(PORT_NATIVE_VISIBILITY AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
