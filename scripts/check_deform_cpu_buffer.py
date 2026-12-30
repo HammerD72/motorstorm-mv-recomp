@@ -384,11 +384,11 @@ int main(void)
     CHECK(rsx_deform_sample(BASE + PITCH, offsets, out) == 0);     /* the old record holds the address too */
     deform_records_replaced(&s_deform_surface[1]);
     CHECK(rsx_deform_owned(0x00A80500) == 0 && rsx_deform_owned(0x00AA1580) == 1);
-    /* Only the sequence says that the record is empty. The binding, the GPU
-     * surface and the size stay. */
+    /* The sequence says that the record is empty. The binding and the size
+     * stay, and it names no GPU surface. */
     CHECK(atomic_load(&s_deform_surface[0].sequence) == 0);
     CHECK(s_deform_surface[0].guest_address == BASE && s_deform_surface[0].mip_address == MIP
-          && s_deform_surface[0].level == (const void*)1 && s_deform_surface[0].pitch == PITCH
+          && s_deform_surface[0].level == NULL && s_deform_surface[0].pitch == PITCH
           && s_deform_surface[0].width == PITCH && s_deform_surface[0].height == ROWS
           && s_deform_surface[0].mip_width == PITCH / 2);
     CHECK(rsx_deform_sample(BASE + PITCH, offsets, out) == 4 && out[0] == memory[BASE + PITCH]);
