@@ -6862,6 +6862,21 @@ one executable, no present limit, 16 v 16 races: the frame clock thread uses
 7.43 -> 7.10 ms CPU a frame (-0.33 ms, p = 0.0009, race HUD+60..90 s). The
 frame rate over HUD+0..90 s is +1.59 +/- 0.82 fps, p = 0.06.
 
+## Long non-indexed strips draw as strips (#573)
+
+Game source commit: this branch. `rsx_d3d12_backend.c` gains
+`RSX_STRIP_NATIVE=1` (off by default). A non-indexed TRIANGLE_STRIP of
+`RSX_STRIP_NATIVE_MIN` (8) or more vertices keeps its vertices: the record has
+the strip topology and `count` vertices in place of `(count - 2) * 3`. The
+vertex cache stores such a strip as its own kind. The replay sets the topology
+when it changes between records. A D3D12 strip gives each triangle the same
+vertices in the same order as the expanded list. A strip record never joins a
+TRIANGLES continuation.
+
+`scripts/check_rsx_strip_native.py` draws a scene of strips, a fan and a list
+headless with the switch off and on, with and without the vertex cache, and
+compares the pixels. It rejects 5 mutants.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
