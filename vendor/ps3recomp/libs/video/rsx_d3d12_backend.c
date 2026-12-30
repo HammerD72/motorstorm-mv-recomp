@@ -11513,19 +11513,6 @@ static const rsx_vp_raw_upload* upload_strip_vp_raw(const rsx_state* state, u32 
     return &upload;
 }
 
-/* RSX_STRIP_NATIVE=1: a non-indexed TRIANGLE_STRIP of RSX_STRIP_NATIVE_MIN or
- * more vertices keeps its vertices as a strip record: each vertex is stored
- * once and the GPU assembles the triangles. A D3D12 strip gives triangle i the
- * vertices of the expanded list in the same order: (i, i+1, i+2) for an even i,
- * (i, i+2, i+1) for an odd i. A shorter strip stays an expanded list. Off by
- * default. */
-#define RSX_STRIP_NATIVE_MIN 8u
-static int strip_native_on(void)
-{
-    const char* value = rsx_env_once("RSX_STRIP_NATIVE");
-    return value && value[0] == '1' && !value[1];
-}
-
 /* The texture units of the new record: the 16 units of the current state,
  * and tex_rt at -1 (no target). The loop that the three record sites of
  * main ran inline, in one place (the draw merge compares the whole array). */
@@ -11544,6 +11531,19 @@ static void record_tex_copy(D3D12DrawRecord* dr)
         dr->tex[_u].set = s_d3d.cur_texs[_u].set;
         dr->tex_rt[_u]  = -1;
     }
+}
+
+/* RSX_STRIP_NATIVE=1: a non-indexed TRIANGLE_STRIP of RSX_STRIP_NATIVE_MIN or
+ * more vertices keeps its vertices as a strip record: each vertex is stored
+ * once and the GPU assembles the triangles. A D3D12 strip gives triangle i the
+ * vertices of the expanded list in the same order: (i, i+1, i+2) for an even i,
+ * (i, i+2, i+1) for an odd i. A shorter strip stays an expanded list. Off by
+ * default. */
+#define RSX_STRIP_NATIVE_MIN 8u
+static int strip_native_on(void)
+{
+    const char* value = rsx_env_once("RSX_STRIP_NATIVE");
+    return value && value[0] == '1' && !value[1];
 }
 
 /* A compatible TRIANGLES continuation consumes no new record slot. Decide
