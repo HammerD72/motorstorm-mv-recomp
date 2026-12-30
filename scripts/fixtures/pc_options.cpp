@@ -2,6 +2,7 @@
 // No game data. The row of words has the memory layout of evo::HorizontalSlideMenu; each stand-in of
 // a game function does what the function does with it.
 #include "ppu_recomp.h"
+#include "motorstorm/hud_place.h"
 #include "pc_options.h"
 
 #include <algorithm>
@@ -120,7 +121,7 @@ std::string content(const char* path) {
 const char* variable(const char* name) { const char* v = std::getenv(name); return v ? v : "unset"; }
 const char* const GAME = "PLAY(Race now)|ONLINE-|EXTRAS|SETUP(A help text of more than fifteen letters)";
 // The row of the options: the first two as given, the others at their presets.
-const std::string kWindow = "|DISPLAY MODE WINDOWED|ASPECT RATIO 16:9", kWindowFile = "display_mode=windowed\naspect_ratio=16:9\n";
+const std::string kWindow = "|DISPLAY MODE WINDOWED|ASPECT RATIO 16:9|HUD MIDDLE", kWindowFile = "display_mode=windowed\naspect_ratio=16:9\nhud=middle\n";
 std::string row_of(const char* first) { return std::string(first) + "|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING OFF" + kWindow; }
 std::string file_of(const char* first) { return std::string(first) + "resolution=1\nshadows=1\nanti_aliasing=0\n" + kWindowFile; }
 }  // namespace
@@ -193,6 +194,7 @@ static void off() {
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "unset") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "unset"));
     CHECK(!std::strcmp(variable("RSX_POST_AA"), "unset"));
     CHECK(!std::strcmp(variable("RSX_DISPLAY_MODE"), "unset") && !std::strcmp(variable("RSX_ASPECT"), "unset"));
+    CHECK(!std::strcmp(variable("MS_HUD_PLACE"), "unset"));
     enter(); update();
     CHECK(words(ROW) == GAME && original_updates == 1);
     CHECK(event(4) == 0x30 && original_events == 1 && get(STATE + CHOICE) == 0x28);
@@ -206,6 +208,7 @@ static void menu(const char* file) {
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "1") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
     CHECK(!std::strcmp(variable("RSX_POST_AA"), "0"));
     CHECK(!std::strcmp(variable("RSX_DISPLAY_MODE"), "windowed") && !std::strcmp(variable("RSX_ASPECT"), "16:9"));
+    CHECK(!std::strcmp(variable("MS_HUD_PLACE"), "middle") && !hud_place::edges());
     enter();
     CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS");
     update();
@@ -265,22 +268,29 @@ static void menu(const char* file) {
     event(4);
     CHECK(scales.back() == "mode windowed");
     event(0); event(4); event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING OFF|DISPLAY MODE WINDOWED|ASPECT RATIO 32:9");
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING OFF|DISPLAY MODE WINDOWED|ASPECT RATIO 32:9|HUD MIDDLE");
     CHECK(scales.back() == "shape 32:9" && scales[scales.size() - 2] == "shape 21:9");
-    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\nanti_aliasing=0\ndisplay_mode=windowed\naspect_ratio=32:9\n");
+    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\nanti_aliasing=0\ndisplay_mode=windowed\naspect_ratio=32:9\nhud=middle\n");
     event(4); event(4); event(4);
     CHECK(scales.back() == "shape 16:9" && scales[scales.size() - 2] == "shape 16:10" && scales[scales.size() - 3] == "shape 4:3");
+    // The place of the HUD.
+    event(0); event(4);
+    CHECK(get(ROW + SELECTED) == 7 && hud_place::edges() && scales.back() == "shape 16:9");
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING OFF|DISPLAY MODE WINDOWED|ASPECT RATIO 16:9|HUD EDGES");
+    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\nanti_aliasing=0\ndisplay_mode=windowed\naspect_ratio=16:9\nhud=edges\n");
+    event(4);
+    CHECK(!hud_place::edges());
     CHECK(event(4, OTHER) == 0x30 && get(OTHER + CHOICE) == 0x28);     // the other menu is not ours
     CHECK(event(1) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
     // Back: the same words, help texts and states, on our word.
     CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS" && get(ROW + SELECTED) == 4 && appears == 2);
-    CHECK(sounds.back() == 2 && sounds.size() == 28);
+    CHECK(sounds.back() == 2 && sounds.size() == 30);
     update();
     CHECK(original_updates == 2 && base_updates == 1);
     const int before = original_events;
     event(0x3F);
     CHECK(get(ROW + SELECTED) == 3 && event(4) == 0x30 && get(STATE + CHOICE) == 0x28 && original_events == before + 2);
-    CHECK(sounds.size() == 28);
+    CHECK(sounds.size() == 30);
     // Out of the menu with the options open, and in again.
     put(STATE + CHOICE, 0xFFFFFFFFu);
     put(ROW + SELECTED, 4);
@@ -305,7 +315,8 @@ static void file_state() {
     put(ROW + SELECTED, 4);
     event(4);
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "1.5") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 120|RESOLUTION 1080|SHADOWS NORMAL|ANTI-ALIASING OFF|DISPLAY MODE WINDOWED|ASPECT RATIO 21:9");
+    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 120|RESOLUTION 1080|SHADOWS NORMAL|ANTI-ALIASING OFF|DISPLAY MODE WINDOWED|ASPECT RATIO 21:9|HUD EDGES");
+    CHECK(!std::strcmp(variable("MS_HUD_PLACE"), "edges") && hud_place::edges());
     CHECK(syncs.empty() && limits.empty() && scales.empty());
 }
 

@@ -1,5 +1,6 @@
 // The flat layer of an authored game for src/motorstorm/picture_shape.cpp. No game data: each stand-in of a game
 // function does with the points what the function does with them.
+#include "motorstorm/hud_place.h"
 #include "ppu_recomp.h"
 
 #include <algorithm>
@@ -16,6 +17,8 @@ void motorstorm_prim2d_scissor(ppu_context*);
 void motorstorm_prim2d_corners(ppu_context*);
 void motorstorm_scene_object(ppu_context*);
 void motorstorm_scene_text(ppu_context*);
+void motorstorm_hud_parts(ppu_context*);
+void motorstorm_hud_text(ppu_context*);
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
@@ -108,7 +111,8 @@ void game_original_prim2d_scissor(ppu_context* c) { for (int i = 0; i < 4; ++i) 
 void game_original_prim2d_corners(ppu_context*) { g_trampoline_fn = corners_end; }
 
 // The scenes. The renderer of this game counts how often each column of its picture is drawn. Its target may lie on its
-// side, and it keeps the product of the matrices until somebody marks it as old.
+// side. It gets a copy of the matrix of an object before the object draws itself, and it keeps the product of the
+// matrices until somebody marks it as old, for itself and for the technique that is bound.
 namespace {
 enum : std::uint32_t { CAMERA_AT = 0x10138E20, CAMERA = 0x20000, OBJECT = 0x21000, MESH = 0x21800, BOX = 0x21900, TECHNIQUE = 0x21A00,
                        EXECUTOR = 0x22000, SYSTEM = 0x22100, VIEW = 0x23000, TARGET = 0x23800, FONT = 0x24000, GLYPHS = 0x25000, WORLD = 0x28000 };
@@ -117,6 +121,7 @@ constexpr double HALF_PAGE = 0.28755432574197687 * 16 / 9;   // at a distance of
 struct Piece { double from, to; };           // of the object, on its x axis; y is from -0.5 to 0.5, z is 0
 std::vector<Piece> pieces;
 int times[WIDE], objects, texts, views;
+float text_place;                            // the x of the last text that was drawn
 bool depth_writes;                           // a view switches them on, a technique that is bound anew switches them off
 double look[WIDE], end_of_page;              // the place of the object that a column shows; the one at the edge of the page
 struct State { std::uint32_t first, count; double matrix[4][4]; } now;   // the columns, and the view with its projection
@@ -172,6 +177,7 @@ ppu_context show() {
     objects = views = 0;
     set_view();                              // the game sets the view for the list and the matrix for each object
     put(SYSTEM + 0x24, 0);
+    std::copy_n(memory.begin() + OBJECT + 0x10, 0x40, memory.begin() + SYSTEM + 0x30);
     for (int i = 0; i < 3; ++i) memory[SYSTEM + 0x19 + i] = 1;
     const State before = now;
     const std::vector<std::uint8_t> view(memory.begin() + VIEW, memory.begin() + VIEW + 0x200);
@@ -179,8 +185,10 @@ ppu_context show() {
     c.lr = 0x778E78;
     g_active_ctx = &c;
     motorstorm_scene_object(&c);
+    if (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&c); }   // the caller completes it
     CHECK(g_active_ctx == &c && !(depth_writes && get(SYSTEM + 0x24)));   // the next object finds no technique that is bound already
     CHECK(!g_trampoline_fn && std::equal(view.begin(), view.end(), memory.begin() + VIEW));
+    CHECK(std::equal(memory.begin() + OBJECT + 0x10, memory.begin() + OBJECT + 0x50, memory.begin() + SYSTEM + 0x30));   // the copy is as before
     CHECK(!std::memcmp(&before, &now, sizeof now) && c.gpr[1] == STACK && c.lr == 0x778E78);
     return c;
 }
@@ -218,6 +226,7 @@ bool text(float left, float right, float scale, bool scene = true, int glyphs = 
     c.gpr[8] = WORLD;
     c.fpr[1] = scale;
     motorstorm_scene_text(&c);
+    if (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&c); }   // the caller completes it
     CHECK(texts <= 1 && get(FONT + 0x6C) == (texts ? end : before));   // the next text begins where a missing one did
     return texts == 1;
 }
@@ -247,7 +256,7 @@ void scenes(float aspect, double k, bool turned) {
     object({at(-1.019, -0.51, 0.15), at(0.5, 1.007, 0.15)}, 0, 0.25f, 0.15f);
     show();
     drawn(k, wide, {{-1.019, -0.51}, {0.5, 1.007}});
-    for (int i = 0; i < 3; ++i) CHECK(memory[SYSTEM + 0x19 + i] == (wide ? 1 : i < 2));   // the next draw makes the product again
+    for (int i = 0; i < 3; ++i) CHECK(memory[SYSTEM + 0x19 + i] == (wide ? 1 : 0));   // the next draw makes the products again
     // The same with a texture (the logo), and one colour over a part of the page only: as they are.
     object({at(-1.097, 1.088, 0.5)}, 1, 0.25f, 0.5f);
     show();
@@ -328,6 +337,125 @@ void scenes(float aspect, double k, bool turned) {
     place(WORLD, 1, 0.25f + edge + 0.06f, 0.5f, -2, true);   // 0.05 to the left and 0.07 to the right of its line
     CHECK(text(-900, 900, 0.01f) == !wide);
 }
+
+// The HUD of a race: a list of parts, each a picture or a text of its scene, each in a group.
+enum : std::uint32_t { HUD_AT = 0x10138D98, HUD = 0x30000, HUD_SCENE = 0x31000, OTHER_SCENE = 0x31400, LIST = 0x31800, RESOURCE = 0x32000,
+                       TEXTS = 0x33000, ENTITIES = 0x34000, LONG_STRING = 0x36000, ELSEWHERE = 0x37000 };
+struct Part { std::uint32_t kind, group; int side; };
+const std::vector<Part> parts = {
+    {1, 0x100000, -1}, {1, 0x20, 1}, {1, 0x80, 0}, {1, 0, 0}, {1, 0x2, 1}, {1, 0x4, 1}, {1, 0x10, 0}, {1, 0x8, -1}, {1, 0x80000, 0}, {1, 0x200000, 1},
+    {2, 0x2, 0}, {2, 0x8, 0},                 // the third kind are the movements
+    {0, 0x20000, 0}, {0, 0x8, -1}, {0, 0x1, 0}, {0, 0x100000, -1}, {0, 0, 0}, {0, 0x4, 1}, {0, 0x2, 1}, {0, 0x10, 0}, {0, 0x20, 1}};
+int text_of(std::size_t part) { return int(part * 3 % 10); }   // the entities of the texts name them in another order
+double hud_shift;                            // of the picture against the page, for the right side; 0 when the HUD stays in the middle
+int lines;
+bool hud_leaves;
+std::uint32_t string_of(int text) {
+    const std::uint32_t at = TEXTS + 0x70u * std::uint32_t(text);
+    const bool is_long = text % 2 != 0;
+    put(at + 0x1C, is_long ? 31 : 15);
+    put(at + 8, is_long ? LONG_STRING + 0x40u * std::uint32_t(text) : 0x30303A30);
+    return is_long ? LONG_STRING + 0x40u * std::uint32_t(text) : at + 8;
+}
+void hud(double k, bool edges) {
+    const bool wide = k < 1;
+    hud_place::choose(edges ? "edges" : "middle");
+    hud_shift = wide && edges ? 1 / k - 1 : 0;
+    put(HUD_AT, HUD);
+    put(HUD, HUD_SCENE);
+    put(HUD + 0x664, ENTITIES);
+    put(HUD + 0x668, ENTITIES + 0x94u * std::uint32_t(parts.size()));
+    put(HUD_SCENE + 0x30, LIST);
+    put(HUD_SCENE + 0x34, LIST + 4 * 9);
+    put(HUD_SCENE + 0x4C, RESOURCE);
+    put(RESOURCE + 0x6C, TEXTS);
+    put(0, HUD_SCENE);                       // nobody may look behind an empty pointer
+    int picture = 0;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const std::uint32_t entity = ENTITIES + 0x94u * std::uint32_t(i);
+        put(entity + 0x40, parts[i].group);
+        put(entity + 0x44, parts[i].kind);
+        put(entity + 0x84, std::uint32_t(text_of(parts[i].kind == 1 ? i : 2)));
+    }
+    const auto at = [](double from, double to, double z) { return Piece{page(from, z) / 2, page(to, z) / 2}; };
+    const auto collect = [] { ppu_context c = context(HUD); c.gpr[1] = STACK; motorstorm_hud_parts(&c); CHECK(!g_trampoline_fn); };
+    for (const Part& part : parts) {
+        if (part.kind) continue;
+        for (int i = 0; i < 9; ++i) put(LIST + 4 * std::uint32_t(i), i == picture ? std::uint32_t(OBJECT) : ELSEWHERE + 0x100u * std::uint32_t(i));
+        lines = 0;
+        collect();
+        CHECK(lines == 10);
+        const double move = part.side * hud_shift;
+        memory[TECHNIQUE + 0x29] = memory[0x29] = 0;
+        object({at(0.52, 1.28, -1)}, 1, 0.25f, -1);   // the last part of it is cut off by the edge, on the page and at the edge
+        show();
+        drawn(k, false, {{0.52 + move, 1.28 + move}});
+        CHECK(objects == 1 && views == 0 && getf(OBJECT + 0x40) == 0.25f);
+        if (move != 0) {                     // both products are old again: the next thing must not take the place of this one
+            CHECK(memory[SYSTEM + 0x19] == 1 && memory[SYSTEM + 0x1A] == 1 && memory[SYSTEM + 0x1B] == 1);
+            CHECK(memory[TECHNIQUE + 0x29] == 1);
+        }
+        put(OBJECT + 0x70, 0);               // without a technique
+        show();
+        drawn(k, false, {{0.52 + move, 1.28 + move}});
+        CHECK(memory[0x29] == 0);
+        object({at(-0.8, -0.3, 2)}, 0, 0.25f, 2);
+        show();
+        drawn(k, false, {{-0.8 + move, -0.3 + move}});
+        object({at(1.1, 1.3, -1)}, 1, 0.25f, -1);     // it waits beside the page
+        show();
+        CHECK(objects == (wide ? 0 : 1));
+        object({at(0.52, 0.9, -1)}, 1, 0.25f, -1);
+        // The game threw its HUD away, or took another scene: this object is not a part of it any more.
+        for (const std::uint32_t link : {std::uint32_t(HUD_AT), std::uint32_t(HUD), std::uint32_t(LIST + 4 * std::uint32_t(picture))}) {
+            const std::uint32_t held = get(link);
+            put(link, link == HUD ? std::uint32_t(OTHER_SCENE) : 0);
+            show();
+            drawn(k, false, {{0.52, 0.9}});
+            put(link, held);
+        }
+        // Its scene has fewer pictures than the list of the HUD names.
+        put(HUD_SCENE + 0x34, LIST + 4 * std::uint32_t(picture));
+        lines = -1;
+        collect();
+        show();
+        drawn(k, false, {{0.52, 0.9}});
+        put(HUD_SCENE + 0x34, LIST + 4 * 9);
+        // A HUD without a scene, or whose scene has no texts yet.
+        put(0x4C, RESOURCE);
+        put(0x34, 4 * 9);
+        put(0x6C, TEXTS);
+        for (const std::uint32_t link : {std::uint32_t(HUD), std::uint32_t(HUD_SCENE + 0x4C)}) {
+            const std::uint32_t held = get(link), low = get(4 * std::uint32_t(picture));
+            put(link, 0);
+            put(4 * std::uint32_t(picture), OBJECT);
+            collect();
+            show();
+            drawn(k, false, {{0.52, 0.9}});
+            put(4 * std::uint32_t(picture), low);
+            put(link, held);
+        }
+        lines = -1;
+        collect();
+        ++picture;
+    }
+    // One that ends with a jump.
+    hud_leaves = true;
+    bool out = false;
+    ppu_context c = context(HUD);
+    try { motorstorm_hud_parts(&c); } catch (int) { out = true; }
+    hud_leaves = false;
+    CHECK(out);
+    // The same string in a menu later: it is a text like any other.
+    place(WORLD, 1, 0.25f, 0.5f, -2);
+    c = context(FONT, string_of(text_of(0)));
+    lines = -1;
+    motorstorm_hud_text(&c);
+    CHECK(!g_trampoline_fn && text_place == 0.25f);
+    CHECK(text(-40, 40, 0.01f) && text_place == 0.25f);
+    put(HUD_AT, 0);                          // the race is over
+    put(0, 0);
+}
 }  // namespace
 
 void func_0079F320(ppu_context* c) {
@@ -342,10 +470,15 @@ void func_007BC87C(ppu_context* c) {
     g_active_ctx = c;
     c->gpr[1] = c->gpr[3] = c->gpr[4] = c->lr = 0xDEAD;
 }
+static void object_end(void*);
 void game_original_scene_object(ppu_context* c) {
     CHECK(c->gpr[1] == STACK && c->gpr[3] == OBJECT && c->gpr[4] == EXECUTOR);
     ++objects;
     if (leaves) throw 1;
+    g_trampoline_fn = object_end;            // the last part of it reads the matrices
+}
+void object_end(void* context) {
+    ppu_context* const c = static_cast<ppu_context*>(context);
     g_active_ctx = c;
     if (const std::uint32_t technique = get(OBJECT + 0x70)) {
         if (get(SYSTEM + 0x24) != technique) depth_writes = false;
@@ -356,9 +489,10 @@ void game_original_scene_object(ppu_context* c) {
         for (int i = 0; i < 4; ++i)
             for (int j = 0; j < 4; ++j) {
                 kept[i][j] = 0;
-                for (int l = 0; l < 4; ++l) kept[i][j] += number(OBJECT + 0x10, i, l) * now.matrix[l][j];
+                for (int l = 0; l < 4; ++l) kept[i][j] += number(SYSTEM + 0x30, i, l) * now.matrix[l][j];
             }
-    memory[SYSTEM + 0x1B] = 0;
+    for (int i = 0; i < 3; ++i) memory[SYSTEM + 0x19 + i] = 0;
+    if (const std::uint32_t technique = get(SYSTEM + 0x24)) memory[technique + 0x29] = 0;
     for (const Piece& p : pieces) {
         double end[2];
         for (int i = 0; i < 2; ++i) {
@@ -377,6 +511,29 @@ void game_original_scene_object(ppu_context* c) {
 void game_original_scene_text(ppu_context* c) {
     CHECK(c->gpr[1] == STACK && c->gpr[3] == FONT && c->gpr[8] == WORLD);
     ++texts;
+    g_trampoline_fn = [](void*) { text_place = getf(WORLD + 0x30); };   // the last part of it reads the matrix
+}
+// Draws all texts of its scene, with a matrix of its own for each.
+void game_original_hud_parts(ppu_context* c) {
+    CHECK(c->gpr[1] == STACK && c->gpr[3] == HUD);
+    g_trampoline_fn = [](void*) {
+        for (std::size_t i = 0; i < parts.size() && lines >= 0; ++i) {
+            if (parts[i].kind != 1) continue;
+            const float z = i % 2 ? -1.0f : 1.5f, x = float(i) * 0.1f;
+            place(WORLD, 1, x, 0.5f, z);
+            ppu_context line = context(FONT, string_of(text_of(i)));
+            motorstorm_hud_text(&line);
+            CHECK(!g_trampoline_fn && std::fabs(text_place - (x + parts[i].side * page(hud_shift, z))) < 2e-5 && getf(WORLD + 0x30) == x);
+            ++lines;
+        }
+        place(WORLD, 1, 1, 0.5f, 0);
+        CHECK(text(-40, 40, 0.01f) && text_place == 1);   // a text that comes without a line of the HUD
+        if (hud_leaves) throw 1;
+    };
+}
+void game_original_hud_text(ppu_context* c) {
+    CHECK(c->gpr[3] == FONT);
+    g_trampoline_fn = [](void*) { CHECK(text(-40, 40, 0.01f)); };
 }
 
 int main() {
@@ -430,10 +587,31 @@ int main() {
         if (!wide && g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&c); }   // the caller completes it
         CHECK(!g_trampoline_fn);
         for (int i = 0; i < 4; ++i) CHECK(near(corner[i], x[i] * k) && getf(0x7100 + 16 * i) == x[i]);
-        scenes(aspect, k, false);
-        scenes(aspect, k, true);
+        for (const bool edges : {false, true}) {
+            hud_place::choose(edges ? "edges" : "middle");
+            scenes(aspect, k, false);
+            hud(k, edges);
+            scenes(aspect, k, true);
+        }
     }
     CHECK(rects == 25 && points == 5 * (6 + 1 + 1 + 10));
+    // The choice at the start: MS_HUD_PLACE, once.
+    const auto start = [](const char* value) {
+        static char line[64];
+        std::snprintf(line, sizeof line, "MS_HUD_PLACE=%s", value);
+#ifdef _WIN32
+        _putenv(line);
+#else
+        putenv(line);
+#endif
+        hud_place::at_edges = -1;
+        return hud_place::edges();
+    };
+    CHECK(start("edges") && !start("middle") && !start("left") && !start(""));
+    hud_place::choose("edges");
+    CHECK(hud_place::edges());
+    hud_place::choose("middle");
+    CHECK(!hud_place::edges());
     if (bad) return 1;
     std::puts("picture shape: passed");
     return 0;

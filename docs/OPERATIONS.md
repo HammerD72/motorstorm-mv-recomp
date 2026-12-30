@@ -450,6 +450,7 @@ back button brings the menu back. A change acts on the running game at once.
 | ANTI-ALIASING | OFF, FXAA | `RSX_POST_AA` = 0, fxaa |
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
 | ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
+| HUD | MIDDLE, EDGES | `MS_HUD_PLACE` = middle, edges |
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
@@ -518,12 +519,21 @@ menus stay 16:9 between black bars, the race fills the picture, and below 1.4
 the HUD has a layout of its own, chosen when the race loads. RESOLUTION counts
 the lines of the picture, so 1440 at 21:9 is 3440 x 1440 on such a screen.
 
+`MS_HUD_PLACE=edges` (HUD in PC OPTIONS) puts the HUD of the race at the edges of
+a wider picture: the boost display at the left one, the time, the lap and the
+position at the right one, each as far from it as on a 16:9 screen. The
+countdown, the messages, the pause menu and the results stay in the middle. The
+default is `middle`: all of it on the 16:9 page. The game names the parts of its
+HUD and sorts them into groups (`OsdSystemEntity::SetMeshFlags`); the switch goes
+by these groups. A 16:9 or a narrower picture has nothing to move.
+
 Log lines: `[WINDOW] client 3440x1440: picture 2560x1440 at 440,0` and
 `[WINDOW] exclusive fullscreen: on`. `src/motorstorm/picture_shape.cpp` binds
-`GetSysAspectRatio`, four functions of the flat interface layer and the two that
+`GetSysAspectRatio`, four functions of the flat interface layer, the two that
 draw the objects and the texts of the menu scenes and of the HUD
-(`GuiSceneMeshRenderable::Render`, `FontRenderable::pushCommands`); it belongs to
-the menu boot group. Details: [VENDOR.md](VENDOR.md), "The window and the shape
+(`GuiSceneMeshRenderable::Render`, `FontRenderable::pushCommands`), and for the
+place of the HUD `OsdSystemComponent::RenderOSD` and `FontRenderable::Draw3D`; it
+belongs to the menu boot group. Details: [VENDOR.md](VENDOR.md), "The window and the shape
 of the picture". Checks: `scripts/check_picture_shape.py` and
 `scripts/check_rsx_res_scale.py`.
 
