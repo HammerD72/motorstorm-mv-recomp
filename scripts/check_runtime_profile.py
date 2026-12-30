@@ -287,8 +287,31 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(env['MS_CAMERA_FOLLOW_TIME'], '1')
         self.assertEqual(launch['environment']['MS_CAMERA_FOLLOW_TIME'], '1')
 
+    def test_camera_log_requires_both_verified_hooks(self):
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
+        vehicle, fixed = self.camera_bindings(VEHICLE_CAMERA, FIXED_CAMERA)
+        option, required = ('--camera-log', '1'), '--camera-log 1 requires'
+        self.rejected(required, *option)
+        for entries in ([vehicle], [fixed]):
+            self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(native_world_binding={'bindings': [vehicle, fixed]})
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_LOG'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+
+    def test_camera_log_off_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_CAMERA_LOG': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_LOG', settings)
+
     def test_camera_switches_reject_stale_executable(self):
         self.exe.write_bytes(b'changed executable')
+        self.rejected('executable does not match', '--camera-log', '1')
         self.rejected('executable does not match', '--camera-follow-time', '1')
         self.rejected('executable does not match', '--camera-path-time', '1')
 
@@ -816,6 +839,9 @@ class ExecutionProfileTests(unittest.TestCase):
 
     def test_vehicle_substeps_eight(self):
         self.check_vehicle_substeps('8', '8')
+
+    def test_vehicle_substeps_all(self):
+        self.check_vehicle_substeps('all', 'all')
 
     def test_vehicle_substeps_rejects_seven(self):
         with self.assertRaises(SystemExit):

@@ -922,6 +922,38 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## Deformation brush compared with the guest bytes (#591)
+
+Game source commit: this branch. Not in the fork.
+
+The painter of the CPU deformation buffer kept its decoded brush by the texture
+words only (`deform_brush_get` in `libs/video/rsx_deform_surface.inc`). Another
+track can put another brush with the same words at the same address. The painter
+then stamped with the old brush until a draw used another texture, and the game
+read other ruts under the wheels than the GPU had painted.
+
+The brush now keeps the guest bytes that were decoded. Its first use in a frame
+compares them, and other bytes are decoded again. The comparison has the range
+of the decode: it follows the row pitch and ends at the last texel. An unmapped
+range reads as zeros, as in the decode.
+
+The note of the comparison is the number of the batch. `d3d12_present` sets the
+frame count of the backend to 0 about once a second, so a note on that count
+skips the comparison of a first use that lands on the count of the last note.
+
+`scripts/check_rsx_vertex_continuation.py` paints with two brushes at one
+address, counts the decodes and the comparisons, and covers a row pitch and
+Morton order. One case repeats the frame count of the last note. Seven broken
+versions fail. Not run in the game.
+
+The fork `robbe1912/ps3recomp` carries the vendor file on branch
+`review/ready90-lead`. Commit
+`ea004966fda2875f1247d348ddfa1917be0ba738` (the blob of the fix commit
+`2ed50e5f3e0ec04fd5764df4948af22b07379ca8`) holds
+`libs/video/rsx_deform_surface.inc` with the blob id
+`d94ebcdd01b3f90de9023b04072cc7ca796c9d46`, equal to the blob of the
+vendor file at the head of this branch.
+
 ## Deformation reads at the edge of the map (#346, #350)
 
 `rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
@@ -7163,3 +7195,56 @@ files on this branch.
 No switch. The checks are `check_cpu_surface_display_rows.py` and
 `check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
 the vehicle selection screen after a race runs at 175 fps.
+
+### Memory with a new owner ends the old targets (MS_MEMORY_GIVEN)
+
+Game source commit: this branch. A render target stays on the GPU after the game
+has freed its memory. Its picture then landed over the data of the next track
+(black triangles on the ground), its page marks sent each access of the new data
+through the slow path (99 instead of 150 fps in the second race), and the list
+of the cube textures filled up. The game's allocator now reports such a block
+(`src/motorstorm/graphics_memory.cpp`), and the renderer ends what is left there.
+
+- `guest_read_sync.h/.c`: `vm_memory_given(address, bytes)` with the handler
+  `vm_memory_given_set_handler`; `vm_read_sync_unmark_range` ends the marks of
+  whole pages, with a hook for the page bytes of the fast memory path.
+- `ppu_loader.cpp`: `ppu_fm_unmark_sync` gives these page bytes the value that
+  they have without the marks.
+- `rsx_cpu_surface.inc`: `cpu_surface_forget` drops the targets, the depth
+  surfaces and the cubes that begin in the block, without a copy, and ends the
+  marks that no live target needs. A report waits until the published commands
+  are read, at most 250 ms, and until the current batch ends. A recorded draw
+  marks its pages at once. A load or a store that comes between the two looks
+  of the pump and needs a recorded draw waits for the next look.
+- `rsx_d3d12_backend.c`: `off_rt_drop` and `rt_cube_forget(address, end)`. A new
+  target takes its first picture from the address of the draw. Its offset alone
+  named main memory for each offset that the title maps.
+- `rsx_deform_surface.inc`: `rsx_deform_given` empties the record of a
+  deformation map. `rsx_read_sync_memo.h`: the memo can be cleared.
+
+`MS_MEMORY_GIVEN=0` turns the reports off. The checks are
+`check_memory_owner.py`, `check_graphics_memory.py` and
+`check_rsx_read_sync_edge.py`.
+
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/ready93-lead`. Commit
+`4cca3f7adbb603532acee0f850686f0e4f40e06d` holds `include/ps3emu/guest_read_sync.h`
+with the blob id `05c4a9d0534664b95e92e7d7003751d28520704e`
+and `libs/video/rsx_d3d12_backend.c` with the blob id
+`7ee06e480ec0a5e4b8216a9aa84ffac8cfd77d91`. Commit
+`195c7e1dd735b2933ab2dd1d6a0e0e0be97188d3` holds `libs/video/rsx_cpu_surface.inc`
+with the blob id `d1e28c72cae835f2ec3fe488df2222832ada683c`,
+`libs/video/rsx_deform_surface.inc` with the blob id
+`983ea5550c90222c7f0acf8ad447996e41ecd421`, `libs/video/rsx_read_sync_memo.h`
+with the blob id `7982267a7a9668e45eda8669835809e058957968`,
+`runtime/memory/guest_read_sync.c` with the blob id
+`4e33c050aab5c196ba268ab80d2168518fe9387c` and `runtime/ppu/ppu_loader.cpp`
+with the blob id `95b4851e03074da650d3429ca1bff8945536c790`, equal to the blobs
+of the game files on this branch (`git log --all --find-object=<blob id>` in a
+clone of the fork finds the commit).
+
+Five repairs run also with `MS_MEMORY_GIVEN=0`: a queued store is served as a
+store; a load or a store that needs a recorded draw waits for the next look of
+the pump; a recorded draw marks its pages at record time; the profile counts the
+picture under a store; a new target takes its first picture from the address of
+the draw.

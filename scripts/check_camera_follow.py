@@ -50,7 +50,7 @@ CLOCK = tuple((*change, '60', 'near(chase.way') for change in race_clock_check.C
 
 
 def check_log():
-    texts = {name: (race_clock_check.SOURCES / name).read_text(encoding='utf-8') for name in (MODULE, 'race_clock.h')}
+    texts = {name: (race_clock_check.SOURCES / name).read_text(encoding='utf-8') for name in (MODULE, 'race_clock.h', 'camera_log.h')}
     with tempfile.TemporaryDirectory(prefix='camera-log-') as folder:
         target = race_clock_check.build(Path(folder) / 'log', 'camera_follow', texts)
         for camera, log in (('1', '1'), ('0', '1'), ('1', '0'), ('1', None)):
@@ -70,4 +70,4 @@ def check_log():
 if __name__ == '__main__':
     check_log()
     sys.exit(race_clock_check.check('camera_follow', 'MS_CAMERA_FOLLOW_TIME', (binding.VEHICLE_CAMERA, binding.FIXED_CAMERA),
-                                    MUTANTS, clock=CLOCK, test_invalid=True))
+                                    MUTANTS, headers=('camera_log.h',), clock=CLOCK, test_invalid=True))

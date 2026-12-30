@@ -6,6 +6,9 @@
 #include "rsx_surface_readback.h"
 #include <stdio.h>
 #include <string.h>
+#if PPU_FM4
+static uint32_t ppu_fm_refpoll_page=1;/* no page has this address: the GCM poll page is not in this model */
+#endif
 /* PRODUCTION_MARK_HOOKS */
 static unsigned char memory[0x30000];
 uint8_t *vm_base=memory;uint32_t ppu_vm_size=sizeof memory,ppu_hle_inject_base=0;
@@ -58,7 +61,8 @@ static int check_b8(void) {
 }
 int main(void){
 #if PPU_FM4
-    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);/* ppu_fm_arm installs both */
+    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);/* ppu_fm_arm installs the three */
+    vm_read_sync_set_unmark_hook(ppu_fm_unmark_sync);
 #endif
     vm_read_sync_set_handler(device_sync,NULL);
     REQUIRE(vm_read_sync_mark_range(0x20120,8)==0,"register surface");
@@ -91,6 +95,14 @@ int main(void){
     REQUIRE(vm_read_sync_mark_range(0x21000,8)==0,"register B8 surface");
     unsigned prior=calls;
     REQUIRE(ppu_fm_read8(0x21002)==51&&calls==prior+1,"fast byte load sees synchronized B8 blue value");
+    /* The B8 surface ends: its page has no callback, and the page before it keeps the mark of its own surface. */
+    vm_read_sync_unmark_range(0x21,0x21);prior=calls;
+    REQUIRE(ppu_fm_read8(0x21002)==51&&calls==prior,"no callback after the mark ended");
+    (void)ppu_fm_read8(0x20120);REQUIRE(calls==prior+1,"a marked neighbour keeps its callback");
+#if PPU_FM4
+    REQUIRE(!ppu_fm_kind[0x21]&&(ppu_fm_kind[0x20]&PPU_FM_K_SYNC),"only the page without a mark is on the fast path again");
+#endif
+    REQUIRE(vm_read_sync_mark_range(0x21000,8)==0&&ppu_fm_read8(0x21002)==51&&calls==prior+2,"the next surface there has its callback");
     vm_read_sync_set_handler(NULL,NULL);unsigned old=calls;vm_cpu_read_sync(0x20120,2);REQUIRE(calls==old,"handler removal");
     REQUIRE(check_b8()==0,"B8 readback contract");
     puts("PASS: CPU surface coherence and B8 packing");return 0;

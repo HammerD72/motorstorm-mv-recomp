@@ -31,7 +31,7 @@ def compile_c(source, exe, include, cwd):
 def main():
     source=(VIDEO/'rsx_d3d12_backend.c').read_text(encoding='utf-8')
     bodies='\n'.join(function(source, 'static void '+name+'(') for name in ('record_batch_retire','submit_record_capacity','submit_record_capacity_full','ensure_draw_record_capacity'))
-    bodies=function(source,'static void wait_for_gpu_required(')+'\n'+bodies
+    bodies=function(source,'static void wait_for_gpu_required(void)\n{')+'\n'+bodies   # the definition: a prototype stands above it
     with tempfile.TemporaryDirectory(prefix='record-retire-') as directory:
         out=Path(directory); unit=out/'test.c'; exe=out/('test.exe' if os.name=='nt' else 'test')
         unit.write_text((FIX/'rsx_record_retire.c.in').read_text().replace('@FUNCTIONS@', bodies))

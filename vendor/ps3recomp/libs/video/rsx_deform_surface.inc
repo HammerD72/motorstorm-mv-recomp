@@ -691,6 +691,21 @@ typedef struct RsxDeformSurface {
 static RsxDeformSurface s_deform_surface[RSX_DEFORM_TARGETS_MAX];
 static _Atomic u64 s_deform_reads;
 
+/* ---- a target that is gone ------------------------------------------------ */
+
+/* Renderer thread. No surface is in this record until the next paint: the
+ * reads and the copies of its range take the GPU path. The binding and the
+ * size stay, so a read of the game thread that began before this change stays
+ * inside the copy of the old binding. The readers know an empty record by its
+ * sequence. */
+static void deform_record_empty(RsxDeformSurface* s)
+{
+    s->level = NULL;   /* the next surface can get the same address: RSX_DEFORM_SHADOW starts its copies anew */
+    if (!atomic_load_explicit(&s->sequence, memory_order_relaxed)) return;
+    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);
+    atomic_store_explicit(&s->sequence, 0, memory_order_release);
+}
+
 /* ---- the first destination of a texel in a draw --------------------------- */
 
 /* Renderer thread. A new table of `cap` entries that holds the entries of the
@@ -798,6 +813,15 @@ static int rsx_deform_owned(u32 offset)
 {
     RsxDeformSurface* s = deform_buffer_on() ? deform_surface_at(offset) : NULL;
     return s && atomic_load_explicit(&s->sequence, memory_order_acquire) != 0;
+}
+
+/* Renderer thread. The block has a new owner: the records that begin in it end. */
+static void rsx_deform_given(u32 address, u32 bytes)
+{
+    for (int i = 0; i < s_deform.n_offsets; i++)
+        if (s_deform_surface[i].guest_address >= address
+            && (u64)s_deform_surface[i].guest_address < (u64)address + bytes)
+            deform_record_empty(&s_deform_surface[i]);
 }
 
 /* 1 when the target keeps its clip size: the backend must not replace the
@@ -920,7 +944,7 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
     atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);
     /* A reader of the game thread can still hold the private copies of the
      * last binding. They are released at this binding, one binding later. */
-    int resized = sequence && (s->pitch != pitch || s->width != dr->rt_w || s->height != dr->rt_h);
+    int resized = s->width && (s->pitch != pitch || s->width != dr->rt_w || s->height != dr->rt_h);
     if (resized) {
         for (int k = 0; k < RSX_DEFORM_OP_COUNT; k++) {
             free(s->retired[k]);
@@ -968,11 +992,19 @@ typedef struct {
     u64 key;             /* the texture words the brush was decoded from             */
     u32 width, height;
     u8* bytes;           /* width * height bytes: blue of each texel, as B8 is stored */
+    u8* raw;             /* the guest bytes that were decoded, in the same block      */
+    u64 frame;           /* the batch that read the guest bytes last (s_deform_batch) */
     u32 wrap_s, wrap_t;  /* address mode: 1 wrap, 2 mirror, 3 clamp, 4 border, 6 once */
     int linear;
 } DeformBrush;
 
 static DeformBrush s_deform_brush[2];
+
+/* The number of the batch that the painter is in: one more after each submitted batch
+ * (rsx_deform_batch_end). The brush note uses it and not s_d3d.frame_count, because
+ * d3d12_present sets frame_count to 0 about once a second and a first use on the count
+ * of the last note would skip the compare. */
+static u64 s_deform_batch;
 
 static u64 deform_brush_key(const rsx_texture_state* t)
 {
@@ -1039,28 +1071,43 @@ static u32 deform_brush_sample(const DeformBrush* b, float u, float v)
 }
 
 /* Renderer thread. The decoded base level of the brush texture, or 0 when
- * the painter cannot sample it. */
+ * the painter cannot sample it. The first use in a frame compares the guest
+ * bytes with those the brush was decoded from: another track can put another
+ * texture with the same words at the same address. */
 static const DeformBrush* deform_brush_get(const rsx_texture_state* t)
 {
     extern u32 cellGcmResolveLocated(int local, u32 offset);
     u32 format = (t->format >> 8) & 0xFFu;
     u32 width = (t->image_rect >> 16) & 0xFFFFu, height = t->image_rect & 0xFFFFu;
     if (!width || !height || (t->format & 4u)) return NULL;      /* none, or a cube */
-    u64 key = deform_brush_key(t);
+    const u64 key = deform_brush_key(t), frame = s_deform_batch;
     DeformBrush* b = &s_deform_brush[0];
     if (s_deform_brush[1].key == key) b = &s_deform_brush[1];
-    else if (b->key != key) {
+    if (b->key != key || b->frame != frame) {
         rsx_tex_layout layout;
         rsx_texture_layout_pitched(format, width, height, t->control3 & 0xFFFFFu, &layout);
         if (layout.compressed || layout.bytes_per_texel != 1 || layout.dst_bytes_per_texel != 1) return NULL;
-        u32 address = cellGcmResolveLocated((t->format & 3u) == 1u, t->offset);
-        u8* bytes = (u8*)malloc((size_t)width * height);
+        const u8* guest = vm_base + cellGcmResolveLocated((t->format & 3u) == 1u, t->offset);
+        /* The range ends at the last texel, as in the decode: the rest of the
+         * last row can belong to something else. Other bytes between two rows
+         * only cost a decode. */
+        const size_t texels = (size_t)width * height;
+        const size_t raw_bytes = (size_t)layout.row_bytes * (height - 1u) + width;
+        if (b->key == key && memcmp(b->raw, guest, raw_bytes) == 0) {
+            b->frame = frame;
+            return b;
+        }
+        u8* bytes = (u8*)malloc(texels + raw_bytes);
         if (!bytes) return NULL;
-        memset(bytes, 0, (size_t)width * height);
-        rsx_texture_decode(bytes, width, vm_base + address, width, height, &layout,
+        memset(bytes, 0, texels);
+        /* Decode the copy: the game can write the guest bytes meanwhile. */
+        memcpy(bytes + texels, guest, raw_bytes);
+        rsx_texture_decode(bytes, width, bytes + texels, width, height, &layout,
                            rsx_texture_argb_is_rgba());
         free(b->bytes);
         b->bytes = bytes;
+        b->raw = bytes + texels;
+        b->frame = frame;
         b->key = key;
         b->width = width;
         b->height = height;
@@ -1916,14 +1963,18 @@ static void rsx_deform_init(void)
     s_cpu_surface_deform.serve = rsx_deform_serve_range;
     s_cpu_surface_deform.owned = rsx_deform_owned;
     s_cpu_surface_deform.sequence = rsx_deform_sequence;
+    s_cpu_surface_deform.given = rsx_deform_given;
     atexit(deform_row_stats_print);
 }
 
 /* Hook of the backend: after cpu_surface_frame_complete(), when a batch is
- * submitted and its queued reads are served. Shadow mode only. */
+ * submitted and its queued reads are served. Counts the batch for the note of
+ * the brushes; the shadow compare runs in shadow mode only. */
 static void rsx_deform_batch_end(void)
 {
-    if (!deform_on() || !s_deform.shadow) return;
+    if (!deform_on()) return;
+    s_deform_batch++;
+    if (!s_deform.shadow) return;
     for (int i = 0; i < s_deform.n_offsets; i++) deform_shadow_compare(&s_deform_surface[i]);
 }
 
