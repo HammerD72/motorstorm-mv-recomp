@@ -922,6 +922,38 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## Deformation brush compared with the guest bytes (#591)
+
+Game source commit: this branch. Not in the fork.
+
+The painter of the CPU deformation buffer kept its decoded brush by the texture
+words only (`deform_brush_get` in `libs/video/rsx_deform_surface.inc`). Another
+track can put another brush with the same words at the same address. The painter
+then stamped with the old brush until a draw used another texture, and the game
+read other ruts under the wheels than the GPU had painted.
+
+The brush now keeps the guest bytes that were decoded. Its first use in a frame
+compares them, and other bytes are decoded again. The comparison has the range
+of the decode: it follows the row pitch and ends at the last texel. An unmapped
+range reads as zeros, as in the decode.
+
+The note of the comparison is the number of the batch. `d3d12_present` sets the
+frame count of the backend to 0 about once a second, so a note on that count
+skips the comparison of a first use that lands on the count of the last note.
+
+`scripts/check_rsx_vertex_continuation.py` paints with two brushes at one
+address, counts the decodes and the comparisons, and covers a row pitch and
+Morton order. One case repeats the frame count of the last note. Seven broken
+versions fail. Not run in the game.
+
+The fork `robbe1912/ps3recomp` carries the vendor file on branch
+`review/ready90-lead`. Commit
+`ea004966fda2875f1247d348ddfa1917be0ba738` (the blob of the fix commit
+`2ed50e5f3e0ec04fd5764df4948af22b07379ca8`) holds
+`libs/video/rsx_deform_surface.inc` with the blob id
+`d94ebcdd01b3f90de9023b04072cc7ca796c9d46`, equal to the blob of the
+vendor file at the head of this branch.
+
 ## Deformation reads at the edge of the map (#346, #350)
 
 `rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
