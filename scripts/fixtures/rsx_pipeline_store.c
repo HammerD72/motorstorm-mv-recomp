@@ -16,7 +16,22 @@ static struct { ID3D12Device* device; } s_d3d;
 static double perf_now(void) { LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); return (double)t.QuadPart / (double)f.QuadPart; }
 #include "rsx_shader_disk_cache.h"
 #include "rsx_shader_disk_backend.h"
+static void* store_malloc(size_t n);
+static BOOL store_read(HANDLE file, void* bytes, DWORD n, DWORD* got, OVERLAPPED* overlapped);
+#define malloc store_malloc
+#define ReadFile store_read
 #include "rsx_d3d12_pipeline_store.inc"
+#undef malloc
+#undef ReadFile
+/* The modes no-memory and no-read: the list of the store gets no memory, or its bytes do not arrive.
+   A recipe that a draw asks for later comes through: the read is over when the session number is set. */
+static int s_fail_malloc, s_fail_read;
+static void* store_malloc(size_t n) { return s_fail_malloc && !s_pipelines.session ? NULL : malloc(n); }
+static BOOL store_read(HANDLE file, void* bytes, DWORD n, DWORD* got, OVERLAPPED* overlapped)
+{
+    if (s_fail_read && !s_pipelines.session) { memset(bytes, 0xFF, n); *got = 0; return FALSE; }   /* no byte of the list, and no zero buffer */
+    return ReadFile(file, bytes, n, got, overlapped);
+}
 
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "FAIL line=%d %s\n", __LINE__, #x); exit(1); } } while (0)
 #define PIPELINES 12
@@ -177,6 +192,8 @@ int main(int argc, char** argv)
     CHECK(SUCCEEDED(ID3D12Device_CreateRootSignature(s_d3d.device, 0, ID3D10Blob_GetBufferPointer(root_bytes), ID3D10Blob_GetBufferSize(root_bytes), &IID_ID3D12RootSignature, (void**)&root)));
     snprintf(vs_text[0], 256, "float4 main(float4 p:ATTR0):SV_Position{return p;}"); snprintf(vs_text[1], 256, "float4 main(float4 p:ATTR0,float4 s:ATTR3):SV_Position{return p+s;}");
     for (int i = 0; i < 3; i++) snprintf(ps_text[i], 256, "float4 main():SV_Target{return float4(%d,32,64,128)/255;}", 16 + 16 * i);
+    if (!strcmp(mode, "no-memory")) s_fail_malloc = 1;
+    if (!strcmp(mode, "no-read")) s_fail_read = 1;
     pipeline_store_start(root, ID3D10Blob_GetBufferPointer(root_bytes), ID3D10Blob_GetBufferSize(root_bytes));
     for (int i = 0; i < 2; i++) vs[i] = shader(vs_text[i], "vs_5_0");
     for (int i = 0; i < 3; i++) ps[i] = shader(ps_text[i], "ps_5_0");

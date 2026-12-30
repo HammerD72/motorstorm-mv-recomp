@@ -192,13 +192,22 @@ static void pipeline_store_rewrite(void)
 static u32 pipeline_store_read(void)
 {
     unsigned char* bytes = NULL; size_t size = 0; u32 newest = 0, records = 0, kept = 0;
+    /* unread: the list is there, and this session could not read it. The session makes its
+     * pipelines on demand and leaves the list alone: a rewrite writes only what this session knows. */
+    int unread = 0;
     HANDLE file = CreateFileW(s_pipelines.path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file != INVALID_HANDLE_VALUE) {
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        unread = error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+    } else {
         LARGE_INTEGER length; DWORD got = 0;
-        if (GetFileSizeEx(file, &length) && length.QuadPart > (LONGLONG)sizeof(PipelineHead) && length.QuadPart <= PIPELINE_STORE_FILE_MAX &&
-            (bytes = (unsigned char*)malloc((size_t)length.QuadPart)) != NULL &&
-            ReadFile(file, bytes, (DWORD)length.QuadPart, &got, NULL) && !memcmp(bytes, &s_pipelines.head, sizeof s_pipelines.head))
-            size = got;
+        if (!GetFileSizeEx(file, &length)) unread = 1;
+        else if (length.QuadPart > (LONGLONG)sizeof(PipelineHead) && length.QuadPart <= PIPELINE_STORE_FILE_MAX) {
+            bytes = (unsigned char*)malloc((size_t)length.QuadPart);
+            if (!bytes) unread = 1;
+            else if (!ReadFile(file, bytes, (DWORD)length.QuadPart, &got, NULL)) unread = 1;
+            else if (!memcmp(bytes, &s_pipelines.head, sizeof s_pipelines.head)) size = got;
+        }
         CloseHandle(file);
     }
     PipelineRecord r;
@@ -220,8 +229,8 @@ static u32 pipeline_store_read(void)
     }
     ReleaseSRWLockExclusive(&s_pipelines.lock);
     free(bytes);
-    /* A new list, one for another root signature, a torn end, or mostly repeats: */
-    if (!count || records != count || (size - sizeof(PipelineHead)) % sizeof r || records > 2u * kept + PIPELINE_STORE_REPEATS) pipeline_store_rewrite();
+    /* A new list, one for another root signature, a torn end, or mostly repeats; not a list that this session could not read: */
+    if (!unread && (!count || records != count || (size - sizeof(PipelineHead)) % sizeof r || records > 2u * kept + PIPELINE_STORE_REPEATS)) pipeline_store_rewrite();
     return kept;
 }
 /* The thread. Makes the pipeline of a recipe, or returns NULL. */

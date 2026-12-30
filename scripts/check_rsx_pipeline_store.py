@@ -3,7 +3,7 @@
 1. The words of a pipeline: there and back, every byte of a description counts, unknown parts are refused.
 2. Windows: sessions of the store on a D3D12 device (WARP, or the graphics card with --hardware). Each
    session is one process with one folder. The pipelines of the store must draw what new ones draw.
-3. Damaged, torn, foreign, old and full lists. Broken copies of the code must fail.
+3. Damaged, torn, foreign, old, full and unread lists. Broken copies of the code must fail.
 4. The renderer uses the store at the one place that creates pipelines for draws.
 """
 import argparse, os, shutil, struct, subprocess, sys
@@ -67,6 +67,14 @@ class Sessions:
         return [raw[at:at + size] for at in range(HEAD, len(raw), size)]
 
 
+def list_read(path, allowed):
+    """Takes or gives back the right of this user to read the list: an open error other than "not found"."""
+    user = subprocess.run(['whoami'], capture_output=True, text=True, errors='replace').stdout.strip()
+    command = ['icacls', str(path), '/remove:d', user] if allowed else ['icacls', str(path), '/deny', f'{user}:(RD)']
+    q = subprocess.run(command, capture_output=True, text=True, errors='replace')
+    assert q.returncode == 0, (command, q.stdout, q.stderr)
+
+
 def story(exe, env, hardware, full=False):
     """The sessions that every copy of the code goes through."""
     s = Sessions(exe, 'cache', env, hardware)
@@ -118,6 +126,20 @@ def story(exe, env, hardware, full=False):
     for _ in range(8):
         s.run('all', 5, 0, 5)
     assert len(s.records()) <= 5 * 2 + 16 + 5, len(s.records())        # a list of repeats is written anew
+    # The list is there, and a session cannot read it: the open fails with another error, the memory does
+    # not come, or the bytes do not arrive. The session makes its pipelines on demand, and the records of
+    # the earlier sessions stay: a rewrite knows only what this session asked for.
+    for cause in ('access-denied', 'no-memory', 'no-read'):
+        before = s.list.read_bytes()
+        if cause == 'access-denied':
+            list_read(s.list, False)
+        try:
+            got, log = s.run('all' if cause == 'access-denied' else cause, 0)
+        finally:
+            if cause == 'access-denied':
+                list_read(s.list, True)
+        assert got['created'] == '12' and 'recipes=0 made=0 left=0' in log, (cause, got, log)
+        assert s.list.read_bytes().startswith(before), f'{cause}: the session wrote a list that it could not read'
     if full:
         print('PASS sessions of the store' + (' on the graphics card' if hardware else ' on WARP'), flush=True)
 
@@ -161,6 +183,10 @@ MUTANTS = [
     ('other-program', 'known[i].hash != hash || known[i].bytes != bytes', '!known[i].bytes'),
     ('only-last-session', '    pipeline_store_pass(1, &made, &left);\n', ''),
     ('session-stays', 's_pipelines.session = newest + 1u;', 's_pipelines.session = 1u;'),
+    ('unread-list-rewritten', '!unread && (!count ||', '(!count ||'),
+    ('unread-not-set', 'unread = error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;', '(void)error;'),
+    ('unread-no-memory', 'if (!bytes) unread = 1;', 'if (!bytes) (void)0;'),
+    ('unread-no-read', 'else if (!ReadFile(file, bytes, (DWORD)length.QuadPart, &got, NULL)) unread = 1;', 'else if (!ReadFile(file, bytes, (DWORD)length.QuadPart, &got, NULL)) (void)0;'),
 ]
 WORDS = [(text, '') for text in ('F(SampleMask) ', 'F(DSVFormat) ', 'R(RasterizerState.DepthBiasClamp) ', 'F(DepthStencilState.StencilWriteMask) ',
                                  'RSX_PIPELINE_TARGET(F, 7) ', 'RSX_PIPELINE_FACE(F, BackFace) ', 'w[i] = e->SemanticIndex;', 'd->GS.BytecodeLength || ',
