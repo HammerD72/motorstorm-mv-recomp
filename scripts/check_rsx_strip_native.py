@@ -26,6 +26,15 @@ MUTANTS = (
      "dr->topology       = RSX_TOPOLOGY_TRIANGLES;"),
     ("short-strips-too", "#define RSX_STRIP_NATIVE_MIN 8u", "#define RSX_STRIP_NATIVE_MIN 3u"),
     ("cache-expands-the-strip", "(strip_native ? 3 : 1)", "1"),
+    # Without the vertex cache, and with it for a draw that goes to the ring.
+    ("ring-expands-the-strip", "emitted = (primitive == RSX_PRIMITIVE_TRIANGLES || strip_native)", "emitted = (primitive == RSX_PRIMITIVE_TRIANGLES)"),
+    ("cache-ring-expands-the-strip", "return kind == 1 || kind == 2 ? upload_strip_vp(", "return kind ? upload_strip_vp("),
+)
+# The switch: these must fail with this value of it.
+SWITCH_MUTANTS = (
+    ("on-without-the-switch", "0", "return value && value[0] == '1' && !value[1];\n}\n", "(void)value; return 1;\n}\n"),
+    ("on-for-every-value", "10", "return value && value[0] == '1' && !value[1];\n}\n", "return value && value[0] == '1';\n}\n"),
+    ("off-with-the-switch", "1", "return value && value[0] == '1' && !value[1];\n}\n", "(void)value; return 0;\n}\n"),
 )
 
 
@@ -50,12 +59,12 @@ def compile_scene(env: dict[str, str], out: Path, text: str | None = None) -> Pa
     return exe
 
 
-def draw(env: dict[str, str], exe: Path, native: int, cache: int, warp: bool) -> bytes | None:
-    """The BMP of the last frame, or None when the scene refuses its records."""
+def draw(env: dict[str, str], exe: Path, native: int, cache: int, warp: bool, value: str | None = None) -> bytes | None:
+    """The BMP of the last frame, or None when the scene refuses its records. `value`: the text of the switch, if it is another one."""
     run_env = {k: v for k, v in env.items() if not k.startswith(("RSX_", "D3D12_", "CELLMARK_"))}
-    capture = exe.parent / f"capture-{native}{cache}"
+    capture = exe.parent / f"capture-{native}{cache}{value or ''}"
     run_env.update(RSX_HEADLESS="1", D3D12_DBG="1", RSX_CAP="2:1:1", RSX_CAP_SCREEN_ONLY="1",
-                   RSX_CAP_DIR=str(capture), RSX_STRIP_NATIVE=str(native), RSX_VC_CACHE=str(cache))
+                   RSX_CAP_DIR=str(capture), RSX_STRIP_NATIVE=value or str(native), RSX_VC_CACHE=str(cache))
     if warp:
         run_env["RSX_D3D12_WARP"] = "1"
     result = subprocess.run([str(exe), str(native)], env=run_env, capture_output=True, text=True, timeout=120)
@@ -90,6 +99,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ms-strip-native-", ignore_cleanup_errors=True) as tmp:
         exe = compile_scene(env, Path(tmp) / "production")
         images = {(n, c): draw(env, exe, n, c, not args.hardware) for n in (0, 1) for c in (0, 1)}
+        images["10"] = draw(env, exe, 0, 0, not args.hardware, "10")   # no value of the switch
         reference = images[0, 0]
         if reference is None or any(image != reference for image in images.values()):
             raise AssertionError("the strips and the expanded lists draw different pixels")
@@ -103,8 +113,16 @@ def main() -> int:
             if all(draw(env, mutant, 1, c, not args.hardware) == reference for c in (0, 1)):
                 raise AssertionError(f"mutant {name} was not caught")
             print(f"mutant {name}: caught")
+        for name, value, old, new in SWITCH_MUTANTS:
+            start = source.index("static int strip_native_on(void)")
+            if source.count(old, start, start + 200) != 1:
+                raise RuntimeError(f"mutant {name}: its text is not in the switch reader")
+            mutant = compile_scene(env, Path(tmp) / name, source[:start] + source[start:].replace(old, new, 1))
+            if draw(env, mutant, int(value == "1"), 0, not args.hardware, value) == reference:
+                raise AssertionError(f"mutant {name} was not caught")
+            print(f"mutant {name}: caught")
     print(f"PASS: equal pixels with the switch off and on, with and without the vertex cache; "
-          f"{len(MUTANTS)} mutants caught ({'hardware' if args.hardware else 'WARP'})")
+          f"{len(MUTANTS) + len(SWITCH_MUTANTS)} mutants caught ({'hardware' if args.hardware else 'WARP'})")
     return 0
 
 
