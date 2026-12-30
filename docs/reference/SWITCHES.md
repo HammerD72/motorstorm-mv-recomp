@@ -101,7 +101,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--compiler` | flag | scripts/check_compressor_block.py |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--compiler-style` | flag | scripts/check_native_world_properties.py | `compiler command syntax; Windows MinGW clang++ can use gnu` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--configure-only` | flag | scripts/project.py |  |  |
-| `--console-frames` | flag | scripts/run.py | `1: the parts of the game that count their calls as time (AI actions, the revving at the start, the strong start of a boost, blinking, flashes, the mud on the vehicles) count 30 per second, as on the console (default 1); 0: MS_CONSOLE_FRA...` | `docs/OPERATIONS.md` |
+| `--console-frames` | flag | scripts/run.py | `1: the parts of the game that count their calls as time (AI actions, the revving at the start, the strong start of a boost, blinking, flashes, the mud on the vehicles, the animations of the HUD, the look to the side, light and dark, expl...` | `docs/OPERATIONS.md` |
 | `--count` | flag | scripts/check_ppu_fp_console.py |  |  |
 | `--cpu` | flag | scripts/bench_spu_call_path.py | `pin the thread to this CPU (default: no affinity)` |  |
 | `--cpu-surface-fast` | flag | scripts/run.py | `Serve current-generation CPU surface reads on the calling thread (default 0); 1 enables the fast path` | `docs/OPERATIONS.md` |
@@ -553,14 +553,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_CAMERA_LOG` | env | src/motorstorm/camera_log.h |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_PATH_TIME` | env | src/motorstorm/camera_path.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_SHAKE_TIME` | env | src/motorstorm/camera_shake.cpp |  | `docs/OPERATIONS.md` |
-| `MS_CONSOLE_FRAMES` | env | src/motorstorm/console_frames.cpp |  | `docs/OPERATIONS.md` |
-| `MS_CONSOLE_FRAMES_LOG` | env | src/motorstorm/console_frames.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CONSOLE_FRAMES` | env | src/motorstorm/console_pace.h |  | `docs/OPERATIONS.md` |
+| `MS_CONSOLE_FRAMES_LOG` | env | src/motorstorm/console_pace.h |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
-| `MS_FRAME_TIME` | env | src/motorstorm/console_frames.cpp |  | `docs/BUILDING.md` |
+| `MS_FRAME_TIME` | env | src/motorstorm/console_pace.h |  | `docs/BUILDING.md` |
 | `MS_FRAME_TIME_LOG` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_LARGE_FIRST` | env | src/motorstorm/havok_queue.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |

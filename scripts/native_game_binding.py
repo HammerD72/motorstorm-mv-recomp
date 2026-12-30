@@ -213,6 +213,28 @@ CONSOLE_FRAMES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_ori
         ('8438c436c26bb28d81d028b8008379de3156db25fa4056032ca78cd1ec2009c7', 'func_001A83F0', 'gag_lock_wheels_update'),
         ('ad4febf9300d066265596654e8222bb586afab8170a0007515cdb8a8ecf74dcb', 'func_001A6B50', 'gag_indecision_time'),
         ('737403a989bf2a3209ebf6e6fc19a1503a97d6aab4c89f6ab93d9e5c5eb7ec25', 'func_001D13C8', 'gag_stay_inverted_update'),
+        ('ef1ab7fca325b7bde14267c6a729cf7e2dc260d923a962fe8365cbd659a48b0d', 'func_004C5790', 'race_position'),
+        ('1984debf04f9f6e99c7fd1f92ffd9c5faa61ac42049511ebf7e57dea8a1f85be', 'func_004C5F54', 'race_position_of'),
+        ('219244059ccd10d64ecb24473668f82eaa5f4864f84180b96453757277662e08', 'func_004D32DC', 'osd_script_event'),
+        ('b2ba9cc46fd381b4530d90488574cdd2fbbe692645e2e87f7410aeae94151764', 'func_00325358', 'bulb_state'),
+        ('40c3c9cc014dcbceb8ce9ab642d65d386ae5383fbae46d656cd68a838116afdb', 'func_0014DAE8', 'boost_sound_fade'),
+        ('3c0d5ca7f5a419584a6186fa47fc871a6d30b824c8c43bbe53764e2327f5c812', 'func_00317BCC', 'exhaust_flame'),
+    ))
+# Functions that use a number once per frame: they get it for the time of the frame
+# (MS_CONSOLE_FRAMES, src/motorstorm/console_rates.cpp).
+CONSOLE_RATES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('72f18ba7de403d3e79cdaf056bc3a64e14cb01c8d05831c148e2895439378098', 'func_004C1D50', 'osd_entity_update'),
+        ('3fc62699a2ac7947195a04561f4da1b0d8011b3266922c51ae15f645d09f4428', 'func_004875F0', 'gui_anims_update'),
+        ('37506da9f7cf81b6e5a133b77bb95d072b3a0ebf59dd9a7afdaddaf15e88b06f', 'func_001F1A30', 'pivot_camera'),
+        ('487d521b03a6665da2c1bb1aa4e4a669b7546475993bc1179d586a52cdd53b62', 'func_0020447C', 'vehicle_viewer_camera'),
+        ('7cf808de2b1f5a5aa1bdf5662defe740df0159f290fa7661263f5e4d8858348c', 'func_007400B0', 'tone_map_setup'),
+        ('a95decaf4e75ecd8bc6ce044ead8b9b2c68accb3b50fd24ce8938b0dbefc763e', 'func_002328EC', 'driving_state'),
+        ('3e541103971e0f4f9d7bfe658222b59f77b35259f4abc3a84ef4b7b7005f093c', 'func_0032BA58', 'continual_effects'),
+        ('d5fb6adc7b25e426aece574fbfa10172d85e36ac221a18bce1c9e1ea7ccd2933', 'func_00271168', 'audio_update'),
+        ('12204c13caf74ebe7641b259631a255e5bbcedb862219722a5f1e8bcac231442', 'func_008B4318', 'vehicle_sound'),
+        ('f912fe1583b3e08d7ae08ccfc512e2a65746d4b01b42e41cb6ededb2435c24bf', 'func_003EE708', 'particle_generate'),
+        ('b1e18c58055bbd553f86243e23aa5c28edc46493cdf3e7a65bff79284255d3b7', 'func_0070EB78', 'particle_source'),
     ))
 VISIBILITY = Contract(PRODUCTION.elf_sha256,
     '035be34da5f4b00d47d7c7c0637aeaf93635b53ef209e4033f2ada6f918f7bbf',
@@ -529,6 +551,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     # It is added here and not in the tuple, so that the tuple line does not change.
     if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CONSOLE_FRAMES[0] not in known:
         known = (*known, *CONSOLE_FRAMES)
+    # The same holds for the numbers per frame.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CONSOLE_RATES[0] not in known:
+        known = (*known, *CONSOLE_RATES)
     directories = {Path(entry.directory) for entry in known}
     # The camera shake is known for the production ELF with and without its option. Its
     # directory is the one of the frame time contracts, so the check above covers it.
@@ -731,7 +756,7 @@ def main():
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.frame_time:
-        selected.extend(CONSOLE_FRAMES)
+        selected.extend((*CONSOLE_FRAMES, *CONSOLE_RATES))
     if args.frame_time:
         selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
