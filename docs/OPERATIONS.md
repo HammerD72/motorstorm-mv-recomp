@@ -1699,8 +1699,29 @@ later frame restarts the grid at its take, so a slow frame is never followed
 by a catch-up. The grid needs `--fps-limit`; the launcher refuses it alone.
 Any other value than `1` keeps the grid off.
 
-`python scripts/check_flip_limit.py` checks the hold, the grid, the beat rule
-and the launcher lines.
+The limit holds a frame that comes early. It cannot help a frame that comes
+late: the title starts the next frame only when this one was presented, so one
+slow frame is one frame that stays on the screen too long.
+`scripts/run.py --fps-limit 30 --fps-limit-reserve 2` (`GCM_FLIP_LIMIT_RESERVE=2`)
+lets the title be ahead instead:
+
+- Up to 2 finished frames (1 to 3) wait for their turn in the queue of the swap
+  chain. The limit holds the title only while that queue is full.
+- Each frame is shown for a whole number of refreshes, so it needs vsync and a
+  screen with 1 to 4 times the refresh rate of the limit: 30 frames a second on
+  60, 90 or 120 Hz, but not on 144 Hz. On any other screen the limit holds the
+  frames as before. `native.err` tells what it is:
+  `[FPSRESERVE] fps=30 refresh=90 interval=3 reserve=2`.
+- `[FPSRESERVE] frames=<n> late=<n>` counts the frames, and those that came after
+  their turn: only these show as a stutter.
+- The price is time between the pad and the screen: a frame waits for up to the
+  reserve, 33 to 100 ms more at 30 frames a second.
+- The mean time of a frame must be below the period. A run that is slower than
+  the limit has no reserve and looks as before.
+
+`python scripts/check_flip_limit.py` checks the hold, the grid, the places of the
+reserve, the beat rule and the launcher lines, and
+`python scripts/check_rsx_frame_reserve.py` the reserve itself.
 
 Measured result: none. No run yet.
 

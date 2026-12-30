@@ -7865,3 +7865,27 @@ Measured in the game (i7-12700K, RTX 4070 SUPER, race start on The Grizzly):
 the lock took 0.72 ms of lane time per frame and takes none now. The frame
 went from 6.90 to 6.53 ms (4 races each, p = 0.14), and in the first 10 s
 after the start from 7.49 to 7.08 ms (p = 0.03).
+
+### Finished frames wait for their turn (GCM_FLIP_LIMIT_RESERVE)
+
+Game source commit: this branch. The limit of the frame rate
+(`GCM_FLIP_LIMIT_FPS`) held the title until the screen got its frame, so each
+frame that took longer than the period showed as a stutter. With
+`GCM_FLIP_LIMIT_RESERVE=<1 to 3>` the title is ahead by that many finished frames
+as long as the queue of the swap chain has a place for them.
+
+- `rsx_frame_reserve.h` (new): which refresh rates have a reserve (1 to 4 times
+  the limit, within 2 %), and the count of the turns without a new frame.
+- `rsx_d3d12_backend.c`: the swap chain gets
+  `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`, a maximum frame latency of
+  the reserve and two buffers more than that. `rsx_d3d12_frame_place` tells the
+  frame clock whether a place is free. `rsx_present_params` takes the refreshes
+  for each frame. The index of the display buffer (`back_buffer`) is now apart
+  from that of the allocators and fence values (`frame_index`), because a run can
+  have more buffers than batches in flight.
+
+Without the switch, without vsync, without a window and on another refresh rate
+the swap chain has its two buffers and each present its one refresh, as before.
+The check is `check_rsx_frame_reserve.py`; `check_flip_limit.py`,
+`check_rsx_vsync.py` and `check_rsx_headless.py` cover the frame clock, the
+present and the two indices.

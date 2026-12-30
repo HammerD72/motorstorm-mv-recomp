@@ -41,7 +41,7 @@ static struct {
     rsx_window_rect picture;                  /* in the client; w is 0 before the first fit */
     u32 fitted_w, fitted_h;                   /* the client and the shape of that fit */
     rsx_window_shape fitted_shape;
-    ID3D12Resource* buffers[FRAME_COUNT];     /* the buffers of the swap chain, when the picture has buffers of its own */
+    ID3D12Resource* buffers[DISPLAY_BUFFERS_MAX];     /* the buffers of the swap chain, when the picture has buffers of its own */
     volatile LONG mode_next;                  /* asked for: 0 nothing, or the mode + 1 */
     volatile LONG shape_next;                 /* asked for: 0 nothing, or w << 16 | h */
     volatile LONG aspect;                     /* w / h of a picture with another shape than the title's, a float; or 0 */
@@ -317,7 +317,7 @@ static void window_compose(u32 fi)
     D3D12_CPU_DESCRIPTOR_HANDLE view;
     if (!s_window.buffers[fi]) return;
     s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &view);
-    view.ptr += (SIZE_T)s_d3d.rtv_descriptor_size * (FRAME_COUNT + fi);
+    view.ptr += (SIZE_T)s_d3d.rtv_descriptor_size * (s_d3d.buffers + fi);
     for (int i = 0; i < 2; i++) b[i].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b[0].Transition.pResource = s_window.buffers[fi];
     b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
