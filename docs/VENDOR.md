@@ -7179,10 +7179,11 @@ of the cube textures filled up. The game's allocator now reports such a block
 The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
 `review/ready93-lead`. Commit
 `4cca3f7adbb603532acee0f850686f0e4f40e06d` holds `include/ps3emu/guest_read_sync.h`
-with the blob id `05c4a9d0534664b95e92e7d7003751d28520704e`,
-`libs/video/rsx_cpu_surface.inc` with the blob id
-`1986b810edb73468f67ff145c1da7aefc3794f14`, `libs/video/rsx_d3d12_backend.c`
-with the blob id `7ee06e480ec0a5e4b8216a9aa84ffac8cfd77d91`,
+with the blob id `05c4a9d0534664b95e92e7d7003751d28520704e`
+and `libs/video/rsx_d3d12_backend.c` with the blob id
+`7ee06e480ec0a5e4b8216a9aa84ffac8cfd77d91`. Commit
+`195c7e1dd735b2933ab2dd1d6a0e0e0be97188d3` holds `libs/video/rsx_cpu_surface.inc`
+with the blob id `d1e28c72cae835f2ec3fe488df2222832ada683c`,
 `libs/video/rsx_deform_surface.inc` with the blob id
 `983ea5550c90222c7f0acf8ad447996e41ecd421`, `libs/video/rsx_read_sync_memo.h`
 with the blob id `7982267a7a9668e45eda8669835809e058957968`,
