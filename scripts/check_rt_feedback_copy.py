@@ -806,8 +806,8 @@ MUTANTS = (
     ('a new snapshot gets a part', 'r->snap_of == r->snap && ', '', 'box: a new snapshot'),
     ('a write without a record is not seen', ' && r->paint_writes == r->gpu_generation;', ';', 'box: a write that does not tell'),
     ('the boxes stay for the next copy', '    r->paint_n = 0;\n', '', 'box: marks far apart'),
-    ('the whole target each time', 'const int part = rt_feedback_boxes_on() && ', 'const int part = 0 && ', 'box: marks far apart'),
-    ('the switch is not read', 'const int part = rt_feedback_boxes_on() && ', 'const int part = ', 'box: with the switch off'),
+    ('the whole target each time', 'const int part = rt_feedback_boxes_on() && ', 'const int part = rt_feedback_boxes_on() < 0 && ', 'box: marks far apart'),
+    ('the switch is not read', 'const int part = rt_feedback_boxes_on() && ', 'const int part = rt_feedback_boxes_on() >= 0 && ', 'box: with the switch off'),
     ('a copy without a write', '    if (part && !boxes) { st->same++; return; }', '    if (0) { st->same++; return; }', 'box: no write'),
     ('the pixels in the corner of the snapshot', '&to, p.x0, p.y0, 0, &from, &box);', '&to, 0, 0, 0, &from, &box);', 'box: marks far apart'),
     ('default off', '"RSX_RT_FEEDBACK_COPY"); on = !(e && e[0] == \'0\');', '"RSX_RT_FEEDBACK_COPY"); on = (e && e[0] != \'0\');', 'switch on by default'),
@@ -833,12 +833,12 @@ MUTANTS = (
 # The same for rsx_paint_boxes.h.
 HEADER_MUTANTS = (
     ('a join without an edge', 'a.x1 > b.x1 ? a.x1 : b.x1', 'a.x1', 'box: many marks'),
-    ('a list without an end', '*count >= room || ', '', 'box: the list'),
+    ('a list without an end', '*count >= room || ', '*count >= 2u * room || ', 'box: the list'),
     ('any box takes the new one', 'least = more; best = i;', 'least = more;', 'box: the list'),
     ('each mark in a box of its own', ' || least <= rsx_paint_area(b) + RSX_PAINT_SPARE)', ')', 'box: the list'),
     ('an edge inside a pixel', '(double)(uint32_t)bottom < bottom ? (uint32_t)bottom + 1u : (uint32_t)bottom', '(uint32_t)bottom', 'box: the list'),
     ('no pixel more on each side', '    left -= 1.0; top -= 1.0; right += 1.0; bottom += 1.0;\n', '', 'box: the list'),
-    ('a box outside of the target', '    if (right > (double)w) right = (double)w;\n', '', 'box: the list'),
+    ('a box outside of the target', '    if (right > (double)w) right = (double)w;\n', '    if (right > 2.0 * w) right = 2.0 * w;\n', 'box: the list'),
 )
 
 
