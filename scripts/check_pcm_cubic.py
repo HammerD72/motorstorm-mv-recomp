@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import itertools
 import json
+import math
 import os
 import random
 import shutil
@@ -66,6 +67,20 @@ def oracle(pcm, state, count):
     return positions + step, result
 
 
+def demand(state, blocks):
+    """The source samples that a run reads, from every position it takes, or 0 if one of them is negative."""
+    positions, step, highest = state[:16], state[16:], 0
+    for block in range(max(blocks, 1)):
+        if any(p >> 31 and p << 1 & 0xffffffff for p in positions): return 0
+        highest = max(highest, *(int(value(p)) for p in positions))
+        last = positions[12:]
+        positions = []
+        for group in range(4):
+            last = [add(p, s) for p, s in zip(last, step)]
+            positions.extend(last)
+    return highest + 4
+
+
 def command(args, env):
     p = subprocess.run(list(map(str, args)), env=env, capture_output=True, text=True, timeout=90)
     report['commands'].append({'argv': list(map(str, args)), 'returncode': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr})
@@ -81,7 +96,9 @@ def build(core, label):
         obj = folder / (str(n) + ('.obj' if os.name == 'nt' else '.o')); objects.append(obj)
         if os.name == 'nt':
             cmd = [CC, '/nologo', '/std:c++20', '/EHsc', '/O2', '/MDd', '/UNDEBUG', '/I'+str(ROOT/'src/motorstorm'), '/clang:-ffp-contract=off', '/clang:-fno-strict-aliasing', '/c', source, '/Fo'+str(obj)]
-            if n == 2: cmd += ['/clang:-mavx2', '/clang:-mfma']
+            # As in src/motorstorm/native_world.cmake: without /fp:strict the compiler may move float operations
+            # out of the part that runs in the mode of the guest.
+            if n == 2: cmd += ['/arch:AVX2', '/fp:strict']
         else:
             cmd = [CC, '-std=c++20', '-O2', '-UNDEBUG', '-frounding-math', '-ffp-contract=off', '-fno-strict-aliasing', '-I'+str(ROOT/'src/motorstorm'), '-c', source, '-o', obj]
             if n == 2: cmd += ['-mavx2', '-mfma']
@@ -146,6 +163,64 @@ for n, (name, state, count, flags, source) in enumerate(cases):
         out = OUT/'mutant-output.bin'; command([wrong, path, out, '0'], ENV)
         mutant_differences += out.read_bytes() != expected
 assert mutant_differences, 'Unfused arithmetic mutant escaped'
+
+# The window comes from the first positions and the steps: the largest position in whole samples, and for each step
+# the largest one rounded up. It must hold every sample that the run reads. A run that reads before the first sample
+# has no window.
+states = []
+for n in range(600):
+    kind, blocks = n % 6, rng.choice((0, 1, 2, 3, 17, 63, 64))
+    rate = rng.uniform(0, 4) if kind != 4 else rng.randrange(1, 192000) / 48000
+    state = [bits(rng.choice((0, rng.uniform(0, 4000)))) for _ in range(16)] + [bits(rng.choice((rate, rng.uniform(0, 9), rng.randrange(9)))) for _ in range(4)]
+    if kind == 1: state[16 + rng.randrange(4)] = bits(-rng.choice((rng.uniform(0, 1), rng.uniform(0, 16), 1000 / 256)))
+    if kind == 2: state[16:] = [bits(-rng.uniform(0, 16) if rng.randrange(3) else 0) for _ in range(4)]
+    if kind == 3: state = [rng.choice((0, 0x80000000, 1, bits(2.0 ** -rng.randrange(20, 126)), bits(5))) for _ in range(20)]
+    if kind == 5:   # one lane lands on the first sample, or one step before it
+        lane, count = rng.randrange(4), max(4 * (blocks - 1), 1)
+        state[12 + lane], state[16 + lane] = bits(count * 0.25), bits(-0.25 if n % 12 == 5 else -0.25 - 0.25 / count)
+    states.append((state, blocks))
+exact = [demand(*entry) for entry in states]
+strange = [([bad] + [0]*19, 4) for bad in (0x7f800000, 0xff800000, 0x7fc00000, 0x4b800000, 0x80000001, bits(-1))]
+strange += [([0]*16 + [bad, 0, 0, 0], 4) for bad in (0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000, 0x4b800000, 0xcb800000)]
+window_input = OUT/'windows.bin'
+window_input.write_bytes(b''.join(struct.pack('<I20I', blocks, *state) for state, blocks in states + strange))
+
+
+def windows(program):
+    """What is wrong with the windows of a program."""
+    out = OUT/'windows-output.bin'; command([program, window_input, out, 'windows'], ENV)
+    answers, wrong = struct.unpack(f'<{len(states) + len(strange)}Q', out.read_bytes()), []
+    for (state, blocks), need, answer in zip(states, exact, answers):
+        steps = max(blocks - 1, 0) * 4
+        window = max(int(value(p)) for p in state[:16]) + steps * max(0, *(math.ceil(value(s)) for s in state[16:])) + 4
+        assert need <= window, 'the rule itself is too narrow'
+        if answer != (window if need else 0): wrong.append(f'{answer} samples for a run of {blocks} blocks, not {window if need else 0}')
+    return wrong + ['a state that is no position'] * sum(map(bool, answers[len(states):]))
+
+
+assert not windows(native), windows(native)[0]
+backwards = sum(any(s >> 31 and s << 1 & 0xffffffff for s in state[16:]) for state, _ in states)
+print(f'PASS {len(states)} windows against the exact demand ({backwards} with a step back, {exact.count(0)} of them refused), {len(strange)} strange states refused')
+
+# Each of these changes must give a wrong window.
+narrow = {
+    'a block that is not counted': ('blocks ? blocks - 1 : 0', 'blocks > 1 ? blocks - 2 : 0'),
+    'three groups a block': ('later * 4 * step', 'later * 3 * step'),
+    'the fraction of a step': ('std::max<std::uint64_t>(step, size.up)', 'std::max<std::uint64_t>(step, size.down)'),
+    'three samples a position': ('later * 4 * step + 4', 'later * 4 * step + 3'),
+    'a step back': ('if (back) {', 'if (back && !blocks) {'),
+    'a step that is no number': ('if (!size.known) return 0;\n        if (negative(value))', 'if (negative(value))'),
+    'a position that is no number': ('if (!size.known || negative(position)) return 0;', 'if (negative(position)) return 0;'),
+    'the sign of a zero': ('return (bits >> 31) && (bits & 0x7fffffffu);', 'return bits >> 31;'),
+    'only the first group': ('for (float position : state.positions) {\n        const auto size', 'for (float position : std::span(state.positions).first(4)) {\n        const auto size'),
+}
+for n, (name, (before, after)) in enumerate(narrow.items()):
+    assert text.count(before) == 1, f'{name}: the line occurs {text.count(before)} times'
+    changed = OUT/f'narrow{n}.cpp'; changed.write_text(text.replace(before, after))
+    found = windows(build(changed, f'narrow{n}'))
+    assert found, f'{name}: escaped'
+    report.setdefault('narrow', {})[name] = len(found)
+print(f'PASS {len(narrow)} broken windows rejected: ' + ', '.join(narrow))
 
 # Each of these changes must give a wrong result in one of the cases.
 broken = {

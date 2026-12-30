@@ -1,5 +1,6 @@
 #include "pcm_cubic.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <immintrin.h>
@@ -46,15 +47,26 @@ void advance(PcmCubicState& state) {
     }
 }
 
-void validate_positions(const PcmCubicState& state, std::size_t count) {
-    for (float position : state.positions) {
-        const auto bits = std::bit_cast<std::uint32_t>(position);
-        if ((bits & 0x7f800000u) == 0x7f800000u ||
-            ((bits & 0x80000000u) && (bits & 0x7fffffffu)) ||
-            position >= static_cast<float>(count - 3)) {
-            throw std::invalid_argument("PCM cubic position outside source");
-        }
-    }
+bool negative(float value) {
+    const auto bits = std::bit_cast<std::uint32_t>(value);
+    return (bits >> 31) && (bits & 0x7fffffffu);
+}
+
+// The size of a number in whole samples: rounded down, and up if it has a
+// fraction. Whole-number arithmetic: the float mode of the caller stays unused.
+struct Extent {
+    bool known;
+    std::uint32_t down, up;
+};
+Extent extent(float value) {
+    const auto bits = std::bit_cast<std::uint32_t>(value) & 0x7fffffffu;
+    const auto exponent = bits >> 23;
+    if (exponent > 150) return {false, 0, 0};
+    // The mode of the resampler takes numbers below 2^-126 as zero.
+    if (exponent < 127) return {true, 0, exponent ? 1u : 0u};
+    const auto digits = (bits & 0x7fffffu) | 0x800000u, shift = 150 - exponent;
+    const auto down = digits >> shift;
+    return {true, down, down + ((down << shift) != digits)};
 }
 
 __m128 interpolate(std::span<const std::int16_t> samples, __m128 position) {
@@ -83,26 +95,44 @@ __m128 interpolate(std::span<const std::int16_t> samples, __m128 position) {
 
 } // namespace
 
+std::uint64_t pcm_cubic_window(const PcmCubicState& state, std::size_t blocks) {
+    std::uint64_t first = 0, step = 0;
+    bool back = false;
+    for (float position : state.positions) {
+        const auto size = extent(position);
+        if (!size.known || negative(position)) return 0;
+        first = std::max<std::uint64_t>(first, size.down);
+    }
+    for (float value : state.advance) {
+        const auto size = extent(value);
+        if (!size.known) return 0;
+        if (negative(value)) back = true;
+        else step = std::max<std::uint64_t>(step, size.up);
+    }
+    // The first block starts at the given positions. Each later block has four
+    // groups, one step apart.
+    const std::uint64_t later = blocks ? blocks - 1 : 0;
+    if (back) {
+        AudioFpScope fp;
+        auto last = state;
+        for (std::uint64_t block = 0; block < later; ++block) advance(last);
+        for (float position : last.positions) if (negative(position)) return 0;
+    }
+    return first + later * 4 * step + 4;
+}
+
 void resample_pcm16_cubic(std::span<const std::int16_t> samples,
                          PcmCubicState& state, std::span<float> output) {
-    if (samples.size() < 4 || samples.size() > (1u << 24) || output.size() % 16 ||
+    if (samples.size() > (1u << 24) || output.size() % 16 ||
         overlaps(samples.data(), samples.size_bytes(), output.data(), output.size_bytes()) ||
         overlaps(&state, sizeof(state), samples.data(), samples.size_bytes()) ||
         overlaps(&state, sizeof(state), output.data(), output.size_bytes())) {
         throw std::invalid_argument("Invalid PCM cubic storage");
     }
-    for (float step : state.advance) {
-        if ((std::bit_cast<std::uint32_t>(step) & 0x7f800000u) == 0x7f800000u) {
-            throw std::invalid_argument("Non-finite PCM cubic advance");
-        }
-    }
+    const auto window = pcm_cubic_window(state, output.size() / 16);
+    if (!window || window > samples.size())
+        throw std::invalid_argument("PCM cubic position outside source");
     AudioFpScope fp;
-    auto checked = state;
-    validate_positions(checked, samples.size());
-    for (std::size_t block = 0; block < output.size(); block += 16) {
-        advance(checked);
-        validate_positions(checked, samples.size());
-    }
     for (std::size_t block = 0; block < output.size(); block += 16) {
         for (unsigned group = 0; group < 4; ++group) {
             _mm_storeu_ps(output.data() + block + group * 4,

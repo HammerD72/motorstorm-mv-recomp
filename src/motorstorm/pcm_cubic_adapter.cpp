@@ -8,7 +8,6 @@
 #include "native_cpu.h"
 #include "pcm_cubic.h"
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -78,16 +77,6 @@ bool overlaps(std::uint32_t a, std::uint32_t an, std::uint32_t b, std::uint32_t 
     return a < std::uint64_t(b) + bn && b < std::uint64_t(a) + an;
 }
 
-// Integer inspection avoids changing the caller's floating-point state.
-bool positive_floor(std::uint32_t bits, std::uint32_t& integer) {
-    if ((bits >> 31) && (bits & 0x7fffffffu)) return false;
-    const auto exponent = (bits >> 23) & 255;
-    if (exponent >= 145) return false;
-    if (exponent < 127) { integer = 0; return true; }
-    integer = ((bits & 0x7fffffu) | 0x800000u) >> (150 - exponent);
-    return true;
-}
-
 struct Prepared {
     std::vector<std::int16_t> samples;
     std::array<float, 1008> output;
@@ -129,31 +118,12 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     }
     for (auto bits : ctx->gpr[64]._u32) if (bits != 0x3f000000u) return "coefficient";
     if (std::memcmp(ctx->ls + table, ctx->ls + 0xfa50, 224)) return "sample permutation table";
-    std::uint32_t largest = 0, step_ceiling = 0;
-    for (unsigned group = 0; group < 4; ++group) {
-        for (unsigned lane = 0; lane < 4; ++lane) {
-            const auto bits = ctx->gpr[73 - group]._u32[lane]; std::uint32_t index;
-            if (!positive_floor(bits, index)) return "phase range";
-            largest = std::max(largest, index);
-            p.phase.positions[group * 4 + lane] = std::bit_cast<float>(bits);
-        }
-    }
-    for (unsigned lane = 0; lane < 4; ++lane) {
-        const auto bits = ctx->gpr[65]._u32[lane];
-        if ((bits & 0x7f800000u) == 0x7f800000u) return "phase advance";
-        p.phase.advance[lane] = std::bit_cast<float>(bits);
-        if (!(bits >> 31)) {
-            std::uint32_t floor;
-            if (!positive_floor(bits, floor)) return "phase advance";
-            const auto exponent = (bits >> 23) & 255;
-            const auto fractional = exponent && (exponent < 127 ||
-                (bits & ((1u << (150 - exponent)) - 1)));
-            // Integer ceiling bounds positive advances without host FP work.
-            // Subnormals are zero under the admitted flush contract.
-            step_ceiling = std::max(step_ceiling, floor + fractional);
-        }
-    }
-    const auto count = std::uint64_t(largest) + 252 * std::uint64_t(step_ceiling) + 4;
+    for (unsigned group = 0; group < 4; ++group)
+        std::memcpy(p.phase.positions.data() + group * 4, &ctx->gpr[73 - group], 16);
+    std::memcpy(p.phase.advance.data(), &ctx->gpr[65], 16);
+    // The window covers all 64 passes: the original makes the last one.
+    const auto count = pcm_cubic_window(p.phase, 64);
+    if (!count) return "positions";
     if (count > (SPU_LS_SIZE - source) / 2) return "PCM window";
     const auto bytes = std::uint32_t(count * 2);
     if (overlaps(p.destination, 4096, source, bytes) ||

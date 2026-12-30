@@ -12,10 +12,23 @@
 #include <vector>
 
 using namespace motorstorm::game;
+
+// The windows of a list of states: 21 words each, the number of blocks first.
+int windows(std::ifstream& in, std::ofstream out) {
+    std::uint32_t blocks;
+    PcmCubicState state;
+    while (in.read(reinterpret_cast<char*>(&blocks), sizeof blocks) && in.read(reinterpret_cast<char*>(&state), sizeof state)) {
+        const std::uint64_t window = pcm_cubic_window(state, blocks);
+        out.write(reinterpret_cast<const char*>(&window), sizeof window);
+    }
+    return out ? 0 : 3;
+}
+
 int main(int argc, char** argv) {
     try {
         if (argc != 4 || !supports_native_world_transforms()) return 77;
         std::ifstream in(argv[1], std::ios::binary);
+        if (std::string(argv[3]) == "windows") return windows(in, std::ofstream(argv[2], std::ios::binary));
         std::uint32_t sizes[3]; in.read(reinterpret_cast<char*>(sizes), sizeof sizes);
         PcmCubicState state; in.read(reinterpret_cast<char*>(&state), sizeof state);
         std::vector<std::int16_t> pcm(sizes[0]);
