@@ -112,10 +112,10 @@ struct Policy {
         else if (!std::strcmp(text, "shadow")) mode = Mode::shadow;
         else if (!std::strcmp(text, "1")) mode = Mode::native;
         else give_up("MS_NATIVE_MIXER_LOOPS must be 0, shadow or 1");
-        const bool cpu = supports_native_world_transforms();
-        if (mode != Mode::lifted || !cpu)
-            std::fprintf(stderr, "[native-mixer] mode=%s cpu=%d\n", text ? text : "0", int(cpu));
-        if (!cpu) mode = Mode::lifted; // needs AVX2 and FMA
+        if (mode == Mode::lifted) return;
+        const bool cpu = supports_native_world_transforms(); // AVX2 and FMA
+        std::fprintf(stderr, "[native-mixer] mode=%s cpu=%d\n", text, int(cpu));
+        if (!cpu) mode = Mode::lifted;
     }
 };
 Mode selected_mode() {
@@ -155,7 +155,7 @@ void count_call(Which which) {
 }
 
 // The lifted loop does the whole work: the registers or the state have a form that the native code
-// does not cover. The game does not need this; the log shows the first one.
+// does not cover. The game is not expected to do this. The log shows the first case.
 void refuse(Which which, const char* reason) {
     if (!get(counts.refused))
         std::fprintf(stderr, "[native-mixer] first refusal: loop=%s reason=%s\n", names[which], reason);
@@ -321,7 +321,8 @@ constexpr std::size_t store_end = offsetof(spu_context, ls);
 
 // Runs the lifted function on one copy and the native form on the other. Both get all registers and
 // the memory that the loop uses. The first comparison of a loop and each 64th take the whole
-// context, so a store to a wrong place shows too. The state of the game does not change.
+// context, so a store to a wrong place shows too. The rest of the memory can be older, but it is
+// the same in both copies: the lines after a loop may read it. The state of the game does not change.
 template <class Lifted, class Native>
 void compare(Which which, const spu_context* ctx, const Range* ranges, unsigned range_count,
              Lifted run_lifted, Native run_native_form) {
@@ -419,8 +420,9 @@ void run_envelope(spu_context* ctx) {
 #if MOTORSTORM_RACE_FILTER
 // One channel goes through two loops of 512 samples. The lifted loops work with one sample in the
 // first word of a register. The other three words repeat the sums with wrong factors and grow to
-// the largest number; nothing reads them. The native part leaves zeros there in r27 and r39 (r28
-// and r40 in the second loop). All other words are the same.
+// the largest number. The mixer does not use them. The native part does not compute them and leaves
+// zeros there, and the last lifted pass goes on from these. So these three words can differ in the
+// registers with sums. All first words are the same.
 struct FilterLoop {
     Which which;
     void (*original)(spu_context*);
@@ -474,14 +476,6 @@ FilterState filter_state(const spu_context* ctx, const FilterLoop& loop) {
     return {first(22), first(20), first(19), first(18), first(21),
             first(24), first(31), first(loop.y1), first(loop.y2)};
 }
-// The lifted loop turns the quadword of the last two inputs so that each of them is in the first word.
-void set_last_inputs(spu_context* ctx, std::uint32_t input_end) {
-    const u128 last = spu_ls_load16(ctx->ls + input_end - 16);
-    for (unsigned lane = 0; lane < 4; ++lane) {
-        ctx->gpr[24]._u32[lane] = last._u32[(lane + 3) & 3];
-        ctx->gpr[31]._u32[lane] = last._u32[(lane + 2) & 3];
-    }
-}
 void set_first(spu_context* ctx, unsigned reg, float value) {
     ctx->gpr[reg] = u128{};
     ctx->gpr[reg]._f32[0] = value;
@@ -492,7 +486,8 @@ void run_native_filter(spu_context* ctx, const FilterLoop& loop, const Work& wor
     FilterState state = filter_state(ctx, loop);
     const std::uint32_t done = mix_filter(ctx->ls + work.output, ctx->ls + work.input, state, most);
     if (done) {
-        set_last_inputs(ctx, work.input + done * filter_pass_bytes);
+        set_first(ctx, 24, state.x1);
+        set_first(ctx, 31, state.x2);
         set_first(ctx, loop.y1, state.y1);
         set_first(ctx, loop.y2, state.y2);
         add_to(ctx, 17, done * filter_pass_bytes);

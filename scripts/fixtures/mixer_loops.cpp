@@ -536,13 +536,15 @@ static void check_loops() {
             const unsigned kind = (round >> 1) % shapes;
             uint32_t passes = round % 4 ? 32 : 1 + below(32);
             if (s.end && round % 7 == 3) passes = 1 + below(300);
+            const bool too_many = s.end && round % 167 == 100; // more than the local store holds
+            if (too_many) passes = 2049 + below(100);
             const uint32_t bytes = passes * 128;
             uint32_t input = 0x10000 + 16 * below(0x800), output = 0x20000 + 16 * below(0x800);
             bool refused = false; // the lifted loop has to do all
             c->policy_mode = 0;
             c->image_id = 1;
             g_spu_ls_gate = round % 41 == 9 ? 8 : -int(round & 1);
-            refused = g_spu_ls_gate > 0;
+            refused = g_spu_ls_gate > 0 || too_many;
             switch (round % 23) {
             case 1: output = input; break;
             case 2: output = input + 16 * below(300); break;
@@ -684,6 +686,12 @@ static void check_filter() {
         case 7: target = SPU_LS_SIZE - s.offset - bytes + 16; refused = true; break;
         case 8: c->ls[0x2f000 + below(0x740)] ^= uint8_t(1 + below(255)); refused = other_effect = true; break;
         case 9: g_spu_ls_gate = 1; refused = true; break;
+        case 10: { // other offsets
+            const auto& fixed = s.fixed[below(6)];
+            set_all(c, fixed[0], uint32_t(fixed[1]) + 4);
+            refused = true;
+            break;
+        }
         default: break;
         }
         const unsigned kind = (round >> 1) % shapes;

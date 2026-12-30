@@ -58,7 +58,7 @@ MUTANTS = (  # file, original, replacement, test and switch value that must fail
      "        const __m256i q2 = _mm256_loadu_si256(from + 2), q3 = _mm256_loadu_si256(from + 3);\n", "core", "0"),
     # the envelope
     (CORE, "pass / envelope_gain_passes % envelope_gains;", "pass / envelope_gain_passes % 4;", "core", "0"),
-    (CORE, "        if (done < run) break;\n", "", "core", "0"),
+    (CORE, "        if (done < run) break;\n", "        if (done < run) ++pass;\n", "core", "0"),
     # the filter
     (CORE, "_mm256_fmadd_ps(_mm256_loadu_ps(in + i), b2,\n            _mm256_fmadd_ps(_mm256_loadu_ps(in + 1 + i), b1,",
      "_mm256_fmadd_ps(_mm256_loadu_ps(in + 1 + i), b1,\n            _mm256_fmadd_ps(_mm256_loadu_ps(in + i), b2,", "core", "0"),
@@ -79,6 +79,7 @@ MUTANTS = (  # file, original, replacement, test and switch value that must fail
     (ADAPTER, "add_to(ctx, loop.counter, done * 8);\n    add(counts.passes, done);\n    if (done < most) add(counts.stopped, 1);\n}\n\n// ---- The volume",
      "add_to(ctx, loop.counter, most * 8);\n    add(counts.passes, done);\n    if (done < most) add(counts.stopped, 1);\n}\n\n// ---- The volume", "bound", "1"),
     (ADAPTER, "    for (auto& lane : ctx->gpr[reg]._u32) lane += amount;", "    ctx->gpr[reg]._u32[0] += amount;", "bound", "1"),
+    (ADAPTER, " || left / step > SPU_LS_SIZE / mixer_pass_bytes", "", "bound", "1"),
     (ADAPTER, '    if (address & 15) return "alignment";\n', "", "bound", "1"),
     (ADAPTER, '    if (address > SPU_LS_SIZE - bytes) return "range";\n', "", "bound", "1"),
     (ADAPTER, '    if (address <= 0x12f0 && 0x12f0 < address + bytes) return "policy";\n', "", "bound", "1"),
@@ -95,7 +96,8 @@ MUTANTS = (  # file, original, replacement, test and switch value that must fail
     (ADAPTER, 'if (!filter_is_loaded(ctx)) return "another effect";', "filter_is_loaded(ctx);", "bound", "1"),
     (ADAPTER, "if (!known || std::memcmp(last, code, filter_code_bytes)) {", "if (!known) {", "bound", "1"),
     (ADAPTER, 'return overlap(work.input, bytes, work.output, bytes) ? "overlap" : nullptr;', "return nullptr;", "bound", "1"),
-    (ADAPTER, "last._u32[(lane + 3) & 3]", "last._u32[3]", "bound", "1"),
+    (ADAPTER, '        if (word(ctx, fixed.reg) != fixed.value) return "registers";', "        if (!fixed.reg) return nullptr;", "bound", "1"),
+    (ADAPTER, "set_first(ctx, 24, state.x1);", "set_first(ctx, 24, state.x2);", "bound", "1"),
     (ADAPTER, "set_first(ctx, loop.y1, state.y1);", "set_first(ctx, loop.y1, state.y2);", "bound", "1"),
     (ADAPTER, "            compare_filter(ctx, loop, work);\n            return;", "            compare_filter(ctx, loop, work);", "bound", "shadow"),
 )
@@ -152,9 +154,9 @@ def run(program, test, switch):
     if switch is not None:
         environment[SWITCH] = switch
     try:
-        done = subprocess.run([str(program), test], env=environment, capture_output=True, text=True, errors="replace", timeout=300)
+        done = subprocess.run([str(program), test], env=environment, capture_output=True, text=True, errors="replace", timeout=120)
     except subprocess.TimeoutExpired:
-        return False, "no end after 300 seconds"
+        return False, "no end after 120 seconds"
     if done.returncode == 77:
         raise SystemExit(done.stdout)
     return done.returncode == 0 and f"mixer loops: passed {test}" in done.stdout, done.stdout + done.stderr
