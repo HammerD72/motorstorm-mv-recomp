@@ -122,7 +122,8 @@ guard 007CABA8 007CB24C 007CDBCC 007CDD14 007CDDC4 007D0DB8 007D2834 007D3CB4 00
 guard 007D5DAC 007D69C0 007D84D8 007D84EC 007D8500 007D8A48 007DA1C8 007DA348 00C8107C
 # Functions above with a wrapper of another module. same: the wrapper gives what the body of the game gives
 # (BindAutoParams in native code, memcpy and FwMemcpy with memmove), so a list runs the body. stop: it does not
-# (ToneMapSetup::PassSetup with the exposure for the time of the frame), or no list was seen there (the wait for a
-# job marker), so a list ends there and the main thread runs it. check_list_worker.py wants one of the two.
+# (ToneMapSetup::PassSetup with the exposure for the time of the frame, AllocateRegion with the report of a new owner),
+# or no list was seen there (the wait for a job marker), so a list ends there and the main thread runs it.
+# check_list_worker.py wants one of the two.
 same 007BC040 00C1F8F8 00C7C724
-stop 007400B0 00C5C424
+stop 007400B0 00C5C424 00C909E8
