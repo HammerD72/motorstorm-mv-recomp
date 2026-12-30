@@ -203,6 +203,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-job-wait` | flag | scripts/project.py | `Bind verified native cooperative dependency waits (default on)` |  |
 | `--native-memory-copy` | flag | scripts/native_game_binding.py |  | `docs/BUILDING.md` |
 | `--native-memory-copy-profile` | flag | scripts/run.py | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
+| `--native-occluders` | flag | scripts/run.py | `Occluder stage of the visibility jobs in native code; requires a --native-visibility-batch build` | `docs/OPERATIONS.md` |
 | `--native-owned-image` | flag | scripts/run.py | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
 | `--native-owned-jobs` | flag | scripts/run.py | `Opt in to fingerprint-owned native jobs while retaining policy interpretation` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--native-particle-collisions` | flag | scripts/project.py | `Build the verified standalone particle-box collision batch (default off)` | `docs/NATIVE_GAME.md` |
@@ -578,6 +579,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp |  | `docs/BUILDING.md` |
 | `MS_NATIVE_MEMORY_COPY_PROFILE` | env | src/motorstorm/memory_copy.cpp |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_OCCLUDERS` | env | src/motorstorm/visibility_occluders_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_COLLISIONS` | env | src/motorstorm/particle_box_collision_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_KERNEL` | env | src/motorstorm/particle_kernel_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_RANDOM` | env | src/motorstorm/particle_random_adapter.cpp |  | `docs/NATIVE_GAME.md` |
