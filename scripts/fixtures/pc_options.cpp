@@ -479,7 +479,7 @@ static void read_only() {
 // A Steam Deck: the first start has the presets of its screen, and the switches behind them. "deck-choices": the file
 // of the player and the switches of the launcher win.
 static void deck(bool choices) {
-    const char* const given = choices ? "1" : "2";
+    const char* const given = choices ? "2" : "1";
     CHECK(!std::strcmp(variable("GCM_FLIP_LIMIT_RESERVE"), given) && !std::strcmp(variable("RSX_VC_CACHE_MB"), "1024"));
     CHECK(!std::strcmp(variable("RSX_VC_CACHE_GPU_UPLOAD"), "0"));
     CHECK(!std::strcmp(variable("MS_HAVOK_WAIT"), "1"));

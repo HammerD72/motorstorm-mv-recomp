@@ -71,12 +71,12 @@ const Option kOptions[] = {
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 
 // The presets on a Steam Deck: Steam sets SteamDeck=1 for a game that it starts there. The screen
-// has 1280 x 800 pixels, and a race runs at 30 frames a second with two finished ones in reserve.
+// has 1280 x 800 pixels, and a race runs at 30 frames a second with one finished frame in reserve.
 struct Preset { const char* variable; const char* value; };
 const Preset kDeck[] = {
     {"GCM_FLIP_LIMIT_FPS", "30"}, {"RSX_RES_SCALE", "10/9"}, {"RSX_DISPLAY_MODE", "borderless"}, {"RSX_ASPECT", "16:10"},
     // Switches without a word in the menu.
-    {"GCM_FLIP_LIMIT_RESERVE", "2"},
+    {"GCM_FLIP_LIMIT_RESERVE", "1"},
     {"RSX_VC_CACHE_MB", "1024"},          // the vertex cache grows in a race otherwise, and that stops the picture for 0.1 s
     {"RSX_VC_CACHE_GPU_UPLOAD", "0"},     // the graphics memory of its own is only 1 GB
     {"MS_HAVOK_WAIT", "1"},               // threads that wait inside a physics step sleep: all eight are needed

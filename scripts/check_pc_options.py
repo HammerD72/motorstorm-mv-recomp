@@ -47,7 +47,7 @@ STATES = {
     "launcher-limit": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "read-only": (None, {}),
     "deck": (None, {"SteamDeck": "1"}),
-    "deck-choices": ("fps_limit=60\n", {"SteamDeck": "1", "RSX_RES_SCALE": "1", "GCM_FLIP_LIMIT_RESERVE": "1"}),
+    "deck-choices": ("fps_limit=60\n", {"SteamDeck": "1", "RSX_RES_SCALE": "1", "GCM_FLIP_LIMIT_RESERVE": "2"}),
     "question": (None, {}),
     "wreckreation": (None, {}),
     "wreckreation-only": (None, {}),
