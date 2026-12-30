@@ -25,7 +25,7 @@ WINDOWS = os.name == "nt"
 INCLUDES = (SOURCE, ROOT / "vendor/ps3recomp/runtime/spu", ROOT / "vendor/ps3recomp/include")
 # (what the changed adapter does wrong, the line, its replacement, the mode that must fail)
 MUTANTS = (
-    ("keeps the old positions", "std::memcpy(&ctx->gpr[73 - group], p.phase.positions.data() + group * 4, 16);", "(void)group;", "native"),
+    ("keeps the old positions", "std::memcpy(ctx->gpr[73 - group]._u32, phase.positions.data() + group * 4, 16);", "(void)group;", "native"),
     ("moves one lane of the destination", "for (unsigned lane = 0; lane < 4; ++lane) ctx->gpr[69]._u32[lane] += 4032;", "ctx->gpr[69]._u32[0] += 4032;", "native"),
     ("leaves two passes", "bits = 63;", "bits = 62;", "native"),
     ("writes over its own source", "overlaps(p.destination, 4096, source, bytes) ||", "", "refused"),

@@ -118,9 +118,9 @@ core = ROOT/'src/motorstorm/pcm_cubic.cpp'
 report['sources'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [core, core.with_suffix('.h'), ROOT/'scripts/fixtures/pcm_cubic.cpp']}
 native = build(core, 'native')
 mutant = OUT/'mutant.cpp'
-text = core.read_text(); old = 'return _mm_fmadd_ps(a, b, c);'
+text = core.read_text(); old = '_mm256_fmadd_ps(t, square, b)'
 assert text.count(old) == 1
-mutant.write_text(text.replace(old, 'return _mm_add_ps(_mm_mul_ps(a, b), c);'))
+mutant.write_text(text.replace(old, '_mm256_add_ps(_mm256_mul_ps(t, square), b)'))
 wrong = build(mutant, 'unfused')
 rng = random.Random(288)
 pcm = [rng.randrange(-32768, 32768) for _ in range(4096)]
@@ -135,12 +135,31 @@ faint = [300, 0, -7, 12000] + [rng.choice((0, 0, 1, -1, rng.randrange(-32768, 32
 for exponent in (-30, -45, -60, -90, -113, -120, -126):
     state = [bits(rng.uniform(1, 2) * 2.0 ** exponent) for _ in range(16)] + [bits(2.0 ** exponent), 0, bits(2.0 ** -126), 1]
     cases.append(('tiny' + str(exponent), state, 48, 0, faint))
+    # With these four samples only products are left beside the second sample. A product below 2^-126 is zero, and
+    # a sample that is one step off shows a product that was not taken as zero.
+    cases.append(('level' + str(exponent), state, 16, 0, [0, 100, 0, -500] * 1024))
+# Sounds as the game plays them: 64 blocks, a rate over 48000 as the distance of two samples, from the first sample on.
+for rate in (44100, 48000, 95999, 1):
+    distance = mul(bits(float(rate)), 0x37aec33e)
+    group = [0]
+    while len(group) < 4: group.append(add(group[-1], distance))
+    step = [mul(distance, bits(4.0))] * 4
+    state = list(group)
+    while len(state) < 16: state += [add(p, s) for p, s in zip(state[-4:], step)]
+    cases.append((f'sound-{rate}', state + step, 1024, 0, pcm))
+# The largest sums of four samples.
+loud = [32767 if n % 2 else -32768 for n in range(4096)]
+cases += [(f'loud-{seed}', [bits(rng.uniform(0, 3000)) for _ in range(16)] + [bits(rng.uniform(0, 4))] * 4, 128, 0, loud) for seed in range(2)]
+# Whole positions 0 to 63: the last one needs the sample with the number 66.
+exact = [bits(float(n)) for n in range(16)] + [bits(4.0)] * 4
+cases.append(('the-whole-source', exact, 64, 0, pcm[:67]))
 valid = [bits(4)]*16 + [bits(1)]*4
 for name, state, count, flags, source in [
     ('nan', [0x7fc00001]+valid[1:], 16, 1, pcm),
     ('infinity-step', valid[:16]+[0x7f800000]*4, 16, 1, pcm),
     ('negative-position', [bits(-1)]+valid[1:], 16, 1, pcm),
     ('late-failure', valid[:16]+[bits(2048)]*4, 32, 1, pcm),
+    ('one-sample-less', exact, 64, 1, pcm[:66]),
     ('output-alias-state', valid, 16, 3, pcm),
     ('output-alias-pcm', valid, 16, 5, pcm),
     ('short-source', [0]*20, 16, 1, pcm[:3]),
@@ -179,7 +198,7 @@ for n in range(600):
         lane, count = rng.randrange(4), max(4 * (blocks - 1), 1)
         state[12 + lane], state[16 + lane] = bits(count * 0.25), bits(-0.25 if n % 12 == 5 else -0.25 - 0.25 / count)
     states.append((state, blocks))
-exact = [demand(*entry) for entry in states]
+needed = [demand(*entry) for entry in states]
 strange = [([bad] + [0]*19, 4) for bad in (0x7f800000, 0xff800000, 0x7fc00000, 0x4b800000, 0x80000001, bits(-1))]
 strange += [([0]*16 + [bad, 0, 0, 0], 4) for bad in (0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000, 0x4b800000, 0xcb800000)]
 window_input = OUT/'windows.bin'
@@ -190,7 +209,7 @@ def windows(program):
     """What is wrong with the windows of a program."""
     out = OUT/'windows-output.bin'; command([program, window_input, out, 'windows'], ENV)
     answers, wrong = struct.unpack(f'<{len(states) + len(strange)}Q', out.read_bytes()), []
-    for (state, blocks), need, answer in zip(states, exact, answers):
+    for (state, blocks), need, answer in zip(states, needed, answers):
         steps = max(blocks - 1, 0) * 4
         window = max(int(value(p)) for p in state[:16]) + steps * max(0, *(math.ceil(value(s)) for s in state[16:])) + 4
         assert need <= window, 'the rule itself is too narrow'
@@ -200,7 +219,7 @@ def windows(program):
 
 assert not windows(native), windows(native)[0]
 backwards = sum(any(s >> 31 and s << 1 & 0xffffffff for s in state[16:]) for state, _ in states)
-print(f'PASS {len(states)} windows against the exact demand ({backwards} with a step back, {exact.count(0)} of them refused), {len(strange)} strange states refused')
+print(f'PASS {len(states)} windows against the exact demand ({backwards} with a step back, {needed.count(0)} of them refused), {len(strange)} strange states refused')
 
 # Each of these changes must give a wrong window.
 narrow = {
@@ -224,12 +243,21 @@ print(f'PASS {len(narrow)} broken windows rejected: ' + ', '.join(narrow))
 
 # Each of these changes must give a wrong result in one of the cases.
 broken = {
-    'the sign of a zero in a sample': ('return canonical(fused(t, n, x1));', 'return fused(t, n, x1);'),
-    'the sign of a zero in a position': ('group * 4, canonical(position));', 'group * 4, position);'),
+    'the sign of a zero in a sample': [('return canonical(_mm256_fmadd_ps(t, square, b));', 'return _mm256_fmadd_ps(t, square, b);')],
+    'the sign of a zero in a position': [('state.positions.data() + 8, canonical(high()));', 'state.positions.data() + 8, high());')],
+    'the scale after the products': [('_mm256_cvtepi32_ps(n), _mm256_set1_ps(scale));', '_mm256_cvtepi32_ps(n), _mm256_set1_ps(scale * 0x1p15f));'),
+        ('canonical(_mm256_fmadd_ps(t, square, b))', 'canonical(_mm256_mul_ps(_mm256_fmadd_ps(t, square, b), _mm256_set1_ps(0x1p-15f)))')],
+    'a sum of 16 bits': [('const auto u = real(sum(-1, 0, 1, 0), 0x1p-16f);', 'const auto u = real(_mm256_srai_epi32(_mm256_slli_epi32(sum(-1, 0, 1, 0), 16), 16), 0x1p-16f);')],
+    'a factor of the square part': [('sum(-2, 5, -4, 1)', 'sum(-2, 5, -4, 2)')],
+    'two pairs of positions exchanged': [('auto even = pairs(0), odd = pairs(2);', 'auto even = pairs(2), odd = pairs(0);')],
+    'the first group after the last': [('group[0] = _mm_add_ps(group[3], step);', 'group[0] = _mm_add_ps(group[2], step);')],
 }
-for n, (name, (before, after)) in enumerate(broken.items()):
-    assert text.count(before) == 1, f'{name}: the line occurs {text.count(before)} times'
-    changed = OUT/f'broken{n}.cpp'; changed.write_text(text.replace(before, after))
+for n, (name, changes) in enumerate(broken.items()):
+    changed_text = text
+    for before, after in changes:
+        assert text.count(before) == 1, f'{name}: the line occurs {text.count(before)} times'
+        changed_text = changed_text.replace(before, after)
+    changed = OUT/f'broken{n}.cpp'; changed.write_text(changed_text)
     program = build(changed, f'broken{n}'); found = 0
     for path, expected in accepted:
         out = OUT/'broken-output.bin'; command([program, path, out, '0'], ENV)

@@ -8,17 +8,16 @@
 #include "native_cpu.h"
 #include "pcm_cubic.h"
 
-#include <array>
 #include <atomic>
-#include <bit>
 #include <cfenv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <immintrin.h>
 #include <memory>
+#include <span>
 #include <stdexcept>
-#include <vector>
+#include <utility>
 
 extern "C" {
 void game_original_pcm_cubic(spu_context*);
@@ -78,10 +77,8 @@ bool overlaps(std::uint32_t a, std::uint32_t an, std::uint32_t b, std::uint32_t 
 }
 
 struct Prepared {
-    std::vector<std::int16_t> samples;
-    std::array<float, 1008> output;
     PcmCubicState phase;
-    std::uint32_t destination;
+    std::uint32_t source, bytes, destination;
 };
 
 const char* prepare(spu_context* ctx, Prepared& p) {
@@ -108,6 +105,7 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     for (unsigned i = 0; i < 4; ++i) if (ctx->gpr[74]._u32[i]) return "loop entry";
     const auto stack = ctx->gpr[1]._u32[0], source = ctx->gpr[80]._u32[0];
     const auto table = ctx->gpr[81]._u32[0];
+    p.source = source;
     p.destination = ctx->gpr[69]._u32[0];
     if ((stack | source | table | p.destination) & 15u ||
         stack > SPU_LS_SIZE - 368 || table > SPU_LS_SIZE - 224 ||
@@ -126,6 +124,7 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     if (!count) return "positions";
     if (count > (SPU_LS_SIZE - source) / 2) return "PCM window";
     const auto bytes = std::uint32_t(count * 2);
+    p.bytes = bytes;
     if (overlaps(p.destination, 4096, source, bytes) ||
         overlaps(p.destination, 4096, stack, 368) ||
         overlaps(p.destination, 4096, table, 224) ||
@@ -133,23 +132,17 @@ const char* prepare(spu_context* ctx, Prepared& p) {
     // The routine stores its positions on the stack in every pass. A later pass
     // must not find them in its samples or in its table.
     if (overlaps(stack + 32, 16, source, bytes) || overlaps(stack + 32, 16, table, 224)) return "stack alias";
-    p.samples.resize(std::size_t(count));
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto bits = std::uint16_t((ctx->ls[source + i * 2] << 8) | ctx->ls[source + i * 2 + 1]);
-        p.samples[i] = std::bit_cast<std::int16_t>(bits);
-    }
-    try { resample_pcm16_cubic(p.samples, p.phase, p.output); }
-    catch (const std::invalid_argument&) { return "numeric/source window"; }
     return nullptr;
 }
 
+// The admitted sound, from the local store to the local store. The rules of
+// prepare include every rule of the resampler, so it changes nothing or all.
 void commit(spu_context* ctx, const Prepared& p) {
-    for (unsigned i = 0; i < 252; ++i) {
-        u128 value; std::memcpy(&value, p.output.data() + i * 4, 16);
-        spu_ls_write128(ctx, p.destination + i * 16, value);
-    }
+    auto phase = p.phase;
+    resample_pcm16_cubic(std::span(ctx->ls + p.source, p.bytes), phase,
+                         std::span(ctx->ls + p.destination, 4032));
     for (unsigned group = 0; group < 4; ++group)
-        std::memcpy(&ctx->gpr[73 - group], p.phase.positions.data() + group * 4, 16);
+        std::memcpy(ctx->gpr[73 - group]._u32, phase.positions.data() + group * 4, 16);
     for (unsigned lane = 0; lane < 4; ++lane) ctx->gpr[69]._u32[lane] += 4032;
     for (auto& bits : ctx->gpr[74]._u32) bits = 63;
     // Preserve observable scratch lanes, stack restoration and the real return.
@@ -160,7 +153,7 @@ void commit(spu_context* ctx, const Prepared& p) {
 void execute(spu_context* ctx) {
     auto& control = policy(); ++control.calls;
     if (control.mode == Mode::reference) { game_original_pcm_cubic(ctx); return; }
-    thread_local Prepared prepared;
+    Prepared prepared;
     if (const auto reason = prepare(ctx, prepared)) {
         if (++control.fallback == 1) report("[native-pcm] fallback=%s\n", reason);
         game_original_pcm_cubic(ctx); return;

@@ -1022,7 +1022,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_INPLACE_MERGE_IMAGES` | env | vendor/ps3recomp/runtime/spu/spu_inplace_merge_runtime.inc |  | `docs/OPERATIONS.md` |
 | `SPU_INTERP_PC_HIST` | env | vendor/ps3recomp/runtime/spu/spu_interp.c |  | `docs/VENDOR.md` |
 | `SPU_INTERP_PC_HIST_WRITE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c |  | `docs/VENDOR.md` |
-| `SPU_INTERP_STATS` | env | src/motorstorm/pcm_cubic_adapter.cpp |  | `docs/VENDOR.md` |
+| `SPU_INTERP_STATS` | env | src/motorstorm/pcm_cubic_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `SPU_INTERP_UNLIFTED` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  | `docs/research/NATIVE_JOB_TIMELINE.md` |
 | `SPU_IRQTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  |  |
 | `SPU_JOBDRAIN` | env | vendor/ps3recomp/runtime/spu/spu_drain.c |  | `docs/VENDOR.md` |
