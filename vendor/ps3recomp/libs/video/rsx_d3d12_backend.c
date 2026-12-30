@@ -12325,7 +12325,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
     }
     if (rsx_res_scale_parse(getenv("RSX_RES_SCALE"), &s_d3d.res_scale) < 0 ||
         rsx_res_scale_parse(getenv("RSX_SHADOW_SCALE"), &s_d3d.shadow_scale) < 0) {
-        fprintf(stderr, "[D3D12] ERROR: RSX_RES_SCALE and RSX_SHADOW_SCALE take a multiple of 0.25 from 0.5 to 4\n");
+        fprintf(stderr, "[D3D12] ERROR: RSX_RES_SCALE and RSX_SHADOW_SCALE take a multiple of 0.25 from 0.5 to 4, or a ratio such as 10/9\n");
         return -1;
     }
     rsx_window_mode mode;
