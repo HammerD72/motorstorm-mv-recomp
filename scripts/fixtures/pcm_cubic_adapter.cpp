@@ -181,7 +181,7 @@ void fill(Context& machine, const Place& place, int kind) {
         ctx.ls_store[at + 1] = std::uint8_t(value);
     }
     ctx.ls = ctx.ls_store;
-    ctx.status = SPU_STATUS_RUNNING;
+    ctx.status = rng.below(2) ? SPU_STATUS_RUNNING : SPU_STATUS_STOPPED;   // the runner of a job leaves STOPPED
     ctx.image_id = image;
     ctx.pc = entry;
     ctx.host_depth = rng.below(3);
