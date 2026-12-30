@@ -10,7 +10,11 @@ hand-overs, and fails when
   - an overflow of one batch is lost or outlives that batch.
 It tries which captures leave the helper on: those of the display picture alone.
 It also checks that every path that needs the batch submitted ends the helper's
-batch first. --mutants breaks each rule and expects a failure.
+batch first, and that the helper reads no texture state of the next batch.
+A second program runs the helper itself with stand-ins for the drawing: it hands
+batches over, ends the helper as the shutdown does, starts a second one, and
+lets a start fail. The thread has to end, and each handle has to be closed.
+--mutants breaks each rule and expects a failure.
 """
 import argparse
 import os
@@ -160,6 +164,9 @@ GUARDS = [
     (BACKEND, 'static void replay_poll(int wanted)\n{', 'GetCurrentThreadId() != s_replay.owner', 'replay_end();'),
     (BACKEND, 'static void replay_start(const replay_batch* batch)\n{', 's_replay.owner = GetCurrentThreadId();', 'SetEvent(s_replay.go)'),
     (BACKEND, 'void rsx_d3d12_backend_present(void)\n{', 'replay_join();', '}'),
+    # The shutdown ends the batch, then the helper, and only then what the helper uses.
+    (BACKEND, 'void rsx_d3d12_backend_shutdown(void)\n{', 'replay_join();', 'replay_stop();'),
+    (BACKEND, 'void rsx_d3d12_backend_shutdown(void)\n{', 'replay_stop();', 'cpu_surface_shutdown();'),
     (SURFACE, 'static void cpu_surface_copy(OffRT *r) {', 'replay_join();', 'gpu_generation'),
     (SURFACE, 'static void cpu_surface_read(u32 address,u32 bytes) {', 'replay_join();', 's_cpu_surface_recording'),
     (SURFACE, 'static void cpu_surface_write(u32 address,u32 bytes) {', 'replay_join();', 'gpu_generation'),
@@ -175,6 +182,138 @@ GUARDS = [
     # A capture is a step of the third part, before the present. The helper has ended there.
     (BACKEND, 'static void render_frame_finish(void)\n{', 'rsx_capture_frame(', '->Present('),
 ]
+
+
+# The helper has the batch. These change while the render thread records the next one.
+NOT_FOR_THE_HELPER = [
+    ('static void replay_vp_pass(const replay_batch* B)\n{', 's_d3d.tex_ready'),
+    ('static void replay_vp_pass(const replay_batch* B)\n{', 's_d3d.tex_skipped'),
+    ('static ID3D12PipelineState* vp_select_draw_pso(', 's_d3d.tex_'),
+]
+
+WORKER_HEAD_C = r"""
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <immintrin.h>
+#else
+#include "win32_compat.h"
+#define _mm_pause() ((void)0)
+#endif
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define MAX_DRAWS 256u
+typedef struct { size_t ptr; } D3D12_CPU_DESCRIPTOR_HANDLE;
+typedef struct { int is_vp, is_clear; u32 rt_off, rt_mrt[3]; } D3D12DrawRecord;
+static struct { D3D12DrawRecord draws[MAX_DRAWS]; u32 draw_count; int vp_ready, dump_frames_left; } s_d3d;
+static struct { int resolved; u64 evict_gen; void* pso; } s_draw_pso[MAX_DRAWS];
+static u64 s_vp_fp_evictions;
+static int s_present_this_frame;
+static const char* rsx_env_once(const char* name) { return !strcmp(name, "RSX_REPLAY_THREAD") ? "1" : NULL; }
+static int batch_ring_on(void) { return 1; }
+static int gpu_scale_on(void) { return 0; }
+static int perf_on(void) { return 0; }
+static int phase_on(void) { return 0; }
+static int phase_draw_csv_on(void) { return 0; }
+static int off_rt_find(u32 off) { return (int)off; }
+static int s_written;
+static void cpu_surface_written(int primary, const int secondary[3]) { (void)primary; (void)secondary; s_written++; }
+void* cellGcm_fifo_kick_event(void) { return NULL; }
+
+/* The calls of the system, counted. The end of the helper may take 3 s, and a batch the 2 s of replay_join. */
+static int s_opened, s_closed, s_refuse;
+static _Atomic int s_ended;
+static HANDLE s_thread;
+static LPTHREAD_START_ROUTINE s_routine;
+static DWORD WINAPI counted_routine(LPVOID argument) { const DWORD r = s_routine(argument); atomic_fetch_add(&s_ended, 1); return r; }
+static HANDLE counted_thread(void* sa, size_t stack, LPTHREAD_START_ROUTINE routine, LPVOID argument, DWORD flags, DWORD* id)
+{
+    (void)sa;
+    if (s_refuse) return NULL;
+    s_routine = routine; s_opened++;
+    return s_thread = CreateThread(NULL, stack, counted_routine, argument, flags, id);
+}
+static HANDLE counted_event(void* sa, BOOL manual, BOOL set, LPCSTR name) { (void)sa; s_opened++; return CreateEventA(NULL, manual, set, name); }
+static BOOL counted_close(HANDLE h) { s_closed++; if (h == s_thread) s_thread = NULL; return CloseHandle(h); }
+static DWORD limited_wait(HANDLE h, DWORD ms)
+{
+    const int end = h == s_thread;
+    const DWORD r = WaitForSingleObject(h, end ? 3000 : ms);
+    if (r != WAIT_OBJECT_0 && (end || ms != INFINITE)) { printf(end ? "the helper does not end\n" : "the helper has lost the batch\n"); fflush(stdout); _Exit(1); }
+    return r;
+}
+#define CreateThread counted_thread
+#define CreateEventA counted_event
+#define CloseHandle counted_close
+#define WaitForSingleObject limited_wait
+"""
+
+WORKER_TEST_C = r"""
+#define REQUIRE(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); fflush(stdout); _Exit(1); } } while (0)
+static DWORD s_main, s_pass_thread;
+static u32 s_pass_count;
+static int s_pass_atlas, s_passes, s_finished;
+static void replay_vp_pass(const replay_batch* B)
+{
+    s_pass_thread = GetCurrentThreadId(); s_pass_count = B->count; s_pass_atlas = B->atlas; s_passes++;
+}
+static void render_frame_finish(void) { s_finished++; REQUIRE(GetCurrentThreadId() == s_main && !replay_in_flight()); }
+static void hand_over(u32 count, int atlas)
+{
+    const int passes = s_passes, finished = s_finished;
+    s_d3d.draw_count = count;
+    REQUIRE(replay_take() == 1);
+    D3D12_CPU_DESCRIPTOR_HANDLE none = {0};
+    const replay_batch batch = {s_d3d.draws, count, 0, none, 1, atlas};
+    replay_start(&batch);
+    replay_join();
+    REQUIRE(s_passes == passes + 1 && s_finished == finished + 1);
+    REQUIRE(s_pass_thread != s_main && s_pass_count == count && s_pass_atlas == atlas);
+}
+int main(void)
+{
+    s_main = GetCurrentThreadId();
+    s_d3d.vp_ready = 1;
+    for (u32 d = 0; d < MAX_DRAWS; d++) { s_d3d.draws[d].is_vp = 1; s_draw_pso[d].resolved = 1; s_draw_pso[d].pso = &s_d3d; }
+    for (int run = 1; run <= 2; run++) {                       /* a second start of the backend has a second helper */
+        for (int i = 0; i < 20; i++) hand_over(64u + (u32)i, i & 1);
+        REQUIRE(s_opened == 3 * run && atomic_load(&s_ended) == run - 1);
+        replay_join();
+        replay_stop();
+        REQUIRE(atomic_load(&s_ended) == run && s_closed == s_opened && !replay_in_flight());
+        replay_stop();                                         /* nothing is left to end */
+        REQUIRE(s_closed == s_opened);
+    }
+    s_refuse = 1;
+    s_d3d.draw_count = 100;
+    REQUIRE(replay_take() == 0 && s_opened == 8 && s_closed == 8);
+    REQUIRE(replay_take() == 0 && s_opened == 8);              /* one attempt, not one for each batch */
+    REQUIRE(s_written > 0);
+    printf("PASS\n");
+    fflush(stdout);
+    _Exit(0);
+}
+"""
+WORKER_MUTANTS = [
+    ('helper-stays', '        if (atomic_load_explicit(&s_replay.stop, memory_order_acquire)) return 0;\n', ''),
+    ('no-end-signal', '        atomic_store_explicit(&s_replay.stop, 1, memory_order_release);\n', ''),
+    ('thread-handle-stays', '        CloseHandle(s_replay.thread);\n', ''),
+    ('event-stays', '    if (s_replay.done) CloseHandle(s_replay.done);\n', ''),
+    ('failed-start-keeps-events', 'replay_stop(); s_replay.on = -1; return 0;', 's_replay.on = -1; return 0;'),
+    ('failed-start-again-and-again', 'replay_stop(); s_replay.on = -1; return 0;', 'replay_stop(); return 0;'),
+    ('no-second-helper', '    s_replay.on = 0;\n', ''),
+    ('second-helper-ends-at-once', '    atomic_store_explicit(&s_replay.stop, 0, memory_order_relaxed);\n', ''),
+]
+
+
+def worker_code(text):
+    start = text.index('typedef struct {\n    D3D12DrawRecord* draws;')
+    last = text.index('static void replay_start(const replay_batch* batch)\n{', start)
+    return text[start:text.index('\n}\n', last) + 3]
 
 
 def capture_code(text):
@@ -201,14 +340,19 @@ def guards_ok(texts):
         g, u = body.find(guard), body.find(use)
         if g < 0 or u < 0 or g > u:
             return f'{name}: {guard!r} does not stand before {use!r} in {scope!r}'
+    text = texts[BACKEND]
+    for scope, state in NOT_FOR_THE_HELPER:
+        start = text.find(scope)
+        if start < 0 or state in text[start:text.index('\n}\n', start)]:
+            return f'{BACKEND}: {scope!r} is not there or reads {state!r} of the next batch'
     return None
 
 
-def compile_and_run(folder, name, code, env, compiler, msvc):
+def compile_and_run(folder, name, code, env, compiler, msvc, worker=False):
     d = folder / name
     d.mkdir(parents=True)
     src = d / 'test.c'
-    src.write_text(HEAD_C + code + TEST_C, encoding='utf-8')
+    src.write_text(WORKER_HEAD_C + code + WORKER_TEST_C if worker else HEAD_C + code + TEST_C, encoding='utf-8')
     exe = d / ('test.exe' if os.name == 'nt' else 'test')
     if msvc:
         command = [compiler, '/nologo', '/TC', '/std:c17', '/O2', '/W3', str(src),
@@ -216,9 +360,12 @@ def compile_and_run(folder, name, code, env, compiler, msvc):
     else:
         command = [compiler, '-std=c17', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                    str(src), '-o', str(exe)]
+        if worker:
+            platform = ROOT / 'vendor/ps3recomp/runtime/platform'
+            command[4:7] = ['-D_GNU_SOURCE', '-pthread', '-w', f'-I{platform}', str(platform / 'win32_compat.c')]
     built = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
     if built.returncode:
-        if name == 'real':
+        if name.startswith('real'):
             raise SystemExit(f'FAIL {name}: does not compile\n{built.stdout}{built.stderr}')
         return built.returncode, 'does not compile'
     ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
@@ -252,6 +399,10 @@ def main():
         status, out = compile_and_run(folder, 'real', code, env, compiler, msvc)
         if status or out != 'PASS':
             raise SystemExit(f'FAIL {out}')
+        worker = worker_code(texts[BACKEND])
+        status, out = compile_and_run(folder, 'real-worker', worker, env, compiler, msvc, worker=True)
+        if status or out != 'PASS':
+            raise SystemExit(f'FAIL the helper: {out}')
         if args.mutants:
             for name, old, new in MUTANTS:
                 if old not in code:
@@ -260,12 +411,24 @@ def main():
                 if not status or out == 'does not compile':
                     raise SystemExit(f'FAIL mutant {name} was not caught ({out})')
                 caught += 1
+            for name, old, new in WORKER_MUTANTS:
+                if worker.count(old) != 1:
+                    raise SystemExit(f'FAIL mutant {name}: its text is not there once')
+                status, out = compile_and_run(folder, name, worker.replace(old, new), env, compiler, msvc, worker=True)
+                if not status or out == 'does not compile':
+                    raise SystemExit(f'FAIL mutant {name} was not caught ({out})')
+                caught += 1
+            for scope, state in NOT_FOR_THE_HELPER:
+                at = texts[BACKEND].index('{', texts[BACKEND].index(scope)) + 1
+                if not guards_ok({**texts, BACKEND: texts[BACKEND][:at] + f' (void){state}ready;' + texts[BACKEND][at:]}):
+                    raise SystemExit(f'FAIL a read of {state!r} in {scope!r} was not caught')
+                caught += 1
             for file, scope, guard, use in GUARDS:
                 at = texts[file].index(guard, texts[file].index(scope))
                 if not guards_ok({**texts, file: texts[file][:at] + texts[file][at + len(guard):]}):
                     raise SystemExit(f'FAIL removed guard {guard!r} in {scope!r} was not caught')
                 caught += 1
-    print(f'PASS: pending list of two batches, the joins of the helper and its captures ({caught} mutants caught)')
+    print(f'PASS: pending list of two batches, the start and the end of the helper, its joins and its captures ({caught} mutants caught)')
 
 
 if __name__ == '__main__':
