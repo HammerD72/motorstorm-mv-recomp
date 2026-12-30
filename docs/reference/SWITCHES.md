@@ -261,6 +261,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--packet` | flag | scripts/analyze_native_stacks.py |  |  |
 | `--pads` | flag | scripts/bench_spu_call_path.py | `comma-separated pad sizes in bytes before spu_drain_call; the two builds are measured at each pad` |  |
 | `--parallel` | flag | scripts/check_pvs_kernel.py |  |  |
+| `--particle-box-reject` | flag | scripts/run.py | `Pre-test of the lifted particle-box loop: 1 skips records that certainly miss the box, shadow compares; requires a --native-particle-collisions build` | `docs/OPERATIONS.md` |
 | `--particle-collisions` | flag | scripts/native_game_binding.py | `Bind the verified particle-box collision loop of SPU image 213` |  |
 | `--particle-random` | flag | scripts/native_game_binding.py | `Bind the verified particle random generator of SPU image 213` |  |
 | `--pc-options` | flag | scripts/run.py | `1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0\|1 and --fps-limit N win over them (default 0)` | `docs/OPERATIONS.md` |
@@ -615,6 +616,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp |  |  |
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_PARTICLE_BOX_REJECT` | env | src/motorstorm/particle_box_collision_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_PC_OPTIONS` | env | src/pc_options.cpp |  | `docs/OPERATIONS.md` |
 | `MS_REPLAY_TICKET` | env | src/motorstorm/replay_ticket.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
