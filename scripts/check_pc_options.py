@@ -29,7 +29,7 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE")
+SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA")
 OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\nnothing\n"
 # name, content of the file before the start, switches of the launcher
 STATES = {

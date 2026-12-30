@@ -225,12 +225,13 @@ def unit(environment, work, video):
     return '' if result.returncode == 0 else (result.stderr or f'exit {result.returncode}')
 
 
-def build_frames(environment, work, options=()):
+def build_frames(environment, work, options=(), fixture='rsx_res_scale_frames.c'):
+    """The program of a fixture that includes rsx_frame_bench.h."""
     work.mkdir(parents=True, exist_ok=True)
     exe = work / 'frames.exe'
     includes = [VIDEO, VENDOR / 'include', VENDOR / 'runtime', VENDOR / 'libs', ROOT / 'scripts/fixtures', ROOT / 'src']
     command = [environment['MV_CLANG'], '/nologo', '/TC', '/std:c17', '/O2', '/arch:AVX2', '/D_CRT_SECURE_NO_WARNINGS', '/w',
-               *options, *[f'/I{path}' for path in includes], str(ROOT / 'scripts/fixtures/rsx_res_scale_frames.c'),
+               *options, *[f'/I{path}' for path in includes], str(ROOT / 'scripts/fixtures' / fixture),
                *[str(VIDEO / name) for name in UNITS], f'/Fo{work}{os.sep}', f'/Fe{exe}', '/link', 'd3d12.lib', 'dxgi.lib', 'dxguid.lib',
                'd3dcompiler.lib', 'user32.lib', 'gdi32.lib', 'bcrypt.lib', 'winmm.lib']
     built = subprocess.run(command, env=environment, capture_output=True, text=True, errors='replace')

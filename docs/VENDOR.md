@@ -7246,6 +7246,31 @@ target pixel by pixel with the authored geometry, at ten pairs of scales.
 Design ideas from sp00nznet#546 (the parts that a scale touches) and
 sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.
 
+## Smooth edges in the finished picture (`RSX_POST_AA=fxaa`)
+
+New file `rsx_post_aa.inc`. A draw to the display buffer that reads an RGBA8
+target of the size of the display (also on its side) reads a smoothed copy of it.
+
+- `post_aa_reads` and `post_aa_res` choose the copy in the pre-pass, where the
+  views of a draw are resolved; `D3D12DrawRecord.aa_mask` names the units.
+  `srv_draw_tex_equal` keeps the tables of such a draw apart from those of a draw
+  to another target with the same textures.
+- `post_aa_take` runs the compute pass just before the draw, when the
+  `gpu_generation` of the target moved since the last pass: one pass for each
+  state of the picture. It puts the pipeline of the draw back.
+- The target keeps its own pixels: other passes read them. `off_rt_get` calls
+  `post_aa_forget` before it releases a target, because the views of the copy
+  name that resource.
+- `rsx_d3d12_set_post_aa` changes the switch while the title runs.
+
+The filter is adapted from sp00nznet/ps3recomp#938 (`rsx_vk_post_aa.comp`, MIT
+License): the same steps in HLSL; the neighbours of a pixel are loaded instead of
+sampled with an offset.
+
+`scripts/check_rsx_post_aa.py` draws frames with the complete backend on the
+software adapter. At the edges the squared distance to the true coverage falls by
+at least 70 %; flat pixels, the HUD and the reads of other passes stay exact.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).

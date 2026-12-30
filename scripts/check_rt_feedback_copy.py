@@ -11,7 +11,7 @@ HELPERS = 'static int rt_feedback_copy_on(void)\n{'
 TAKE = 'static void off_rt_snapshot_take(int slot)'
 RECORD_END = '} D3D12DrawRecord;'
 TEX_FIELDS = ('u32 raw;', 'int set;')
-FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];')
+FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];', 'u32 aa_mask;')
 DETECT = 'int _fb = 0;\n        unsigned _fb_units = 0;'
 DETECT_IF = 'if (rt_feedback_copy_on() && (dr->rt_off'
 USE = 'ID3D12Resource* _src = s_d3d.off_rt[rt].res;'
@@ -74,6 +74,9 @@ typedef struct {
     } tex[16];
 @RECORD@
 } D3D12DrawRecord;
+/* RSX_POST_AA is off here (check_rsx_post_aa.py). */
+static int post_aa_reads(const D3D12DrawRecord* dr, int rt) { (void)dr; (void)rt; return 0; }
+static ID3D12Resource* post_aa_res(int rt) { (void)rt; return NULL; }
 #define POOL 8
 #define OFFS(k) (0x1000u * (u32)((k) + 1))        /* raw RSX offset of pool slot k */
 #define RES(k) ((ID3D12Resource*)(uintptr_t)(0x10000u + 0x100u * (u32)(k)))

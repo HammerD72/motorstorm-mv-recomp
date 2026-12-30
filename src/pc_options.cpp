@@ -11,11 +11,13 @@ extern "C" void rsx_d3d12_allow_vsync_change(void);         // before the backen
 extern "C" void rsx_d3d12_set_vsync(int on);                // RSX_VSYNC while the game runs
 extern "C" int rsx_d3d12_set_res_scale(const char* text);   // RSX_RES_SCALE, the same
 extern "C" int rsx_d3d12_set_shadow_scale(const char* text);   // RSX_SHADOW_SCALE
+extern "C" int rsx_d3d12_set_post_aa(const char* text);     // RSX_POST_AA
 #else
 static void rsx_d3d12_allow_vsync_change() {}               // the D3D12 backend is for Windows
 static void rsx_d3d12_set_vsync(int) {}
 static int rsx_d3d12_set_res_scale(const char*) { return 0; }
 static int rsx_d3d12_set_shadow_scale(const char*) { return 0; }
+static int rsx_d3d12_set_post_aa(const char*) { return 0; }
 #endif
 
 namespace pc_options {
@@ -30,6 +32,8 @@ const char* const kLinesNames[] = {"720", "1080", "1440", "2160"};
 const char* const kLinesValues[] = {"1", "1.5", "2", "3"};
 const char* const kShadowNames[] = {"NORMAL", "HIGH", "ULTRA"};
 const char* const kShadowValues[] = {"1", "2", "4"};
+const char* const kEdgeNames[] = {"OFF", "FXAA"};
+const char* const kEdgeValues[] = {"0", "fxaa"};
 
 const Option kOptions[] = {
     {"VSYNC", "vsync", "RSX_VSYNC", kSwitchNames, kSwitchValues, 2, 1,
@@ -40,6 +44,8 @@ const Option kOptions[] = {
      [](const char* value) { rsx_d3d12_set_res_scale(value); }},
     {"SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
      [](const char* value) { rsx_d3d12_set_shadow_scale(value); }},
+    {"ANTI-ALIASING", "anti_aliasing", "RSX_POST_AA", kEdgeNames, kEdgeValues, 2, 0,
+     [](const char* value) { rsx_d3d12_set_post_aa(value); }},
 };
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 

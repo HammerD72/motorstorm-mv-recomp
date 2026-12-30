@@ -120,8 +120,8 @@ std::string content(const char* path) {
 const char* variable(const char* name) { const char* v = std::getenv(name); return v ? v : "unset"; }
 const char* const GAME = "PLAY(Race now)|ONLINE-|EXTRAS|SETUP(A help text of more than fifteen letters)";
 // The row of the options: the first two as given, the others at their presets.
-std::string row_of(const char* first) { return std::string(first) + "|RESOLUTION 720|SHADOWS NORMAL"; }
-std::string file_of(const char* first) { return std::string(first) + "resolution=1\nshadows=1\n"; }
+std::string row_of(const char* first) { return std::string(first) + "|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING OFF"; }
+std::string file_of(const char* first) { return std::string(first) + "resolution=1\nshadows=1\nanti_aliasing=0\n"; }
 }  // namespace
 
 // The functions of the game.
@@ -172,6 +172,7 @@ extern "C" void rsx_d3d12_set_vsync(int on) { syncs.push_back(on); }
 extern "C" void rsx_d3d12_allow_vsync_change(void) { ++allowed; }
 extern "C" int rsx_d3d12_set_res_scale(const char* text) { scales.push_back(std::string("picture ") + text); return 0; }
 extern "C" int rsx_d3d12_set_shadow_scale(const char* text) { scales.push_back(std::string("shadows ") + text); return 0; }
+extern "C" int rsx_d3d12_set_post_aa(const char* text) { scales.push_back(std::string("edges ") + text); return 0; }
 
 static void set_up() {
     put(STATE + MENU, ROW);
@@ -186,6 +187,7 @@ static void off() {
     CHECK(!pc_options::enabled() && !allowed);
     CHECK(!std::strcmp(variable("RSX_VSYNC"), "unset") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "unset"));
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "unset") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "unset"));
+    CHECK(!std::strcmp(variable("RSX_POST_AA"), "unset"));
     enter(); update();
     CHECK(words(ROW) == GAME && original_updates == 1);
     CHECK(event(4) == 0x30 && original_events == 1 && get(STATE + CHOICE) == 0x28);
@@ -197,6 +199,7 @@ static void menu(const char* file) {
     CHECK(pc_options::enabled() && allowed == 1);
     CHECK(!std::strcmp(variable("RSX_VSYNC"), "1") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "0"));   // the presets
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "1") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
+    CHECK(!std::strcmp(variable("RSX_POST_AA"), "0"));
     enter();
     CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS");
     update();
@@ -235,25 +238,30 @@ static void menu(const char* file) {
     event(0); event(0);
     CHECK(get(ROW + SELECTED) == 2 && scales.empty());
     event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 1080|SHADOWS NORMAL");
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 1080|SHADOWS NORMAL|ANTI-ALIASING OFF");
     event(4); event(4); event(4);
     event(0); event(4); event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS ULTRA");
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS ULTRA|ANTI-ALIASING OFF");
     CHECK((scales == std::vector<std::string>{"picture 1.5", "picture 2", "picture 3", "picture 1", "shadows 2", "shadows 4"}));
-    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=4\n");
+    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=4\nanti_aliasing=0\n");
     event(4);
     CHECK(scales.back() == "shadows 1" && syncs.size() == 2 && limits.size() == 7);
+    event(0); event(4);
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING FXAA" && scales.back() == "edges fxaa");
+    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\nanti_aliasing=fxaa\n");
+    event(4);
+    CHECK(scales.back() == "edges 0" && get(ROW + SELECTED) == 4);
     CHECK(event(4, OTHER) == 0x30 && get(OTHER + CHOICE) == 0x28);     // the other menu is not ours
     CHECK(event(1) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
     // Back: the same words, help texts and states, on our word.
     CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS" && get(ROW + SELECTED) == 4 && appears == 2);
-    CHECK(sounds.back() == 2 && sounds.size() == 18);
+    CHECK(sounds.back() == 2 && sounds.size() == 20);
     update();
     CHECK(original_updates == 2 && base_updates == 1);
     const int before = original_events;
     event(0x3F);
     CHECK(get(ROW + SELECTED) == 3 && event(4) == 0x30 && get(STATE + CHOICE) == 0x28 && original_events == before + 2);
-    CHECK(sounds.size() == 18);
+    CHECK(sounds.size() == 20);
     // Out of the menu with the options open, and in again.
     put(STATE + CHOICE, 0xFFFFFFFFu);
     put(ROW + SELECTED, 4);
@@ -278,7 +286,7 @@ static void file_state() {
     put(ROW + SELECTED, 4);
     event(4);
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "1.5") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 120|RESOLUTION 1080|SHADOWS NORMAL");
+    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 120|RESOLUTION 1080|SHADOWS NORMAL|ANTI-ALIASING OFF");
     CHECK(syncs.empty() && limits.empty() && scales.empty());
 }
 
@@ -289,17 +297,17 @@ static void launcher(const char* file) {
     enter();
     put(ROW + SELECTED, 4);
     event(4);
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL");
+    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL|ANTI-ALIASING OFF");
     event(0); event(4);
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT OFF|RESOLUTION 1.25|SHADOWS NORMAL" && (limits == std::vector<int>{0}));
-    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\n");
+    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT OFF|RESOLUTION 1.25|SHADOWS NORMAL|ANTI-ALIASING OFF" && (limits == std::vector<int>{0}));
+    CHECK(content(file) == file_of("vsync=1\nfps_limit=0\n"));
 }
 static void launcher_limit(const char* file) {
     enter();
     put(ROW + SELECTED, 4);
     event(4); event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL" && (syncs == std::vector<int>{1}) && limits.empty());
-    CHECK(content(file) == "vsync=1\nfps_limit=60\nresolution=1\nshadows=1\n");
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL|ANTI-ALIASING OFF" && (syncs == std::vector<int>{1}) && limits.empty());
+    CHECK(content(file) == file_of("vsync=1\nfps_limit=60\n"));
 }
 
 // A folder that does not exist: the choice holds for the run.

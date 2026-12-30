@@ -600,6 +600,8 @@ jobs:
         run: python scripts/check_pc_options.py
       - name: Render targets with a scale
         run: python scripts/check_rsx_res_scale.py
+      - name: Smooth edges in the finished picture (WARP)
+        run: python scripts/check_rsx_post_aa.py
       - name: Camera shake at the speed of the console
         run: python scripts/check_camera_shake.py
       - name: Native frame time countdown and UI step

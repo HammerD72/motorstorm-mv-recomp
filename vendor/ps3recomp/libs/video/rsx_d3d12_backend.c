@@ -210,6 +210,7 @@ typedef struct {
     int tex_rt[16];     /* pre-pass: OffRT index sampled by unit, -1 = none */
     u32 fb_mask;        /* pre-pass: units sampling the snapshot of their own colour target */
     u32 fb_units;       /* pre-pass: units the program of the draw samples (record mask) */
+    u32 aa_mask;        /* pre-pass: units reading the smoothed copy of their target (RSX_POST_AA) */
     int tex_slot;       /* legacy single-slot path (atlas); -1 = none */
     int vs_idx;         /* VPVSEntry slot for this draw's vertex program (-1 = primary) */
     int blend;          /* guest blend enable at draw time */
@@ -278,6 +279,7 @@ typedef struct {
 static u32 off_rt_host_w(const OffRT* r) { return rsx_res_scale_px(r->scale, r->w); }
 static u32 off_rt_host_h(const OffRT* r) { return rsx_res_scale_px(r->scale, r->h); }
 static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_find */
+static void post_aa_forget(const ID3D12Resource* target);   /* before a release of it (rsx_post_aa.inc) */
 static void off_rt_drop(int slot);
 static void rt_cube_forget(u32 address, u64 end);
 static void wait_for_gpu_required(void);
@@ -294,6 +296,10 @@ static void wait_for_gpu_required(void);
  * after the per-draw windows (rsx_d3d12_native_depth.inc). */
 #define DEPTH_ALIAS_CAPACITY 16
 #define DEPTH_ALIAS_DESCRIPTORS (DEPTH_ALIAS_CAPACITY * 3)
+/* Smoothed pictures: the view of the target and the UAV of its copy each,
+ * after those (rsx_post_aa.inc). */
+#define POST_AA_CAPACITY 4
+#define POST_AA_DESCRIPTORS (POST_AA_CAPACITY * 2)
 
 /* Per-frame VP texture slot: a guest texture uploaded for this frame's VP
  * draws (re-uploaded every frame -- gcm/cube's plasma animates in guest
@@ -1935,7 +1941,7 @@ static int init_d3d12(u32 width, u32 height)
         {
             D3D12_DESCRIPTOR_HEAP_DESC hd = {0};
             hd.Type  = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-            hd.NumDescriptors = SRV_HEAP_SIZE + DEPTH_ALIAS_DESCRIPTORS;
+            hd.NumDescriptors = SRV_HEAP_SIZE + DEPTH_ALIAS_DESCRIPTORS + POST_AA_DESCRIPTORS;
             hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             hr = s_d3d.device->lpVtbl->CreateDescriptorHeap(
                 s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_d3d.srv_heap);
@@ -6308,6 +6314,7 @@ static void off_rt_drop(int slot)
     OffRT* r = &s_d3d.off_rt[slot];
     cpu_surface_retire(r);
     if (r->snap) { r->snap->lpVtbl->Release(r->snap); r->snap = NULL; }
+    post_aa_forget(r->res);
     r->res->lpVtbl->Release(r->res); r->res = NULL;
     off_rt_changed();
     if (r->up) { r->up->lpVtbl->Release(r->up); r->up = NULL; }
@@ -6843,8 +6850,14 @@ static void srv_draw_memo_begin_batch(void)
     s_srv_draw_memo.used = 0;
 }
 
+/* RSX_POST_AA: a draw to the display reads smoothed copies, another draw with
+ * the same textures reads the targets, so the two have different tables. */
+static int post_aa_on(void);
+static int srv_draw_smooths(const D3D12DrawRecord* dr) { return !dr->rt_off && post_aa_on(); }
+
 static int srv_draw_tex_equal(const D3D12DrawRecord* a, const D3D12DrawRecord* b, u32 set_mask)
 {
+    if (srv_draw_smooths(a) != srv_draw_smooths(b)) return 0;
     u32 m = a->depth_alias_mask;
     while (m) {
         unsigned u = rsx_ctz32(m);
@@ -6868,7 +6881,7 @@ static int srv_draw_tex_equal(const D3D12DrawRecord* a, const D3D12DrawRecord* b
 
 static u64 srv_draw_tex_hash(const D3D12DrawRecord* dr, u32 set_mask)
 {
-    u64 h = 0x9E3779B97F4A7C15ull ^ (u64)set_mask ^
+    u64 h = 0x9E3779B97F4A7C15ull ^ (u64)set_mask ^ ((u64)srv_draw_smooths(dr) << 63) ^
             ((u64)dr->depth_alias_mask << 16) ^ ((u64)dr->depth_sample_mask << 32);
     u32 m = dr->depth_alias_mask;
     while (m) {
@@ -7241,6 +7254,8 @@ static void rt_cube_refresh(int c, int cur_rt, const int cur_m[3])
     }
     rt_cube_state(e, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
+
+#include "rsx_post_aa.inc"
 
 /* Set by the present entry point: 1 = this batch ends with a swapchain
  * Present, 0 = execute the recorded draws only. An OFFSCREEN-only batch (a
@@ -8434,6 +8449,7 @@ static void render_frame(void)
     memset(s_srv_table_hash, 0, (size_t)MAX_DRAWS * 2u * sizeof s_srv_table_hash[0]);
     s_srv_created = s_srv_tables_reused = s_pso_binds = s_srv_binds = 0;
     const int srv_persist_active = srv_reuse_on() && srv_persist_begin_batch(s_d3d.draw_count);
+    post_aa_batch_begin();
     if (!srv_persist_active) batch_ring_settle();   /* each batch rewrites the same windows */
     const int draw_memo_on = srv_reuse_on() && !texture_profile_on() && !s_subvp_n &&
                              !s_duck_off && !tex_budget_on() && !tex_binddbg_on();
@@ -8538,6 +8554,7 @@ static void render_frame(void)
         int _fb = 0;
         unsigned _fb_units = 0;
         dr->fb_mask = 0;
+        dr->aa_mask = 0;
         dr->fb_units = 0;
         if (rt_feedback_copy_on() && (dr->rt_off || dr->rt_mrt[0] || dr->rt_mrt[1] || dr->rt_mrt[2])) {
             /* Titles leave a unit pointing at the target while the program
@@ -8559,6 +8576,7 @@ static void render_frame(void)
                     dr->depth_sample_mask == _pdr->depth_sample_mask &&
                     srv_draw_tex_equal(dr, _pdr, _set_mask)) {
                     memcpy(dr->tex_rt, _pdr->tex_rt, sizeof dr->tex_rt);
+                    dr->aa_mask = _pdr->aa_mask;
                     s_draw_srv_base[_d] = s_draw_srv_base[srv_prev_d];
                     s_srv_tables_reused++;
                     _srv_memo_hit = 1;
@@ -8577,6 +8595,7 @@ static void render_frame(void)
                             dr->depth_sample_mask == _odr->depth_sample_mask &&
                             srv_draw_tex_equal(dr, _odr, _set_mask)) {
                             memcpy(dr->tex_rt, _odr->tex_rt, sizeof dr->tex_rt);
+                            dr->aa_mask = _odr->aa_mask;
                             s_draw_srv_base[_d] = s_draw_srv_base[_other];
                             s_srv_tables_reused++;
                             srv_prev_d = _other;
@@ -8658,6 +8677,10 @@ static void render_frame(void)
                     if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(dr, rt)) {
                         ID3D12Resource* _snap = off_rt_snapshot_res(rt);
                         if (_snap) { _src = _snap; dr->fb_mask |= 1u << _u; }
+                    }
+                    if (post_aa_reads(dr, rt)) {
+                        ID3D12Resource* _aa = post_aa_res(rt);
+                        if (_aa) { _src = _aa; dr->aa_mask |= 1u << _u; }
                     }
                     srv_write(wslot, _src, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
                               D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
@@ -9452,6 +9475,7 @@ static void replay_vp_pass(const replay_batch* B)
                         off_rt_snapshot_take(rt);
                     }
                 }
+                if (dr->aa_mask) post_aa_take(dr, dr->aa_mask & (dpso ? dsampler_mask : 0xFFFFu), next_pso);
                 /* Guest sampler table (s0-s15). A heap change invalidates the
                  * bound SRV table, so force it to be set again. */
                 if (guest_sampler_bind(dr, dpso ? dsampler_mask : 0u)) bound_srv = 0;
@@ -12720,6 +12744,7 @@ void rsx_d3d12_backend_shutdown(void)
     gpu_working_sets_release();
     guest_sampler_shutdown();
     native_depth_shutdown();
+    post_aa_shutdown();
     s_srv_res_gen++;
     s_srv_cpu_heap = NULL;
     srv_persist_shutdown();
