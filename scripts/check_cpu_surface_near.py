@@ -20,7 +20,7 @@ static struct { OffRT *off_rt; } s_d3d = {surfaces};
 static void cpu_surface_fail(const char *what, int code) { fprintf(stderr, "FAIL: %s %d\n", what, code); exit(1); }
 static int s_cpu_surface_stale_count;
 static int cpu_surface_stale_listed(u32 off) { (void)off; return 0; }
-static struct { int (*serve)(u32 address, u32 bytes); int (*owned)(u32 offset); } s_cpu_surface_deform;
+static struct { int (*serve)(u32 address, u32 bytes); int (*owned)(u32 offset); int (*drawn)(u32 address, u64 bytes); } s_cpu_surface_deform;
 /* PRODUCTION */
 static u32 seed = 1;
 static u32 draw(u32 n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed % n; }

@@ -858,14 +858,32 @@ the commit.
 The deformation level 0 sits at a different offset on each track:
 `00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
 #02, "Judgement Day"). A fixed list leaves the buffer off on the other
-tracks, and the depth queries wait for GPU copies again. The word `auto`
-in `RSX_DEFORM_TARGETS` (alone, or next to offsets: `00A80500,auto`)
-lists the target of the loaded track. When a draw sets up its colour
-target, the backend lists the offset of the one target with the B8 layout,
-pitch 4096 and a 4096 x 4096 clip, before its first clear or paint. It
-prints `[DEFORM] auto: target <n> at offset <offset>`. The list holds
-`RSX_DEFORM_TARGETS_MAX` (4) offsets; a full list keeps them and prints
-one line. Without `auto` the list is as before.
+tracks, and the depth queries wait for GPU copies again. Mudpool has three
+targets: `00CAA180` with 2048 x 2048 and `00AA1580` and `014B4900` with
+1024 x 1024 texels. The word `auto` in `RSX_DEFORM_TARGETS` (alone, or next
+to offsets: `00A80500,auto`) lists the targets of the loaded track. When a
+draw sets up its colour target, the backend lists the offset of a square B8
+target of 1024, 2048 or 4096 texels whose pitch is its width, before its
+first clear or paint. Level 1 of a target has the pitch of level 0 and is
+not listed. It prints
+`[DEFORM] auto: target <n> at offset <offset>, <width>x<height>`. The list
+holds `RSX_DEFORM_TARGETS_MAX` (8) offsets. A full list gives the place of
+the target without a paint for the longest time; the offsets of the text
+stay. Without `auto` the list is as before.
+
+A new track places its targets over those of the track before: `00AA1580`
+is inside of the 16 MiB of `00A80500`. When a target gets its record, each
+record that shares bytes with it holds no surface any more, and
+`[DEFORM] target <offset> replaces <offset>` tells it. The first wheel of
+the next race can paint 30 seconds after the start. A draw or clear of
+another target over the level 0 ends a record earlier: the log has
+`[DEFORM] target <offset> ends: another target at <address>`.
+
+The GPU surface of a map has nothing to land when its record ends: a write
+that the CPU buffer painted is in guest memory since it was recorded, so it
+never counts as pending. Without this rule the first queued read or store
+after a track change copied the whole old map over the memory that the next
+track uses by then: vertex data, the new map and command lists.
 
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
@@ -1023,6 +1041,12 @@ with terminate, so a ride log holds the lines of the reads and no line of the
 process end. The count stays 0 when the deform mode is off (the default).
 Fork commit `961f7769` on `review/deform-604`, a local continuation of
 `fork/review/deform-604` at `afe00713`, not pushed.
+
+The fork carries the vendor files of this change on `robbe1912/ps3recomp`,
+branch `review/deform-608-lead`, commit
+`deb041d0fa6d854cbe77a33db2a5f3c3ed8da4f3`: `libs/video/rsx_cpu_surface.inc`,
+`libs/video/rsx_d3d12_backend.c` and `libs/video/rsx_deform_surface.inc`,
+each with the blob id of the game file.
 
 ## SPURS wait priority (#327)
 

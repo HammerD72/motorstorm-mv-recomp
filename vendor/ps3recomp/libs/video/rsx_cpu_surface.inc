@@ -168,6 +168,7 @@ static struct {
     int (*serve)(u32 address,u32 bytes);   /* 1: the CPU buffer holds every byte of the range */
     int (*owned)(u32 rsx_offset);          /* 1: level 0 of a listed surface, buffer mode on   */
     u64 (*sequence)(void);                 /* sum of the paint sequence numbers               */
+    int (*drawn)(u32 address,u64 bytes);   /* the guest range of a recorded target. 1: a CPU buffer holds it. Another target ends the buffer under it */
     void (*given)(u32 address,u32 bytes);  /* the memory has a new owner: the buffers that begin there end */
 } s_cpu_surface_deform;
 /* Defined with the prompt service: the recorded draws of the current batch. */
@@ -1539,7 +1540,7 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
 /* Renderer thread. Each recorded draw or clear registers its targets here. */
 static void cpu_surface_pending_add(u32 address,u32 pitch,u32 height) {
     if(!address || address==0xffffffffu || !pitch)return;   /* no target */
-    if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,(u32)((u64)pitch*height)))return;
+    if(s_cpu_surface_deform.drawn&&s_cpu_surface_deform.drawn(address,(u64)pitch*height))return;
     cpu_surface_view_store(&s_cpu_surface_pending_sequence,cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);
     cpu_surface_pending_insert(address,pitch,height);
     cpu_surface_view_store(&s_cpu_surface_pending_sequence,cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);
@@ -1828,5 +1829,14 @@ static void cpu_surface_bind(int index,const D3D12DrawRecord *draw,unsigned targ
 static void cpu_surface_written(int primary,const int secondary[3]) {
     if(primary>=0){s_d3d.off_rt[primary].gpu_generation++;if(s_rsx_flip_fence_nonblock.on)s_d3d.off_rt[primary].gpu_fence=RSX_FLIP_WRITER_PENDING;cpu_surface_view_update(&s_d3d.off_rt[primary]);}
     for(int i=0;i<3;i++)if(secondary[i]>=0){s_d3d.off_rt[secondary[i]].gpu_generation++;if(s_rsx_flip_fence_nonblock.on)s_d3d.off_rt[secondary[i]].gpu_fence=RSX_FLIP_WRITER_PENDING;cpu_surface_view_update(&s_d3d.off_rt[secondary[i]]);}
+}
+/* After cpu_surface_written, for a write that a CPU deformation buffer painted
+ * into guest memory when it was recorded: nothing of the surface is left to
+ * land. The buffer of a track ends when the next track paints. The game has
+ * other data in that memory then, and a copy of the old surface would go over it. */
+static void cpu_surface_painted(int primary) {
+    if(primary<0)return;
+    OffRT *r=&s_d3d.off_rt[primary];
+    r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);
 }
 #undef CPU_SURFACE_HR
