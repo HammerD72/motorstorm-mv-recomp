@@ -15,6 +15,7 @@
 // CancelSelected, and then to the page. The two only take a note, and the page acts,
 // because the row still reads its words after such a call.
 #include "guest_call.h"
+#include "menu_travel.h"
 #include "wreckreation_menu.h"
 #include "../wreckreation.h"
 
@@ -220,10 +221,10 @@ void open_vehicles(const ppu_context* context) {
     page.choosing = true;
 }
 
-void change(const ppu_context* context, std::uint32_t row, int option, int step, bool around) {
+bool change(const ppu_context* context, std::uint32_t row, int option, int step, bool around) {
     const bool changed = wreckreation::change(static_cast<wreckreation::Option>(option), step, around);
     if (changed) show_values(context, row);   // a track has its own times of day and classes, and the two limits of the rivals move each other
-    if (!changed || !around) play(context, changed ? kSoundMove : kSoundNo);   // the row has played the sound of the accept button
+    return changed;
 }
 void accept(const ppu_context* context, std::uint32_t row, int option) {
     switch (option) {
@@ -240,8 +241,8 @@ void accept(const ppu_context* context, std::uint32_t row, int option) {
     case kVehicle:
         open_vehicles(context);
         break;
-    default:
-        change(context, row, option, 1, true);
+    default:   // the row has played the sound of the accept button
+        if (!change(context, row, option, 1, true)) play(context, kSoundNo);
     }
 }
 
@@ -294,7 +295,11 @@ void motorstorm_wreck_page_event(ppu_context* context) {
     } else if (pressed >= 0 && pressed < kCount) {
         accept(context, row, kEntries[pressed].option);
     } else if ((event == kUp || event == kDown) && selected >= 0 && selected < kCount && kEntries[selected].option >= 0) {
-        change(context, row, kEntries[selected].option, event == kUp ? 1 : -1, false);
+        const int option = kEntries[selected].option;
+        if (!menu_travel::held() || option != wreckreation::kCatchUp) {   // on and off would only flicker
+            const bool changed = change(context, row, option, event == kUp ? 1 : -1, menu_travel::turns());
+            if (changed || !menu_travel::held()) play(context, changed ? kSoundMove : kSoundNo);
+        }
     } else if (event != kAccept) {
         game_original_wreck_page_event(context);   // the back button leads to the main menu
         return;

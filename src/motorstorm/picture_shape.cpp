@@ -19,7 +19,8 @@
 //
 // The parts of the race HUD can stand at the edges of the picture instead of the edges of the page (hud_place.h). The game
 // has a list of them, OsdSystemEntity, and puts each into a group by its name (SetMeshFlags). A part of the groups at the
-// left or the right is moved sideways for the time of its drawing.
+// left or the right is moved sideways for the time of its drawing. The Time Trial has two lists besides, which are flat:
+// the split times in the left half and the best times in the right one.
 #include "motorstorm/hud_place.h"
 #include "ppu_recomp.h"
 
@@ -47,6 +48,8 @@ void game_original_scene_object(ppu_context*);       // GuiSceneMeshRenderable::
 void game_original_scene_text(ppu_context*);         // FontRenderable::pushCommands(technique, glyphs, font, scale, matrix)
 void game_original_hud_parts(ppu_context*);          // OsdSystemComponent::RenderOSD(list, view): collects what the HUD shows
 void game_original_hud_text(ppu_context*);           // FontRenderable::Draw3D(string, font, scale, matrix, ...): one line
+void game_original_trial_lists(ppu_context*);        // TimeAttack::osdRender(RenderCallbackInfo&): the two lists, and the next one from inside
+void game_original_mode_bar(ppu_context*);           // DlcMode::osdRender(RenderCallbackInfo&): the bar with the places on the track
 void func_0079F320(ppu_context*);                    // RenderSystemATG::CurrentViewSet(intrusive_ptr<View>)
 void func_007BC87C(ppu_context*);                    // Technique::UnBind()
 
@@ -308,7 +311,9 @@ void motorstorm_prim2d_point(ppu_context* context) {
     const std::uint32_t prim = static_cast<std::uint32_t>(context->gpr[3]), point = static_cast<std::uint32_t>(context->gpr[4]);
     game_original_prim2d_point(context);
     const float part = middle();
-    if (part < 1.0f && !whole_width && of_interface(prim)) store_float(point, load_float(point) * part);
+    if (part == 1.0f || whole_width || !of_interface(prim)) return;
+    const float x = load_float(point);
+    store_float(point, x * part + (hud_place::flat_at_edges ? std::copysign(1.0f - part, x) : 0.0f));
 }
 
 void motorstorm_prim2d_rect(ppu_context* context) {
@@ -326,7 +331,8 @@ void motorstorm_prim2d_scissor(ppu_context* context) {
     if (part < 1.0f && of_interface(prim)) {
         const float x = static_cast<float>(context->fpr[1]), width = static_cast<float>(context->fpr[3]), screen = 1.0f / load_float(prim + kPrimPixel);
         if (x > 0.0f || x + width < screen) {   // else it is open over the whole width
-            context->fpr[1] = x * part + screen * (1.0f - part) / 2.0f;
+            const float side = !hud_place::flat_at_edges ? 0.0f : 2.0f * x + width < screen ? -1.0f : 1.0f;
+            context->fpr[1] = x * part + screen * (1.0f - part) / 2.0f * (1.0f + side);
             context->fpr[3] = width * part;
         }
     }
@@ -433,5 +439,17 @@ void motorstorm_hud_text(ppu_context* context) {
         ~Line() { text_side = 0; }
     } const line(hud.side_of_text(static_cast<std::uint32_t>(context->gpr[4])));
     game_original_hud_text(context);
+    complete_calls(context);
+}
+
+void motorstorm_trial_lists(ppu_context* context) {
+    const hud_place::FlatAtEdges lists(hud_place::edges());
+    game_original_trial_lists(context);
+    complete_calls(context);
+}
+
+void motorstorm_mode_bar(ppu_context* context) {
+    const hud_place::FlatAtEdges middle(false);
+    game_original_mode_bar(context);
     complete_calls(context);
 }

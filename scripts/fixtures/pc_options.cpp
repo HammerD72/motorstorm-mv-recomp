@@ -3,6 +3,7 @@
 // a game function does what the function does with it.
 #include "ppu_recomp.h"
 #include "motorstorm/hud_place.h"
+#include "motorstorm/menu_travel.h"
 #include "motorstorm/wreckreation_menu.h"
 #include "pc_options.h"
 #include "wreckreation.h"
@@ -25,6 +26,13 @@ thread_local void (*g_trampoline_fn)(void*) = nullptr;
 static std::vector<std::uint8_t> memory(0x10200000);
 extern "C" std::uint8_t* vm_base;
 std::uint8_t* vm_base = memory.data();
+
+static bool around;   // MS_MENU_TRAVEL: a new press goes on at the other end of a row
+namespace menu_travel {
+bool enabled() { return around; }
+bool held() { return !around; }
+bool turns() { return around; }
+}  // namespace menu_travel
 
 namespace {
 enum : std::uint32_t { MENU = 0x44, CHOICE = 0x70, ACTIVE = 0x74, BEGIN = 0x50, END = 0x54, SELECTED = 0x60, ITEM = 0x4C, HELP = 0x1C, ON = 0x42 };
@@ -343,7 +351,12 @@ static void question() {
     CHECK(!original_updates && base_updates == 1);
     CHECK(event(0x30) == 0x30 && original_events == 4);               // no demo while the question stands
     CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1);           // left of NO is only the question
+    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0) == 0x30 && get(ROW + SELECTED) == 2);
+    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
+    around = true;                                                    // from one answer to the other, and never to the question
+    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 2 && event(0) == 0x30 && get(ROW + SELECTED) == 1);
     CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
+    around = false;
     // NO, and the back button, bring the words of the game back.
     CHECK(event(4) == 0x30 && words(ROW) == all && get(ROW + SELECTED) == 5 && !closed);
     CHECK((sounds == std::vector<int>{1, 2}) && appears == 2);

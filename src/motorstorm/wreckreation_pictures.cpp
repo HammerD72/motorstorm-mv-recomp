@@ -11,6 +11,7 @@
 // The pause menu of the mode also stays while the game asks whether to quit, so its words lie over the
 // question. In the festival the menu goes away. Here it does too.
 #include "guest_call.h"
+#include "hud_place.h"
 #include "../wreckreation.h"
 
 #include <initializer_list>
@@ -110,6 +111,7 @@ struct Painter {
 }  // namespace
 
 void motorstorm_trial_pause(ppu_context* context) {
+    const hud_place::FlatAtEdges middle(false);   // the game draws the menu while it draws the lists
     if (!wreckreation::enabled()) {
         game_original_trial_pause(context);
         return;
@@ -117,7 +119,10 @@ void motorstorm_trial_pause(ppu_context* context) {
     const Covered covered(static_cast<std::uint32_t>(context->gpr[3]));
     with_numbers(context, game_original_trial_pause);
 }
-void motorstorm_trial_ghosts(ppu_context* context) { with_numbers(context, game_original_trial_ghosts); }
+void motorstorm_trial_ghosts(ppu_context* context) {
+    const hud_place::FlatAtEdges middle(false);
+    with_numbers(context, game_original_trial_ghosts);
+}
 
 void motorstorm_draw_bitmap(ppu_context* context) {
     const std::uint32_t picture = static_cast<std::uint32_t>(context->gpr[5]) - kNumbers;

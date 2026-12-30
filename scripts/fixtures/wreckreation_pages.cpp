@@ -2,6 +2,8 @@
 // wreckreation_race.cpp. No game data. The row of words, the organiser and the page manager have the memory layout of the
 // game; each stand-in of a game function does what the function does with it.
 #include "ppu_recomp.h"
+#include "motorstorm/hud_place.h"
+#include "motorstorm/menu_travel.h"
 #include "motorstorm/wreckreation_menu.h"
 #include "wreckreation.h"
 
@@ -36,6 +38,13 @@ thread_local void (*g_trampoline_fn)(void*) = nullptr;
 static std::vector<std::uint8_t> memory(0x10200000);
 extern "C" std::uint8_t* vm_base;
 std::uint8_t* vm_base = memory.data();
+
+static enum { STEP, AROUND, HELD } press;   // MS_MENU_TRAVEL: without it; a new press; a direction that stays pressed
+namespace menu_travel {
+bool enabled() { return press != STEP; }
+bool held() { return press == HELD; }
+bool turns() { return press == AROUND; }
+}  // namespace menu_travel
 
 namespace {
 enum : std::uint32_t { BEGIN = 0x5C, END = 0x60, SELECTED = 0x6C, ITEM = 0x4C, HELP = 0x1C, MARKED = 0x41, ON = 0x42 };   // dlc::HorizontalSlideMenu
@@ -99,9 +108,10 @@ ppu_context context(std::uint32_t a = 0, std::uint32_t b = 0, std::uint32_t c = 
     std::memset(&memory[STACK], 0xC3, 0x400);   // the frames of the callers
     return x;
 }
+bool mode_draws;                                                     // the pause menu or the list of ghosts: in the middle
 void after() {
     CHECK(std::all_of(&memory[STACK], &memory[STACK + 0x400], [](std::uint8_t b) { return b == 0xC3; }));
-    CHECK(!g_trampoline_fn);
+    CHECK(!g_trampoline_fn && hud_place::flat_at_edges != mode_draws);
 }
 void original(const char* name, ppu_context* c) { calls.push_back(name); CHECK(c->gpr[1] == STACK); }
 
@@ -178,8 +188,8 @@ bool throws_inside;
 std::uint32_t mode_now = MODE;
 int seen_menu;                                                       // the byte "there is a pause menu" while the mode draws
 void draw_mode(ppu_context* c) {
-    CHECK(c->gpr[3] == mode_now && c->gpr[4] == RENDER_INFO);
-    seen_menu = memory[mode_now + 0xB0D];
+    CHECK(c->gpr[3] == mode_now && c->gpr[4] == RENDER_INFO && !hud_place::flat_at_edges);
+    seen_menu = memory[mode_now + 0xB0D]; mode_draws = true;
     for (std::size_t i = 0; i < 7; ++i) {
         for (std::uint32_t k = 0; k < 4; ++k) put(PLACE + 4 * k, kPlaces[i].second[k]);
         put(PAINT, 0xFFFFFFFF);
@@ -187,6 +197,7 @@ void draw_mode(ppu_context* c) {
         bars.clear(); motorstorm_draw_bitmap(&d); after(); bars_of[i] = bars;
         for (std::uint32_t k = 0; k < 4; ++k) CHECK(get(PLACE + 4 * k) == kPlaces[i].second[k]);
     }
+    mode_draws = false;
     if (throws_inside) throw 1;
 }
 void tail_of_mode(void*) { CHECK(get(mode_now + 0x548) != 0xFFFFFFFFu && memory[mode_now + 0xB0D] == seen_menu); drawn.push_back(0x7A11); }
@@ -423,6 +434,23 @@ void options() {
     long_text.clear();
     // The back button leads to the main menu.
     CHECK(event(CIRCLE) == 0x31 && (calls == std::vector<std::string>{"cancel", "event"}));
+}
+
+// Up and down on a value with MS_MENU_TRAVEL.
+void travel() {
+    open_page(); go(LAPS); press = AROUND;
+    CHECK(event(UP) == NOTHING && event(UP) == NOTHING && help(LAPS) == "5" && event(UP) == NOTHING && help(LAPS) == "1");
+    CHECK(event(DOWN) == NOTHING && help(LAPS) == "5" && event(DOWN) == NOTHING && help(LAPS) == "4" && (sounds == std::vector<int>{0, 0, 0, 0, 0}));
+    press = HELD; sounds.clear();
+    CHECK(event(UP) == NOTHING && help(LAPS) == "5" && (sounds == std::vector<int>{0}));
+    CHECK(event(UP) == NOTHING && event(UP) == NOTHING && help(LAPS) == "5" && sounds.size() == 1);   // it stands at the end, without a sound for each step
+    for (int i = 0; i < 6; ++i) event(DOWN);
+    CHECK(help(LAPS) == "1" && sounds.size() == 5);
+    go(CATCH_UP); const std::string before = help(CATCH_UP); sounds.clear();
+    CHECK(event(UP) == NOTHING && event(DOWN) == NOTHING && help(CATCH_UP) == before && sounds.empty());
+    press = AROUND;
+    CHECK(event(UP) == NOTHING && help(CATCH_UP) != before && event(UP) == NOTHING && help(CATCH_UP) == before && sounds.size() == 2);
+    press = STEP;
 }
 
 // The panel shows all values, and the line of the chosen word in another colour.
@@ -793,9 +821,11 @@ void festival() {
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     set_up();
+    hud_place::flat_at_edges = true;                                 // while the lists of the Time Trial are drawn
     const std::string mode = argv[1];
     if (mode == "pages-off") off();
     else if (mode == "pages-options") options();
+    else if (mode == "pages-travel") travel();
     else if (mode == "pages-panel") panels();
     else if (mode == "pages-classes") classes();
     else if (mode == "pages-vehicle") vehicle(argv[2]);
@@ -808,6 +838,7 @@ int main(int argc, char** argv) {
     else if (mode == "pages-catch-up") catch_up();
     else if (mode == "pages-festival") festival();
     else return 2;
+    CHECK(hud_place::flat_at_edges);
     if (bad) return 1;
     std::puts("wreckreation: passed");
     return 0;

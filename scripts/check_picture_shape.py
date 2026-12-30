@@ -6,7 +6,7 @@ the drawings into textures, and a narrower picture, stay as they are. Authored s
 target that is upright and on one that lies on its side: what lies beside the 16:9 page is not drawn, what crosses its
 edge is drawn whole, and a bar of one colour reaches the edges of the picture with each column drawn once. An authored
 HUD (MS_HUD_PLACE, src/motorstorm/hud_place.h) goes through the last two: its parts stand on the page, or at their edges
-of the picture. Each mutant changes one line, and the check must fail with it. With a lifted tree the bodies of the nine
+of the picture. Each mutant changes one line, and the check must fail with it. With a lifted tree the bodies of the eleven
 functions are compared with the ones that the module was written for. No game runs.
 
 Run: python scripts/check_picture_shape.py [--generated <lifted tree>/ppu]
@@ -42,8 +42,8 @@ MUTANTS = (
     ("aspect > kScreen ? kScreen / aspect : 1.0f", "1.0f"),
     ("return manager && prim == load(manager + kCallbacksPrim);", "return prim == load(manager + kCallbacksPrim);"),
     ("return manager && prim == load(manager + kCallbacksPrim);", "return manager;"),
-    ("part < 1.0f && !whole_width && of_interface(prim)", "part < 1.0f && of_interface(prim)"),
-    ("part < 1.0f && !whole_width && of_interface(prim)", "part < 1.0f && !whole_width"),
+    ("part == 1.0f || whole_width || !of_interface(prim)", "part == 1.0f || !of_interface(prim)"),
+    ("part == 1.0f || whole_width || !of_interface(prim)", "part == 1.0f || whole_width"),
     ("load_float(first) <= 0.0f && ", ""),
     (" && (load_float(last) + 1.0f) * load_float(prim + kPrimPixel) >= 1.0f", ""),
     ("(load_float(last) + 1.0f)", "load_float(last)"),
@@ -52,7 +52,7 @@ MUTANTS = (
     ("if (part < 1.0f && of_interface(prim)) {", "if (part < 1.0f) {"),
     ("if (x > 0.0f || x + width < screen) {", "if (x > 0.0f) {"),
     ("if (x > 0.0f || x + width < screen) {", "if (true) {"),
-    (" + screen * (1.0f - part) / 2.0f", ""),
+    (" + screen * (1.0f - part) / 2.0f * (1.0f + side)", ""),
     ("            context->fpr[3] = width * part;\n", ""),
     ("store_float(corner[i], x[i] * part);", "store_float(corner[i], x[i]);"),
     ("    complete_calls(context);\n    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n", "    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n"),
@@ -144,12 +144,24 @@ MUTANTS = (
     ("    game_original_hud_parts(context);\n    complete_calls(context);\n", "    game_original_hud_parts(context);\n"),
     ("    game_original_hud_text(context);\n    complete_calls(context);\n", "    game_original_hud_text(context);\n"),
     ("~Line() { text_side = 0; }", "~Line() {}"),
+    # The lists of the Time Trial.
+    ("hud_place::flat_at_edges ? std::copysign(1.0f - part, x) : 0.0f", "0.0f"),
+    ("hud_place::flat_at_edges ? std::copysign(1.0f - part, x) : 0.0f", "std::copysign(1.0f - part, x)"),
+    ("hud_place::flat_at_edges ? std::copysign(1.0f - part, x) : 0.0f", "hud_place::flat_at_edges ? 1.0f - part : 0.0f"),
+    ("!hud_place::flat_at_edges ? 0.0f : 2.0f * x + width < screen ? -1.0f : 1.0f", "0.0f"),
+    ("2.0f * x + width < screen", "2.0f * x + width < 0.0f"),
+    ("const hud_place::FlatAtEdges lists(hud_place::edges());", "const hud_place::FlatAtEdges lists(true);"),
+    ("const hud_place::FlatAtEdges middle(false);", ""),
+    ("    game_original_trial_lists(context);\n    complete_calls(context);\n", "    game_original_trial_lists(context);\n"),
+    ("    game_original_mode_bar(context);\n    complete_calls(context);\n", "    game_original_mode_bar(context);\n"),
 )
 HEADER = ROOT / "src/motorstorm/hud_place.h"
 HEADER_MUTANTS = (
     ('!std::strcmp(text, "edges")', 'std::strcmp(text, "middle") != 0'),
     ("    at_edges = edges;\n", "    at_edges = 1;\n"),
     ("    if (at_edges < 0) {\n", "    if (false) {\n"),
+    ("~FlatAtEdges() { flat_at_edges = before_; }", "~FlatAtEdges() { flat_at_edges = false; }"),
+    ("~FlatAtEdges() { flat_at_edges = before_; }", "~FlatAtEdges() {}"),
 )
 
 

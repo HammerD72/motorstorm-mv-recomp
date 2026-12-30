@@ -19,6 +19,8 @@ void motorstorm_scene_object(ppu_context*);
 void motorstorm_scene_text(ppu_context*);
 void motorstorm_hud_parts(ppu_context*);
 void motorstorm_hud_text(ppu_context*);
+void motorstorm_trial_lists(ppu_context*);
+void motorstorm_mode_bar(ppu_context*);
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
@@ -536,6 +538,34 @@ void game_original_hud_text(ppu_context* c) {
     g_trampoline_fn = [](void*) { CHECK(text(-40, 40, 0.01f)); };
 }
 
+// The Time Trial: a list in each half, and the bar of the track between them.
+namespace {
+double list_part, list_out;                  // of the picture; how far a list stands beside the page
+bool trial_leaves;
+void two_lists() {
+    for (const float x : {40.0f, 300.0f, 800.0f, 1270.0f})
+        CHECK(near(point(INTERFACE, x), (x / 640 - 1) * list_part + (x < 640 ? -list_out : list_out)) && near(point(MUD, x), x / 640 - 1));
+    scissor(INTERFACE, 50, 11, 200, 22);
+    CHECK(std::fabs(window[0] - (640 - 590 * list_part - 640 * list_out)) < 1e-3 && std::fabs(window[2] - 200 * list_part) < 1e-3);
+    scissor(INTERFACE, 700, 11, 400, 22);
+    CHECK(std::fabs(window[0] - (640 + 60 * list_part + 640 * list_out)) < 1e-3 && std::fabs(window[2] - 400 * list_part) < 1e-3);
+    scissor(INTERFACE, 0, 0, 1280, 720);
+    CHECK(window[0] == 0 && window[2] == 1280);
+}
+void one_bar() {
+    for (const float x : {440.0f, 850.0f}) CHECK(near(point(INTERFACE, x), (x / 640 - 1) * list_part));
+}
+}  // namespace
+void game_original_mode_bar(ppu_context*) { g_trampoline_fn = [](void*) { one_bar(); }; }
+void game_original_trial_lists(ppu_context*) {
+    two_lists();
+    ppu_context c = context(0);
+    motorstorm_mode_bar(&c);
+    CHECK(!g_trampoline_fn);
+    if (trial_leaves) throw 1;
+    g_trampoline_fn = [](void*) { two_lists(); };
+}
+
 int main() {
     put(MANAGER_AT, MANAGER);
     put(MANAGER + 0x18, INTERFACE);
@@ -591,6 +621,21 @@ int main() {
             hud_place::choose(edges ? "edges" : "middle");
             scenes(aspect, k, false);
             hud(k, edges);
+            const int counted = points;
+            list_part = k;
+            list_out = edges ? 1 - k : 0;
+            hud_place::choose(edges ? "edges" : "middle");
+            ppu_context t = context(0);
+            motorstorm_trial_lists(&t);
+            CHECK(!g_trampoline_fn);
+            one_bar();                       // the next thing on the flat layer
+            trial_leaves = true;
+            bool out = false;
+            try { motorstorm_trial_lists(&t); } catch (int) { out = true; }
+            trial_leaves = false;
+            CHECK(out);
+            one_bar();
+            points = counted;
             scenes(aspect, k, true);
         }
     }
