@@ -293,7 +293,7 @@ UNIT_MUTANTS = {
     'the picture at the edge': ('rsx_window_fit.h', 'r.x = (w - r.w) / 2u;', 'r.x = 0;'),
     'a window larger than the screen': ('rsx_window_fit.h', 'if (room_w && r.w > room_w) {', 'if (0) {'),
     'an odd number of columns': ('rsx_window_fit.h', '(num + den) / (den * 2u) * 2u;', '(num * 2u + den) / (den * 2u);'),
-    'the picture without the shape': ('rsx_window_fit.h', 'if (other && shown.w && shown.h) {', 'if (0) {'),
+    'the picture without the shape': ('rsx_window_fit.h', 'if ((other || (uint64_t)w * res.num % res.den) && shown.w && shown.h) {', 'if (0) {'),
 }
 
 SCALED, FITTED, WIDE = SCALES[2], WINDOWS[1], WINDOWS[3]

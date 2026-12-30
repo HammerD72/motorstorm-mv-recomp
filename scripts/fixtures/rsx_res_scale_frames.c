@@ -571,7 +571,9 @@ int main(int argc, char** argv)
     window_service();
     if (strcmp(later[2], "-")) client(W.w, W.h);
     round_of("changed");
-    const float aspect = rsx_d3d12_picture_aspect(), want = P.w * DH == P.h * DW ? 0.0f : (float)R.w / (float)R.h;
+    /* the shape of the title: the picture, or what the window shows of it when a ratio makes odd columns */
+    const int same = P.w * DH == P.h * DW || R.w * DH == R.h * DW;
+    const float aspect = rsx_d3d12_picture_aspect(), want = same ? 0.0f : (float)R.w / (float)R.h;
     if (aspect != want) FAIL("the camera of the title gets %g, want %g", aspect, want);
     if (s_d3d.hwnd && s_window.fit) real_window();
     return g_failed ? 1 : 0;
