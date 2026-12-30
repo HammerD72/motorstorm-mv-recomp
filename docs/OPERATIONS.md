@@ -454,6 +454,31 @@ wall gives a much lower load than one that drives in the pack.
   develops in its own way. Compare several runs of each arm.
 - The build needs the native frame time, which is on by default.
 
+### Steering of the AI by the time of the race
+
+`python scripts/run.py --ai-steer-time 1` (`MS_AI_STEER_TIME=1`, off by default)
+uses the last race step for AI steering. The launcher requires a `--frame-time`
+build with all three AI steering bindings.
+
+Three numbers of their steering count per call. `FuzzyDriver_GetAction` (`0x72A20`)
+steers by the error, by its change since the last call and by the change of that
+change. `DRIVER::GetAvoidanceForces` (`0x8265C`) adds the avoidance to the distance to
+the line in each call, and `DRIVER::Update` (`0x85EEC`) keeps 0.994 of that distance.
+At 60 FPS the drivers steer with half of the damping and dodge twice as fast. The
+wrappers in `src/motorstorm/ai_steering.cpp` give the controller the error and the
+change of one frame of the console ago, and the two others the time of the last step
+of T1.
+
+The game still makes every AI call. Each steering call counts at most one
+console frame (1/30 s at normal speed). Shorter steps count in proportion.
+Longer steps do not make up the lost time. At a steady 15 FPS with one call
+per frame, steering still advances only 15 steps per second.
+
+`scripts/check_ai_steering.py` lets three authored drivers find their line, dodge for a
+second and come back at 15, 20, 30, 60, 175 and 1500 FPS and at uneven frame times. At
+60 and 175 FPS they stay within 5 cm of the way at 30 FPS. Without the switch they are
+up to 1.6 m and 5.9 m away.
+
 ### Native frame time
 
 Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
@@ -1566,6 +1591,15 @@ first skip or upload, then at each 4096th batch. Game-free coverage:
 copies when no recorded surface write waits for submission. The default uses
 the renderer queue. Game-free coverage:
 [check_cpu_surface_fast_read.py](../scripts/check_cpu_surface_fast_read.py).
+
+A guest store to a render target lands the pending GPU bytes of that target
+first, then the store. The game reuses the memory of a race target for other
+data. Before this rule, the first later read of that memory wrote the whole old
+target over the new data. PPU scalar stores and file reads follow the rule. Vector stores (`stvx`),
+`dcbz`, SPU DMA puts and writes of host code through a pointer do not.
+`RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off, for a comparison only. The
+first 8 stores that needed a copy print `[CPUSURFACE_WRITE]`. The check above
+covers the rule too.
 
 `--eager-surface-submit 0|1` (default `0`) sets `RSX_CPU_SURFACE_EAGER` to
 MotorStorm's 64x64 HDR exposure target (`02A30480`). The main thread reads it
