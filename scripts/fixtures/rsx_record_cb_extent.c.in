@@ -7,6 +7,7 @@
  * and print the same per-record digests for the script to compare. */
 #include "rsx_commands.h"
 #include "rsx_env_once.h"
+#include "rsx_batch_ring.h"   /* RSX_BATCH_RING_MAX: the whole-copy marks cover the slots of each batch of the ring */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
