@@ -2,7 +2,9 @@
 // No game data. The row of words has the memory layout of evo::HorizontalSlideMenu; each stand-in of
 // a game function does what the function does with it.
 #include "ppu_recomp.h"
+#include "motorstorm/wreckreation_menu.h"
 #include "pc_options.h"
+#include "wreckreation.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -24,13 +26,17 @@ extern "C" std::uint8_t* vm_base;
 std::uint8_t* vm_base = memory.data();
 
 namespace {
-enum : std::uint32_t { MENU = 0x44, CHOICE = 0x70, BEGIN = 0x50, END = 0x54, SELECTED = 0x60, ITEM = 0x4C, HELP = 0x1C, ON = 0x42 };
+enum : std::uint32_t { MENU = 0x44, CHOICE = 0x70, ACTIVE = 0x74, BEGIN = 0x50, END = 0x54, SELECTED = 0x60, ITEM = 0x4C, HELP = 0x1C, ON = 0x42 };
 enum : std::uint32_t { STATE = 0x4000, ROW = 0x5000, OTHER = 0x6000, OTHER_ROW = 0x7000, AUDIO = 0x8000, STACK = 0x90000, HEAP = 0x100000 };
 std::uint32_t heap = HEAP;
 int bad, original_events, original_updates, base_updates, exits, appears;
 std::vector<int> sounds, limits, syncs;
 std::vector<std::string> scales;
-int allowed, window_allowed;
+int allowed, window_allowed, closed;
+bool wreck;                         // MS_WRECKREATION
+int left_for_wreck, back_from_wreck;
+std::uint8_t online;                // whether the service is there
+int placed = -1;                    // the word on which the game places its own row
 
 std::uint32_t get(std::uint32_t a) { return std::uint32_t(memory[a]) << 24 | std::uint32_t(memory[a + 1]) << 16 | std::uint32_t(memory[a + 2]) << 8 | memory[a + 3]; }
 void put(std::uint32_t a, std::uint32_t v) { for (int i = 0; i < 4; ++i) memory[a + i] = std::uint8_t(v >> (24 - 8 * i)); }
@@ -127,26 +133,35 @@ std::string file_of(const char* first) { return std::string(first) + "resolution
 
 // The functions of the game.
 void game_original_main_menu_entry(ppu_context* c) {
+    if (!get(std::uint32_t(c->gpr[3]) + MENU)) put(std::uint32_t(c->gpr[3]) + MENU, ROW);   // made at the first visit
     const std::uint32_t row = get(std::uint32_t(c->gpr[3]) + MENU);
     put(row + BEGIN, 0); put(row + END, 0);
     for (const char* w : {"PLAY", "ONLINE", "EXTRAS", "SETUP"}) add(row, w);
     put_string(item(row, 0) + HELP, "Race now");
     put_string(item(row, 3) + HELP, "A help text of more than fifteen letters");
     memory[item(row, 1) + ON] = 0;
-    put(row + SELECTED, 0);
+    placed = int(get(row + SELECTED));                                 // the row remembers its word
+    memory[std::uint32_t(c->gpr[3]) + ACTIVE] = 1;
     put(std::uint32_t(c->gpr[3]) + CHOICE, 0xFFFFFFFFu);
     for (int r = 3; r <= 12; ++r) c->gpr[r] = 0xBAD;
 }
-void game_original_main_menu_exit(ppu_context*) { ++exits; }
+void game_original_main_menu_exit(ppu_context* c) { ++exits; memory[std::uint32_t(c->gpr[3]) + ACTIVE] = 0; }
 void game_original_main_menu_update(ppu_context* c) {
     ++original_updates;
-    memory[item(get(std::uint32_t(c->gpr[3]) + MENU), 1) + ON] = 0;    // no online service
+    if (memory[std::uint32_t(c->gpr[3]) + ACTIVE]) memory[item(get(std::uint32_t(c->gpr[3]) + MENU), 1) + ON] = online;
 }
 void func_005354CC(ppu_context* c) { ++base_updates; CHECK(c->gpr[3] == STATE); }
 void game_original_menu_handle_event(ppu_context* c) {
     const std::uint32_t state = std::uint32_t(c->gpr[3]), row = get(state + MENU);
     ++original_events;
-    if (get(state + CHOICE) != 0xFFFFFFFFu) { put(state + CHOICE, get(state + CHOICE) - 1); c->gpr[3] = 0x30; return; }
+    if (get(state + CHOICE) != 0xFFFFFFFFu) {                          // the event of a choice comes from a list of the four words
+        put(state + CHOICE, get(state + CHOICE) - 1);
+        const std::uint32_t events[] = {0x1F, 0x1C, 0x39, 0x34}, chosen = get(row + SELECTED);
+        const bool now = get(state + CHOICE) == 0;
+        if (now) put(state + CHOICE, 0xFFFFFFFFu);
+        c->gpr[3] = !now ? 0x30 : chosen < 4 ? events[chosen] : 0xBAD;
+        return;
+    }
     switch (std::uint32_t(c->gpr[4])) {
     case 0: step(row, 1); break;
     case 0x3F: step(row, -1); break;
@@ -167,6 +182,10 @@ void func_00594000(ppu_context* c) { const std::uint32_t row = std::uint32_t(c->
 void func_00591D0C(ppu_context* c) { const std::uint32_t it = item(std::uint32_t(c->gpr[3]), int(c->gpr[4])); const std::string t = letters(c->gpr[5]); clobber(c); put_string(it + HELP, t); }
 void func_005978B0(ppu_context* c) { const std::uint32_t it = item(std::uint32_t(c->gpr[3]), int(c->gpr[4])); const std::string t = letters(c->gpr[5]); clobber(c); put_string(it, t); }
 void func_00596958(ppu_context* c) { const std::uint64_t row = c->gpr[3]; clobber(c); c->gpr[3] = row; g_trampoline_fn = later; }   // ends with a tail call
+// The pages of WRECKREATION.
+bool wreckreation::enabled() { return wreck; }
+void wreckreation_leave_menu() { ++left_for_wreck; }
+void wreckreation_back_in_menu(const ppu_context* c) { ++back_from_wreck; CHECK(c->gpr[1] == STACK); }
 // The runtime.
 extern "C" void cellGcm_set_flip_limit_fps(unsigned fps) { limits.push_back(int(fps)); }
 extern "C" void rsx_d3d12_set_vsync(int on) { syncs.push_back(on); }
@@ -177,9 +196,10 @@ extern "C" int rsx_d3d12_set_post_aa(const char* text) { scales.push_back(std::s
 extern "C" void rsx_d3d12_allow_window_change(void) { ++window_allowed; }
 extern "C" int rsx_d3d12_set_display_mode(const char* text) { scales.push_back(std::string("mode ") + text); return 0; }
 extern "C" int rsx_d3d12_set_aspect(const char* text) { scales.push_back(std::string("shape ") + text); return 0; }
+extern "C" void rsx_d3d12_close_window(void) { ++closed; }
 
 static void set_up() {
-    put(STATE + MENU, ROW);
+    put(STATE + MENU, 0);
     put(OTHER + MENU, OTHER_ROW);
     put(OTHER + CHOICE, 0xFFFFFFFFu);
     put(0x10138D10, AUDIO);
@@ -207,7 +227,7 @@ static void menu(const char* file) {
     CHECK(!std::strcmp(variable("RSX_POST_AA"), "0"));
     CHECK(!std::strcmp(variable("RSX_DISPLAY_MODE"), "windowed") && !std::strcmp(variable("RSX_ASPECT"), "16:9"));
     enter();
-    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS");
+    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP");
     update();
     CHECK(original_updates == 1 && !base_updates);
     // Another menu of the game, and the words of the game, work as before.
@@ -273,7 +293,7 @@ static void menu(const char* file) {
     CHECK(event(4, OTHER) == 0x30 && get(OTHER + CHOICE) == 0x28);     // the other menu is not ours
     CHECK(event(1) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
     // Back: the same words, help texts and states, on our word.
-    CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS" && get(ROW + SELECTED) == 4 && appears == 2);
+    CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP" && get(ROW + SELECTED) == 4 && appears == 2);
     CHECK(sounds.back() == 2 && sounds.size() == 28);
     update();
     CHECK(original_updates == 2 && base_updates == 1);
@@ -292,10 +312,105 @@ static void menu(const char* file) {
     const int now = original_events;
     event(4);
     CHECK(original_events == now + 1);
+    appears = 0;
     enter();
-    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS");
+    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP");
+    CHECK(placed == 3 && get(ROW + SELECTED) == 4 && appears == 1);    // the game has no word behind the fourth
     update();
     CHECK(original_updates == 3);
+}
+
+// QUIT TO DESKTOP asks first, and only YES closes the window.
+static void question() {
+    const std::string all = std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP", asks = "QUIT TO DESKTOP?|NO|YES";
+    enter();
+    CHECK(words(ROW) == all);
+    for (int i = 0; i < 4; ++i) event(0);
+    CHECK(get(ROW + SELECTED) == 5 && original_events == 4 && sounds.empty());
+    CHECK(event(4) == 0x30 && original_events == 4 && words(ROW) == asks && get(ROW + SELECTED) == 1 && appears == 1);
+    CHECK((sounds == std::vector<int>{1}) && !closed && get(STATE + CHOICE) == 0xFFFFFFFFu);
+    update();
+    CHECK(!original_updates && base_updates == 1);
+    CHECK(event(0x30) == 0x30 && original_events == 4);               // no demo while the question stands
+    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1);           // left of NO is only the question
+    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
+    // NO, and the back button, bring the words of the game back.
+    CHECK(event(4) == 0x30 && words(ROW) == all && get(ROW + SELECTED) == 5 && !closed);
+    CHECK((sounds == std::vector<int>{1, 2}) && appears == 2);
+    event(4); event(0);
+    CHECK(words(ROW) == asks && get(ROW + SELECTED) == 2);
+    CHECK(event(8) == 0x30 && words(ROW) == all && get(ROW + SELECTED) == 5 && !closed);
+    CHECK((sounds == std::vector<int>{1, 2, 1, 2}));
+    // The other word still opens the options, and its back button goes to it.
+    event(0x3F); event(4);
+    CHECK(words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF") && get(ROW + SELECTED) == 0);
+    event(8);
+    CHECK(words(ROW) == all && get(ROW + SELECTED) == 4);
+    // YES.
+    event(0); event(4); event(0);
+    CHECK(event(4) == 0x30 && closed == 1 && words(ROW) == asks);
+    CHECK((sounds == std::vector<int>{1, 2, 1, 2, 1, 2, 1, 1}));
+    CHECK(scales.empty() && syncs.empty() && limits.empty());
+    // Out of the menu with the question open, and in again.
+    leave();
+    enter();
+    CHECK(words(ROW) == all && exits == 1);
+    update();
+    CHECK(original_updates == 1);
+}
+
+// WRECKREATION stands behind PLAY. The game counts without it.
+static std::uint32_t choose() {   // the accept button, and the calls until the choice acts
+    CHECK(event(4) == 0x30 && get(STATE + CHOICE) == 0x28);
+    std::uint32_t out = 0x30;
+    for (int i = 0; i < 0x28; ++i) { CHECK(out == 0x30); out = event(0x30); }
+    CHECK(get(STATE + CHOICE) == 0xFFFFFFFFu);
+    return out;
+}
+static void wreckreation_word(bool alone) {
+    const char* const all = "PLAY(Race now)|WRECKREATION|ONLINE-|EXTRAS|SETUP(A help text of more than fifteen letters)";
+    const std::string row = std::string(all) + (alone ? "" : "|PC OPTIONS|QUIT TO DESKTOP");
+    CHECK(pc_options::enabled() == !alone);
+    enter();
+    CHECK(words(ROW) == row && get(ROW + SELECTED) == 0 && back_from_wreck == 1 && !left_for_wreck);
+    update();
+    CHECK(words(ROW) == row);
+    online = 1;
+    update();
+    CHECK(words(ROW).find("|WRECKREATION|ONLINE|") != std::string::npos);
+    online = 0;
+    update();
+    CHECK(words(ROW) == row);
+    // Each word of the game sends its own event, and ours that of the hidden mode.
+    CHECK(choose() == 0x1F && !left_for_wreck);
+    event(0);
+    CHECK(get(ROW + SELECTED) == 1 && choose() == 0x22 && left_for_wreck == 1 && get(ROW + SELECTED) == 1);
+    event(0);
+    CHECK(get(ROW + SELECTED) == 3 && choose() == 0x39);
+    event(0);
+    CHECK(get(ROW + SELECTED) == 4 && choose() == 0x34 && left_for_wreck == 1 && get(ROW + SELECTED) == 4);
+    // Away, and back on the same word.
+    put(ROW + SELECTED, 1);
+    leave();
+    const int updates = original_updates;
+    std::memset(&memory[get(ROW + BEGIN)], 0xEE, 8);
+    const std::uint8_t sample = memory[item(ROW, 2) + ON] = 0x5A;
+    update();
+    CHECK(original_updates == updates + 1 && memory[item(ROW, 2) + ON] == sample);
+    enter();
+    CHECK(words(ROW) == row && placed == 1 && get(ROW + SELECTED) == 1 && back_from_wreck == 2);
+    put(ROW + SELECTED, 4);
+    leave(); enter();
+    CHECK(placed == 3 && get(ROW + SELECTED) == 4 && words(ROW) == row);
+    if (alone) { event(0); CHECK(get(ROW + SELECTED) == 4); return; }
+    // Our other words are still there, and the options still go back to theirs.
+    event(0);
+    CHECK(get(ROW + SELECTED) == 5 && event(4) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
+    CHECK(event(8) == 0x30 && words(ROW) == row && get(ROW + SELECTED) == 5);
+    event(0); event(4);
+    CHECK(words(ROW) == "QUIT TO DESKTOP?|NO|YES" && event(8) == 0x30 && words(ROW) == row && get(ROW + SELECTED) == 6);
+    leave(); enter();
+    CHECK(placed == 3 && get(ROW + SELECTED) == 6 && words(ROW) == row);
 }
 
 // The file of an earlier run, with lines that do not belong there.
@@ -339,14 +454,17 @@ static void read_only() {
 
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
-    set_up();
     const std::string mode = argv[1];
+    wreck = mode.rfind("wreckreation", 0) == 0;
+    set_up();
     if (mode == "off") off();
     else if (mode == "menu") menu(argv[2]);
     else if (mode == "file") file_state();
     else if (mode == "launcher") launcher(argv[2]);
     else if (mode == "launcher-limit") launcher_limit(argv[2]);
     else if (mode == "read-only") read_only();
+    else if (mode == "question") question();
+    else if (wreck) wreckreation_word(mode == "wreckreation-only");
     else return 2;
     if (bad) return 1;
     std::puts("pc options: passed");

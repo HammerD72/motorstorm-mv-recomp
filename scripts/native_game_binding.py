@@ -59,6 +59,24 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
         ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
         ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
     ))
+# WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
+WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('cd94ce4b39826ee24dd1f6683ba87bbbb690ef44da2f2a55a61c3eb1032dc30b', 'func_002E3BB4', 'wreck_menu_items'),
+        ('a551e49f29af3215819c79cabace88d8b8e5d5d914e8ad93bcf954c472874336', 'func_002E3AAC', 'wreck_item_selected'),
+        ('551f9a15fe13103f74d966b4ce45da1694d811dba23e85e47081c3f4a693f225', 'func_002E3B18', 'wreck_cancel_selected'),
+        ('aac8e4d9e591f1e5ed3c2bc1032305e36bddfe1ba5ce4c2a2e0b2fd321765e76', 'func_002E3628', 'wreck_page_event'),
+        ('18efc5a167932be425b69557f01f5dcfc1403cce3da85dc174138933d7391f38', 'func_002C5890', 'page_render'),
+        ('357a5b0725cb268082b23ad85f1a0678e3e27e1fc278928de6c3eecde3d11c1d', 'func_00515B74', 'race_info'),
+        ('5bdbd62160bf076a2c67c1b03fd7917ff2a0d6920fe9ac0a827398b0627682b8', 'func_00357C44', 'race_grid'),
+        ('514d72b3678fa1f85793556c9d60e85fd4749513030f58f3da49afed89f0a2fa', 'func_0011E4C0', 'event_file'),
+        ('8f7920c227293090bcc57fddd7963c6a91ea3e926489c57b16a6439bf112bd75', 'func_002DC3DC', 'loading_picture'),
+        ('fe7a757bc048f6835787770ebdcc21dd569d9d564c876fad7901823577e8789f', 'func_0035F0B0', 'vehicle_liveries'),
+        ('871a5b5f2995da8e31601e8687b69499dbfb18af6573bda4fc5de124be23c6c2', 'func_00075D48', 'flocking_response'),
+        ('81a8ac216168b5abf01a8f9fb21feea7b1a1953ff6a1c71ef2f5e3025809bb66', 'func_00305338', 'trial_pause'),
+        ('c62792711d1de181c18ff8cf35ba473f06822a2ba103036c56ab88515c7d5424', 'func_0030B140', 'trial_ghosts'),
+        ('5e120c6352db90f23f0abcb151d4cd47cb20269a25812246355d489b7275d115', 'func_008DFA20', 'draw_bitmap'),
+    ))
 # A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
 PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
@@ -628,6 +646,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         + (PROGRAM_READ,)
+        + WRECKREATION
         + PC_OPTIONS
         + PICTURE_SHAPE
         + (GRAPHICS_MEMORY,)
@@ -844,7 +863,7 @@ def main():
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *PC_OPTIONS, *PICTURE_SHAPE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *PICTURE_SHAPE))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
         selected.extend((SCREEN_MUD,))

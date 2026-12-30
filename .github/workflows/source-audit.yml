@@ -26,6 +26,10 @@ jobs:
         run: python scripts/check_replay_ticket.py
       - name: PC OPTIONS in the main menu
         run: python scripts/check_pc_options.py
+      - name: Rules of WRECKREATION
+        run: python scripts/check_wreckreation.py
+      - name: Pages and race of WRECKREATION
+        run: python scripts/check_wreckreation_pages.py
       - name: Shape of the picture
         run: python scripts/check_picture_shape.py
       - name: Render targets with a scale
@@ -600,6 +604,10 @@ jobs:
         run: python scripts/check_replay_ticket.py
       - name: PC OPTIONS in the main menu
         run: python scripts/check_pc_options.py
+      - name: Rules of WRECKREATION
+        run: python scripts/check_wreckreation.py
+      - name: Pages and race of WRECKREATION
+        run: python scripts/check_wreckreation_pages.py
       - name: Shape of the picture
         run: python scripts/check_picture_shape.py
       - name: Render targets with a scale

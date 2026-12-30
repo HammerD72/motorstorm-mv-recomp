@@ -31,6 +31,7 @@
 /* The lifter's generated header, which declares ppu_context and the function
  * table. It comes first: everything below is written against that struct. */
 #include "pc_options.h"
+#include "wreckreation.h"
 #include "ppu_recomp.h"
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
@@ -557,6 +558,7 @@ int main(int argc, char** argv)
      * the thread until a person clicks it, and an owned run has nobody there. */
     motorstorm::no_dialogs();
     pc_options::load();   /* before anything reads the switches that the player can choose */
+    wreckreation::load();
     if (argc < 2) {
         printf("usage: %s <PPU ELF>\n", argv[0]);
         return 2;
