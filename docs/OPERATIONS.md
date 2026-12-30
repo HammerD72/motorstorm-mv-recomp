@@ -2064,6 +2064,22 @@ The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
+The draw merge of 535 group F is on by default. A draw whose state is equal
+to that of the previous record (11 rules in order: record kind, triangle
+multiples, layout, contiguous range, program, raster, targets, resources,
+CPU surfaces, feedback, constants) joins that record, and the replay draws
+the two as one draw. `RSX_DRAW_MERGE=0` turns the merge off: the renderer
+then records each draw on its own, as before the port (the control of an
+A/B). With `RSX_DRAWMERGE_LOG=1` (default off) the renderer prints one
+proof line a second next to `[RSXPHASE]`:
+`[DRAWMERGE] ms=<n> merged=<n> copies=<n> refused=<n>:<n>...`
+`merged` is the number of draws that joined a record, `copies` the records
+that wrote their own constant slot, and `refused` the draws that the merge
+refused, by rule (11 counts). Without the log switch, no line prints. See
+[Draw merge (535 group F ported)](VENDOR.md#draw-merge-535-group-f-ported).
+Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
@@ -2445,6 +2461,54 @@ input DMA. It preserves the original next-object DMA, sorting and completion.
 Unsupported geometry retains the interpreter. Set
 `MS_NATIVE_VISIBILITY_OCCLUDERS=0` to retain this stage for a same-executable
 comparison; the inherited selector is recorded with the other native options.
+
+`--native-occluders 1` (`MS_NATIVE_OCCLUDERS`, default `0`) runs two parts of
+each visibility job of a `--native-visibility-batch` build in native code. It is
+for builds that run the lifted jobs. The two leaves above serve the interpreter.
+
+- The occluder stage, `0x4C80` of SPU image 210. The lifted stage gets four
+  tables for each body with DMA commands and computes one value at a time. The
+  native stage reads them from main memory, computes four values at a time and
+  leaves the same bytes in the local store.
+- The test of each chosen occluder behind each other one, `0xF084` to `0xF337`.
+  The job does nothing with its result, so the native form goes past it.
+
+The first entry of the adapter prints one line,
+`[native-occluders] mode=0`, `mode=1` or `mode=shadow`. It prints also with the
+switch off: the line is the proof that the wrapper is bound. At a normal exit
+of the process the adapter prints one line with the totals,
+`[native-occluders] exit completed=N fallbacks=N tests_skipped=N`, then
+` shadow_compared=N` in shadow mode only, then one line
+`[native-occluders] exit fallbacks=N reason=<reason>` for each reason with a
+count. `completed` counts the runs of the native stage. `tests_skipped` counts
+the lifted tests that mode 1 does not run. A ride that the guard of `run.py`
+ends (`--seconds`, a stop marker) terminates the process and prints no exit
+line.
+
+The first native run and each 65536th print
+`[native-occluders] completed=N fallbacks=N`. A run that the native stage does
+not take prints `[native-occluders] ORIGINAL fallback=N reason=<reason>` (the
+first 8 of each reason, then each 4096) and runs lifted. Each reason is one
+line. The adapter refuses with `local-store ownership`, `interrupt state`,
+`run state`, `pending event`, `local-store watch`, `caller`, `stack`,
+`allocator` and `code`. The native stage refuses with `float mode` (no FMA3
+or no held SPU float mode), `body list` (no body, more than 144 bodies, or
+another plane table), `buffer address` (the allocator gives no buffer inside
+the local store), `body counts` (a body without a face, an edge or a corner,
+or with more than 45 corners), `face or edge index` (a face names an edge, or
+an edge a corner, that is not there) and `memory page` (a table of main memory
+is unknown to the DMA code so far). `--native-occluders shadow` runs the lifted
+parts, compares the whole local store with the native result and stops the
+process at a difference (`NATIVE_OCCLUDERS_SHADOW_MISMATCH`). A lifted stage
+that does not return to its caller (an interrupt handler or a stop inside it)
+counts as a fallback with the reason `lifted stage did not return`.
+
+`scripts/check_native_occluders.py` checks both parts with authored bodies and
+the guard of `run.py`. It exits with code 3 on a host without FMA3: the stage
+fixture did not run there. `scripts/run.py` refuses `--native-occluders 1` or
+`shadow` on a build without `--native-visibility-batch` with the line
+`[native-occluders] this build has no native visibility batch; the lever does
+nothing` and exit code 2.
 
 A profile may use a `kind: luminance_occupancy` secondary check for an animated
 preview, with explicit `luma_below`, `min_fraction` and `max_fraction` bounds.
