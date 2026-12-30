@@ -114,7 +114,7 @@ struct Policy {
         else give_up("MS_NATIVE_MIXER_LOOPS must be 0, shadow or 1");
         if (mode == Mode::lifted) return;
         const bool cpu = supports_native_world_transforms(); // AVX2 and FMA
-        std::fprintf(stderr, "[native-mixer] mode=%s cpu=%d\n", text, int(cpu));
+        std::fprintf(stderr, "[native-mixer-loops] mode=%s cpu=%d\n", text, int(cpu));
         if (!cpu) mode = Mode::lifted;
     }
 };
@@ -138,7 +138,7 @@ unsigned long long get(const std::atomic<std::uint64_t>& counter) {
 void write_log(unsigned long long calls) {
     char text[1024];
     int at = std::snprintf(text, sizeof text,
-        "[native-mixer] calls=%llu passes=%llu stopped=%llu refused=%llu compared=%llu |", calls,
+        "[native-mixer-loops] calls=%llu passes=%llu stopped=%llu refused=%llu compared=%llu |", calls,
         get(counts.passes), get(counts.stopped), get(counts.refused), get(counts.compared));
     for (unsigned which = 0; which < all_loops && at > 0 && at < int(sizeof text); ++which)
         if (const auto n = get(counts.calls[which]))
@@ -158,7 +158,7 @@ void count_call(Which which) {
 // does not cover. The game is not expected to do this. The log shows the first case.
 void refuse(Which which, const char* reason) {
     if (!get(counts.refused))
-        std::fprintf(stderr, "[native-mixer] first refusal: loop=%s reason=%s\n", names[which], reason);
+        std::fprintf(stderr, "[native-mixer-loops] first refusal: loop=%s reason=%s\n", names[which], reason);
     add(counts.refused, 1);
 }
 

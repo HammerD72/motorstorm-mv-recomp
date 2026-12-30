@@ -239,12 +239,12 @@ def main():
                 passed, output = run(program, test, switch)
                 if not passed:
                     raise SystemExit(f"{test}, {SWITCH}={switch}: failed\n{output}")
-                if ("[native-mixer]" in output) != (switch in ("1", "shadow")):
+                if ("[native-mixer-loops]" in output) != (switch in ("1", "shadow")):
                     raise SystemExit(f"{test}, {SWITCH}={switch}: wrong log\n{output}")
                 print(f"{test}, {SWITCH}={switch}: passed")
             for switch, compared in (("1", 0), ("shadow", 2 * 4096 + 4095)):
                 passed, output = run(program, "log", switch)
-                line = (f"[native-mixer] calls=16384 passes={4096 * 31 + 4096 * 5 + 4095 * 31} stopped=4096 refused=4096 "
+                line = (f"[native-mixer-loops] calls=16384 passes={4096 * 31 + 4096 * 5 + 4095 * 31} stopped=4096 refused=4096 "
                         f"compared={compared} | b3c8=4096 afb0=4096 aee8=4096 4400=4096")
                 if not passed or output.count(line + "\n") != 1 or output.count("first refusal: loop=aee8 reason=alignment") != 1:
                     raise SystemExit(f"log, {SWITCH}={switch}: failed\n{output}")

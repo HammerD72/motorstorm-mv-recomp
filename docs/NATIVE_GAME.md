@@ -466,7 +466,7 @@ mode at the first call:
   program.
 - `1`: the native loops run.
 
-The log has `[native-mixer] mode=1 cpu=1` at the first call. After 16,384 calls, about half a
+The log has `[native-mixer-loops] mode=1 cpu=1` at the first call. After 16,384 calls, about half a
 second of sound, and after each million calls it has a line with the calls of each loop, the native
 passes, the loops that stopped early, the refused calls and the comparisons. A refused call runs
 the lifted loop alone: registers or addresses with an unusual form, a watched local store,
