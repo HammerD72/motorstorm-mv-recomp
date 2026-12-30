@@ -43,6 +43,7 @@
 #include "motorstorm/job_capture_control.h"
 #endif
 #include "pgo_profile_flush.h"  /* a --pgo-generate build writes its raw profile (#386) */
+#include "log_thread.h"               /* LOG_THREAD=1: a thread writes the log */
 #include "motorstorm/no_dialogs.h"   /* a diagnostic build writes its reports to stderr, not to a dialog */
 #if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)
 #include "motorstorm/deformation_depth_observer.h"
@@ -356,6 +357,7 @@ static void close_exit_tick(int closed, unsigned long long now_ms)
     pgo_profile_flush();
     fflush(stderr);
     fflush(stdout);
+    motorstorm::log_thread_stop();
 #ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), 0);
 #else
@@ -565,6 +567,7 @@ int main(int argc, char** argv)
     timeBeginPeriod(1);
     setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
 #endif
+    motorstorm::log_thread_start();
 
     printf("=== ps3recomp game runner ===\n");
 

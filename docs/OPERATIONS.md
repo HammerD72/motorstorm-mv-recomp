@@ -2527,6 +2527,25 @@ A completed wrapper span supplies the actual wait interval and threshold;
 selected-job ownership and an exclusive frame-critical producer remain separate
 proof obligations under issue 219.
 
+## A thread writes the log
+
+`python scripts/run.py --log-thread 1` (`LOG_THREAD=1`, off by default) lets a
+thread write `native.log` and `native.err`. Without it the thread that prints a
+line waits for each write of that line. On Wine that costs a lot: its C library
+writes each character on its own, and each write is a call of the Wine server and
+two switches of threads. On Windows a line is about three writes. They take some
+microseconds, but now and then one takes some milliseconds.
+
+With the switch both streams have a buffer and go into a pipe. The files get the
+lines at least 50 times a second, so a tool can follow a run as before. The text
+and the order of the lines of a file stay the same. When the process ends, by
+`exit()`, `abort()`, an exception that nobody handles or the closed window, it
+waits until the rest is written. A kill from outside can lose the lines of the
+last 20 ms. `native.err` starts with `[log] LOG_THREAD=1: a thread writes 2 streams`.
+
+Measured result: none. No run of this branch yet. Game-free coverage:
+[check_log_thread.py](../scripts/check_log_thread.py).
+
 ## Dialogs of a diagnostic build
 
 The game is a debug build and links the debug CRT. Without a setting, each

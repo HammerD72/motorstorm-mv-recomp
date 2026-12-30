@@ -113,6 +113,7 @@ def main():
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
     ap.add_argument('--camera-log',choices=('0','1'),default='0',help='1: MS_CAMERA_LOG=1 writes a line [camera] to native.err for each picture of a race: number, clock, step of the race, place of the vehicle and of the camera. scripts/analysis/camera_report.py measures the jumps of the view. Not for speed tests (default 0)')
+    ap.add_argument('--log-thread',choices=('0','1'),default='0',help='1: LOG_THREAD=1 lets a thread write native.log and native.err, so the threads of the title do not wait for a line of the log; a kill can lose the lines of the last 20 ms (default 0)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
     ap.add_argument('--camera-shake-time',choices=('0','1'),default='0',help='1: MS_CAMERA_SHAKE_TIME=1 lets the camera shake at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
@@ -480,6 +481,8 @@ def main():
     if args.dynamic_fps is not None:env['MS_DYNAMIC_FPS']=args.dynamic_fps
     env.pop('MS_CAMERA_FOLLOW_TIME',None)
     if args.camera_follow_time=='1':env['MS_CAMERA_FOLLOW_TIME']=args.camera_follow_time
+    env.pop('LOG_THREAD',None)
+    if args.log_thread=='1':env['LOG_THREAD']='1'
     env.pop('MS_CAMERA_LOG',None)
     if args.camera_log=='1':env['MS_CAMERA_LOG']=args.camera_log
     env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
@@ -573,6 +576,7 @@ def main():
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
     if 'MS_CAMERA_FOLLOW_TIME' in env:record['environment']['MS_CAMERA_FOLLOW_TIME']=env['MS_CAMERA_FOLLOW_TIME']
+    if 'LOG_THREAD' in env:record['environment']['LOG_THREAD']=env['LOG_THREAD']
     if 'MS_CAMERA_LOG' in env:record['environment']['MS_CAMERA_LOG']=env['MS_CAMERA_LOG']
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     for name in ('MS_SHORT_STEPS','MS_STEP_SMOOTH','MS_RIDER_NEXT_STEP','MS_RIDER_FALL_TIME','MS_RIDER_FALL_LOG','MS_BIKE_FILTER_TIME','MS_RIDER_LEAN_TIME','MS_CAMERA_SHAKE_TIME','MS_VEHICLE_GRAVITY_TIME','MS_AI_TICK','MS_CAMERA_FOLLOW_TIME','MS_CAMERA_PATH_TIME'):
