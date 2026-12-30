@@ -2070,6 +2070,22 @@ The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
+The draw merge of 535 group F is on by default. A draw whose state is equal
+to that of the previous record (11 rules in order: record kind, triangle
+multiples, layout, contiguous range, program, raster, targets, resources,
+CPU surfaces, feedback, constants) joins that record, and the replay draws
+the two as one draw. `RSX_DRAW_MERGE=0` turns the merge off: the renderer
+then records each draw on its own, as before the port (the control of an
+A/B). With `RSX_DRAWMERGE_LOG=1` (default off) the renderer prints one
+proof line a second next to `[RSXPHASE]`:
+`[DRAWMERGE] ms=<n> merged=<n> copies=<n> refused=<n>:<n>...`
+`merged` is the number of draws that joined a record, `copies` the records
+that wrote their own constant slot, and `refused` the draws that the merge
+refused, by rule (11 counts). Without the log switch, no line prints. See
+[Draw merge (535 group F ported)](VENDOR.md#draw-merge-535-group-f-ported).
+Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
