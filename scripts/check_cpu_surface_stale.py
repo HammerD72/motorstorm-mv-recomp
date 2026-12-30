@@ -26,6 +26,7 @@ PENDING_START = "#define CPU_SURFACE_PENDING_MAX"
 PENDING_STOP = "/* Client thread. 1 when the renderer holds nothing for the bytes of the"
 CALL = "if(cpu_surface_stale_request(address,bytes,client_thread))return;"
 FAST_CALL = "if(cpu_surface_fast_request(address,bytes,client_thread))return;"
+QUEUE_CALL = "    cpu_surface_queue(address,bytes,write,client_thread);\n"   # the last step of cpu_surface_request
 INIT_CONFIGURE = 'cpu_surface_stale_configure(getenv("RSX_CPU_SURFACE_STALE"));'
 INIT_ATTACH = "cpu_surface_stale_attach();"
 REFRESH_TRACK = "CpuSurfacePrefetch *e=&s_cpu_surface_prefetch[i];OffRT *r=cpu_surface_prefetch_track(e);"
@@ -88,16 +89,19 @@ def in_function(text, name, before, after):
     return text.replace(body, body.replace(before, after))
 
 
-def wiring(source, region, request, init, backend):
+def wiring(source, region, request, queue, init, backend):
     """Order and hooks that the model cannot run: the request entry, the init
     and the paths that stay coherent."""
     assert source.count(CALL) == 1 and request.count(CALL) == 1, "a client thread tries the stale path once"
+    assert request.count(QUEUE_CALL) == 1, "a client thread queues its access once, with its kind"
     assert region.count("    " + RECHECK + "\n") == 1, "the view probe rechecks the sequence of the view once"
     assert (
         request.index(FAST_CALL)
         < request.index(CALL)
-        < request.index("request.done=CreateEventA(")
+        < request.index(QUEUE_CALL)
     ), "the current read comes first, the stale read before the queue"
+    assert queue.count("request.done=CreateEventA(") == 1 and "CreateEventA(" not in request, (
+        "a client thread waits for the renderer only in cpu_surface_queue")
     prefetch_init = function(region, "cpu_surface_prefetch_init")
     assert prefetch_init.count(INIT_CONFIGURE) == 1 and prefetch_init.count(INIT_ATTACH) == 1, "the init reads RSX_CPU_SURFACE_STALE once"
     assert (
@@ -226,8 +230,7 @@ WIRING_MUTANTS = [
     ("request-without-stale-path", {"request": lambda text: text.replace(CALL, "")}),
     ("probe-skips-its-recheck", {"region": lambda text: text.replace("    " + RECHECK + "\n", "")}),
     ("request-queues-first", {"request": lambda text: text.replace(CALL + "\n", "").replace(
-        "    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);\n",
-        "    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);\n    " + CALL + "\n")}),
+        QUEUE_CALL, QUEUE_CALL + "    " + CALL + "\n")}),
     ("switch-unread", {"region": lambda text: in_function(text, "cpu_surface_prefetch_init", INIT_CONFIGURE + "\n", "")}),
     ("list-never-attached", {"region": lambda text: in_function(text, "cpu_surface_prefetch_init", INIT_ATTACH + "\n", "")}),
     ("land-after-the-issue", {"region": lambda text: in_function(text, "cpu_surface_prefetch_refresh", REFRESH_LAND + "\n", "").replace(
@@ -271,7 +274,7 @@ def main():
         source, "cpu_surface_batch_submitted")
     region = source[source.index(START): source.index(STOP)]
     tail = "\n".join(function(source, name) for name in TAIL)
-    request = function(source, "cpu_surface_request")
+    request, queue = function(source, "cpu_surface_request"), function(source, "cpu_surface_queue")
     init = source[source.index("static void cpu_surface_init"): source.index("static void cpu_surface_retire")]
 
     out = ROOT / "build/self-tests/cpu-surface-stale"
@@ -370,7 +373,7 @@ def main():
                 return "%s/%s: exit %d: %s" % (stale, prefetch_list, r.returncode, r.stderr.strip()[-200:])
         return None
 
-    wiring(source, region, request, init, backend)
+    wiring(source, region, request, queue, init, backend)
     print("PASS wiring: current read, stale read, queue; switch; land, keep and snapshot order")
 
     reason = check("actual", region, MODES)
@@ -394,13 +397,13 @@ def main():
         print("PASS mutant " + name + " rejected: " + reason)
 
     for name, changes in WIRING_MUTANTS:
-        texts = {"source": source, "region": region, "request": request, "init": init, "backend": backend}
+        texts = {"source": source, "region": region, "request": request, "queue": queue, "init": init, "backend": backend}
         for where, change in changes.items():
             changed = change(texts[where])
             assert changed != texts[where], (name, where)
             texts[where] = changed
         try:
-            wiring(texts["source"], texts["region"], texts["request"], texts["init"], texts["backend"])
+            wiring(**texts)
         except AssertionError as exc:
             report["wiring_mutants_rejected"].append(name)
             save()

@@ -26,6 +26,8 @@ PREFETCH = "/* Prefetched copies of opted-in surfaces"
 FAST = "/* Snapshot fast path, client thread."
 EAGER = "/* Eager submission after writes to listed surfaces."
 PROMPT = "/* Prompt service between batches."
+GIVEN = "#define CPU_SURFACE_GIVEN_MS "   # the early submission of the prompt block asks it; the service follows
+SERVICE = "static void cpu_surface_service("
 INIT = "static void cpu_surface_init"
 RETIRE = "static void cpu_surface_retire"
 IDENTITY = ("if((LONG)GetCurrentThreadId()==InterlockedCompareExchange(&s_cpu_surface_thread,0,0))\n"
@@ -37,7 +39,8 @@ SWITCH = ("const char *snapshot_fast=getenv(\"RSX_CPU_SURFACE_SNAPSHOT_FAST\");"
           "s_cpu_surface_snapshot_fast=snapshot_fast&&snapshot_fast[0]=='1'&&!snapshot_fast[1];")
 HANDLER = "vm_read_snapshot_set_handler(cpu_surface_snapshot_request,NULL);"
 BOUNDARY = "if(cpu_surface_snapshot_pending())(void)cellGcm_with_fifo_boundary(cpu_surface_snapshot_boundary,NULL);"
-CAPTURE = "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],draw->rt_h)"
+TARGET = "const u32 address=draw->cpu_address[i],pitch=draw->cpu_pitch[i];"
+CAPTURE = "cpu_surface_pending_add(address,pitch,rows)"
 RESET = "    cpu_surface_view_store(&s_cpu_surface_pending_count,0);cpu_surface_view_store(&s_cpu_surface_pending_overflow,0);\n"
 STEP = ("cpu_surface_view_store(&s_cpu_surface_pending_sequence,"
         "cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);")
@@ -91,7 +94,7 @@ def wiring(source, fast, prompt, request, init, backend, capture):
             < clear.index("cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=pending")), (
         "the range check reads the surfaces, then the recorded draws with their sequence number")
     assert backend.count(BOUNDARY) == 1, "the pump keeps the FIFO boundary for queued snapshot requests"
-    assert CAPTURE in capture and "cpu_surface_service_ready();" in capture, (
+    assert TARGET in capture and CAPTURE in capture and "cpu_surface_service_ready();" in capture, (
         "each recorded draw registers its targets before the prompt service")
 
 
@@ -131,7 +134,7 @@ MUTANTS = [
        "if(!cpu_surface_view_load(&v->ready) || owners[j]++)return 0;")]),
     ("serves-two-surfaces", "prompt",
      [("if(!cpu_surface_view_load(&v->ready) || first<begin || last>end || owners[j]++)return 0;",
-       "if(!cpu_surface_view_load(&v->ready) || first<begin || last>end)return 0;")]),
+       "if(!cpu_surface_view_load(&v->ready) || first<begin || last>end || owners[j])return 0;")]),
     ("serves-during-update", "prompt",
      [("        if(sequence&1)return 0;\n        int holds=0;\n", "        int holds=0;\n")]),
     ("serves-during-list-change", "prompt", [("    if(pending&1)return 0;\n", "")]),
@@ -201,9 +204,10 @@ def main():
         assert fixture.count(marker) == 1, marker
     assert prefetch.count("/* PRODUCTION */") == 1
     model = prefetch[: prefetch.index("/* PRODUCTION */")]
-    for marker in (START, PROFILE, FENCE, VIEWS, PREFETCH, FAST, EAGER, PROMPT, INIT, RETIRE):
+    markers = (START, PROFILE, FENCE, VIEWS, PREFETCH, GIVEN, SERVICE, FAST, EAGER, PROMPT, INIT, RETIRE)
+    for marker in markers:
         assert source.count(marker) == 1, marker
-    order = [source.index(marker) for marker in (START, PROFILE, FENCE, VIEWS, PREFETCH, FAST, EAGER, PROMPT, INIT, RETIRE)]
+    order = [source.index(marker) for marker in markers]
     assert order == sorted(order), "the production blocks moved"
     request = function(source, "cpu_surface_snapshot_request")
     blocks = {
@@ -212,7 +216,7 @@ def main():
         "views": source[source.index(VIEWS): source.index(PREFETCH)],
         "hooks": "\n".join(function(source, name) for name in ("cpu_surface_bind", "cpu_surface_written")),
         "fast": source[source.index(FAST): source.index(EAGER)],
-        "prompt": source[source.index(PROMPT): source.index(INIT)],
+        "prompt": source[source.index(GIVEN): source.index(SERVICE)] + source[source.index(PROMPT): source.index(INIT)],
     }
     init = source[source.index(INIT): source.index(RETIRE)]
     assert request in blocks["fast"] and SWITCH in init
@@ -271,8 +275,7 @@ def main():
         (folder / "build.log").write_text(r.stdout + r.stderr, encoding="utf-8")
         report["commands"].append({"name": name, "command": cmd, "returncode": r.returncode, "kind": "build"})
         save()
-        if r.returncode:
-            return "build failed: " + r.stderr.strip()[-300:]
+        assert r.returncode == 0, name + " does not build: " + (r.stdout + r.stderr).strip()[-900:]
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
         (folder / "run.log").write_text(r.stdout + r.stderr, encoding="utf-8")
         report["commands"].append({"name": name, "returncode": r.returncode, "kind": "run"})

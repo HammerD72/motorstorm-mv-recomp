@@ -206,7 +206,7 @@ MUTANTS = [
 
 
 def wiring(backend):
-    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
+    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address)')
     if not re.search(r'slot = off_rt_victim\(\);\s*if \(slot < 0 && off_rt_grow\(\) < 0\)', get):
         return 'off_rt_get does not take the slot from off_rt_victim'
     if 'slot = off_rt_oldest();' not in get:

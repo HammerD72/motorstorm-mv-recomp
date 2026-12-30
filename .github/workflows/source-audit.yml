@@ -34,8 +34,14 @@ jobs:
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate
         run: python scripts/check_video_pace.py
+      - name: Log of the race camera and its report
+        run: python scripts/check_camera_log.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Chosen step of T1 at a change of the time rate
+        run: python scripts/check_chosen_step.py
+      - name: Rider and bike filters at one step per frame
+        run: python scripts/check_short_steps.py
       - name: AI drives the vehicle of the player
         run: python scripts/check_ai_drive.py
       - name: Loaded fragment programs handed to the renderer
@@ -48,8 +54,14 @@ jobs:
         run: python scripts/check_screen_mud.py
       - name: Parts of the game that count their calls keep the pace of the console
         run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
+      - name: Graphics memory with a new owner (MS_MEMORY_GIVEN)
+        run: |
+          python scripts/check_graphics_memory.py
+          python scripts/check_memory_owner.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
@@ -306,6 +318,10 @@ jobs:
         run: python scripts/check_cpu_surface_fast_read.py
       - name: CPU surface stale read regression
         run: python scripts/check_cpu_surface_stale.py
+      - name: Check the rows of a recorded display draw
+        run: python scripts/check_cpu_surface_display_rows.py
+      - name: Check the free range that a client thread keeps
+        run: python scripts/check_cpu_surface_near.py
       - name: RSX flip pipeline switches
         run: python scripts/check_rsx_flip_pipeline.py
       - name: FPS CSV persistence regression
@@ -556,8 +572,14 @@ jobs:
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate
         run: python scripts/check_video_pace.py
+      - name: Log of the race camera and its report
+        run: python scripts/check_camera_log.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Chosen step of T1 at a change of the time rate
+        run: python scripts/check_chosen_step.py
+      - name: Rider and bike filters at one step per frame
+        run: python scripts/check_short_steps.py
       - name: AI drives the vehicle of the player
         run: python scripts/check_ai_drive.py
       - name: Loaded fragment programs handed to the renderer
@@ -570,8 +592,12 @@ jobs:
         run: python scripts/check_screen_mud.py
       - name: Parts of the game that count their calls keep the pace of the console
         run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
+      - name: Graphics memory with a new owner (MS_MEMORY_GIVEN)
+        run: python scripts/check_graphics_memory.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
@@ -660,6 +686,10 @@ jobs:
         run: python scripts/check_cpu_surface_fast_read.py
       - name: CPU surface stale read regression
         run: python scripts/check_cpu_surface_stale.py
+      - name: Check the rows of a recorded display draw
+        run: python scripts/check_cpu_surface_display_rows.py
+      - name: Check the free range that a client thread keeps
+        run: python scripts/check_cpu_surface_near.py
       - name: RSX flip pipeline switches
         run: python scripts/check_rsx_flip_pipeline.py
       - name: CPU surface prefetch actual WARP producer
@@ -770,6 +800,8 @@ jobs:
         run: python scripts/check_rsx_snapshot_gpu.py --warp
       - name: Headless D3D12 offscreen backend and launcher (WARP)
         run: python scripts/check_rsx_headless.py --warp
+      - name: Memory with a new owner leaves no old render target (WARP)
+        run: python scripts/check_memory_owner.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
