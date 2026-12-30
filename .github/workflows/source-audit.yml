@@ -235,6 +235,8 @@ jobs:
         run: python scripts/check_native_occluders.py
       - name: Native PCM DSP and independent rational oracle
         run: python scripts/check_pcm_cubic.py
+      - name: Adapter of the native PCM resampler on random contexts
+        run: python scripts/check_pcm_cubic_adapter.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
@@ -910,6 +912,10 @@ jobs:
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
         run: python scripts/check_native_threshold_scan.py
+      - name: Native PCM DSP and independent rational oracle
+        run: python scripts/check_pcm_cubic.py
+      - name: Adapter of the native PCM resampler on random contexts
+        run: python scripts/check_pcm_cubic_adapter.py
       - name: Private particle code binding and output preservation
         run: python scripts/check_native_particle_binding.py
       - name: Native visibility adapter and full-state negative controls

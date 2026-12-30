@@ -356,28 +356,42 @@ unaccepted; graphics defects remain.
 
 ## PCM cubic DSP prototype (#288)
 
-The [typed PCM resampler](../src/motorstorm/pcm_cubic.h) accepts signed PCM16,
-sample positions, phase advances and an output span. Its four-lane x86 kernel
-uses truncate/flush arithmetic with the admitted fused operation boundaries;
-it restores the caller's FP controls and flags. It contains no guest context,
-registers, local store, channel operations or completion markers.
+The [typed PCM resampler](../src/motorstorm/pcm_cubic.h) reads signed PCM16 and
+writes single floats, both with the high byte first, as in the local store. Its
+state holds the sample positions and the phase advances. Its eight-lane x86
+kernel uses truncate/flush arithmetic with the admitted fused operation
+boundaries; it restores the caller's FP controls and flags. It contains no
+guest context, registers, channel operations or completion markers.
 
-The [game adapter](../src/motorstorm/pcm_cubic_adapter.cpp) replaces 63 of the
-64 original iterations (1,008 samples) and retains the final original iteration
-to preserve scratch lanes, stack restoration and the genuine return. The
-verified binding checks the original ELF/generated body and live code/table
-bytes. Runtime admission additionally checks CPU/OS support, private LS,
-registered image/first containing owner, IRQ/event/DMA state, observer and
-interpreter exclusions, constants, bounds and aliases. Unsupported inputs run
-the original operation once. Invalid mode or shadow mismatch aborts visibly.
+The [game adapter](../src/motorstorm/pcm_cubic_adapter.cpp) replaces all 64
+original iterations (1,024 samples), closes the stack frame, restores the
+registers of the caller and returns as lifted code does. The verified binding
+checks the original ELF/generated body and live code/table bytes. Runtime
+admission additionally checks CPU/OS support, private LS, registered image/first
+containing owner, IRQ/event/DMA state, observer and interpreter exclusions,
+constants, bounds, aliases and the return address. Unsupported inputs run the
+original operation once. Invalid mode or shadow mismatch aborts visibly.
+
+The original also leaves intermediate values of its last iteration in r2 to r61.
+The adapter leaves r2 to r15 and r19 to r61 as they were, and the shadow mode
+does not compare them. No code reads them: a scan of the lifted mixer followed
+them from the return address on, through every branch, every call and every
+caller, and found only code that writes them first. The effect modules of the
+race read r3 to r7, their arguments. The debug print of the mixer stores r16 to
+r18, so the adapter sets these three as the original does.
 
 Build with `--native-pcm-cubic`; run with `--native-pcm-cubic 0`, `shadow` or `1`.
 Both build and runtime default to reference execution. The launcher rejects
 active mode without a matching native-enabled executable identity. Reference,
 shadow and native use the same binary; inherited PCM mode cannot select a run.
 
-The independent Fraction oracle checks 22 authored cases across 16 caller FP
-configurations, transactional rejection and an unfused-arithmetic mutant.
+The independent Fraction oracle checks 44 authored cases across 16 caller FP
+configurations and transactional rejection. It also compares 600 source windows
+with every position of the run. 17 broken forms of the resampler must fail. A
+second check runs the adapter on random contexts against the routine written out
+in whole-number arithmetic. It compares the registers, the local store and the
+rest of the context, also after each kind of refusal, and it gives the shadow
+mode one wrong value at a time.
 Private original-loop comparisons also exercise actual scalar/vector generated
 code, the interpreter, and the production reference/shadow/native adapter.
 Those authored inputs establish bounded outputs/state/FP agreement, not complete
@@ -410,6 +424,33 @@ Present groups contained 189 presents over reconstructed 60.173134 seconds
 CPU work and remaining interpreted jobs still need work.
 This follows the pinned Mac port's measured audio specialization and retained
 reference/guarded arithmetic practice, without importing its title ABI.
+
+### Less work for each sound
+
+The first form spent more time around the samples than on them. One call makes
+1,024 samples. These are the best times of 6,000 calls on an i7-12700K for a
+sound of 44,100 Hz, with the admission and the real return. The lifted routine
+needs 11.7 microseconds.
+
+| Step | Microseconds | Change |
+| --- | --- | --- |
+| first form | 6.2 | |
+| a | 4.75 | The option `SPU_INTERP_STATS` is read once. `getenv` for every sound took 1.4. |
+| b | 3.8 | The sign of a zero is removed where a value leaves the resampler, not after each operation. |
+| c | 2.7 | The source window comes from the first positions and the steps. No walk over all positions. |
+| d | 0.88 | The kernel reads and writes the local store itself, eight samples at a time. |
+| d, last iteration | 0.71 | The last 16 samples come from the kernel too. |
+
+Every step gives the same bits. A private test compared the lifted routine with
+the adapter on random contexts: 12,000 for each step, more than 8,000 of them on
+the native path, and 40,000 for the last step, 33,325 of them on the native path.
+No time was taken on a Steam Deck. The runs and captures above belong to the
+first form.
+
+The kernel makes the sums of the four source samples in whole numbers. The scale
+to a sample comes before the three products and not after them. A product below
+2^-126 is zero in the guest, and with the scale after it another product would
+be zero. That shows in the samples of positions below 2^-55.
 
 ## Particle threshold scan (#204, acceptance pending)
 
