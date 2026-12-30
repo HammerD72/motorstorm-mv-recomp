@@ -84,7 +84,7 @@ void other_tu_probe(ppu_context* ctx) { bike_probe_entry(ctx,"rsload"); }
     env = build_environment()
     log = out/'compile.log'
     with log.open('wb') as stream:
-        result = subprocess.run([env['MV_CLANG'], '/std:c++17', str(source), str(helper), '/Fe'+str(exe)], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=30)
+        result = subprocess.run([env['MV_CLANG'], '/std:c++17', str(source), str(helper), '/Fe'+str(exe)], cwd=out, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=180)
     print('Compiler diagnostics:', log, flush=True)
     if result.returncode:
         print(log.read_text(errors='replace'))

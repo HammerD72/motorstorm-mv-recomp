@@ -203,6 +203,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-job-wait` | flag | scripts/project.py | `Bind verified native cooperative dependency waits (default on)` |  |
 | `--native-memory-copy` | flag | scripts/native_game_binding.py |  | `docs/BUILDING.md` |
 | `--native-memory-copy-profile` | flag | scripts/run.py | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
+| `--native-occluders` | flag | scripts/run.py | `Occluder stage of the visibility jobs in native code; requires a --native-visibility-batch build` | `docs/OPERATIONS.md` |
 | `--native-owned-image` | flag | scripts/run.py | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
 | `--native-owned-jobs` | flag | scripts/run.py | `Opt in to fingerprint-owned native jobs while retaining policy interpretation` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--native-particle-collisions` | flag | scripts/project.py | `Build the verified standalone particle-box collision batch (default off)` | `docs/NATIVE_GAME.md` |
@@ -308,7 +309,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py | `no build of the texts without a mutant` |  |
-| `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py | `only the audit and the actual adapter` |  |
+| `--skip-mutants` | flag | scripts/check_rsx_draw_merge.py |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py | `read each production file below this directory when it exists there` | `docs/VENDOR.md` |
 | `--speed` | flag | scripts/analysis/camera_report.py | `least speed of the vehicle in metres per second (default 12)` | `docs/OPERATIONS.md` |
@@ -578,6 +579,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp |  | `docs/BUILDING.md` |
 | `MS_NATIVE_MEMORY_COPY_PROFILE` | env | src/motorstorm/memory_copy.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_MIXER_TRANSFORMS` | env | src/motorstorm/mixer_transform_adapter.cpp |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_OCCLUDERS` | env | src/motorstorm/visibility_occluders_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_COLLISIONS` | env | src/motorstorm/particle_box_collision_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_KERNEL` | env | src/motorstorm/particle_kernel_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_RANDOM` | env | src/motorstorm/particle_random_adapter.cpp |  | `docs/NATIVE_GAME.md` |
@@ -843,11 +845,13 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DEPTH_READ_KEEP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DEPTH_TEXTURE` | env | src/motorstorm/fragment_prepare.cpp |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_DRAIN_OVERLAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
+| `RSX_DRAWMERGE_LOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_record_capacity.h |  | `docs/OPERATIONS.md` |
 | `RSX_DRAW_CSV` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_DRAW_CSV_A010_ONLY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_DRAW_CSV_FROM` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_DRAW_CSV_GATE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
+| `RSX_DRAW_MERGE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/VENDOR.md` |

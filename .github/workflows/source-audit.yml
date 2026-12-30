@@ -199,6 +199,8 @@ jobs:
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
         run: python scripts/check_native_visibility_batch.py
+      - name: Native occluder stage of the visibility job
+        run: python scripts/check_native_occluders.py
       - name: Native PCM DSP and independent rational oracle
         run: python scripts/check_pcm_cubic.py
       - name: Native transforms of the sound mixer, plain integer form and faulty copies
@@ -814,6 +816,8 @@ jobs:
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
         run: python scripts/check_native_visibility_batch.py
+      - name: Native occluder stage of the visibility job
+        run: python scripts/check_native_occluders.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
