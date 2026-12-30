@@ -32,6 +32,7 @@ static LONG InterlockedCompareExchange(volatile LONG *p, LONG value, LONG expect
 static void AcquireSRWLockExclusive(SRWLOCK *p) { pthread_mutex_lock(p); }
 static void ReleaseSRWLockExclusive(SRWLOCK *p) { pthread_mutex_unlock(p); }
 static int QueryPerformanceCounter(LARGE_INTEGER *p) { p->QuadPart = 1; return 1; }
+static u64 GetTickCount64(void) { return 1; }
 static void yield_thread(void) { sched_yield(); }
 #endif
 
@@ -63,6 +64,11 @@ static void cpu_surface_read(u32 address, u32 bytes) {
     if (address == 0x10020 && !submitted)
         cpu_surface_fail("read before pending write submission", 0);
     ++reads;
+}
+static void cpu_surface_write(u32 address, u32 bytes) {
+    (void)address;
+    (void)bytes;
+    cpu_surface_fail("the clients of this model make no store", 0);
 }
 /* PRODUCTION_PROMPT */
 

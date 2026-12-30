@@ -22,7 +22,16 @@ STOP = "static void cpu_surface_snapshot_trace("  # the function after cpu_surfa
 TAIL = ("cpu_surface_bind", "cpu_surface_written", "cpu_surface_retire")
 RECHECK = "if(cpu_surface_view_load(&v->sequence)!=sequence)return CPU_SURFACE_VIEW_CHANGING;"
 CALL = "if(cpu_surface_fast_request(address,bytes,client_thread))return;"
+QUEUE_CALL = "    cpu_surface_queue(address,bytes,write,client_thread);\n"   # the last step of cpu_surface_request
 SWITCH = "const char *fast=getenv(\"RSX_CPU_SURFACE_FAST\");s_cpu_surface_fast=fast&&fast[0]=='1'&&!fast[1];"
+STORE_SWITCH = "s_cpu_surface_write_sync=!(write_sync&&write_sync[0]=='0'&&!write_sync[1]);"
+STORE_INSTALL = "    if(s_cpu_surface_write_sync)vm_write_sync_set_handler(cpu_surface_write_request,NULL);\n"
+STORE_ROUTE = "        if(cpu_surface_write_clear(address,bytes))return;\n    } else {\n"
+STORE_SCAN = "        if(state!=CPU_SURFACE_VIEW_CLEAR && state!=CPU_SURFACE_VIEW_READY)return 0;\n"
+STORE_RANGE = "        if(address>=stop || (u64)address+bytes<=first)continue;\n"
+STORE_MATCHED = "        if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->matched++;\n        cpu_surface_copy(r);\n"
+STORE_COPY = "            address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);\n" + STORE_MATCHED
+STORE_RECORDED = "        if(overlaps)return 0;\n"
 NOTE = "            if(!cpu_surface_view_load(&v->noted))cpu_surface_view_store(&v->noted,1);\n"
 REFRESH_NOTE = "if(view && cpu_surface_view_exchange(&view->noted,0))e->wanted=1;"
 REFRESH_VIEW = "        CpuSurfaceView *view=r?cpu_surface_view_entry(cpu_surface_view_index(r)):NULL;\n"
@@ -48,16 +57,36 @@ def function(source, name):
     return source[match.start():end]
 
 
-def wiring(source, region, request, init, backend):
+def wiring(source, region, request, queue, init, backend):
     """Order and hooks that the model cannot run: the request entry and the backend."""
     assert source.count(CALL) == 1 and request.count(CALL) == 1, "a client thread tries the fast path once"
+    assert request.count(QUEUE_CALL) == 1, "a client thread queues its access once, with its kind"
     assert (
         request.index("cpu_surface_read(address,bytes);s_cpu_surface_profile_active=previous;")
         < request.index(CALL)
-        < request.index("request.done=CreateEventA(")
+        < request.index(QUEUE_CALL)
     ), "the renderer thread keeps its direct path; a client thread tries the fast path before it queues"
+    assert queue.count("request.done=CreateEventA(") == 1 and "CreateEventA(" not in request, (
+        "a client thread waits for the renderer only in cpu_surface_queue"
+    )
     assert init.count(SWITCH) == 1, "only RSX_CPU_SURFACE_FAST=1 enables caller-side reads"
     assert init.count("vm_read_sync_set_handler(cpu_surface_request,NULL);") == 1, "one coherent read handler"
+    # The store side: its own handler, its own scan, and no wait of a recording renderer.
+    assert init.count(STORE_SWITCH) == 1, "only RSX_CPU_SURFACE_WRITE_SYNC=0 turns the store rule off"
+    assert init.count(STORE_INSTALL) == 1 and source.count("vm_write_sync_set_handler(NULL,NULL);") == 1, (
+        "one store handler, installed after the switch and removed at shutdown"
+    )
+    assert request.count(STORE_ROUTE) == 1 and queue.count("request.write=write;") == 1, (
+        "a store that is not clear queues as a store"
+    )
+    assert function(source, "cpu_surface_service").count("else if(request->write)cpu_surface_write(") == 1 and function(
+        source, "cpu_surface_service_ready").count("if(ready->write)cpu_surface_write(") == 1, (
+        "the renderer serves a queued store as a store"
+    )
+    body = function(source, "cpu_surface_write_request")
+    assert body.index("if(s_cpu_surface_recording && ") < body.index("cpu_surface_request(address,bytes,&store);"), (
+        "a store of the recording renderer does not wait for its own batch"
+    )
     assert region.count(RECHECK) == 1, "a client uses a view only when its sequence number did not change"
     assert region.count(PENDING_RECHECK) == 1, (
         "a client reads the recorded targets only between two steps of their sequence number"
@@ -111,6 +140,12 @@ def record_failure(run):
 
 # (name, where, [(before, after), ...])
 MUTANTS = [
+    ("store-copies-nothing", "region", [(STORE_COPY, STORE_COPY.replace("        cpu_surface_copy(r);\n", ""))]),
+    ("store-counts-no-match", "region", [(STORE_MATCHED, "        cpu_surface_copy(r);\n")]),
+    ("store-copies-every-surface", "region", [(STORE_RANGE, "        if(stop<first)continue;\n")]),
+    ("store-ignores-a-pending-surface", "region", [(STORE_SCAN + "    }\n    return cpu_surface_view_load", "        (void)state;\n    }\n    return cpu_surface_view_load")]),
+    ("store-ignores-recorded-draws", "region", [(STORE_RECORDED, "        (void)overlaps;\n")]),
+    ("views-off-without-the-fast-read", "region", [(" && !s_cpu_surface_stale_count && !s_cpu_surface_write_sync)return;", " && !s_cpu_surface_stale_count)return;")]),
     ("serves-superseded-generation", "region",
      [("return ready?CPU_SURFACE_VIEW_READY:CPU_SURFACE_VIEW_PENDING;", "return ready?CPU_SURFACE_VIEW_READY:CPU_SURFACE_VIEW_READY;")]),
     ("serves-during-update", "region",
@@ -180,13 +215,17 @@ def in_function(text, name, before, after):
 WIRING_MUTANTS = [
     ("request-without-fast-path", {"request": lambda text: text.replace(CALL, "")}),
     ("request-queues-first", {"request": lambda text: text.replace(CALL + "\n", "").replace(
-        "    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);\n",
-        "    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);\n    " + CALL + "\n")}),
+        QUEUE_CALL, QUEUE_CALL + "    " + CALL + "\n")}),
     ("switch-unread", {"init": lambda text: text.replace(SWITCH + "\n", "")}),
     ("changed-sequence-served", {"region": lambda text: text.replace("    " + RECHECK + "\n", "")}),
     ("copy-publishes-before-pack", {"region": lambda text: in_function(
         text, "cpu_surface_copy", "    D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;\n",
         "    cpu_surface_view_update(r);\n    D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;\n")}),
+    ("store-handler-missing", {"init": lambda text: text.replace(STORE_INSTALL, "")}),
+    ("store-queues-as-a-read", {"queue": lambda text: text.replace("request.write=write;", "")}),
+    ("store-queues-without-its-kind", {"request": lambda text: text.replace("bytes,write,client_thread);", "bytes,0,client_thread);")}),
+    ("prompt-service-reads-for-a-store", {"source": lambda text: text.replace(
+        "if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(", "cpu_surface_read(")}),
     ("pending-change-served", {"region": lambda text: text.replace(PENDING_RECHECK, "")}),
 ]
 
@@ -223,7 +262,7 @@ def main():
         source, "cpu_surface_batch_submitted")
     region = source[source.index(START): source.index(STOP)]
     tail = "\n".join(function(source, name) for name in TAIL)
-    request = function(source, "cpu_surface_request")
+    request, queue = function(source, "cpu_surface_request"), function(source, "cpu_surface_queue")
     init = source[source.index("static void cpu_surface_init"): source.index("static void cpu_surface_retire")]
 
     out = ROOT / "build/self-tests/cpu-surface-fast-read"
@@ -298,7 +337,7 @@ def main():
             return "no PASS line"
         return record_failure(r)
 
-    wiring(source, region, request, init, backend)
+    wiring(source, region, request, queue, init, backend)
     print("PASS wiring: direct path, fast path before the queue, switch, one handler, backend hooks")
 
     failure = check("actual", region, tail)
@@ -319,13 +358,13 @@ def main():
         print("PASS mutant " + name + " rejected: " + failure)
 
     for name, changes in WIRING_MUTANTS:
-        texts = {"source": source, "region": region, "request": request, "init": init, "backend": backend}
+        texts = {"source": source, "region": region, "request": request, "queue": queue, "init": init, "backend": backend}
         for where, change in changes.items():
             changed = change(texts[where])
             assert changed != texts[where], (name, where)
             texts[where] = changed
         try:
-            wiring(texts["source"], texts["region"], texts["request"], texts["init"], texts["backend"])
+            wiring(**texts)
         except AssertionError as exc:
             report["wiring_mutants_rejected"].append(name)
             save()

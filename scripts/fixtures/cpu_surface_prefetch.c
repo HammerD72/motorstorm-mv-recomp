@@ -492,6 +492,7 @@ static const char *fixture_getenv(const char *name) {
 }
 #define getenv fixture_getenv
 #include "rsx_cpu_surface_profile.h"
+#include "rsx_read_sync_memo.h"
 #include "rsx_surface_readback.h"
 static u64 GetTickCount64(void) {
   static u64 ticks;

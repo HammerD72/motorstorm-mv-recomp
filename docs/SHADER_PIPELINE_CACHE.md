@@ -137,3 +137,45 @@ actual preparation/draw functions with the production default lookup and
 worker settings, real FXC and an authored device spy. Restoring the former
 consumer gate must fail the queued-work assertion. Disk storage is disabled
 in that cold-source fixture to make a compile miss deterministic.
+
+## Translated texts kept in memory
+
+RSX_FP_TEXT_STORE=1 keeps the HLSL text and the bytecode of each translated fragment
+ program in memory. It is off by default. Use `scripts/run.py --rsx-switch RSX_FP_TEXT_STORE=1`.
+ A pipeline miss needs the text again: another
+blend state, write mask or vertex program gives another pipeline, and the disk cache is
+keyed by the text. Translating a program takes milliseconds of the renderer thread, and a
+scene that shows many new surfaces at once has many misses in one frame.
+
+The workers of RSX_SHADER_PREPARE=1 put each program into the store
+(rsx_fp_text_store.h) while the title loads it, and the renderer adds its own
+translations. An entry is found by the structural hash, the export bits of the shader
+control word, the cube and volume units and the depth view, and is used only if the
+instruction words are equal. The inline constants are not part of the text: the renderer
+reads them from the program of the draw. The kept bytecode is used only if nothing
+rewrites the text (alpha test, texel-space coordinates, aliases). The store holds at most
+2048 programs and 96 MiB; the oldest leave first. If the bytecode of a
+stored text does not fit, the renderer keeps only the text. `[FPTEXT] limits`
+shows the first full store, eviction or refusal. `[FPTEXT] programs=` gives
+the counts once per second in the game window and at shutdown.
+
+RSX_FP_TEXT_STORE=verify translates on a pipeline miss and checks saved text and
+constants. Before pipeline creation it compares cached fragment bytecode with a
+fresh FXC result. This includes memory and disk hits without saved bytecode.
+The draw uses the fresh result. A new compile needs no second compile.
+A pipeline hit skips these checks. `[FPTEXT]` gives the counts. With
+RSX_SHADER_CACHE_STATS=1 a `[FPTEXT] miss` line names each missing program.
+The store treats automatic export selection separately from explicit control bits.
+
+With `1` or `verify`, a rejected cached fragment or a bytecode mismatch can
+leave a locked file on disk. The cache refuses reads of up to 16 such keys
+until it can remove or replace each file. A further distinct failure or an
+unknown removal key stops **all disk reads** in this cache instance, including
+vertex and unrelated shaders. Writes can continue. Replacement does not lift
+this global stop. These restrictions do not survive a restart. Another process
+can still read the old file. With the text store off, removal remains best
+effort. If both stages come from disk and the vertex retry fails, the renderer
+leaves the fragment caches intact in that mode.
+
+The translator itself writes its text with rsx_fp_format.h, a replacement of snprintf for
+the few conversions that it needs. The text is the same.
