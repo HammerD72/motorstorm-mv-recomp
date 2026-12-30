@@ -7113,3 +7113,64 @@ The fork `robbe1912/ps3recomp` carries the two window files on branch
 adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
 `libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
 the fork at that commit.
+
+## A guest store lands the pending bytes of its render target first (#572)
+
+
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
+
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
+
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
+
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
+
+## Display draws and free memory no longer stop the guest after a race (#576)
+
+Game source commit: this branch. After a race the vehicle selection screen ran
+at 50 to 65 fps instead of 175, and the menu video was slow. Two causes, both
+in `rsx_cpu_surface.inc`:
+
+- A recorded draw to a display buffer has no row count, and 0 rows meant "can
+  be anywhere". Each frame ends with such draws, so every guest access of
+  marked memory waited for the renderer. `cpu_surface_recorded_height` now
+  takes the rows from the surface clip, in samples. An unknown layout stays
+  unknown. A store whose check met a change of the surface table checks again,
+  up to 8 times, before it waits.
+- An access of memory that is still marked, but that no surface uses, took the
+  queue each time. Each client thread now keeps the last range that the table
+  proved free, one for loads and one for stores, with the version of the table.
+  A change of the table or a recorded draw ends the range.
+
+The fork `robbe1912/ps3recomp` carries the two vendor files on branch
+`review/ready89-576-lead`. Commit
+`b11c23575e154b0aef918407027462d77c80c696` holds `libs/video/rsx_cpu_surface.inc`
+with the blob id `5276467f289fc79b125c953c17262e340a707ee3` and
+`libs/video/rsx_d3d12_backend.c` with the blob id
+`46198c71ff0f7318610ebedb489b1f32948fd4f5`, equal to the blobs of the game
+files on this branch.
+
+No switch. The checks are `check_cpu_surface_display_rows.py` and
+`check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
+the vehicle selection screen after a race runs at 175 fps.
