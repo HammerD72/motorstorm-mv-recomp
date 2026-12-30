@@ -1747,8 +1747,9 @@ lets the title be ahead instead:
 - The mean time of a frame must be below the period. A run that is slower than
   the limit has no reserve and looks as before.
 - The swap chain sets the pace, so the screen has to run at the rate that it
-  reports. When 30 frames in a row show that it runs faster or slower, the reserve
-  ends and the limit holds the frames as before:
+  reports. While the title is ahead, each frame waits for its place, and 30 such
+  frames take 30 turns of the screen. When they take less than 90 % or more than
+  110 % of that time, the reserve ends and the limit holds the frames as before:
   `[FPSRESERVE] off: the screen shows the frames faster than its 60 Hz; the limit
   holds them`. Another limit, or another screen, is tried again.
 
@@ -1756,7 +1757,13 @@ lets the title be ahead instead:
 reserve, the beat rule and the launcher lines, and
 `python scripts/check_rsx_frame_reserve.py` the reserve itself.
 
-Measured result: none. No run yet.
+Measured result (2026-12-30): Steam Deck OLED with its 90 Hz screen, another build
+of HammerD72 with this change, 14 AI rivals, limit 30. On Coyote Rage at 1152 x 720
+five rides without a reserve had 61, 31, 57, 51 and 7 of about 900 turns without a
+new frame, and five with a reserve of 2 had none. With a reserve of 1 at 1280 x 800
+one turn of 7,200 on eight tracks had no new frame, and none of 9,000 in 150
+seconds of The Mudpool and of Coyote Rage. So 1 is enough there, and it is the one
+with the least delay.
 
 ### Wake the FIFO walker at the frame submit
 

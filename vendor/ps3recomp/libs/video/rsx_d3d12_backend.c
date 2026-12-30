@@ -1510,8 +1510,8 @@ static void reserve_present(void)
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&frequency);
     const u64 now_ns = (u64)((double)now.QuadPart * 1e9 / (double)frequency.QuadPart);
-    const int late = rsx_reserve_frame(&s_reserve.turns, now_ns, 1000000000ull / s_reserve.fps);
-    const int wrong = rsx_reserve_wrong_rate(&s_reserve.turns, now_ns, s_reserve.frames, held, late);
+    rsx_reserve_frame(&s_reserve.turns, now_ns, 1000000000ull / s_reserve.fps);
+    const int wrong = rsx_reserve_wrong_rate(&s_reserve.turns, now_ns, s_reserve.frames, held);
     if (wrong) {
         fprintf(stderr, "[FPSRESERVE] off: the screen shows the frames %s than its %u Hz; the limit holds them\n",
                 wrong > 0 ? "faster" : "slower", s_reserve.refresh);
