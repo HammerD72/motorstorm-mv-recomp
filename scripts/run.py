@@ -213,7 +213,6 @@ def main():
     if not 0<=args.fps_limit<=240: raise SystemExit('Frame limit must be 0 (off) or 1..240; no process launched')
     if args.fps_limit_grid and not args.fps_limit: raise SystemExit('--fps-limit-grid needs --fps-limit; no process launched')
     if not 0<=args.fps_limit_reserve<=3: raise SystemExit('The reserve must be 0 (off) or 1..3 frames; no process launched')
-    if args.fps_limit_reserve and not (args.fps_limit and args.vsync!='0'): raise SystemExit('--fps-limit-reserve needs --fps-limit and vsync; no process launched')
     if args.flip_min_interval_us is not None and not 0<=args.flip_min_interval_us<=100000: raise SystemExit('Flip minimum interval must be 0..100000 us; no process launched')
     if args.flip_min_interval_us is not None and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-min-interval-us needs --prompt-flip or --fps-limit; no process launched')
     if args.flip_kick and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-kick needs --prompt-flip or --fps-limit; no process launched')
@@ -269,6 +268,8 @@ def main():
     preset_skipped=[]
     if args.preset:
         preset_skipped=apply_preset(args,preset_given,admitted['build_identity'],args.preset)
+    if args.fps_limit_reserve and not (args.fps_limit and args.vsync!='0'):   # after the preset: `race` turns vsync off
+        raise SystemExit('--fps-limit-reserve needs --fps-limit and vsync (--vsync 1 with --preset race); no process launched')
     if args.native_owned_image is not None:
         identity = admitted['build_identity']
         if identity['runtime_capabilities'].get('native_owned_image') is not True or identity.get('job_capture'):

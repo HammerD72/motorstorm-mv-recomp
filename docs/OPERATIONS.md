@@ -1748,11 +1748,15 @@ lets the title be ahead instead:
   the limit has no reserve and looks as before.
 - The swap chain sets the pace, so the screen has to run at the rate that it
   reports. While the title is ahead, each frame waits for its place, and 30 such
-  frames take 30 turns of the screen. When they take less than 90 % or more than
-  110 % of that time four times in a row, the reserve ends and the limit holds the
+  frames take 30 turns of the screen. When they take less than 96 % or more than
+  104 % of that time four times in a row, the reserve ends and the limit holds the
   frames as before:
   `[FPSRESERVE] off: the screen shows the frames faster than its 60 Hz; the limit
   holds them`. Another limit, or another screen, is tried again.
+- A wait for a place that fails ends the reserve too (`[FPSRESERVE] off: the wait
+  for a place failed`), and the limit holds the frames from then on.
+- `--preset race` turns vsync off, so a reserve needs `--vsync 1` with it. There is
+  no reserve with `RSX_GPU_SCALE`: its model knows two buffers.
 
 `python scripts/check_flip_limit.py` checks the hold, the grid, the places of the
 reserve, the beat rule and the launcher lines, and

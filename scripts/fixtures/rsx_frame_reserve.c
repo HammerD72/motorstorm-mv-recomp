@@ -9,13 +9,16 @@
 typedef uint64_t u64;
 typedef unsigned long long ULONGLONG;
 typedef int HRESULT;
+typedef unsigned DWORD;
 typedef void* HANDLE;
+typedef void* HMONITOR;
 typedef struct { long long QuadPart; } LARGE_INTEGER;
 typedef struct { unsigned cbSize; char szDevice[32]; } MONITORINFO, MONITORINFOEXA;
 typedef struct { unsigned dmSize, dmDisplayFrequency; } DEVMODEA;
 #define SUCCEEDED(hr) ((hr) >= 0)
 #define WAIT_OBJECT_0 0u
 #define WAIT_TIMEOUT 258u
+#define WAIT_FAILED 0xFFFFFFFFu
 #define MONITOR_DEFAULTTONEAREST 2
 #define ENUM_CURRENT_SETTINGS (-1)
 #define MS 1000000ull
@@ -27,7 +30,8 @@ static struct {
     unsigned waits, long_waits, monitor_reads, closed;
     unsigned hz;           /* what the screen reports */
     double real_hz;        /* what it does, if that is another rate */
-    int no_monitor;
+    int no_monitor, other_monitor;
+    int broken, stuck;     /* each wait fails; the screen takes no frame */
     u64 now_ns, next_ns;
 } chain;
 static unsigned interval_of_present;
@@ -59,16 +63,24 @@ static struct { SwapChain* swap_chain; void* hwnd; int vsync; } s_d3d;
 static unsigned WaitForSingleObject(HANDLE handle, unsigned ms) {
     if (handle != &chain) { fprintf(stderr, "a wait without the object\n"); exit(3); }
     chain.waits++;
-    if (!chain.places && ms) { chain.long_waits++; screen_until(chain.next_ns); }
+    if (chain.broken) return WAIT_FAILED;
+    if (!chain.places && ms) {
+        chain.long_waits++;
+        if (chain.stuck) { chain.now_ns += ms * MS; return WAIT_TIMEOUT; }
+        screen_until(chain.next_ns);
+    }
     if (!chain.places) return WAIT_TIMEOUT;
     chain.places--;
     return WAIT_OBJECT_0;
 }
+static unsigned GetLastError(void) { return 6; }
+static int slower_gpu;
+static int gpu_scale_on(void) { return slower_gpu; }
 static int CloseHandle(HANDLE handle) { chain.closed += handle == &chain; return 1; }
 static ULONGLONG GetTickCount64(void) { return chain.now_ns / MS; }
 static int QueryPerformanceCounter(LARGE_INTEGER* v) { v->QuadPart = (long long)chain.now_ns; return 1; }
 static int QueryPerformanceFrequency(LARGE_INTEGER* v) { v->QuadPart = 1000000000; return 1; }
-static void* MonitorFromWindow(void* hwnd, unsigned flags) { (void)hwnd; (void)flags; return &chain; }
+static void* MonitorFromWindow(void* hwnd, unsigned flags) { (void)hwnd; (void)flags; return chain.other_monitor ? (void*)&vtable : &chain; }
 static int GetMonitorInfoA(void* monitor, MONITORINFO* info) {
     (void)monitor;
     chain.monitor_reads++;
@@ -257,6 +269,13 @@ static void other_rates(void) {
     start(90); chain.real_hz = 60;             /* 20 frames a second instead of 30 */
     want("it ends within 7 s", play(30, 5, 20000) < 135, 1);
     want("the screen was too slow", s_reserve.other_rate, 1);
+    start(120); chain.real_hz = 114;           /* 57 frames a second instead of 60 */
+    want("5 % are another rate too", play(60, 5, 20000) < 135, 1);
+    want("the screen was a little too slow", s_reserve.other_rate, 1);
+    chain.other_monitor = 1; chain.real_hz = 0;
+    screen_until(chain.now_ns + 1000 * MS);
+    want("another screen with the same number is tried again", rsx_d3d12_frame_place(60), 1);
+    want("with its refreshes", s_reserve.interval, 2);
     start(90); chain.real_hz = 60;             /* the title is slower still, so nothing waits: no sign, and no harm */
     want("a slow title sees no other rate", play(30, 90, 20000) >= 220, 1);
     want("its reserve stays", s_reserve.interval, 3);
@@ -314,6 +333,45 @@ static void true_rates(void) {
     }
     want("another limit begins another span", t.full, 1);
 }
+/* A wait that fails must not hold a flip for ever, and a present goes on without a place. */
+static void broken(void) {
+    start(90);
+    want("a place at first", offer(30, chain.now_ns), 1);
+    chain.broken = 1;
+    want("the limit holds the flip", rsx_d3d12_frame_place(30), -1);
+    want("one refresh for each frame", s_reserve.interval, 0);
+    const unsigned waits = chain.waits;
+    screen_until(chain.now_ns + 2000 * MS);
+    want("it stays so with another limit", rsx_d3d12_frame_place(45), -1);
+    reserve_present();
+    want("no more waits", chain.waits, waits);
+    start(90);
+    want("a place", offer(30, chain.now_ns), 1);
+    chain.broken = 1;
+    reserve_present();
+    want("a present sees it too", s_reserve.lost, 1);
+    want("and the limit holds the next one", rsx_d3d12_frame_place(30), -1);
+}
+static void stuck(void) {
+    start(90);
+    want("a place", offer(30, chain.now_ns), 1);
+    want("a second one", offer(30, chain.now_ns), 1);
+    chain.stuck = 1;
+    reserve_present();
+    reserve_present();
+    want("each present waits a second at most", chain.long_waits, 2);
+    want("the reserve stays", s_reserve.lost, 0);
+    chain.stuck = 0;
+    screen_until(chain.now_ns + 100 * MS);
+    want("the screen goes on", rsx_d3d12_frame_place(30), 1);
+}
+static void scaled(void) {
+    slower_gpu = 1;
+    start(90);
+    want("frames", s_reserve.frames, 0);
+    want("no place", rsx_d3d12_frame_place(30), -1);
+    want("no wait", chain.waits, 0);
+}
 static void off(void) {
     start(60);
     want("frames", s_reserve.frames, 0);
@@ -340,7 +398,7 @@ static void refused(void) {
 int main(int argc, char** argv) {
     static const struct { const char* name; void (*run)(void); } states[] = {
         {"rules", rules}, {"turns", turns}, {"ahead", ahead}, {"balance", balance}, {"other_screens", other_screens}, {"other_rates", other_rates}, {"true_rates", true_rates},
-        {"off", off}, {"zero", off}, {"rejected", off}, {"refused", refused}};
+        {"broken", broken}, {"stuck", stuck}, {"scaled", scaled}, {"off", off}, {"zero", off}, {"rejected", off}, {"refused", refused}};
     for (unsigned i = 0; argc == 2 && i < sizeof states / sizeof *states; i++)
         if (!strcmp(argv[1], states[i].name)) {
             state = states[i].name;

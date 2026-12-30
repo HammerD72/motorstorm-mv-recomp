@@ -77,8 +77,8 @@ static inline int rsx_reserve_frame(rsx_reserve_turns* t, uint64_t now_ns, uint6
  * sets the pace. The rate shows while the title is ahead: each frame `waited`
  * for its place then, and a place gets free when the screen takes a frame. So
  * RSX_RESERVE_SPAN such frames in a row take as many turns of the screen. Less
- * than nine tenths of that time is a faster screen, more than eleven tenths a
- * slower one. Returns 1 for faster and -1 for slower when RSX_RESERVE_DOUBTS spans
+ * than 24 of 25 parts of that time is a faster screen, more than 26 a slower
+ * one: 114 Hz for 120, but not 143.86 Hz for 144. Returns 1 for faster and -1 for slower when RSX_RESERVE_DOUBTS spans
  * in a row say the same, else 0.
  *
  * One span is not enough: vkd3d-proton takes the first nine frames after a pause
@@ -108,7 +108,7 @@ static inline int rsx_reserve_wrong_rate(rsx_reserve_turns* t, uint64_t now_ns, 
     const uint64_t took = now_ns - t->full_from_ns, due = RSX_RESERVE_SPAN * t->period_ns;
     t->full = 1;
     t->full_from_ns = now_ns;
-    const int rate = took * 10u < due * 9u ? 1 : took * 10u > due * 11u ? -1 : 0;
+    const int rate = took * 25u < due * 24u ? 1 : took * 25u > due * 26u ? -1 : 0;
     t->doubts = rate && (t->doubts > 0) == (rate > 0) ? t->doubts + rate : rate;
     return t->doubts >= RSX_RESERVE_DOUBTS || t->doubts <= -RSX_RESERVE_DOUBTS ? rate : 0;
 }
