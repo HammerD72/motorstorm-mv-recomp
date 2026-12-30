@@ -614,6 +614,7 @@ def check_launcher():
         ('inherited reserve cleared', reserve('--fps-limit', '30', inherited={RESERVE: '2'}), (None, None)),
         ('--fps-limit-reserve 0', reserve('--fps-limit', '30', '--fps-limit-reserve', '0'), (None, None)),
         ('--fps-limit-reserve 2', reserve('--fps-limit', '30', '--fps-limit-reserve', '2'), ('2', '2')),
+        ('--fps-limit-reserve 1 with the preset and vsync', reserve('--preset', 'race', '--vsync', '1', '--fps-limit', '30', '--fps-limit-reserve', '1'), ('1', '1')),
     )
     for name, got, want in reserves:
         if got != want:
@@ -621,7 +622,8 @@ def check_launcher():
     for pattern, *options in (('The reserve must be 0 (off) or 1..3 frames', '--fps-limit', '30', '--fps-limit-reserve', '4'),
                               ('The reserve must be 0 (off) or 1..3 frames', '--fps-limit', '30', '--fps-limit-reserve', '-1'),
                               ('--fps-limit-reserve needs --fps-limit and vsync', '--fps-limit-reserve', '1'),
-                              ('--fps-limit-reserve needs --fps-limit and vsync', '--fps-limit', '30', '--fps-limit-reserve', '1', '--vsync', '0')):
+                              ('--fps-limit-reserve needs --fps-limit and vsync', '--fps-limit', '30', '--fps-limit-reserve', '1', '--vsync', '0'),
+                              ('--fps-limit-reserve needs --fps-limit and vsync', '--preset', 'race', '--fps-limit', '30', '--fps-limit-reserve', '1')):
         made = case()
         try:
             made.rejected(re.escape(pattern), *options)
@@ -654,7 +656,7 @@ def check_launcher():
     for value in ('100001', '-1'):
         refused(INTERVAL_RANGE, '--prompt-flip', '--flip-min-interval-us', value)
     refused(INTERVAL_NEEDS, '--flip-min-interval-us', '0')
-    return len(results) + len(reserves) + 4 + len(intervals) + 7
+    return len(results) + len(reserves) + 5 + len(intervals) + 7
 
 
 def check_fixture(out):

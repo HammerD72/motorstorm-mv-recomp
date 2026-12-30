@@ -1330,6 +1330,7 @@ static HRESULT rsx_present_params(IDXGISwapChain3* sc, int vsync, UINT swap_chai
     return S_OK;
 }
 
+static int gpu_scale_on(void);
 /* GCM_FLIP_LIMIT_RESERVE: finished frames wait for their turn (rsx_frame_reserve.h).
  * DXGI signals `ready` once for each free place in the queue of the swap chain,
  * and each Present takes one. The frame clock thread alone uses this. */
@@ -1339,6 +1340,9 @@ static struct {
     int place;            /* a place is taken, and no frame is in it yet */
     int held;             /* the next frame has waited for its place */
     int other_rate;       /* the screen does not run at `refresh`: no reserve until the limit or the screen changes */
+    int lost;             /* a wait for `ready` has failed: no reserve any more */
+    unsigned timeouts;    /* presents that got no place within a second */
+    HMONITOR screen;
     unsigned fps, refresh, interval;   /* the limit, the screen, and the refreshes for each frame; 0: the limit holds the frames */
     ULONGLONG looked;
     rsx_reserve_turns turns;
@@ -1347,14 +1351,17 @@ static unsigned reserve_wanted(void)
 {
     const int frames = rsx_reserve_parse(getenv("GCM_FLIP_LIMIT_RESERVE"));
     if (frames < 0) fprintf(stderr, "[D3D12] GCM_FLIP_LIMIT_RESERVE must be 0 to %u; there is no reserve\n", RSX_RESERVE_MOST);
-    return frames > 0 ? (unsigned)frames : 0u;
+    if (frames <= 0) return 0;
+    /* The model of a slower GPU knows two buffers and one frame of history. */
+    if (gpu_scale_on()) { fprintf(stderr, "[D3D12] GCM_FLIP_LIMIT_RESERVE does not work with RSX_GPU_SCALE; there is no reserve\n"); return 0; }
+    return (unsigned)frames;
 }
 static void reserve_start(void)
 {
     if (!s_reserve.frames) return;
     const HRESULT hr = s_d3d.swap_chain->lpVtbl->SetMaximumFrameLatency(s_d3d.swap_chain, s_reserve.frames);
     if (SUCCEEDED(hr)) s_reserve.ready = s_d3d.swap_chain->lpVtbl->GetFrameLatencyWaitableObject(s_d3d.swap_chain);
-    if (!s_reserve.ready) fprintf(stderr, "[D3D12] no reserve of frames: 0x%08lX\n", (unsigned long)hr);
+    if (!s_reserve.ready) fprintf(stderr, "[D3D12] no reserve of frames: 0x%08X\n", (unsigned)hr);
 }
 static void reserve_report(void)
 {
@@ -1367,14 +1374,23 @@ static void reserve_stop(void)
     if (s_reserve.ready) CloseHandle(s_reserve.ready);
     memset(&s_reserve, 0, sizeof s_reserve);
 }
-/* The refresh rate of the screen that shows the window, in whole Hz; 0 when it is not known. */
-static unsigned window_refresh(void)
+/* A wait for a place that fails would fail each time, and a flip that waits for
+ * a place would wait for ever. So the limit holds the frames from here on. */
+static void reserve_lost(DWORD wait)
+{
+    fprintf(stderr, "[FPSRESERVE] off: the wait for a place failed (0x%X, error %u); the limit holds the frames\n", (unsigned)wait, (unsigned)GetLastError());
+    s_reserve.lost = 1;
+    s_reserve.interval = 0;
+}
+/* The screen that shows the window, and its refresh rate in whole Hz; 0 when it is not known. */
+static unsigned window_refresh(HMONITOR* screen)
 {
     MONITORINFOEXA monitor = {0};
     DEVMODEA mode = {0};
     monitor.cbSize = sizeof monitor;
     mode.dmSize = sizeof mode;
-    if (!GetMonitorInfoA(MonitorFromWindow(s_d3d.hwnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO*)&monitor) ||
+    *screen = MonitorFromWindow(s_d3d.hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfoA(*screen, (MONITORINFO*)&monitor) ||
         !EnumDisplaySettingsA(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode)) return 0;
     return mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 0;   /* 0 and 1: the default of the driver */
 }
@@ -1383,28 +1399,40 @@ static unsigned window_refresh(void)
  * -1: no reserve on this screen or at this limit, so the limit holds the flip. */
 int rsx_d3d12_frame_place(unsigned fps)
 {
-    if (!s_reserve.ready || !s_d3d.vsync || !fps) { s_reserve.interval = 0; return -1; }
+    if (!s_reserve.ready || s_reserve.lost || !s_d3d.vsync || !fps) { s_reserve.interval = 0; return -1; }
     const ULONGLONG now = GetTickCount64();
     if (fps != s_reserve.fps || now - s_reserve.looked >= 1000) {   /* the user can move the window to another screen */
-        const unsigned refresh = window_refresh();
-        const int changed = fps != s_reserve.fps || refresh != s_reserve.refresh;
+        HMONITOR screen;
+        const unsigned refresh = window_refresh(&screen);
+        const int changed = fps != s_reserve.fps || refresh != s_reserve.refresh || screen != s_reserve.screen;
         if (changed) s_reserve.other_rate = 0;
         const unsigned interval = s_reserve.other_rate ? 0u : rsx_reserve_interval(refresh, fps);
         if (changed)
             fprintf(stderr, "[FPSRESERVE] fps=%u refresh=%u interval=%u reserve=%u\n", fps, refresh, interval, interval ? s_reserve.frames : 0u);
-        s_reserve.fps = fps; s_reserve.refresh = refresh; s_reserve.interval = interval; s_reserve.looked = now;
+        s_reserve.fps = fps; s_reserve.refresh = refresh; s_reserve.screen = screen; s_reserve.interval = interval; s_reserve.looked = now;
     }
     if (!s_reserve.interval) return -1;
-    if (!s_reserve.place) s_reserve.place = WaitForSingleObject(s_reserve.ready, 0) == WAIT_OBJECT_0;
+    if (!s_reserve.place) {
+        const DWORD wait = WaitForSingleObject(s_reserve.ready, 0);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT) { reserve_lost(wait); return -1; }
+        s_reserve.place = wait == WAIT_OBJECT_0;
+    }
     if (!s_reserve.place) s_reserve.held = 1;
     return s_reserve.place;
 }
 /* Before each Present. A present that no limit held (the boot, a limit without
- * a reserve) takes its place here, so the count of DXGI stays right. */
+ * a reserve) takes its place here, so the count of DXGI stays right. The work of
+ * the frame is with the graphics chip already: a wait before that would only let
+ * the chip begin later. */
 static void reserve_present(void)
 {
-    if (!s_reserve.ready) return;
-    if (!s_reserve.place) WaitForSingleObject(s_reserve.ready, 1000);
+    if (!s_reserve.ready || s_reserve.lost) return;
+    if (!s_reserve.place) {
+        const DWORD wait = WaitForSingleObject(s_reserve.ready, 1000);
+        if (wait == WAIT_TIMEOUT) {
+            if (!s_reserve.timeouts++) fprintf(stderr, "[FPSRESERVE] no place in the queue within a second; the frame goes without one\n");
+        } else if (wait != WAIT_OBJECT_0) { reserve_lost(wait); return; }
+    }
     const int held = s_reserve.held;
     s_reserve.place = s_reserve.held = 0;
     if (!s_reserve.interval) return;
