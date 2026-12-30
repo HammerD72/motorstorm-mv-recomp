@@ -639,6 +639,11 @@ executable then holds both arms of an A/B test.
   | `MotorStormRender::audioUpdate` (`0x271168`) | The engine comes back after a boost by 0.0125, the wheels of others fade by 0.1 | 0.4 s, not 2 s |
   | `VehicleSoundParams::Evaluate` (`0x8B4318`) | The engine of a bike in the air loses 0.005 | 1.3 s, not 6.7 s |
 
+  The hold of a rider is part of the game simulation, not only of the picture: it decides when a
+  rider falls off. Without the switch it changes half as fast at 15 FPS and twice as fast at 60 FPS.
+  With it the hold has the pace of the console at each rate, so away from 30 FPS a rider falls at
+  other moments than without it. At 30 FPS both are equal.
+
   The explosion of a vehicle is the other way round. Its four effects make rate x
   step particles in one frame, so at 150 FPS a fifth of them came out.
   `ParticleEffects::Imp::Generate` (`0x3EE708`) marks the four, and
