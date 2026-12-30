@@ -94,7 +94,6 @@ def wiring(backend, cpu, deform, header, query):
     expected = {
         "cpu_surface_fast_request": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return 1;",
         "cpu_surface_read": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return;",
-        "cpu_surface_pending_add": "if(s_cpu_surface_deform.drawn&&s_cpu_surface_deform.drawn(address,(u64)pitch*height))return;",
         "cpu_surface_view_update": OWNED, "cpu_surface_copy": OWNED, "cpu_surface_snapshot": OWNED,
         "cpu_surface_snapshot_clear": "if(s_cpu_surface_deform.sequence)sequences+=s_cpu_surface_deform.sequence();",
         "cpu_surface_forget": "if(s_cpu_surface_deform.given)s_cpu_surface_deform.given(address,bytes);",
@@ -109,11 +108,6 @@ def wiring(backend, cpu, deform, header, query):
         assert "s_cpu_surface_deform." + hook in init, "rsx_deform_init installs " + hook
     assert backend.count(WRITTEN) == backend.count("cpu_surface_written(") == 2, \
         "the clear and the draw of a target both tell whether the CPU buffer has that write"
-    capture = function(deform, "static void rsx_deform_capture(")
-    assert "dr->cpu_painted = 0;" in capture and capture.index("dr->cpu_painted = 0;") < capture.index("deform_paint(dr,"), \
-        "a new record starts without the paint of its slot"
-    assert "dr->cpu_painted = !s_deform.shadow;" in function(deform, "static void deform_paint("), \
-        "only a paint of guest memory marks the record"
     assert "atexit(deform_row_stats_print);" in init, \
         "rsx_deform_init prints the count line of the row reads at the end of the process"
     assert "deform_shadow_compare(&s_deform_surface[i])" in function(deform, BATCH), "the batch hook compares each target"
@@ -141,6 +135,9 @@ def wiring(backend, cpu, deform, header, query):
 
 RUNTIME_FIXTURE = r'''/* Model of the backend names for the switches and the read paths of the CPU
  * deformation buffer. The production text follows the marker. */
+#ifndef _WIN32
+#define _GNU_SOURCE   /* setenv with -std=c11 */
+#endif
 #include <math.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -154,12 +151,36 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 
 #include "rsx_deform_surface.h"
+#include "rsx_surface_readback.h"
+#include "rsx_surface_samples.h"
 
 uint8_t* vm_base;
+static void (*s_base_tick)(void);    /* runs at each use of the guest base: the renderer works between two loads of a read */
+static uint8_t* guest_base(void) { if (s_base_tick) s_base_tick(); return vm_base; }
+#define vm_base (guest_base())
 typedef struct { u64 gpu_generation, cpu_generation, gpu_fence; int views; } OffRT;
-static struct { u64 frame_count; OffRT off_rt[4]; } s_d3d;
-static struct { int on; } s_rsx_flip_fence_nonblock;
+/* The words of a draw and of the state that cpu_surface_capture reads. */
+typedef struct { u32 rt_off, rt_mrt[3], rt_w, rt_h, rt_fmt, cpu_address[4], cpu_pitch[4]; } D3D12DrawRecord;
+typedef struct {
+    u32 color_target, surface_format, surface_clip_x, surface_clip_y, surface_clip_w, surface_clip_h;
+    u32 surface_color_dma[4], surface_color_offset[4], surface_color_pitch[4];
+} rsx_state;
+static struct { u64 frame_count; OffRT off_rt[4]; const rsx_state* current_rsx_state; } s_d3d;
+static struct { int on; u64 ran; } s_rsx_flip_fence_nonblock, s_rsx_flip_service_boundary;
 #define RSX_FLIP_WRITER_PENDING UINT64_MAX
+#define CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER 0xFEED0000u
+#define CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER 0xFEED0001u
+u32 cellGcmResolveLocated(int local, u32 offset) { (void)local; return offset; }
+static int s_cpu_surface_mark_memo;
+static int rsx_read_sync_memo_mark(int* memo, u32 address, u64 bytes) { (void)memo; (void)address; (void)bytes; return 0; }
+static void cpu_surface_eager_note(u32 offset, u32 address) { (void)offset; (void)address; }
+static void cpu_surface_service_ready(void) {}
+static u32 s_pending[8], s_pending_n;     /* the targets that a read waits for */
+static void cpu_surface_pending_add(u32 address, u32 pitch, u32 height)
+{
+    (void)height;
+    if (address && address != 0xffffffffu && pitch) s_pending[s_pending_n++ & 7u] = address;
+}
 static void cpu_surface_view_update(OffRT* r) { r->views++; }
 static double s_now = 10.0005;   /* seconds of the performance clock */
 static double s_step;            /* the step of the clock at each read (0: the clock stands) */
@@ -172,6 +193,7 @@ static int test_fprintf(FILE* file, const char* format, ...);
 #define fprintf test_fprintf
 /* PRODUCTION */
 #undef fprintf
+#undef vm_base
 
 static int test_fprintf(FILE* file, const char* format, ...)
 {
@@ -212,6 +234,9 @@ static void configure(const char* targets, const char* buffer, const char* shado
     s_deform.config_state = -1;
     s_deform.log_frames = 300;
     memset(s_deform_surface, 0, sizeof s_deform_surface);
+    atomic_store(&s_deform_changes, 0);      /* a new process */
+    s_deform_uses = 0;
+    s_base_tick = NULL;
     log_text[0] = 0;
     s_d3d.frame_count = 7;
     s_now = 10.0005;
@@ -232,8 +257,53 @@ static RsxDeformSurface* bind(void)
     s->height = ROWS;
     s->mip_address = MIP;
     s->mip_width = PITCH / 2;
-    atomic_store(&s->sequence, 2);
+    deform_change_begin(s);
+    deform_change_end(s);
+    if (atomic_load(&s->sequence) & 1) {      /* every read of it would wait for the end of a change */
+        printf("FAIL: the number of a record is odd after its change\n");
+        exit(1);
+    }
     return s;
+}
+
+/* The renderer, between the image pointer and the bounds of a read: the track
+ * ends, and the next one has its map two rows before the old one. */
+static int s_base_ticks_left;
+static void next_track(void)
+{
+    if (--s_base_ticks_left > 0) return;
+    s_base_tick = NULL;
+    deform_record_empty(&s_deform_surface[0]);
+    bind();
+    s_deform_surface[0].guest_address = BASE - 2 * PITCH;
+    s_deform_surface[0].mip_address = MIP - 2 * PITCH;
+}
+
+/* A recorded B8 target. */
+static int drawn(u32 address, u32 pitch, u32 rows)
+{
+    return rsx_deform_target_drawn(address, pitch, pitch, rows, 0x149);
+}
+/* A recorded draw to the outputs that color_target selects, of the four that the state has. */
+static void record(rsx_state* st, u32 color_target)
+{
+    D3D12DrawRecord dr;
+    memset(&dr, 0, sizeof dr);
+    st->color_target = color_target;
+    dr.rt_off = st->surface_color_offset[color_target == 2];
+    dr.rt_mrt[0] = color_target >= 0x13 ? st->surface_color_offset[1] : 0;
+    dr.rt_mrt[1] = color_target >= 0x17 ? st->surface_color_offset[2] : 0;
+    dr.rt_w = st->surface_clip_w;
+    dr.rt_h = st->surface_clip_h;
+    dr.rt_fmt = st->surface_format;
+    s_d3d.current_rsx_state = st;
+    s_pending_n = 0;
+    cpu_surface_capture(&dr);
+}
+static int pending(u32 address)
+{
+    for (u32 i = 0; i < s_pending_n; i++) if (s_pending[i] == address) return 1;
+    return 0;
 }
 
 /* The end of a change of the record: after s_ticks_left reads of the clock.
@@ -332,8 +402,8 @@ int main(void)
         rsx_deform_note_target(0x01000000 * i, 0x149, 4096, 4096, 4096);
     }
     CHECK(s_deform.n_offsets == (int)RSX_DEFORM_TARGETS_MAX);
-    s_d3d.frame_count = 200;
-    s_deform_surface[1].used = 150;                                /* painted later than place 2 */
+    s_d3d.frame_count = 0;                                         /* the backend counts the frames of each second anew */
+    deform_slot_used(1);                                           /* painted later than place 2 */
     s_deform_surface[2].guest_address = BASE;
     s_deform_surface[2].mip_address = MIP;
     atomic_store(&s_deform_surface[2].sequence, 8);
@@ -423,23 +493,72 @@ int main(void)
     CHECK(deform_on() == 1);
     bind();
     log_text[0] = 0;
-    CHECK(rsx_deform_target_drawn(BASE, PITCH * ROWS) == 1);
-    CHECK(rsx_deform_target_drawn(MIP, PITCH * ROWS / 2) == 0 && rsx_deform_target_drawn(MIP + 4096, 64) == 0);
-    CHECK(rsx_deform_target_drawn(BASE - 64, 64) == 0 && rsx_deform_target_drawn(0, 0) == 0);
+    CHECK(drawn(BASE, PITCH, ROWS) == 1);
+    CHECK(drawn(MIP, PITCH, ROWS / 2) == 0 && drawn(MIP + 4096, 64, 1) == 0);
+    CHECK(drawn(BASE - 64, 64, 1) == 0 && drawn(0, 0x200000, 1) == 0 && drawn(0xffffffffu, 64, 1) == 0 && drawn(BASE + 64, 0, 9) == 0);
     CHECK(rsx_deform_owned(0x00A80500) == 1 && log_text[0] == 0);
-    CHECK(rsx_deform_target_drawn(BASE - 64, 65) == 0 && rsx_deform_owned(0x00A80500) == 0);
+    CHECK(drawn(BASE - 64, 65, 1) == 0 && rsx_deform_owned(0x00A80500) == 0);
     CHECK(strcmp(log_text, "[DEFORM] target 00A80500 ends: another target at 000FFFC0\n") == 0);
-    CHECK(rsx_deform_target_drawn(BASE, PITCH * ROWS) == 0);       /* an empty record holds nothing */
+    CHECK(drawn(BASE, PITCH, ROWS) == 0);                          /* an empty record holds nothing */
     bind();
-    CHECK(rsx_deform_target_drawn(MIP - 1, 1) == 0 && rsx_deform_owned(0x00A80500) == 0);
+    CHECK(drawn(MIP - 1, 1, 1) == 0 && rsx_deform_owned(0x00A80500) == 0);
     bind();
-    CHECK(rsx_deform_target_drawn(BASE - 64, 0x7FFFFFFFFull) == 0 && rsx_deform_owned(0x00A80500) == 0);
+    CHECK(drawn(BASE - 64, 0x10000, 0x10000) == 0 && rsx_deform_owned(0x00A80500) == 0);   /* 4 GiB */
+    /* The address alone does not make a target the map: a draw with another
+     * format, pitch or size is not painted, and a read has to wait for it. */
+    {
+        const u32 others[4][4] = { { PITCH, PITCH, ROWS, 0x148 }, { PITCH * 2, PITCH, ROWS, 0x149 },
+                                   { PITCH, PITCH / 2, ROWS, 0x149 }, { PITCH, PITCH, ROWS / 2, 0x149 } };
+        for (int i = 0; i < 4; i++) {
+            bind();
+            CHECK(rsx_deform_target_drawn(BASE, others[i][0], others[i][1], others[i][2], others[i][3]) == 0);
+            CHECK(rsx_deform_owned(0x00A80500) == 0);
+        }
+    }
+    /* Only an output that a draw writes ends a map. The state keeps the
+     * outputs of earlier passes: the second one here is in the map. */
+    s_cpu_surface_deform.drawn = rsx_deform_target_drawn;
+    {
+        rsx_state st = { 1, 0x148, 0, 0, 16, 4,
+                         { CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER, CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER,
+                           CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER, 0 },
+                         { BASE + 0x8000, BASE + 64, BASE + 0x9000, 0 }, { 64, 64, 64, 0 } };
+        bind();
+        record(&st, 1);
+        CHECK(rsx_deform_owned(0x00A80500) == 1);                  /* A only */
+        CHECK(pending(BASE + 0x8000) && pending(BASE + 64) && pending(BASE + 0x9000));
+        record(&st, 0x13);
+        CHECK(rsx_deform_owned(0x00A80500) == 0 && pending(BASE + 64));   /* A and B */
+        bind();
+        record(&st, 2);
+        CHECK(rsx_deform_owned(0x00A80500) == 0);                  /* B only */
+        st.surface_color_offset[1] = BASE + 0xA000;
+        st.surface_color_offset[2] = BASE + 64;
+        bind();
+        record(&st, 0x13);
+        CHECK(rsx_deform_owned(0x00A80500) == 1);
+        record(&st, 0x17);
+        CHECK(rsx_deform_owned(0x00A80500) == 0);
+        /* The map itself: no read waits. The same address with another format: a read waits. */
+        st.surface_color_offset[0] = BASE;
+        st.surface_color_offset[2] = BASE + 0x9000;
+        st.surface_color_pitch[0] = st.surface_clip_w = PITCH;
+        st.surface_clip_h = ROWS;
+        st.surface_format = 0x149;
+        bind();
+        record(&st, 1);
+        CHECK(rsx_deform_owned(0x00A80500) == 1 && !pending(BASE));
+        st.surface_format = 0x148;
+        record(&st, 1);
+        CHECK(rsx_deform_owned(0x00A80500) == 0 && pending(BASE));
+        s_d3d.current_rsx_state = NULL;
+    }
     configure("00A80500", "1", "1", "");                           /* the shadow mode keeps the GPU path */
     CHECK(deform_on() == 1);
     bind();
-    CHECK(rsx_deform_target_drawn(BASE, PITCH * ROWS) == 0 && rsx_deform_target_drawn(BASE + 64, 64) == 0);
+    CHECK(drawn(BASE, PITCH, ROWS) == 0 && drawn(BASE + 64, 64, 1) == 0);
     CHECK(atomic_load(&s_deform_surface[0].sequence) == 2);
-    printf("PASS end of a map: it leaves nothing to land, and another target in its memory ends it\n");
+    printf("PASS end of a map: it leaves nothing to land, and another target that a draw writes in its memory ends it\n");
 
     /* The mode on: the reads take their bytes from the CPU buffer. */
     configure("00A80500", "1", "", "");
@@ -529,15 +648,37 @@ int main(void)
     CHECK(rsx_deform_sample(BASE, offsets, out) == 0 && out[0] == 9);
     s_clock_tick = NULL;
 
+    /* A read has the image pointer of a record, then the renderer ends it and
+     * binds the map of the next track, then the read takes the bounds. The
+     * new record must not have the number of the old one. */
+    configure("00A80500", "1", "", "");
+    CHECK(deform_on() == 1);
+    bind();
+    s_base_ticks_left = 2;             /* the first use is the image, the second row 0 of level 1 */
+    s_base_tick = next_track;
+    CHECK(rsx_deform_sample(BASE, offsets, out) == 0);
+    CHECK(s_base_tick == NULL && s_deform_surface[0].guest_address == BASE - 2 * PITCH);
+    /* Each end counts as a change for a snapshot, and a number is odd only during a change. */
+    configure("00A80500", "1", "", "");
+    CHECK(deform_on() == 1);
+    for (u64 last = 0, number, i = 0; i < 6; i++, last = number) {
+        number = atomic_load(&bind()->sequence);
+        CHECK(number > last && !(number & 1) && rsx_deform_sequence() == number);
+        if (i & 1) deform_record_empty(&s_deform_surface[0]);
+        CHECK((rsx_deform_sequence() > number) == (i & 1));
+    }
+    printf("PASS numbers: no record gets the number of an earlier change, an end counts for a snapshot\n");
+
     /* Memory with a new owner: the record that begins in the block ends, so
      * the reads take the GPU path. A block before or behind that byte ends
      * nothing. */
     s = bind();
+    const u64 before = rsx_deform_sequence();
     rsx_deform_given(BASE - 64, 64);
     rsx_deform_given(BASE + 1, PITCH * ROWS);
-    CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_owned(0x00A80500) == 1 && rsx_deform_sequence() == 2);
+    CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_owned(0x00A80500) == 1 && rsx_deform_sequence() == before);
     rsx_deform_given(BASE - 64, 65);
-    CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0 && rsx_deform_sequence() == 0);
+    CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0 && rsx_deform_sequence() > before);
     CHECK(rsx_deform_sample(BASE, offsets, out) == 0);
     printf("PASS memory with a new owner: the record that begins in the block ends, no other\n");
 
@@ -815,28 +956,39 @@ RUNTIME_MUTANTS = [
     ("reuse-the-newest", "s_deform_surface[i].used < s_deform_surface[slot].used", "s_deform_surface[i].used > s_deform_surface[slot].used"),
     ("reuse-an-offset-of-the-text", "for (int i = s_deform.n_fixed; i <", "for (int i = 0; i <"),
     ("reuse-keeps-the-record", "    if (slot >= 0) deform_record_empty(&s_deform_surface[slot]);\n", ""),
-    ("listing-without-its-frame", "    deform_slot_used(n);\n", ""),
+    ("listing-without-its-age", "    deform_slot_used(n);\n", ""),
+    ("the-frame-count-is-the-age", "s_deform_surface[slot].used = ++s_deform_uses;", "s_deform_surface[slot].used = s_d3d.frame_count;"),
     ("next-track-keeps-the-records", "        deform_record_empty(other);\n", ""),
     ("next-track-empties-itself", "if (other == s || !atomic", "if (!atomic"),
     ("next-track-empties-the-next", "other->guest_address >= end", "other->guest_address > end"),
     ("next-track-empties-the-one-before", "other->mip_width <= begin", "other->mip_width < begin"),
     ("next-track-empties-one-side", "if (other->guest_address >= end ||", "if (other->guest_address >= begin ||"),
     ("empty-clears-the-binding",
-     "    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);\n"
      "    atomic_store_explicit(&s->sequence, 0, memory_order_release);",
-     "    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);\n"
-     "    s->guest_address = s->mip_address = 0;\n    s->level = NULL;\n"
+     "    s->guest_address = s->mip_address = 0;\n"
      "    atomic_store_explicit(&s->sequence, 0, memory_order_release);"),
+    ("the-numbers-start-again-after-an-end", "    (void)deform_changes_add(2);",
+     "    atomic_store_explicit(&s_deform_changes, 0, memory_order_relaxed);"),
+    ("an-end-is-no-change", "    (void)deform_changes_add(2);", ""),
+    ("an-end-turns-the-parity", "    (void)deform_changes_add(2);", "    (void)deform_changes_add(1);"),
     ("painted-write-stays-pending", "r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);", "cpu_surface_view_update(r);"),
     ("painted-write-without-its-view", "r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);", "r->cpu_generation=r->gpu_generation;"),
     ("each-write-counts-as-painted", "OffRT *r=&s_d3d.off_rt[primary];\n    r->cpu_generation", "OffRT *r=s_d3d.off_rt;r[1]=r[primary];r[1]"
      ".cpu_generation=r[1].gpu_generation;\n    r->cpu_generation"),
     ("another-target-keeps-the-record", "s->offset, address);\n        deform_record_empty(s);\n", "s->offset, address);\n"),
-    ("the-map-ends-itself", "        if (address == s->guest_address) return 1;\n", ""),
+    ("the-map-ends-itself", "        if (deform_same_target(s, address, pitch, width, height, format)) return 1;\n", ""),
+    ("another-format-is-the-map", "\n        && rsx_surface_readback_bpp(format) == 1;", ";"),
+    ("another-pitch-is-the-map", " && s->pitch == pitch", ""),
+    ("another-width-is-the-map", " && s->width == width", ""),
+    ("another-height-is-the-map", " && s->height == height", ""),
+    ("an-output-without-a-draw-ends-the-map", "if((!i || draw->rt_mrt[i-1]) && s_cpu_surface_deform", "if(s_cpu_surface_deform"),
+    ("only-the-first-output-ends-a-map", "if((!i || draw->rt_mrt[i-1]) && s_cpu_surface_deform", "if(!i && s_cpu_surface_deform"),
+    ("the-first-output-ends-no-map", "if((!i || draw->rt_mrt[i-1]) && s_cpu_surface_deform", "if(i && draw->rt_mrt[i-1] && s_cpu_surface_deform"),
+    ("no-target-is-at-address-0", "!deform_buffer_on() || !address || ", "!deform_buffer_on() || "),
     ("level-1-ends-the-map", "if (address >= s->mip_address ||", "if (address > s->mip_address ||"),
     ("the-neighbour-before-ends-the-map", "(u64)address + bytes <= s->guest_address) continue;", "(u64)address + bytes < s->guest_address) continue;"),
     ("a-long-target-wraps", "(u64)address + bytes <= s->guest_address) continue;", "(u32)(address + bytes) <= s->guest_address) continue;"),
-    ("the-shadow-mode-takes-the-target", "(u32 address, u64 bytes)\n{\n    if (!deform_buffer_on()) return 0;\n", "(u32 address, u64 bytes)\n{\n"),
+    ("the-shadow-mode-takes-the-target", "if (!deform_buffer_on() || !address || ", "if (!address || "),
     ("read-of-a-record-that-went", "if (!sequence || s->guest_address != address) return 0;", "if (!sequence) return 0;"),
     ("read-after-the-bound", "if (!sequence || s->guest_address != address) return 0;", "if (s->guest_address != address) return 0;"),
     ("auto-lists-twice", "    if (deform_listed(offset)) return 1;\n", ""),
@@ -872,10 +1024,6 @@ WIRING_MUTANTS = [
      {"deform": lambda text: text.replace("    s_cpu_surface_deform.drawn = rsx_deform_target_drawn;\n", "")}),
     ("a-write-without-its-paint",
      {"backend": lambda text: text.replace(WRITTEN, WRITTEN[:WRITTEN.index("if(dr")], 1)}),
-    ("a-record-keeps-the-paint-of-its-slot",
-     {"deform": lambda text: re.sub(r"    dr->cpu_painted = 0;[^\n]*\n", "", text)}),
-    ("the-shadow-mode-marks-the-record",
-     {"deform": lambda text: text.replace("dr->cpu_painted = !s_deform.shadow;", "dr->cpu_painted = 1;")}),
     ("init-without-given-hook",
      {"deform": lambda text: text.replace("    s_cpu_surface_deform.given = rsx_deform_given;\n", "")}),
     ("init-without-row-line",
@@ -902,17 +1050,21 @@ WIRING_MUTANTS = [
 
 def runtime_text(deform, cpu):
     """The production text of the runtime fixture: the limits, the pixel operations with the switches, the record
-    lookup, the wait of a read, the two public read functions and what a write of a target leaves to land."""
+    lookup, the wait of a read, the two public read functions, what a write of a target leaves to land, and the
+    outputs that a recorded draw tells to the records."""
     for marker in (LIMITS, PIXEL, CAPTURE, RECORD, RECORD_GET, SAMPLE_WAIT, SAMPLE, WHEEL_STATICS, TIME, WHEEL):
         assert deform.count(marker) == 1, marker
     statics = deform[deform.index(WHEEL_STATICS):deform.index("\n", deform.index(WHEEL_STATICS))]
+    hooks_end = cpu.index("} s_cpu_surface_deform;") + len("} s_cpu_surface_deform;")
     return "\n\n".join([
+        cpu[cpu.rindex("static struct {", 0, hooks_end):hooks_end],
         deform[deform.index(LIMITS):deform.index(PIXEL)],
         deform[deform.index(PIXEL):deform.rindex("/*", 0, deform.index(CAPTURE))],
         deform[deform.index(RECORD):deform.index(RECORD_GET)],
         statics, function(deform, TIME), deform[deform.index(SAMPLE_WAIT):deform.index(SAMPLE)],
         function(deform, SAMPLE), function(deform, WHEEL),
-        function(cpu, "static void cpu_surface_written("), function(cpu, "static void cpu_surface_painted(")])
+        function(cpu, "static void cpu_surface_written("), function(cpu, "static void cpu_surface_painted("),
+        function(cpu, "static u32 cpu_surface_recorded_height("), function(cpu, "static void cpu_surface_capture(")])
 
 
 def main():
@@ -947,6 +1099,7 @@ def main():
                 or shutil.which("clang-cl") or shutil.which("clang") or shutil.which("cc"))
     assert compiler, "No C compiler found; pass --compiler"
     msvc = Path(compiler).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe")
+    cxx = compiler if msvc else os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++") or compiler
 
     def run(label, kind, text):
         """None when the composed program passes, else the reason it fails."""
@@ -967,7 +1120,7 @@ def main():
                 cmd = [compiler, "/nologo", "/O2", "/std:c11", "/experimental:c11atomics", "/clang:-std=c17",
                        "/I" + str(video), "/I" + str(include), str(c), "/Fo" + str(folder) + os.sep, "/Fe" + str(exe)]
             else:
-                cmd = [compiler, "-std=c11", "-O2", "-I" + str(video), "-I" + str(include), str(c), "-o", str(exe)]
+                cmd = [compiler, "-std=c11", "-O2", "-I" + str(video), "-I" + str(include), str(c), "-o", str(exe), "-lm"]
         else:
             depth = ROOT / "src/motorstorm/deformation_depth.cpp"
             if msvc:
@@ -975,7 +1128,7 @@ def main():
                        "/I" + str(include), "/I" + str(ROOT / "src/motorstorm"), str(c), str(depth),
                        "/Fo" + str(folder) + os.sep, "/Fe" + str(exe)]
             else:
-                cmd = [compiler, "-std=c++20", "-O2", "-I" + str(include), "-I" + str(ROOT / "src/motorstorm"),
+                cmd = [cxx, "-std=c++20", "-O2", "-I" + str(include), "-I" + str(ROOT / "src/motorstorm"),
                        str(c), str(depth), "-o", str(exe)]
         built = subprocess.run(cmd, capture_output=True, text=True)
         (folder / "build.log").write_text(built.stdout + built.stderr, encoding="utf-8")
