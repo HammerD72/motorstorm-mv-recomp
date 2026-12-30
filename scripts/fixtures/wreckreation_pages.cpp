@@ -25,6 +25,9 @@ void motorstorm_event_file(ppu_context*);
 void motorstorm_loading_picture(ppu_context*);
 void motorstorm_vehicle_liveries(ppu_context*);
 void motorstorm_flocking_response(ppu_context*);
+void motorstorm_trial_pause(ppu_context*);
+void motorstorm_trial_ghosts(ppu_context*);
+void motorstorm_draw_bitmap(ppu_context*);
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
@@ -49,6 +52,8 @@ std::vector<Text> texts;
 std::vector<std::vector<std::uint32_t>> bars;                        // x, y, width, height, colour
 struct Race { std::uint32_t track, laps, event, state; std::string sky, vehicle; std::vector<std::string> grid; };
 std::vector<Race> races;
+struct Trial { std::string world, sky, vehicle; };
+std::vector<Trial> trials;
 
 std::uint32_t get(std::uint32_t a) { return std::uint32_t(memory[a]) << 24 | std::uint32_t(memory[a + 1]) << 16 | std::uint32_t(memory[a + 2]) << 8 | memory[a + 3]; }
 void put(std::uint32_t a, std::uint32_t v) { for (int i = 0; i < 4; ++i) memory[a + i] = std::uint8_t(v >> (24 - 8 * i)); }
@@ -119,8 +124,8 @@ std::uint32_t event(int code) {
 }
 void go(int to) { put(ROW + SELECTED, std::uint32_t(to)); }
 enum { NOTHING = 0x30, UP = 0x35, DOWN = 6, LEFT = 0x3F, RIGHT = 0, CROSS = 4, CIRCLE = 8 };
-enum { START_RACE, TRACK, TIME, LAPS, CLASSES, LEAST, MOST, CATCH_UP, VEHICLE };
-const std::string kWords = "START RACE|TRACK|TIME OF DAY|LAPS|CLASSES|RIVALS MIN|RIVALS MAX|CATCH UP|VEHICLE";
+enum { START_RACE, TIME_TRIAL, TRACK, TIME, LAPS, CLASSES, LEAST, MOST, CATCH_UP, VEHICLE };
+const std::string kWords = "START RACE|TIME TRIAL|TRACK|TIME OF DAY|LAPS|CLASSES|RIVALS MIN|RIVALS MAX|CATCH UP|VEHICLE";
 
 const char* const kVehicles[] = {"bike01_LV01", "bike02_LV02", "atv01_LV03", "buggy01_LV01", "rallycar01_LV01", "racetruck01_LV01",
                                  "mudplugger01_LV01", "mudplugger02_LV02", "bigrig01_LV02"};
@@ -159,6 +164,32 @@ void picture_changes(void* c) { put_string(PAGE_PICTURE, "Loading_Screen_new.dds
 void game_original_loading_picture(ppu_context* c) { original("picture", c); seen_picture = get_string(PAGE_PICTURE); g_trampoline_fn = picture_changes; }
 std::uint64_t all_liveries;
 void game_original_vehicle_liveries(ppu_context* c) { original("liveries", c); all_liveries = c->gpr[8]; }
+// The Time Trial draws with the pictures that it has.
+constexpr std::uint32_t MODE = 0x70000, PLACE = 0x71000, PAINT = 0x71020;
+const std::pair<std::uint32_t, std::vector<std::uint32_t>> kPlaces[] = {   // a picture of the mode, and where it draws it
+    {0x548, {400, 216, 480, 96}}, {0x54C, {400, 264, 480, 96}}, {0xAD4, {100, 50, 40, 40}}, {0xAD8, {60, 40, 300, 50}}, {0xADC, {760, 570, 50, 50}},
+    {0xAE0, {370, 570, 50, 50}}, {0x53C, {400, 312, 480, 96}}};
+std::vector<std::uint32_t> drawn;                                    // the numbers that reach the renderer of the game
+void game_original_draw_bitmap(ppu_context* c) { drawn.push_back(std::uint32_t(c->gpr[5])); CHECK(c->gpr[3] == RENDERER); }
+std::vector<std::vector<std::uint32_t>> bars_of[7];
+bool throws_inside;
+std::uint32_t mode_now = MODE;
+int seen_menu;                                                       // the byte "there is a pause menu" while the mode draws
+void draw_mode(ppu_context* c) {
+    CHECK(c->gpr[3] == mode_now && c->gpr[4] == RENDER_INFO);
+    seen_menu = memory[mode_now + 0xB0D];
+    for (std::size_t i = 0; i < 7; ++i) {
+        for (std::uint32_t k = 0; k < 4; ++k) put(PLACE + 4 * k, kPlaces[i].second[k]);
+        put(PAINT, 0xFFFFFFFF);
+        ppu_context d = context(RENDERER, PLACE, get(mode_now + kPlaces[i].first)); d.gpr[6] = PAINT;
+        bars.clear(); motorstorm_draw_bitmap(&d); after(); bars_of[i] = bars;
+        for (std::uint32_t k = 0; k < 4; ++k) CHECK(get(PLACE + 4 * k) == kPlaces[i].second[k]);
+    }
+    if (throws_inside) throw 1;
+}
+void tail_of_mode(void*) { CHECK(get(mode_now + 0x548) != 0xFFFFFFFFu && memory[mode_now + 0xB0D] == seen_menu); drawn.push_back(0x7A11); }
+void game_original_trial_pause(ppu_context* c) { original("pause", c); draw_mode(c); g_trampoline_fn = tail_of_mode; }
+void game_original_trial_ghosts(ppu_context* c) { original("ghosts", c); draw_mode(c); }
 int pull;                                                            // what the rubber band answers
 void game_original_flocking_response(ppu_context* c) {
     original("band", c);
@@ -206,6 +237,20 @@ void func_002C63DC(ppu_context* c) {
     clobber(c);
     shown.push_back({number, int(get(p + 4)), int(get(p + 8)), number == 3 ? allowed : std::vector<int>{}, get(p)});
     put(PAGES + 0x28, std::uint32_t(number));                        // the change comes at the end of the tick
+    put(PAGES + 0x38, p);
+}
+// DLC_TimeTrial::HandleEvent: a page with a world starts the race when the player has a vehicle, whatever the event is.
+void func_002E17AC(ppu_context* c) {
+    const std::uint32_t at = std::uint32_t(c->gpr[3]);
+    CHECK(at >= c->gpr[1] + 0x70 && at + 0x74 <= STACK && get(at + 0x58) == PAGES && c->gpr[4] == NOTHING);
+    trials.push_back({letters(get(at + 0x6C)), letters(get(at + 0x70)), letters(ORGANISER + 0x30)});
+    for (std::uint32_t i = 0; i < 7; ++i) { CHECK(get(0x1013A7A0 + 4 * i) == 0xFFFFFFFFu); put(0x1013A7A0 + 4 * i, 0x20005 + i); }   // the ghosts of this race
+    clobber(c);
+    CHECK(letters(get(at + 0x6C)) == trials.back().world);           // the function still reads its page after other calls
+    const std::uint32_t p = take(0xC);
+    put(p, 0x10063168); put(p + 4, 0xFFFFFFFFu); put(p + 8, 6);
+    shown.push_back({2, -1, 6, {}, 0x10063168});
+    put(PAGES + 0x28, 2); put(PAGES + 0x38, p);
 }
 void func_003571F0(ppu_context* c) { CHECK(c->gpr[3] == ORGANISER); const std::string t = letters(c->gpr[4]); clobber(c); std::memcpy(&memory[ORGANISER + 0x30], t.c_str(), t.size() + 1); }
 std::map<std::string, std::uint32_t> records;
@@ -261,6 +306,8 @@ void set_up() {
     put(ORGANISER + 0x1B0, grids); put(ORGANISER + 0x1B4, grids + 2 * 21 * 4);
     put_string(FESTIVAL_PICTURE, "Loading_Screen_02.dds"); put_string(PAGE_PICTURE, "osd_loading_bg.dds");
     put(DRIVER + 0x25C, DRIVER_STATE);
+    const char* const worlds[] = {"grizzly", "coyoterage", "mudpool", "rockhopper", "tenderiser", "dustdevil", "sidewindergulch", "raingodmesa"};
+    for (std::uint32_t i = 0; i < 8; ++i) put(0x100663B8 + 4 * i, put_text(worlds[i]));
     put(PAGES + 4, WIDGETS); put(WIDGETS, RENDER_INFO); put(RENDER_INFO, RENDERER); put(PAGES + 0xC + 4 * 4, PAGE); put(ROW + 0xD0, STYLE);
     wreckreation::load();
 }
@@ -284,7 +331,12 @@ void off() {
     c = context(PAGES, 0x1234); motorstorm_page_render(&c); after(); CHECK(texts.empty() && bars.empty());
     put(PAGES + 0x28, 2); pull = 2;
     c = context(DRIVER); c.gpr[7] = DRIVER + 0x23C; motorstorm_flocking_response(&c); after(); CHECK(c.gpr[3] == 2 && !released);
-    CHECK((calls == std::vector<std::string>{"items", "selected", "cancel", "event", "info", "grid", "file", "picture", "liveries", "render", "band"}));
+    for (const auto& place : kPlaces) put(MODE + place.first, 0xFFFFFFFFu);
+    c = context(MODE, RENDER_INFO); motorstorm_trial_ghosts(&c); after(); CHECK(drawn == std::vector<std::uint32_t>(7, 0xFFFFFFFFu));
+    put(0x10138D98, 0x73000); put(0x73688, 4); memory[MODE + 0xB0D] = 1;
+    drawn.clear();   // the question changes nothing without the switch, and the tail is left to the caller
+    c = context(MODE, RENDER_INFO); motorstorm_trial_pause(&c); CHECK(seen_menu == 1 && g_trampoline_fn == tail_of_mode); g_trampoline_fn = nullptr; after();
+    CHECK((calls == std::vector<std::string>{"items", "selected", "cancel", "event", "info", "grid", "file", "picture", "liveries", "render", "band", "ghosts", "pause"}));
 }
 
 void options() {
@@ -314,7 +366,7 @@ void options() {
     event(CROSS);
     // Up and down do nothing on a word without a value.
     sounds.clear();
-    for (const int w : {START_RACE, CLASSES, VEHICLE}) { go(w); CHECK(event(UP) == UP && event(DOWN) == DOWN); }
+    for (const int w : {START_RACE, TIME_TRIAL, CLASSES, VEHICLE}) { go(w); CHECK(event(UP) == UP && event(DOWN) == DOWN); }
     CHECK(sounds.empty() && shown.empty() && words() == kWords);
     calls.clear();
     // The accept button on a word that cannot be chosen: the row does not tell the page.
@@ -494,6 +546,111 @@ void race(bool throws) {
     CHECK(seen_picture == "Loading_Screen_02.dds" && get_string(FESTIVAL_PICTURE) == "Loading_Screen_new.dds" && get_string(PAGE_PICTURE) == "Loading_Screen_new.dds");
 }
 
+// The Time Trial of the game, on the chosen track and with the chosen vehicle.
+void trial() {
+    const std::uint32_t path = take(0x20);
+    const auto file = [path] { put_string(path, "data\\events\\00.rac"); ppu_context c = context(path); motorstorm_event_file(&c); after(); return event_path; };
+    open_page();
+    go(TIME_TRIAL);
+    CHECK(help(TIME_TRIAL) == "T1528 / T1517 / NONE");
+    // Without a vehicle the page for it opens.
+    CHECK(event(CROSS) == NOTHING && trials.empty() && races.empty() && shown.size() == 1 && shown[0].page == 3 && sounds == std::vector<int>{3});
+    std::memcpy(&memory[ORGANISER + 0x30], "bike02_LV02", 12);
+    put(ORGANISER + 4, 2);
+    event(NOTHING);
+    CHECK(get(ROW + SELECTED) == TIME_TRIAL && help(VEHICLE) == "Name 2");
+    go(CATCH_UP); event(CROSS);
+    std::memcpy(&memory[ORGANISER + 0x30], "atv01_LV03", 11);        // the last one that the festival used
+    go(TIME_TRIAL);
+    CHECK(event(CROSS) == NOTHING && trials.size() == 1 && races.empty() && shown.size() == 2 && shown[1].page == 2);
+    CHECK(trials[0].world == "coyoterage" && trials[0].sky == "3Dsky_coyote_morning_clouds" && trials[0].vehicle == "bike02_LV02");
+    CHECK(get(get(PAGES + 0x38) + 8) == 4 && get(get(PAGES + 0x38) + 4) == 0xFFFFFFFFu);   // back to these options
+    // It is the race of the game: nothing of the own race is in it.
+    CHECK(file() == "data\\events\\00.rac");
+    pull = 2;
+    ppu_context c = context(DRIVER); c.gpr[7] = DRIVER + 0x23C; motorstorm_flocking_response(&c); after(); CHECK(c.gpr[3] == 2);
+    // Another track and time.
+    open_page();
+    go(TRACK); event(DOWN); go(TIME_TRIAL); event(CROSS);
+    CHECK(trials.size() == 2 && trials[1].world == "grizzly" && trials[1].sky == "3Dsky_grizzly_morning_clouds");
+    open_page();
+    go(TRACK); event(UP); go(TIME); for (int i = 0; i < 5; ++i) event(UP); go(TIME_TRIAL); event(CROSS);
+    CHECK(trials.size() == 3 && trials[2].world == "coyoterage" && trials[2].sky == "3Dsky_coyote_night");
+    // The next own race is one again.
+    open_page();
+    go(START_RACE); event(CROSS);
+    CHECK(trials.size() == 3 && races.size() == 1 && file() == "data\\events\\24.rac");
+}
+
+// Pictures that are not on the disc get simple ones in the same place.
+void pictures() {
+    const auto inside = [](int i) {
+        const std::vector<std::uint32_t>& p = kPlaces[i].second;
+        return std::all_of(bars_of[i].begin(), bars_of[i].end(), [&p](const std::vector<std::uint32_t>& b) {
+            return b[0] >= p[0] && b[1] >= p[1] && b[0] + b[2] <= p[0] + p[2] && b[1] + b[3] <= p[1] + p[3] && int(b[2]) > 0 && int(b[3]) > 0 && (b[4] & 0xFF); });
+    };
+    const auto missing = [] { return std::all_of(std::begin(kPlaces), std::end(kPlaces), [](const auto& place) { return get(MODE + place.first) == 0xFFFFFFFFu; }); };
+    for (const auto& place : kPlaces) put(MODE + place.first, 0xFFFFFFFFu);
+    ppu_context c = context(MODE, RENDER_INFO); motorstorm_trial_pause(&c); after();
+    CHECK(calls == std::vector<std::string>{"pause"} && missing());
+    CHECK((drawn == std::vector<std::uint32_t>{0xFFFFFFFFu, 0x7A11}));   // the brush of a word that is not chosen stays away
+    const std::size_t counts[] = {1, 1, 0, 1, 0, 4, 0};
+    for (int i = 0; i < 7; ++i) { CHECK(inside(i)); if (i != 2 && i != 4) CHECK(bars_of[i].size() == counts[i]); }
+    CHECK(bars_of[2].size() > 6 && bars_of[4].size() > 10);
+    // The tick goes down to the right for a third of its width, then up to the right.
+    const std::vector<std::vector<std::uint32_t>>& tick = bars_of[2];
+    const std::size_t turn = std::size_t(std::max_element(tick.begin(), tick.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; }) - tick.begin());
+    CHECK(turn >= 2 && turn <= tick.size() / 2);
+    for (std::size_t i = 1; i < tick.size(); ++i) CHECK(tick[i][0] > tick[i - 1][0] && (i <= turn ? tick[i][1] > tick[i - 1][1] : tick[i][1] < tick[i - 1][1]));
+    CHECK(tick.back()[1] < tick[0][1]);
+    CHECK(bars_of[0][0][1] + bars_of[0][0][3] / 2 == 264 && bars_of[1][0][1] + bars_of[1][0][3] / 2 == 312 && bars_of[0][0][3] == 36);   // on the line of the word
+    CHECK(bars_of[3][0] == (std::vector<std::uint32_t>{60, 40, 300, 50, 0x60}));
+    std::vector<std::uint32_t> low = bars_of[4][0], high = bars_of[4][0];   // both strokes go from one end to the other
+    for (const auto& b : bars_of[4]) { if (b[1] < low[1]) low = b; if (b[1] > high[1]) high = b; }
+    CHECK(low[1] - 570 < 12 && 620 - high[1] - high[3] < 13);
+    // A picture that is there stays the one of the game.
+    drawn.clear(); put(MODE + 0xAD4, 77);
+    c = context(MODE, RENDER_INFO); motorstorm_trial_ghosts(&c); after();
+    CHECK((drawn == std::vector<std::uint32_t>{77, 0xFFFFFFFFu}) && bars_of[2].empty() && get(MODE + 0xAD4) == 77);
+    put(MODE + 0xAD4, 0xFFFFFFFFu); CHECK(missing());
+    throws_inside = true;
+    bool thrown = false;
+    c = context(MODE, RENDER_INFO); try { motorstorm_trial_ghosts(&c); } catch (int) { thrown = true; }
+    CHECK(thrown && missing());
+}
+
+// The pause menu of the Time Trial is away while the game asks whether to quit.
+void question() {
+    constexpr std::uint32_t SCREEN = 0x73000, OTHER = MODE + 0x4000;
+    const auto menu = [](std::uint32_t mode = MODE) {
+        mode_now = mode; seen_menu = -1;
+        ppu_context c = context(mode, RENDER_INFO); motorstorm_trial_pause(&c); after();
+        CHECK(memory[mode + 0xB0C] == 7 && memory[mode + 0xB0D] == 1 && memory[mode + 0xB0E] == 8);
+        return seen_menu;
+    };
+    const auto shows = [](std::uint32_t what) { put(SCREEN + 0x688, what); };
+    for (const std::uint32_t mode : {MODE, OTHER}) {
+        for (const auto& place : kPlaces) put(mode + place.first, 0xFFFFFFFFu);
+        memory[mode + 0xB0C] = 7; memory[mode + 0xB0D] = 1; memory[mode + 0xB0E] = 8;
+    }
+    put(0x688, 4); CHECK(menu() == 1);                   // no race screen
+    put(0x10138D98, SCREEN);
+    for (const std::uint32_t other : {0, 1, 2, 5, 6}) { shows(other); CHECK(menu() == 1); }
+    shows(2); CHECK(menu() == 1);
+    shows(3); CHECK(menu() == 0);                        // the question opens, then it is there
+    shows(4); CHECK(menu() == 0 && menu() == 0);
+    shows(2); CHECK(menu() == 0);                        // the press that answers is not one for the menu
+    CHECK(menu() == 1 && menu() == 1);
+    shows(4); CHECK(menu() == 0);                        // quit: the next trial has a menu at once
+    shows(2); CHECK(menu(OTHER) == 1 && menu(OTHER) == 1);
+    shows(3); throws_inside = true;
+    bool thrown = false;
+    mode_now = MODE; ppu_context c = context(MODE, RENDER_INFO); try { motorstorm_trial_pause(&c); } catch (int) { thrown = true; }
+    CHECK(thrown && seen_menu == 0 && memory[MODE + 0xB0D] == 1);
+    throws_inside = false;
+    c = context(MODE, RENDER_INFO); motorstorm_trial_ghosts(&c); after(); CHECK(seen_menu == 1);   // the list of ghosts is no menu
+}
+
 void catch_up() {
     const auto band = [](int answer) {
         pull = answer; released = 0;
@@ -544,6 +701,9 @@ int main(int argc, char** argv) {
     else if (mode == "pages-vehicle") vehicle(argv[2]);
     else if (mode == "pages-race") race(false);
     else if (mode == "pages-throw") race(true);
+    else if (mode == "pages-trial") trial();
+    else if (mode == "pages-pictures") pictures();
+    else if (mode == "pages-question") question();
     else if (mode == "pages-catch-up") catch_up();
     else if (mode == "pages-festival") festival();
     else return 2;

@@ -59,12 +59,13 @@ constexpr unsigned kTextOff = 1581, kTextOn = 1582, kTextClass = 712, kTextAllCl
 enum Event { kAccept = 4, kDown = 6, kNothing = 0x30, kUp = 0x35 };
 enum Sound { kSoundMove = 0, kSoundNo = 3 };
 
-enum Special { kStart = -1, kClassList = -2, kVehicle = -3 };
+enum Special { kStart = -1, kClassList = -2, kVehicle = -3, kTrial = -4 };
 const struct Entry {
     const char* word;
     int option;   // wreckreation::Option, or a Special
 } kEntries[] = {
     {"START RACE", kStart},
+    {"TIME TRIAL", kTrial},
     {"TRACK", wreckreation::kTrack},
     {"TIME OF DAY", wreckreation::kTime},
     {"LAPS", wreckreation::kLaps},
@@ -231,7 +232,8 @@ void accept(const ppu_context* context, std::uint32_t row, int option) {
         show_classes(context, row, 0);
         break;
     case kStart:
-        if (wreckreation_start(context)) break;
+    case kTrial:
+        if (option == kStart ? wreckreation_start(context) : wreckreation_time_trial(context)) break;
         play(context, kSoundNo);
         open_vehicles(context);
         break;
