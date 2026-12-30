@@ -36,7 +36,7 @@ static void cpu_surface_view_store(u64 *value, u64 next) { *value = next; }
 static int s_recorded;
 static void cpu_surface_view_recorded(int pending) { s_recorded = pending; }
 static void cpu_surface_extent_changed(void) {}   /* check_cpu_surface_near.py has that part */
-static struct { int (*serve)(u32, u32); } s_cpu_surface_deform;
+static struct { int (*serve)(u32, u32); int (*drawn)(u32, u64); } s_cpu_surface_deform;
 """
 
 TEST_C = r"""
@@ -50,6 +50,16 @@ static int model_overlaps(const Model *m, u32 address, u32 bytes)
 {
     if (m->unknown) return 1;
     for (u32 i = 0; i < m->count; i++) if (address < m->end[i] && address + bytes > m->begin[i]) return 1;
+    return 0;
+}
+/* A target that touches an entry of its batch extends it and needs no place of its own. */
+static u64 s_first;   /* the first entry of the batch being recorded */
+static void closed(void) { cpu_surface_batch_closed(); s_first = s_cpu_surface_pending_count; }
+static void submitted(void) { cpu_surface_batch_submitted(); s_first = 0; }
+static int joins_own(u32 begin, u32 end)
+{
+    for (u64 i = s_first; i < s_cpu_surface_pending_count; i++)
+        if (begin <= s_cpu_surface_pending[i].end && end >= s_cpu_surface_pending[i].begin) return 1;
     return 0;
 }
 static int compare(int in_flight)
@@ -73,34 +83,32 @@ static int run(uint32_t seed, uint32_t targets, int helper)
     int in_flight = 0;
     s_seed = seed;
     memset(s_model, 0, sizeof s_model);
-    cpu_surface_batch_closed(); cpu_surface_batch_submitted();   /* as cpu_surface_install */
-    cpu_surface_batch_closed(); cpu_surface_batch_submitted();
+    closed(); submitted();   /* as cpu_surface_install */
+    closed(); submitted();
     for (int batch = 0; batch < 400; batch++) {
         /* The helper's batch ends at one of these draws, or at the next hand-over. */
         const u32 draws = rnd(150), submit_at = rnd(200);
         for (u32 d = 0; d <= draws; d++) {
             if (in_flight && d == submit_at) {
-                cpu_surface_batch_submitted(); in_flight = 0; memset(&s_model[0], 0, sizeof s_model[0]);
+                submitted(); in_flight = 0; memset(&s_model[0], 0, sizeof s_model[0]);
                 if (compare(0)) return 1;
             }
             Model *m = &s_model[1];
             if (rnd(4000) == 0) { cpu_surface_pending_add(0x1000, 256, 0); m->unknown = 1; }
             else {
                 const u32 k = rnd(targets), begin = 0x3000u * (1 + k), end = begin + 0x1000u * (1 + k % 3);
-                u32 own = 0;   /* 1 when this batch wrote the target before */
-                for (u32 i = 0; i < m->count; i++) own |= m->begin[i] == begin;
-                if (!own && s_cpu_surface_pending_count == CPU_SURFACE_PENDING_MAX) m->full = 1;
+                if (!joins_own(begin, end) && s_cpu_surface_pending_count == CPU_SURFACE_PENDING_MAX) m->full = 1;
                 cpu_surface_pending_add(begin, 256, (end - begin) / 256);
                 m->begin[m->count] = begin; m->end[m->count++] = end;
             }
         }
         if (compare(in_flight)) return 1;
-        if (in_flight) { cpu_surface_batch_submitted(); memset(&s_model[0], 0, sizeof s_model[0]); if (compare(0)) return 1; }
+        if (in_flight) { submitted(); memset(&s_model[0], 0, sizeof s_model[0]); if (compare(0)) return 1; }
         /* render_frame: the recorded batch goes to the helper, or is submitted at once. */
         s_model[0] = s_model[1]; memset(&s_model[1], 0, sizeof s_model[1]);
-        cpu_surface_batch_closed();
+        closed();
         in_flight = helper && rnd(5) != 0;
-        if (!in_flight) { cpu_surface_batch_submitted(); memset(&s_model[0], 0, sizeof s_model[0]); }
+        if (!in_flight) { submitted(); memset(&s_model[0], 0, sizeof s_model[0]); }
         if (compare(in_flight)) return 1;
     }
     return 0;

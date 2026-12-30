@@ -171,7 +171,7 @@ def check_wiring(backend):
 
 
 def check_device(cc, out, adapter):
-    libs = ['dxguid.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib']
+    libs = ['dxguid.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'user32.lib']
     pool = (VIDEO / 'rsx_d3d12_heap_pool.inc').read_text(encoding='utf-8')
     backend = (VIDEO / 'rsx_d3d12_backend.c').read_text(encoding='utf-8')
     public, count = re.subn(r'(?m)^(int|void) (rsx_d3d12_backend_\w+\([^;]*;)', r'static \1 \2',

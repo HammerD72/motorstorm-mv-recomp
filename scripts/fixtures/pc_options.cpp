@@ -312,13 +312,13 @@ static void menu(const char* file) {
     CHECK(event(1) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
     // Back: the same words, help texts and states, on our word.
     CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP" && get(ROW + SELECTED) == 4 && appears == 2);
-    CHECK(sounds.back() == 2 && sounds.size() == 30);
+    CHECK(sounds.back() == 2 && sounds.size() == 31);
     update();
     CHECK(original_updates == 2 && base_updates == 1);
     const int before = original_events;
     event(0x3F);
     CHECK(get(ROW + SELECTED) == 3 && event(4) == 0x30 && get(STATE + CHOICE) == 0x28 && original_events == before + 2);
-    CHECK(sounds.size() == 30);
+    CHECK(sounds.size() == 31);
     // Out of the menu with the options open, and in again.
     put(STATE + CHOICE, 0xFFFFFFFFu);
     put(ROW + SELECTED, 4);

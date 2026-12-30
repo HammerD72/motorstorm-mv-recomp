@@ -348,7 +348,7 @@ static void check_depth_size(void)
 /* The buffer that the window shows next holds something from before. */
 static void stain(void)
 {
-    const u32 i = s_d3d.frame_index;   /* the only one that a swap chain lets us write */
+    const u32 i = s_d3d.back_buffer;   /* the only one that a swap chain lets us write */
     static const float magenta[4] = {1, 0, 1, 1};
     ID3D12CommandAllocator* al = NULL; ID3D12GraphicsCommandList* cl = NULL; ID3D12Device* const dev = s_d3d.device;
     if (!s_window.buffers[i]) return;
