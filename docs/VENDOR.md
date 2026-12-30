@@ -4816,6 +4816,7 @@ Game source: HammerD72's #574 (`37f2be64`). The matching fork port is
 `1e009966aa8c2a5bef43a9d179d645a254b6d517` on `combined` (`adbfef70`).
 The fork lacks the other whole-vector helpers. It uses a separate SIMD guard.
 The game version shares the guard with `ppu_vx_perm`. `vsldoi` takes 16 bytes at
+Game source commit: this branch. Not in the fork. `vsldoi` takes 16 bytes at
 offset SH from `vA||vB`. The lifter wrote both sources to a 32-byte buffer and
 read 16 bytes across them. A load that needs bytes of two stores cannot take
 them from the store buffer: it waits until both stores are in the L1 cache.
