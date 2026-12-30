@@ -2145,6 +2145,31 @@ About nine large material programs of the race also set the bits. Unset or
 RTX 4070 SUPER.
 Game-free coverage:
 [check_rsx_fp_depth_export.py](../scripts/check_rsx_fp_depth_export.py).
+
+`--rsx-switch RSX_FP_HALF_ROUND=0` keeps the extra bits of half registers. A
+fragment program of the PS3 has registers of 16 bits, and the translated program
+rounds each value that it writes to one: `f16tof32(f32tof16(x))`. A material
+program of the race has 50 to 200 of these pairs, a third to a half of all its
+instructions. With 0 a value keeps its 32 bits in the register, and it is rounded
+only where the picture can depend on it:
+
+- where a small difference becomes a large one: a comparison, a fraction, a
+  floor, a packed word, a condition code;
+- in all that a position in a flat or a volume picture is made of, back to the
+  inputs of the program. The motion blur reads its random numbers from a small
+  noise picture at a rounded place, and without the step it reads another texel;
+- in a program with branches, in one that writes at most 8 half lanes, and after
+  1024 instructions.
+
+A direction into a cube map does not round. Unset or `1`, every program compiles
+byte for byte as before. `native.err` has `[FPROUND] fragment programs keep the
+extra bits of half registers` when the switch is on. The colours are not those of
+the PS3 to the last bit, so it is a switch for a host whose graphics chip is the
+limit. Game-free coverage:
+[check_rsx_fp_half_round.py](../scripts/check_rsx_fp_half_round.py).
+
+Measured result: none with this rule. No run yet.
+
 `--rsx-switch RSX_DEPTH_READ_KEEP=1` keeps a sampled depth attachment a pixel
 shader resource while consecutive records read it. Without it (the default)
 every record that samples a depth attachment makes two transitions,
