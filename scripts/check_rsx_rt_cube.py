@@ -59,7 +59,7 @@ def rules(source):
     refresh = function(source, 'static void rt_cube_refresh(int c, int cur_rt, const int cur_m[3])')
     if 'if (slot < 0 || slot == cur_rt || slot == cur_m[0] || slot == cur_m[1] || slot == cur_m[2]) continue;' not in refresh:
         broken.append('a colour target of the draw is not copied')
-    if 'if (e->face_res[f] == r->res && e->gen[f] == r->gpu_generation) continue;' not in refresh:
+    if 'if (e->face_res[f] == r->res && e->gen[f] == r->replay_writes) continue;' not in refresh:
         broken.append('only changed faces are copied')
     copy = function(source, 'static void rt_cube_copy(RtCube* e, int f, int slot)\n{')
     if 'dst.SubresourceIndex = (UINT)f;' not in copy or 'rt_cube_copy(e, f, slot);' not in refresh:
@@ -109,7 +109,7 @@ def main():
         'mixed faces accepted': src.replace('if (r->w != r0->w || r->h != r0->h || r->dxgi != r0->dxgi) return -1;', '(void)r;', 1),
         'colour target copied': src.replace('if (slot < 0 || slot == cur_rt || slot == cur_m[0] || slot == cur_m[1] || slot == cur_m[2]) continue;',
                                             'if (slot < 0) continue;', 1),
-        'every face copied': src.replace('if (e->face_res[f] == r->res && e->gen[f] == r->gpu_generation) continue;', '', 1),
+        'every face copied': src.replace('if (e->face_res[f] == r->res && e->gen[f] == r->replay_writes) continue;', '', 1),
         'one slice': src.replace('dst.SubresourceIndex = (UINT)f;', 'dst.SubresourceIndex = 0;', 1),
         'old bytes in a new cube': src.replace('for (int f = 0; f < 6; f++) rt_cube_copy(e, f, face[f]);', '', 1),
         'no refresh': src.replace('if (_c >= 0) rt_cube_refresh(_c, cur_rt, cur_m);', 'if (_c >= 0) (void)_c;', 1),
