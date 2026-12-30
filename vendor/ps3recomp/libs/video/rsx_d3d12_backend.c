@@ -6774,19 +6774,31 @@ static int off_rt_is_draw_target(const D3D12DrawRecord* dr, int slot)
  * copies the pixels that changed since the last one, when each write told
  * them (rsx_paint_boxes.h), and nothing when there was no write. MotorStorm
  * paints the marks of the wheels into a map of 4096 x 4096 with six to nine
- * such draws a frame, each into a few small places. */
+ * such draws a frame, each into a few small places. The debug switches below
+ * paint something that no record tells, or move the vertices: whole copies. */
 static int rt_feedback_boxes_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("RSX_RT_FEEDBACK_BOXES"); on = !(e && e[0] == '0'); }
+    if (on < 0) {
+        static const char* const untold[] = {
+            "DBG_ZOOM", "RSX_DBG_SCALE", "RT_CLEARDBG", "VP_BYPASS", "VP_PROBE", "VP_TESTTRI", "VP_W_ONE" };
+        const char* e = getenv("RSX_RT_FEEDBACK_BOXES");
+        int value = !(e && e[0] == '0');
+        for (size_t i = 0; i < sizeof untold / sizeof untold[0]; i++)
+            if (getenv(untold[i])) value = 0;
+        on = value;
+    }
     return on;
 }
 /* After the count of a write into the target: the pixels that the draw can
  * change. A write that does not tell them breaks the chain, and the next
- * snapshot is a whole one. */
+ * snapshot is a whole one. A batch with two sizes of one offset has the last
+ * size (off_rt_get): the boxes of a record of the other size are places
+ * somewhere else, and can lie outside of the target. */
 static void off_rt_painted(OffRT* r, const D3D12DrawRecord* dr)
 {
     if (!dr->paint_known || r->paint_writes + 1u != r->gpu_generation) return;
+    if (dr->rt_w != r->w || dr->rt_h != r->h) return;
     for (u32 i = 0; i + 1u < dr->paint_known; i++) rsx_paint_add(r->paint, &r->paint_n, RSX_PAINT_TARGET_BOXES, dr->paint[i]);
     r->paint_writes = r->gpu_generation;
 }
@@ -8976,7 +8988,8 @@ static void render_frame(void)
                 phase_gpu_draw(is_small, 0);
                 phase_draw_row(dr, d, row_flags, s_rt_barriers - row_barriers);
                 cpu_surface_written(cur_rt,cur_m);
-                if (cur_rt >= 0) off_rt_painted(&s_d3d.off_rt[cur_rt], dr);
+                /* A pipeline of last resort has the vertex program of another draw. */
+                if (cur_rt >= 0 && next_pso == dpso) off_rt_painted(&s_d3d.off_rt[cur_rt], dr);
                 native_depth_begin(dr, next_pso);
                 {   /* A record served by the vertex cache lives in an arena. */
                     D3D12_GPU_VIRTUAL_ADDRESS want_loc = vp_ring_loc; UINT want_size = vp_ring_size;

@@ -6575,7 +6575,15 @@ write.
   `gpu_generation`);
 - the whole target in each other case: the first copy, a clear, a second colour
   target, a draw of another program or one that the painter leaves to the GPU,
-  and a target without the CPU buffer (`RSX_DEFORM_BUFFER`).
+  a draw with a pipeline of last resort (it has the vertex program of another
+  draw), a record of another size than the target has, and a target without the
+  CPU buffer (`RSX_DEFORM_BUFFER`). The debug switches that paint something no
+  record tells or move the vertices keep the whole copies: `DBG_ZOOM`,
+  `RSX_DBG_SCALE`, `RT_CLEARDBG`, `VP_BYPASS`, `VP_PROBE`, `VP_TESTTRI`,
+  `VP_W_ONE`.
+
+The boxes are right for a vertex program that takes attribute 0 as the place,
+with w = 1. The bytes of the painter need the same. Nothing checks it.
 
 Log lines on `stderr`, prefix `[RTFB]`:
 - `snapshot for RT <slot> (<offset> <width>x<height>)`: the snapshot of one
@@ -6596,16 +6604,18 @@ Measured facts: on the MotorStorm race line 4 to 5 targets get a snapshot.
 The 4096x4096 deformation target gets about one copy per frame.
 
 Check: `check_rt_feedback_copy.py` compiles the production helpers and the
-three inline blocks of `render_frame` (42 states, 27 mutants). The states cover
+inline blocks of `render_frame` (44 states, 39 mutants). The states cover
 the switch, the draw-target test, the detection, the unit use, the snapshot
-resource, the copy count and the miss report. The mutants are: default off;
-detection without the program mask; unit use without the program mask; unit
-use without the draw-target test; draw-target test without the MRT entries;
-failed creation returns a resource; copy count print rule off by one; miss
-report without the program mask; miss report without the pipeline mask.
-`check_rsx_vertex_continuation.py` compares the boxes of the records with the
-texels that the painter paints, and with those that a GPU paints for thin
-triangles.
+resource, the copy count and the miss report. The states of the boxes compare
+the bytes of the snapshot with those of the target, follow each barrier, and
+send records through the calls of the replay loop. The mutants beside those of
+the boxes are: default off; detection without the program mask; unit use
+without the program mask; unit use without the draw-target test; draw-target
+test without the MRT entries; failed creation returns a resource; copy count
+print rule off by one; miss report without the program mask; miss report
+without the pipeline mask. `check_rsx_vertex_continuation.py` compares the
+boxes of the records with the texels that the painter paints, and with those
+that a GPU paints for thin triangles.
 
 ## Cube textures rendered as six offscreen faces (#537)
 
