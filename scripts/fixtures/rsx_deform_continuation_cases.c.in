@@ -529,7 +529,7 @@ static void brush_texture(rsx_texture_state* t, u32 slot, u8 fill)
     u8 texels[DEFORM_BRUSH_W * DEFORM_BRUSH_H];
     memset(texels, fill, sizeof texels);
     *t = state.textures[1];
-    t->offset = DEFORM_BRUSH_OFF + 0x1000u * (slot + 1u);
+    t->offset = DEFORM_BRUSH_OFF + 0x1000u * (slot + 8u);   /* behind those of brush_cases */
     guest_write(cellGcmResolveLocated(1, t->offset), texels, sizeof texels);
 }
 
@@ -542,7 +542,6 @@ static int brush_cache_cases(void)
     const DeformBrush* b;
     reset_env(0, DEFORM_RT_OFF);
     for (u32 i = 0; i <= N; i++) brush_texture(&t[i], i, (u8)(10u + i));
-    s_deform_batch++;                              /* brush_cases used some of these addresses */
     for (u32 i = 0; i < N; i++) {
         b = deform_brush_get(&t[i]);
         BRUSH_CHECK(b && b->bytes[0] == 10u + i && b->bytes[TEXELS - 1] == 10u + i, "the decoded bytes of a brush");
