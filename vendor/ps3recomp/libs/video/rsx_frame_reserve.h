@@ -14,8 +14,9 @@
  * price is the time that a frame waits: at most the reserve times 1 / N s more
  * between the pad and the screen.
  *
- * This file holds the parts without DXGI: which rates have a reserve, and the
- * count of the turns that came without a new frame. */
+ * This file holds the parts without DXGI: which rates have a reserve, the
+ * count of the turns that came without a new frame, and the signs of a screen
+ * that runs at another rate than it reports. */
 #ifndef RSX_FRAME_RESERVE_H
 #define RSX_FRAME_RESERVE_H
 #include <stdint.h>
@@ -49,6 +50,7 @@ typedef struct {
     uint64_t turn_ns;     /* the turn of the last frame */
     uint64_t period_ns;
     uint64_t frames, late;
+    unsigned doubts;      /* frames in a row that speak against the rate of the screen */
 } rsx_reserve_turns;
 
 #define RSX_RESERVE_LATE_NS 1000000ull       /* a refresh takes longer than this to miss */
@@ -65,5 +67,21 @@ static inline int rsx_reserve_frame(rsx_reserve_turns* t, uint64_t now_ns, uint6
     t->frames++;
     t->late += (uint64_t)late;
     return late;
+}
+
+/* A compositor can report one refresh rate and show the frames at another. The
+ * reserve would then run the title too fast or too slow, because the swap chain
+ * sets the pace. Two signs, for the frame that rsx_reserve_frame has just counted:
+ *   1: faster. Its turn is further away than the reserve and two more periods.
+ *      The queue cannot hold so many frames, so the screen has taken some early.
+ *  -1: slower. It `waited` for a place in the queue, and still its turn had passed.
+ * One such frame can be chance. Returns 0 until RSX_RESERVE_DOUBTS come in a row. */
+#define RSX_RESERVE_DOUBTS 30u
+static inline int rsx_reserve_wrong_rate(rsx_reserve_turns* t, uint64_t now_ns, unsigned reserve, int waited, int late)
+{
+    const int faster = t->turn_ns > now_ns + (reserve + 2u) * t->period_ns;
+    const int slower = waited && late;
+    t->doubts = faster || slower ? t->doubts + 1u : 0u;
+    return t->doubts < RSX_RESERVE_DOUBTS ? 0 : faster ? 1 : -1;
 }
 #endif

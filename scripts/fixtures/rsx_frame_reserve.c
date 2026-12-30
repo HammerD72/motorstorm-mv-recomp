@@ -25,7 +25,8 @@ typedef struct { unsigned dmSize, dmDisplayFrequency; } DEVMODEA;
 static struct {
     int latency, places, queued, refused;
     unsigned waits, long_waits, monitor_reads, closed;
-    unsigned hz;
+    unsigned hz;           /* what the screen reports */
+    unsigned real_hz;      /* what it does, if that is another rate */
     int no_monitor;
     u64 now_ns, next_ns;
 } chain;
@@ -34,7 +35,7 @@ static unsigned interval_of_present;
 static void screen_until(u64 at) {
     while (chain.queued && chain.next_ns <= at) {
         chain.queued--; chain.places++;
-        chain.next_ns += interval_of_present * 1000000000ull / chain.hz;
+        chain.next_ns += interval_of_present * 1000000000ull / (chain.real_hz ? chain.real_hz : chain.hz);
     }
     chain.now_ns = at;
 }
@@ -102,7 +103,7 @@ static int offer(unsigned fps, u64 at) {
     if (!place) return 0;
     interval_of_present = s_reserve.interval ? s_reserve.interval : 1;
     reserve_present();
-    if (!chain.queued) chain.next_ns = chain.now_ns + interval_of_present * 1000000000ull / chain.hz;
+    if (!chain.queued) chain.next_ns = chain.now_ns + interval_of_present * 1000000000ull / (chain.real_hz ? chain.real_hz : chain.hz);
     chain.queued++;
     return 1;
 }
@@ -218,6 +219,52 @@ static void other_screens(void) {
     screen_until(chain.now_ns + 1000 * MS);
     want("nor has the default rate of a driver", rsx_d3d12_frame_place(1), -1);
 }
+/* The frame clock asks every millisecond, and the title has the next frame `work` later. Returns the frames of
+ * the time, all of them with the reserve unless it ended. */
+static unsigned play(unsigned fps, unsigned work_ms, unsigned time_ms) {
+    const u64 end = chain.now_ns + time_ms * MS;
+    u64 at = chain.now_ns;
+    unsigned frames = 0;
+    while (at < end) {
+        const int place = (screen_until(at), rsx_d3d12_frame_place(fps));
+        if (place < 0) break;
+        if (!place) { at += MS; continue; }
+        interval_of_present = s_reserve.interval;
+        reserve_present();
+        if (s_reserve.other_rate) want("the reserve ends with that frame", s_reserve.interval, 0);
+        if (!chain.queued) chain.next_ns = chain.now_ns + interval_of_present * 1000000000ull / (chain.real_hz ? chain.real_hz : chain.hz);
+        chain.queued++; frames++;
+        at += work_ms * MS;
+    }
+    return frames;
+}
+/* A screen that runs at another rate than it reports ends the reserve, and the limit holds the frames. */
+static void other_rates(void) {
+    start(90);
+    want("a fast title on a true screen", play(30, 5, 20000) >= 595, 1);
+    want("a slow title", play(30, 60, 20000) >= 330, 1);
+    want("both keep the reserve", s_reserve.interval, 3);
+    want("nothing speaks against the screen", s_reserve.other_rate, 0);
+    start(60); chain.real_hz = 90;             /* 45 frames a second instead of 30 */
+    want("it ends within 2 s", play(30, 5, 20000) < 60, 1);
+    want("the screen was too fast", s_reserve.other_rate, 1);
+    want("the limit holds the frames", rsx_d3d12_frame_place(30), -1);
+    screen_until(chain.now_ns + 5000 * MS);
+    want("also after the next look at the screen", rsx_d3d12_frame_place(30), -1);
+    want("a present of the limit has one refresh", s_reserve.interval, 0);
+    want("another limit is tried again", rsx_d3d12_frame_place(60), 1);
+    start(90); chain.real_hz = 60;             /* 20 frames a second instead of 30 */
+    want("it ends within 3 s", play(30, 5, 20000) < 60, 1);
+    want("the screen was too slow", s_reserve.other_rate, 1);
+    start(90); chain.real_hz = 60;             /* the title is slower still, so nothing waits: no sign, and no harm */
+    want("a slow title sees no other rate", play(30, 90, 20000) >= 220, 1);
+    want("its reserve stays", s_reserve.interval, 3);
+    rsx_reserve_turns t = {0};
+    for (unsigned i = 0; i < 400; i++) {       /* now and then one frame looks wrong */
+        const u64 at = (i + 1) * 33333333ull + (i + 1) / 7 * 3 * MS;   /* each seventh frame comes 3 ms late */
+        want("single signs do not count", rsx_reserve_wrong_rate(&t, at, 2, 1, rsx_reserve_frame(&t, at, 33333333ull)), 0);
+    }
+}
 static void off(void) {
     start(60);
     want("frames", s_reserve.frames, 0);
@@ -243,7 +290,7 @@ static void refused(void) {
 
 int main(int argc, char** argv) {
     static const struct { const char* name; void (*run)(void); } states[] = {
-        {"rules", rules}, {"turns", turns}, {"ahead", ahead}, {"balance", balance}, {"other_screens", other_screens},
+        {"rules", rules}, {"turns", turns}, {"ahead", ahead}, {"balance", balance}, {"other_screens", other_screens}, {"other_rates", other_rates},
         {"off", off}, {"zero", off}, {"rejected", off}, {"refused", refused}};
     for (unsigned i = 0; argc == 2 && i < sizeof states / sizeof *states; i++)
         if (!strcmp(argv[1], states[i].name)) {

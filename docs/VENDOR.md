@@ -7300,7 +7300,9 @@ frame that took longer than the period showed as a stutter. With
 as long as the queue of the swap chain has a place for them.
 
 - `rsx_frame_reserve.h` (new): which refresh rates have a reserve (1 to 4 times
-  the limit, within 2 %), and the count of the turns without a new frame.
+  the limit, within 2 %), the count of the turns without a new frame, and the
+  signs of a screen that runs at another rate than it reports. 30 of them in a
+  row end the reserve, because the swap chain sets the pace of the title.
 - `rsx_d3d12_backend.c`: the swap chain gets
   `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`, a maximum frame latency of
   the reserve and two buffers more than that. `rsx_d3d12_frame_place` tells the

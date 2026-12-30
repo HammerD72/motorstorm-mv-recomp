@@ -1407,6 +1407,11 @@ lets the title be ahead instead:
   reserve, 33 to 100 ms more at 30 frames a second.
 - The mean time of a frame must be below the period. A run that is slower than
   the limit has no reserve and looks as before.
+- The swap chain sets the pace, so the screen has to run at the rate that it
+  reports. When 30 frames in a row show that it runs faster or slower, the reserve
+  ends and the limit holds the frames as before:
+  `[FPSRESERVE] off: the screen shows the frames faster than its 60 Hz; the limit
+  holds them`. Another limit, or another screen, is tried again.
 
 `python scripts/check_flip_limit.py` checks the hold, the grid, the places of the
 reserve, the beat rule and the launcher lines, and
