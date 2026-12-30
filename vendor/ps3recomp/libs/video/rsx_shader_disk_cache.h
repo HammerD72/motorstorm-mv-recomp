@@ -66,6 +66,16 @@ static int rsx_shader_disk_dxbc(const void* bytes,size_t size)
     }
     return 1;
 }
+/* Wine shows a mount point of the host as a reparse point: /home of a Steam Deck
+ * is one, and so is each SD card. No such folder is a link to another place. */
+#ifndef RSX_SHADER_DISK_ON_WINE
+static int rsx_shader_disk_on_wine(void)
+{
+    const HMODULE ntdll=GetModuleHandleW(L"ntdll.dll");
+    return ntdll && GetProcAddress(ntdll,"wine_get_version")!=NULL;
+}
+#define RSX_SHADER_DISK_ON_WINE() rsx_shader_disk_on_wine()
+#endif
 static int rsx_shader_disk_directory(const wchar_t* directory,wchar_t out[1024])
 {
     DWORD count=GetFullPathNameW(directory,1024,out,NULL);
@@ -83,7 +93,7 @@ static int rsx_shader_disk_directory(const wchar_t* directory,wchar_t out[1024])
         out[i]=saved;
         if(attributes==INVALID_FILE_ATTRIBUTES)return 0;
         if(!(attributes&FILE_ATTRIBUTE_DIRECTORY))return rsx_disk_error(ERROR_DIRECTORY);
-        if(attributes&FILE_ATTRIBUTE_REPARSE_POINT)return rsx_disk_error(ERROR_ACCESS_DENIED);
+        if((attributes&FILE_ATTRIBUTE_REPARSE_POINT) && !RSX_SHADER_DISK_ON_WINE())return rsx_disk_error(ERROR_ACCESS_DENIED);
     }
     return 1;
 }

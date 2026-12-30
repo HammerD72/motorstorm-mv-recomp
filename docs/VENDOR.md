@@ -11,6 +11,52 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Draw merge (535 group F ported)
+
+The merge of state-equal draws (`RSX_DRAW_MERGE`, on by default;
+`RSX_DRAW_MERGE=0` turns it off) of pull request 535 (author HammerD72,
+game branch `perf/direct-vehicle-batches`) onto the batch ring of main
+`b85c3e0a4`. The other parts of the port of wave 95 came without a Deck
+gain and are not on main: the segment merge (`RSX_SEG_MERGE`), the indirect
+draws (`RSX_SEG_INDIRECT`), the constant slot reuse (`RSX_CB_REUSE`), the
+constant extent of the vertex program (`RSX_VP_CONST_EXTENT`) and the
+constant packet (`RSX_CONST_PACKET`). They stay in the game tree on branch
+`review/wave95-lead` (commits `ca3cbb2c2`, `20df8702d`).
+Blobs of the pull request head `ff5d63e1362a` (game tree) for the five
+files that the port keeps: `libs/video/rsx_d3d12_backend.c`
+`13d05f845c31efb5795dc2ce3e8ecb91b06f9ec4`, `libs/video/rsx_commands.c`
+`0808ec970a30d57e0389b4094df9d12fe23358ed`, `libs/video/rsx_commands.h`
+`c3c961c48269d55186d4d26a0ab603c416600a6e`, `scripts/check_rsx_draw_merge.py`
+`ded34198cb858bb39d8dd8c1283664b0bad03f40`, `scripts/fixtures/rsx_draw_merge.c.in`
+`56ddeac3cd4ce84e61b8cb666df41472750ea9b4`.
+Vendor blobs of this tree: `rsx_d3d12_backend.c`
+`90b4bf6f3bbbfa2406e815b1d00abfb8bc5cbc7e`, `rsx_commands.c`
+`6abb21966c73833d2935d1941f77132c523b430c`, `rsx_commands.h`
+`b8f2c34bd12b68d223c6b1748bbeacf774e61cf9`.
+Fork branch `review/ready93-lead`, commit `8059c59a66b18c1a504906d77f5c588391c933e5` holds the three blobs above.
+
+Decisions of the port: main owns the batch ring. A merge needs equal
+constant bytes. The per-word path of `rsx_process_method` stores the write
+counter of each constant slot (one store per constant word). `vp_cb_equal`
+compares a copy of the guest bank in cached memory with the final bytes of
+each written slot. `vp_record_cb_merge` writes the slot of each record first
+(the copy of main), then keeps the compare state of the record when the
+merge is on. Not ported: the pass timer (group G), the join fast path of the
+native pass (group I), the record masks and `rsx_bytes.h` (group E), the
+batch targets include and `rsx_draw_window.h` (their callers are groups G
+and I). The proof line is one `[DRAWMERGE]` line a second with
+`RSX_DRAWMERGE_LOG=1` (default off).
+
+Game-free coverage: [check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py)
+(18 modes, 74 mutants). Measured state on the Steam Deck (wave 95, Mudpool
+AI race, 5 pairs, one exe): the arm with `RSX_DRAW_MERGE=1` and
+`RSX_SEG_MERGE=1` against the control arm of the same exe with neither
+switch (the record path of main) gives +3.85 FPS (95 % range +3.33 to
++4.37); median frame 48.7 to 40.5 ms, p95 75.4 to 65.7 ms, draws per
+present 4540 to 2160. The segment merge made no segment in any ride of
+that arm (`segments: 0` in the proof sums of the five rides), so the gain
+is the draw merge.
+
 ## Screen capture after a draw drain (#430)
 
 Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
@@ -7230,6 +7276,20 @@ store; a load or a store that needs a recorded draw waits for the next look of
 the pump; a recorded draw marks its pages at record time; the profile counts the
 picture under a store; a new target takes its first picture from the address of
 the draw.
+
+### The shader cache works below a mount point of Wine
+
+Game source commit: this branch. The disk cache refuses a folder whose path goes
+through a reparse point. Wine shows each mount point of the host as one, and on
+SteamOS `/home` is a mount point, so the cache stayed off on a Steam Deck and
+each program was compiled during the race.
+
+`rsx_shader_disk_cache.h`: on Wine a mount point in the path is accepted. A link
+or a junction on Windows is refused as before.
+
+The check is `check_shader_pipeline.py` (Windows job): a path through a junction
+is refused, and with the answer of Wine the same path stores the programs and the
+next start reads them.
 
 ## SPU in-place merge: a GET takes no lock, and other jobs leave no record
 
