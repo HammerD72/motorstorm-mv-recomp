@@ -303,6 +303,18 @@ class ExecutionProfileTests(unittest.TestCase):
             self.assertEqual(settings['MS_CAMERA_LOG'], '1')
             self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
 
+    def test_log_thread(self):
+        with patch.dict(os.environ, {'LOG_THREAD': '0'}):
+            launch, env = self.launch('--log-thread', '1')
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['LOG_THREAD'], '1')
+
+    def test_log_thread_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'LOG_THREAD': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('LOG_THREAD', settings)
+
     def test_camera_log_off_clears_inherited_setting(self):
         with patch.dict(os.environ, {'MS_CAMERA_LOG': '1'}):
             launch, env = self.launch()

@@ -188,6 +188,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--list-worker` | flag | scripts/native_game_binding.py | `Bind the object lists that helper threads can run (needs --frame-time)` | `docs/NATIVE_GAME.md` |
 | `--list-worker-threads` | flag | scripts/run.py | `Helper threads of --list-worker, 1..8 (MS_LIST_WORKER_THREADS)` | `docs/OPERATIONS.md` |
 | `--loadtime-trace` | flag | scripts/run.py | `Record bounded load-stage events in the owned run` | `docs/research/RUNTIME.md` |
+| `--log-thread` | flag | scripts/run.py | `1: LOG_THREAD=1 lets a thread write native.log and native.err, so the threads of the title do not wait for a line of the log; a kill can lose the lines of the last 20 ms (default 0)` | `docs/OPERATIONS.md` |
 | `--lto` | flag | scripts/project.py | `ThinLTO: every unit of the game executable and its runtime library compiles as bitcode; --jobs also bounds the codegen jobs of the link step (measurement build; default off)` | `docs/BUILDING.md` |
 | `--main` | flag | scripts/check_no_dialogs.py |  |  |
 | `--manifest` | flag | scripts/native_game_binding.py |  |  |
@@ -555,6 +556,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `LOADTIME_TRACE_FILE` | env | vendor/ps3recomp/runtime/diag/loadtime_trace.c |  |  |
 | `LOAD_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  |  |
 | `LOCALAPPDATA` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  |  |
+| `LOG_THREAD` | env | src/log_thread.h |  | `docs/OPERATIONS.md` |
 | `LV2_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c |  |  |
 | `LWM_COUNT` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp |  |  |
 | `MAINSPIN_WATCH` | env | vendor/ps3recomp/runtime/syscalls/threadstate_probe.c |  |  |
