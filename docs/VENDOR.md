@@ -7302,8 +7302,10 @@ as long as the queue of the swap chain has a place for them.
 - `rsx_frame_reserve.h` (new): which refresh rates have a reserve (1 to 4 times
   the limit, within 2 %), the count of the turns without a new frame, and the
   rate of the screen: 30 frames in a row that had to wait for their place take as
-  many turns. More than a tenth beside the reported rate ends the reserve, because
-  the swap chain sets the pace of the title.
+  many turns. Four such spans in a row that are more than a tenth beside the
+  reported rate end the reserve, because the swap chain sets the pace of the title.
+  One is not enough: vkd3d-proton takes the first nine frames after a pause at one
+  refresh each.
 - `rsx_d3d12_backend.c`: the swap chain gets
   `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`, a maximum frame latency of
   the reserve and two buffers more than that. `rsx_d3d12_frame_place` tells the

@@ -52,6 +52,7 @@ typedef struct {
     uint64_t frames, late;
     unsigned full;        /* so many frames in a row had to wait for their place */
     uint64_t full_from_ns, full_last_ns;   /* the first of them, and the last frame */
+    int doubts;           /* spans in a row with another rate: more than 0 faster, less slower */
 } rsx_reserve_turns;
 
 #define RSX_RESERVE_LATE_NS 1000000ull       /* a refresh takes longer than this to miss */
@@ -64,7 +65,7 @@ static inline int rsx_reserve_frame(rsx_reserve_turns* t, uint64_t now_ns, uint6
     const int first = !t->frames || t->period_ns != period_ns || now_ns > turn + RSX_RESERVE_PAUSE_NS;
     const int late = !first && now_ns > turn + RSX_RESERVE_LATE_NS;
     t->turn_ns = first || now_ns > turn ? now_ns : turn;
-    if (t->period_ns != period_ns) t->full = 0;
+    if (t->period_ns != period_ns) t->full = 0, t->doubts = 0;
     t->period_ns = period_ns;
     t->frames++;
     t->late += (uint64_t)late;
@@ -75,21 +76,27 @@ static inline int rsx_reserve_frame(rsx_reserve_turns* t, uint64_t now_ns, uint6
  * reserve would then run the title too fast or too slow, because the swap chain
  * sets the pace. The rate shows while the title is ahead: each frame `waited`
  * for its place then, and a place gets free when the screen takes a frame. So
- * RSX_RESERVE_SPAN such frames in a row take as many turns of the screen.
- * Returns 1 when they took less than nine tenths of that time (the screen is
- * faster), -1 for more than eleven tenths (slower), else 0. A screen of 59.94 Hz
- * that reports 60, or one of 90.06 Hz that reports 90, runs at its rate.
+ * RSX_RESERVE_SPAN such frames in a row take as many turns of the screen. Less
+ * than nine tenths of that time is a faster screen, more than eleven tenths a
+ * slower one. Returns 1 for faster and -1 for slower when RSX_RESERVE_DOUBTS spans
+ * in a row say the same, else 0.
+ *
+ * One span is not enough: vkd3d-proton takes the first nine frames after a pause
+ * at one refresh each, whatever interval they have, and keeps the pace after that.
+ * And a screen of 59.94 Hz that reports 60, or one of 90.06 Hz that reports 90,
+ * runs at its rate.
  *
  * To be called after rsx_reserve_frame. It also brings the turn back to the
  * screen: a frame that waited is shown after those in the queue, `reserve`
  * periods from now at most. Without that the small difference between the two
  * clocks would add up, and a late frame would pass for one in time. */
 #define RSX_RESERVE_SPAN 30u
+#define RSX_RESERVE_DOUBTS 4
 static inline int rsx_reserve_wrong_rate(rsx_reserve_turns* t, uint64_t now_ns, unsigned reserve, int waited)
 {
     const uint64_t most = now_ns + reserve * t->period_ns, since = now_ns - t->full_last_ns;
     t->full_last_ns = now_ns;
-    if (!waited) { t->full = 0; return 0; }
+    if (!waited) { t->full = 0; t->doubts = 0; return 0; }
     if (t->turn_ns > most) t->turn_ns = most;
     /* The first of a span. The machine can also have slept, or its screen. */
     if (!t->full || since > RSX_RESERVE_INTERVALS * t->period_ns) {
@@ -101,6 +108,8 @@ static inline int rsx_reserve_wrong_rate(rsx_reserve_turns* t, uint64_t now_ns, 
     const uint64_t took = now_ns - t->full_from_ns, due = RSX_RESERVE_SPAN * t->period_ns;
     t->full = 1;
     t->full_from_ns = now_ns;
-    return took * 10u < due * 9u ? 1 : took * 10u > due * 11u ? -1 : 0;
+    const int rate = took * 10u < due * 9u ? 1 : took * 10u > due * 11u ? -1 : 0;
+    t->doubts = rate && (t->doubts > 0) == (rate > 0) ? t->doubts + rate : rate;
+    return t->doubts >= RSX_RESERVE_DOUBTS || t->doubts <= -RSX_RESERVE_DOUBTS ? rate : 0;
 }
 #endif

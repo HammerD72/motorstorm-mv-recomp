@@ -247,7 +247,7 @@ static void other_rates(void) {
     want("both keep the reserve", s_reserve.interval, 3);
     want("nothing speaks against the screen", s_reserve.other_rate, 0);
     start(60); chain.real_hz = 90;             /* 45 frames a second instead of 30 */
-    want("it ends within 2 s", play(30, 5, 20000) < 60, 1);
+    want("it ends within 3 s", play(30, 5, 20000) < 135, 1);
     want("the screen was too fast", s_reserve.other_rate, 1);
     want("the limit holds the frames", rsx_d3d12_frame_place(30), -1);
     screen_until(chain.now_ns + 5000 * MS);
@@ -255,7 +255,7 @@ static void other_rates(void) {
     want("a present of the limit has one refresh", s_reserve.interval, 0);
     want("another limit is tried again", rsx_d3d12_frame_place(60), 1);
     start(90); chain.real_hz = 60;             /* 20 frames a second instead of 30 */
-    want("it ends within 3 s", play(30, 5, 20000) < 60, 1);
+    want("it ends within 7 s", play(30, 5, 20000) < 135, 1);
     want("the screen was too slow", s_reserve.other_rate, 1);
     start(90); chain.real_hz = 60;             /* the title is slower still, so nothing waits: no sign, and no harm */
     want("a slow title sees no other rate", play(30, 90, 20000) >= 220, 1);
@@ -277,6 +277,16 @@ static void true_rates(void) {
         play(screens[i].fps, 5, 100);
         want("a late frame is seen", s_reserve.turns.late - late >= 1, 1);
     }
+    start(90);                                           /* vkd3d-proton: nine frames at one refresh each after every pause */
+    for (unsigned i = 0; i < 40; i++) {
+        chain.real_hz = 3 * 90.06; play(30, 5, 100);
+        chain.real_hz = 90.06; play(30, 5, 200 * i);
+        screen_until(chain.now_ns + 1100 * MS);
+    }
+    want("a quick start is no other rate", s_reserve.interval, 3);
+    start(90);                                           /* and without a pause, with true spans between */
+    for (unsigned i = 0; i < 40; i++) { chain.real_hz = 3 * 90.06; play(30, 5, 100); chain.real_hz = 90.06; play(30, 5, 2500); }
+    want("nor are quick frames now and then", s_reserve.interval, 3);
     start(90);                                           /* a slow frame now and then: the span begins again */
     for (unsigned i = 0; i < 60; i++) { play(30, 5, 900); screen_until(chain.now_ns + 120 * MS); }
     want("stutters are no other rate", s_reserve.interval, 3);
@@ -294,6 +304,15 @@ static void true_rates(void) {
     start(60);
     for (unsigned i = 0; i < 20; i++) { play(30, 5, 700); play(60, 5, 700); }
     want("nor another limit", s_reserve.interval, 1);
+    rsx_reserve_turns t = {0};
+    u64 at = 0;
+    for (unsigned i = 0; i < 41; i++) {                  /* the 41st has another limit */
+        const u64 period = i < 40 ? 33333333ull : 16666667ull;
+        at += period;
+        rsx_reserve_frame(&t, at, period);
+        want("a true screen", rsx_reserve_wrong_rate(&t, at, 1, 1), 0);
+    }
+    want("another limit begins another span", t.full, 1);
 }
 static void off(void) {
     start(60);
