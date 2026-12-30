@@ -1223,6 +1223,13 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+/* For a menu of the title, from any thread: the window gets the message that a
+ * click on its cross sends, so the process ends in the same way. */
+void rsx_d3d12_close_window(void)
+{
+    if (s_d3d.hwnd) PostMessageA(s_d3d.hwnd, WM_CLOSE, 0, 0);
+}
+
 static HWND create_window(u32 width, u32 height, const char* title)
 {
     WNDCLASSEXA wc = {0};

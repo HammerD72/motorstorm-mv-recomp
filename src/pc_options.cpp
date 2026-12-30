@@ -15,6 +15,7 @@ extern "C" int rsx_d3d12_set_post_aa(const char* text);     // RSX_POST_AA
 extern "C" void rsx_d3d12_allow_window_change(void);        // before the backend starts
 extern "C" int rsx_d3d12_set_display_mode(const char* text);   // RSX_DISPLAY_MODE
 extern "C" int rsx_d3d12_set_aspect(const char* text);      // RSX_ASPECT
+extern "C" void rsx_d3d12_close_window(void);               // as a click on its cross
 #else
 static void rsx_d3d12_allow_vsync_change() {}               // the D3D12 backend is for Windows
 static void rsx_d3d12_set_vsync(int) {}
@@ -24,6 +25,7 @@ static int rsx_d3d12_set_post_aa(const char*) { return 0; }
 static void rsx_d3d12_allow_window_change() {}
 static int rsx_d3d12_set_display_mode(const char*) { return 0; }
 static int rsx_d3d12_set_aspect(const char*) { return 0; }
+static void rsx_d3d12_close_window() {}
 #endif
 
 namespace pc_options {
@@ -148,6 +150,11 @@ void next(int option) {
     saved[option] = chosen[option] = (chosen[option] + 1) % o.count;
     o.apply(o.values[chosen[option]]);
     write_file();
+}
+
+void quit() {
+    std::fputs("[pc-options] QUIT TO DESKTOP\n", stderr);
+    rsx_d3d12_close_window();
 }
 
 }  // namespace pc_options

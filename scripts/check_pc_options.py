@@ -1,7 +1,8 @@
-"""Check PC OPTIONS in the main menu (MS_PC_OPTIONS, src/pc_options.cpp, src/motorstorm/pc_options_menu.cpp)
+"""Check PC OPTIONS and QUIT TO DESKTOP in the main menu (MS_PC_OPTIONS, src/pc_options.cpp, src/motorstorm/pc_options_menu.cpp)
 
 An authored main menu with the memory layout of the game goes through the new word: open, choose
-values, back, leave with the options open, and the other menus of the game. The settings part reads
+values, back, leave with the options open, and the other menus of the game. The second word asks
+first, and only YES closes the window. The settings part reads
 and writes its file; a switch of the launcher wins over the file and never gets into it. Each mutant changes one line, and
 the check must fail with it. No game runs and no game file is read.
 
@@ -40,6 +41,7 @@ STATES = {
     "launcher": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "launcher-limit": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "read-only": (None, {}),
+    "question": (None, {}),
 }
 MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "if (given && *given) chosen[i] = find(kOptions[i], given);", "if (0) ;", "launcher"),
@@ -62,20 +64,34 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "menu"),
     (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "menu"),
     (MENU, "    if (!pc_options::enabled()) return;\n", "", "off"),
-    (MENU, "    page.own = items(menu);\n", "    page.own = 3;\n", "menu"),
+    (MENU, "    page.options = items(menu);\n", "    page.options = 3;\n", "menu"),
+    (MENU, "    page.quit = page.options + 1;\n", "    page.quit = page.options;\n", "question"),
     (MENU, " || load(state + kChoice) != 0xFFFFFFFFu", "", "menu"),
     (MENU, "state != page.state || ", "", "menu"),
-    (MENU, "event != kAccept || selected != page.own", "event != kAccept", "menu"),
-    (MENU, "event != kAccept || selected != page.own", "selected != page.own", "menu"),
-    (MENU, "        play(context, kSoundAccept);\n        open(context, menu);", "        open(context, menu);", "menu"),
+    (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "event != kAccept", "menu"),
+    (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "(selected != page.options && selected != page.quit)", "menu"),
+    (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "event != kAccept || selected != page.options", "question"),
+    (MENU, "        play(context, kSoundAccept);\n        open(context, menu, ", "        open(context, menu, ", "menu"),
+    (MENU, "selected == page.options ? kOptions : kQuestion", "kOptions", "question"),
+    (MENU, "event == kRight || (event == kLeft && !(page.open == kQuestion && selected == kNo))", "event == kRight || event == kLeft", "question"),
+    (MENU, "!(page.open == kQuestion && selected == kNo)", "page.open != kQuestion", "question"),
+    (MENU, "which == kOptions ? 0 : kNo", "0", "question"),
+    (MENU, "which == kOptions ? 0 : kNo", "which == kOptions ? 0 : kYes", "question"),
+    (MENU, "page.open == kQuestion && selected == kYes", "page.open == kQuestion", "question"),
+    (MENU, "page.open == kQuestion && selected == kYes", "page.open == kQuestion && selected == kNo", "question"),
+    (MENU, "        pc_options::quit();\n", "", "question"),
+    (MENU, "event == kBack || (event == kAccept && page.open == kQuestion)", "event == kBack", "question"),
+    (MENU, "event == kBack || (event == kAccept && page.open == kQuestion)", "event == kAccept && page.open == kQuestion", "question"),
+    (OPTIONS, "    rsx_d3d12_close_window();\n", "", "question"),
     (MENU, "        play(context, kSoundBack);\n", "", "menu"),
     (MENU, "if (page.open && page.state ==", "if (0 && page.state ==", "menu"),
-    (MENU, "    page.state = 0;\n    page.open = false;\n", "", "menu"),
-    (MENU, "event == kRight || event == kLeft", "event == kRight", "menu"),
+    (MENU, "    page.state = 0;\n    page.open = kGame;\n", "", "menu"),
+    (MENU, "event == kRight || (event == kLeft && ", "event == kRight || (false && ", "menu"),
     (MENU, "        pc_options::next(selected);\n", "", "menu"),
     (MENU, "option_text(selected).c_str(), 5);", "option_text(selected).c_str(), 4);", "menu"),
     (MENU, "    context->gpr[3] = kNothing;", "    ;", "menu"),
-    (MENU, "    show(context, menu, page.own);\n", "    show(context, menu, 0);\n", "menu"),
+    (MENU, "page.open == kOptions ? page.options : page.quit", "page.quit", "menu"),
+    (MENU, "page.open == kOptions ? page.options : page.quit", "page.options", "question"),
     (MENU, "    call(context, func_00596958, menu);\n", "", "menu"),
     (MENU, "        if (!w.help.empty())", "        if (0)", "menu"),
     (MENU, "        std::memcpy(vm_base + load(menu + kItemsEnd) - kItemBytes + kItemFlags, w.flags, sizeof w.flags);\n", "", "menu"),

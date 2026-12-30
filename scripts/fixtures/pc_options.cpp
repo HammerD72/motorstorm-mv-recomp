@@ -30,7 +30,7 @@ std::uint32_t heap = HEAP;
 int bad, original_events, original_updates, base_updates, exits, appears;
 std::vector<int> sounds, limits, syncs;
 std::vector<std::string> scales;
-int allowed, window_allowed;
+int allowed, window_allowed, closed;
 
 std::uint32_t get(std::uint32_t a) { return std::uint32_t(memory[a]) << 24 | std::uint32_t(memory[a + 1]) << 16 | std::uint32_t(memory[a + 2]) << 8 | memory[a + 3]; }
 void put(std::uint32_t a, std::uint32_t v) { for (int i = 0; i < 4; ++i) memory[a + i] = std::uint8_t(v >> (24 - 8 * i)); }
@@ -177,6 +177,7 @@ extern "C" int rsx_d3d12_set_post_aa(const char* text) { scales.push_back(std::s
 extern "C" void rsx_d3d12_allow_window_change(void) { ++window_allowed; }
 extern "C" int rsx_d3d12_set_display_mode(const char* text) { scales.push_back(std::string("mode ") + text); return 0; }
 extern "C" int rsx_d3d12_set_aspect(const char* text) { scales.push_back(std::string("shape ") + text); return 0; }
+extern "C" void rsx_d3d12_close_window(void) { ++closed; }
 
 static void set_up() {
     put(STATE + MENU, ROW);
@@ -207,7 +208,7 @@ static void menu(const char* file) {
     CHECK(!std::strcmp(variable("RSX_POST_AA"), "0"));
     CHECK(!std::strcmp(variable("RSX_DISPLAY_MODE"), "windowed") && !std::strcmp(variable("RSX_ASPECT"), "16:9"));
     enter();
-    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS");
+    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP");
     update();
     CHECK(original_updates == 1 && !base_updates);
     // Another menu of the game, and the words of the game, work as before.
@@ -273,7 +274,7 @@ static void menu(const char* file) {
     CHECK(event(4, OTHER) == 0x30 && get(OTHER + CHOICE) == 0x28);     // the other menu is not ours
     CHECK(event(1) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
     // Back: the same words, help texts and states, on our word.
-    CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS" && get(ROW + SELECTED) == 4 && appears == 2);
+    CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP" && get(ROW + SELECTED) == 4 && appears == 2);
     CHECK(sounds.back() == 2 && sounds.size() == 28);
     update();
     CHECK(original_updates == 2 && base_updates == 1);
@@ -293,9 +294,48 @@ static void menu(const char* file) {
     event(4);
     CHECK(original_events == now + 1);
     enter();
-    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS");
+    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP");
     update();
     CHECK(original_updates == 3);
+}
+
+// QUIT TO DESKTOP asks first, and only YES closes the window.
+static void question() {
+    const std::string all = std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP", asks = "QUIT TO DESKTOP?|NO|YES";
+    enter();
+    CHECK(words(ROW) == all);
+    for (int i = 0; i < 4; ++i) event(0);
+    CHECK(get(ROW + SELECTED) == 5 && original_events == 4 && sounds.empty());
+    CHECK(event(4) == 0x30 && original_events == 4 && words(ROW) == asks && get(ROW + SELECTED) == 1 && appears == 1);
+    CHECK((sounds == std::vector<int>{1}) && !closed && get(STATE + CHOICE) == 0xFFFFFFFFu);
+    update();
+    CHECK(!original_updates && base_updates == 1);
+    CHECK(event(0x30) == 0x30 && original_events == 4);               // no demo while the question stands
+    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1);           // left of NO is only the question
+    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
+    // NO, and the back button, bring the words of the game back.
+    CHECK(event(4) == 0x30 && words(ROW) == all && get(ROW + SELECTED) == 5 && !closed);
+    CHECK((sounds == std::vector<int>{1, 2}) && appears == 2);
+    event(4); event(0);
+    CHECK(words(ROW) == asks && get(ROW + SELECTED) == 2);
+    CHECK(event(8) == 0x30 && words(ROW) == all && get(ROW + SELECTED) == 5 && !closed);
+    CHECK((sounds == std::vector<int>{1, 2, 1, 2}));
+    // The other word still opens the options, and its back button goes to it.
+    event(0x3F); event(4);
+    CHECK(words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF") && get(ROW + SELECTED) == 0);
+    event(8);
+    CHECK(words(ROW) == all && get(ROW + SELECTED) == 4);
+    // YES.
+    event(0); event(4); event(0);
+    CHECK(event(4) == 0x30 && closed == 1 && words(ROW) == asks);
+    CHECK((sounds == std::vector<int>{1, 2, 1, 2, 1, 2, 1, 1}));
+    CHECK(scales.empty() && syncs.empty() && limits.empty());
+    // Out of the menu with the question open, and in again.
+    leave();
+    enter();
+    CHECK(words(ROW) == all && exits == 1);
+    update();
+    CHECK(original_updates == 1);
 }
 
 // The file of an earlier run, with lines that do not belong there.
@@ -347,6 +387,7 @@ int main(int argc, char** argv) {
     else if (mode == "launcher") launcher(argv[2]);
     else if (mode == "launcher-limit") launcher_limit(argv[2]);
     else if (mode == "read-only") read_only();
+    else if (mode == "question") question();
     else return 2;
     if (bad) return 1;
     std::puts("pc options: passed");

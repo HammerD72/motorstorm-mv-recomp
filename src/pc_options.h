@@ -30,5 +30,7 @@ int count();
 void text(int option, char* out, std::size_t size);
 // The next value of an option: the game changes at once and the file is written.
 void next(int option);
+// QUIT TO DESKTOP: closes the window as its cross does, so the process ends the same way.
+void quit();
 
 }  // namespace pc_options
