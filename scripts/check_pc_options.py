@@ -25,7 +25,7 @@ import native_game_binding as binding  # noqa: E402
 MENU = ROOT / "src/motorstorm/pc_options_menu.cpp"
 OPTIONS = ROOT / "src/pc_options.cpp"
 HEADER = ROOT / "src/pc_options.h"
-SHARED = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/guest_call.h", "src/motorstorm/wreckreation_menu.h"))
+SHARED = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/guest_call.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h"))
 CALL = SHARED[1]
 FIXTURE = ROOT / "scripts/fixtures/pc_options.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
@@ -79,8 +79,13 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "event != kAccept || selected != page.options", "question"),
     (MENU, "        play(context, kSoundAccept);\n        open(context, menu, ", "        open(context, menu, ", "menu"),
     (MENU, "selected == page.options ? kOptions : kQuestion", "kOptions", "question"),
-    (MENU, "event == kRight || (event == kLeft && !(page.open == kQuestion && selected == kNo))", "event == kRight || event == kLeft", "question"),
-    (MENU, "!(page.open == kQuestion && selected == kNo)", "page.open != kQuestion", "question"),
+    (MENU, "page.open == kQuestion && selected == (event == kLeft ? kNo : kYes)", "false", "question"),
+    (MENU, "selected == (event == kLeft ? kNo : kYes)", "selected == kNo", "question"),
+    (MENU, "selected == (event == kLeft ? kNo : kYes)", "event == kLeft", "question"),
+    (MENU, "page.open == kQuestion && selected == (event", "selected == (event", "menu"),
+    (MENU, "if (!at_end || menu_travel::turns()) {", "if (true) {", "question"),
+    (MENU, "if (!at_end || menu_travel::turns()) {", "if (!at_end) {", "question"),
+    (MENU, "            if (at_end) context->gpr[4] = event == kLeft ? kRight : kLeft;\n", "", "question"),
     (MENU, "which == kOptions ? 0 : kNo", "0", "question"),
     (MENU, "which == kOptions ? 0 : kNo", "which == kOptions ? 0 : kYes", "question"),
     (MENU, "page.open == kQuestion && selected == kYes", "page.open == kQuestion", "question"),
@@ -92,7 +97,6 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "        play(context, kSoundBack);\n", "", "menu"),
     (MENU, "if (page.open && page.state ==", "if (0 && page.state ==", "menu"),
     (MENU, "    page.state = 0;\n    page.open = kGame;\n", "", "menu"),
-    (MENU, "event == kRight || (event == kLeft && ", "event == kRight || (false && ", "menu"),
     (MENU, "        pc_options::next(selected);\n", "", "menu"),
     (MENU, "{menu, selected, option_text(selected).c_str()}", "{menu, option_text(selected).c_str(), selected}", "menu"),
     (MENU, "    context->gpr[3] = kNothing;", "    ;", "menu"),

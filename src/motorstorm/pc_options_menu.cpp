@@ -5,7 +5,7 @@
 // file adds two words. The accept button on the first one fills the row with
 // the options instead, and the accept button on an option takes its next value.
 // The second one fills the row with a question, NO and YES. The row starts on NO,
-// and left stops there. YES closes the window. The back button brings the words
+// and nobody can choose the question itself. YES closes the window. The back button brings the words
 // of the game back. The state of the game stays
 // MainMenuState all the time: MenuState::HandleEvent gives its answer to the
 // state machine, and "nothing" (0x30) starts no transition.
@@ -13,12 +13,14 @@
 // WRECKREATION (MS_WRECKREATION, src/wreckreation.h) is a word behind the first one. The accept
 // button on it sends the event of a mode that the game still has but never shows.
 #include "guest_call.h"
+#include "menu_travel.h"
 #include "wreckreation_menu.h"
 #include "../pc_options.h"
 #include "../wreckreation.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -146,6 +148,7 @@ void motorstorm_main_menu_entry(ppu_context* context) {
     page.state = state;
     page.game = items(menu);
     page.open = kGame;
+    std::fprintf(stderr, "[menu] the main menu opens\n");   // a test run that sees no picture waits for this
     if (wreckreation::enabled()) {
         wreckreation_back_in_menu(context);
         std::vector<Word> row = words(menu);
@@ -208,9 +211,14 @@ void motorstorm_menu_handle_event(ppu_context* context) {
         }
         play(context, kSoundAccept);
         open(context, menu, selected == page.options ? kOptions : kQuestion);
-    } else if (event == kRight || (event == kLeft && !(page.open == kQuestion && selected == kNo))) {
-        game_original_menu_handle_event(context);   // the question is only read: the game draws a word that is switched off too dark
-        return;
+    } else if (event == kRight || event == kLeft) {
+        // The question is only read, so its row ends at NO: the game draws a word that is switched off too dark.
+        const bool at_end = page.open == kQuestion && selected == (event == kLeft ? kNo : kYes);
+        if (!at_end || menu_travel::turns()) {
+            if (at_end) context->gpr[4] = event == kLeft ? kRight : kLeft;
+            game_original_menu_handle_event(context);
+            return;
+        }
     } else if (event == kAccept && page.open == kQuestion && selected == kYes) {
         play(context, kSoundAccept);
         pc_options::quit();

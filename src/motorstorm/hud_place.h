@@ -26,4 +26,18 @@ inline bool edges() {
     return at_edges == 1;
 }
 
+// The Time Trial draws flat texts and boxes: its lists at the left and the right side, and in the middle a bar, a menu and a page.
+inline thread_local bool flat_at_edges;   // the left half goes to the left edge of the picture, the right half to the right one
+
+class FlatAtEdges {   // until this ends
+public:
+    explicit FlatAtEdges(bool at_edges) : before_(flat_at_edges) { flat_at_edges = at_edges; }
+    ~FlatAtEdges() { flat_at_edges = before_; }
+    FlatAtEdges(const FlatAtEdges&) = delete;
+    FlatAtEdges& operator=(const FlatAtEdges&) = delete;
+
+private:
+    bool before_;
+};
+
 }  // namespace hud_place

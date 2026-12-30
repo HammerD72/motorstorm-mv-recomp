@@ -27,14 +27,14 @@ RACE = ROOT / "src/motorstorm/wreckreation_race.cpp"
 PICTURES = ROOT / "src/motorstorm/wreckreation_pictures.cpp"
 CORE = ROOT / "src/wreckreation.cpp"
 CALL = ROOT / "src/motorstorm/guest_call.h"
-HEADERS = (ROOT / "src/wreckreation.h", ROOT / "src/motorstorm/wreckreation_menu.h")
+HEADERS = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/hud_place.h"))
 FIXTURE = ROOT / "scripts/fixtures/wreckreation_pages.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-STATES = ("pages-off", "pages-options", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-trial", "pages-ghosts", "pages-pictures", "pages-question", "pages-catch-up", "pages-festival")
+STATES = ("pages-off", "pages-options", "pages-travel", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-trial", "pages-ghosts", "pages-pictures", "pages-question", "pages-catch-up", "pages-festival")
 MUTANTS = (  # file, original, replacement, state that must fail
     # the page
     (PAGE, "    if (!wreckreation::enabled()) {\n        game_original_wreck_menu_items(context);\n        return;\n    }\n", "", "pages-off"),
@@ -43,10 +43,16 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (PAGE, "        game_original_wreck_page_event(context);   // the back button leads to the main menu\n", "", "pages-options"),
     (PAGE, "    } else if (event != kAccept) {", "    } else {", "pages-options"),
     (PAGE, " && kEntries[selected].option >= 0) {", ") {", "pages-options"),
-    (PAGE, "event == kUp ? 1 : -1, false", "event == kUp ? -1 : 1, false", "pages-options"),
-    (PAGE, "event == kUp ? 1 : -1, false", "event == kUp ? 1 : -1, true", "pages-options"),
-    (PAGE, "change(context, row, option, 1, true);", "change(context, row, option, 1, false);", "pages-options"),
-    (PAGE, "if (!changed || !around) play(", "if (true) play(", "pages-options"),
+    (PAGE, "event == kUp ? 1 : -1, menu_travel::turns()", "event == kUp ? -1 : 1, menu_travel::turns()", "pages-options"),
+    (PAGE, "event == kUp ? 1 : -1, menu_travel::turns()", "event == kUp ? 1 : -1, true", "pages-options"),
+    (PAGE, "event == kUp ? 1 : -1, menu_travel::turns()", "event == kUp ? 1 : -1, false", "pages-travel"),
+    (PAGE, "if (!menu_travel::held() || option != wreckreation::kCatchUp) {", "if (true) {", "pages-travel"),
+    (PAGE, "if (!menu_travel::held() || option != wreckreation::kCatchUp) {", "if (!menu_travel::held()) {", "pages-travel"),
+    (PAGE, "if (changed || !menu_travel::held()) play(", "if (true) play(", "pages-travel"),
+    (PAGE, "if (changed || !menu_travel::held()) play(", "if (!menu_travel::held()) play(", "pages-travel"),
+    (PAGE, "if (changed || !menu_travel::held()) play(", "if (changed) play(", "pages-options"),
+    (PAGE, "change(context, row, option, 1, true)", "change(context, row, option, 1, false)", "pages-options"),
+    (PAGE, "if (!change(context, row, option, 1, true)) play(", "change(context, row, option, 1, true); play(", "pages-options"),
     (PAGE, "changed ? kSoundMove : kSoundNo", "kSoundMove", "pages-options"),
     (PAGE, "    if (changed) show_values(context, row);", "    ;", "pages-options"),
     (PAGE, "for (int i = 0; i < kCount; ++i) call(context, func_002EA218,", "for (int i = 0; i < 4; ++i) call(context, func_002EA218,", "pages-options"),
@@ -159,6 +165,8 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (RACE, "        if (!drives) call(context, func_00306F24, {mode, i});\n", "", "pages-ghosts"),
     # its pictures
     (PICTURES, "    if (!wreckreation::enabled()) {\n        original(context);\n        return;\n    }\n", "", "pages-off"),
+    (PICTURES, "    const hud_place::FlatAtEdges middle(false);   // the game draws the menu while it draws the lists\n", "", "pages-pictures"),
+    (PICTURES, "motorstorm_trial_ghosts(ppu_context* context) {\n    const hud_place::FlatAtEdges middle(false);\n", "motorstorm_trial_ghosts(ppu_context* context) {\n", "pages-pictures"),
     (PICTURES, "            if (load(mode_ + kPictures[i].at) != kMissing) continue;\n", "", "pages-pictures"),
     (PICTURES, " if (lent_ >> i & 1) store(", " store(", "pages-pictures"),
     (PICTURES, "    ~Numbers() {\n        for", "    void back() {\n        for", "pages-pictures"),
