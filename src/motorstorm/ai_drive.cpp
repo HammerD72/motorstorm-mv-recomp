@@ -8,6 +8,10 @@
 // pad on again, so the hook looks at both marks after each AIRaceGod::Update (0x14ECB4)
 // and calls the game function when one of them is not set.
 //
+// Each reset of the player's vehicle also starts a wait: AIDriverState::Update (0x15C074) takes the
+// inputs away and holds the handbrake until the pad steers, accelerates or brakes. Drivers of the AI
+// never wait, so the hook ends the wait before it gives the vehicle to the AI.
+//
 // A vehicle that rolled over stands where it landed. The AI does not get it away from there, because
 // a player presses SELECT for that. After four seconds of race time on one spot the hook does what the
 // press does: AIRaceGod::ResetPlayerToTrack (0x14C9B4), as in DRIVER::Update (0x8668C).
@@ -28,8 +32,11 @@ constexpr std::uint32_t kRaceManager = 0x10138DA8;    // g_pAIRaceManager
 constexpr std::uint32_t kClientHandler = 0x10138E00;  // g_pClientHandler
 constexpr std::uint32_t kGlobalSettings = 0x10138E48; // g_pGlobalSettings
 constexpr std::uint32_t kPlayerDriver = 0x114;        // AIRaceGod: index of the player's driver, -1 = none
-constexpr std::uint32_t kDrivers = 32, kDriverBytes = 0x450;
+constexpr std::uint32_t kDrivers = 20, kDriverBytes = 0x450;
 constexpr std::uint32_t kDriverIsAi = 0x1D8;          // word in the race manager, per driver
+constexpr std::uint32_t kDriverState = 0x10 + 0x25C;  // word there, per driver: its AIDriverState
+constexpr std::uint32_t kDead = 0x5;                  // byte in the state: the death cam runs, and the game puts the vehicle back after it
+constexpr std::uint32_t kPadWait = 0x30;              // float in the state: above 0, the vehicle waits for the pad
 constexpr std::uint32_t kPadDrives = 0x11;            // byte in the client handler, client 0
 constexpr std::uint32_t kOnline = 0xDC;               // word in the global settings, 1 = online race
 constexpr std::uint32_t kGlobalVars = 0x10138E40;     // g_pGlobalVars
@@ -93,10 +100,13 @@ void motorstorm_ai_race_god_update(ppu_context* context) {
     const std::uint32_t driver = word(god + kPlayerDriver);
     // The game function stops the program without the two objects.
     if (!manager || !client || driver >= kDrivers || !settings || word(settings + kOnline) != 0) return;
-    if (word(manager + driver * kDriverBytes + kDriverIsAi) == 1 && !vm_base[client + kPadDrives]) {
-        leave_spot(context, god, manager + driver * kDriverBytes + kPlace);
+    const std::uint32_t slot = manager + driver * kDriverBytes, state = word(slot + kDriverState);
+    if (!state) return;
+    if (word(slot + kDriverIsAi) == 1 && !vm_base[client + kPadDrives]) {
+        if (!vm_base[state + kDead]) leave_spot(context, god, slot + kPlace);
         return;
     }
+    std::memset(vm_base + state + kPadWait, 0, 4);
     context->gpr[3] = god;
     context->gpr[4] = 1;
     func_0014C68C(context);
