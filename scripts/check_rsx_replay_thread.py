@@ -34,6 +34,7 @@ static u64 cpu_surface_view_load(const u64 *value) { return *value; }
 static void cpu_surface_view_store(u64 *value, u64 next) { *value = next; }
 static int s_recorded;
 static void cpu_surface_view_recorded(int pending) { s_recorded = pending; }
+static void cpu_surface_extent_changed(void) {}   /* check_cpu_surface_near.py has that part */
 static struct { int (*serve)(u32, u32); } s_cpu_surface_deform;
 """
 
@@ -124,8 +125,7 @@ MUTANTS = [
     ('move-drops-end', 'cpu_surface_view_store(&s_cpu_surface_pending[i-split].end,', '(void)('),
     ('overflow-lost', '(u64)s_cpu_surface_pending_overflow_new);', '0);'),
     ('overflow-stays', '    s_cpu_surface_pending_overflow_new=0;\n', ''),
-    ('overflow-not-noted', 's_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}\n',
-     'cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}\n'),
+    ('overflow-not-noted', 'count==CPU_SURFACE_PENDING_MAX){s_cpu_surface_pending_overflow_new=1;', 'count==CPU_SURFACE_PENDING_MAX){'),
     ('hint-in-the-other-batch', 'hit<count && hit>=s_cpu_surface_pending_split && ', 'hit<count && '),
     ('split-stays', '    s_cpu_surface_pending_split=0;\n', ''),
     ('split-not-set', '    s_cpu_surface_pending_split=cpu_surface_view_load(&s_cpu_surface_pending_count);\n', ''),
@@ -160,10 +160,11 @@ GUARDS = [
 
 def list_code(text):
     a = text.index('#define CPU_SURFACE_PENDING_MAX 64')
-    b = text.index('/* Client thread. 1 when the renderer holds nothing', a)
+    near = text.index('/* One step of the scan of cpu_surface_near_find', a)
+    b = text.index('/* Client thread. 1 when the renderer holds nothing', near)
     c = text.index('/* render_frame submitted every recorded draw. */', b)
     d = text.index('static void cpu_surface_service_ready(void) {', c)
-    return text[a:b] + text[c:d]
+    return text[a:near] + text[c:d]
 
 
 def guards_ok(texts):
