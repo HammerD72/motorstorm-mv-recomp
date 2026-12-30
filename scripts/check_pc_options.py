@@ -4,7 +4,8 @@ An authored main menu with the memory layout of the game goes through the new wo
 values, back, leave with the options open, and the other menus of the game. The second word asks
 first, and only YES closes the window. WRECKREATION is a word behind the first one, so the numbers of
 the words of the game move; its pages have a check of their own. The settings part reads
-and writes its file; a switch of the launcher wins over the file and never gets into it. Each mutant changes one line, and
+and writes its file; a switch of the launcher wins over the file and never gets into it. A Steam Deck has presets of its
+own, and the file and the launcher win over them too. Each mutant changes one line, and
 the check must fail with it. No game runs and no game file is read.
 
 Run: python scripts/check_pc_options.py
@@ -34,7 +35,8 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
 SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA",
-            "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE")
+            "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE", "SteamDeck", "GCM_FLIP_LIMIT_RESERVE", "RSX_VC_CACHE_MB",
+            "RSX_VC_CACHE_GPU_UPLOAD")
 OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nnothing\n"
 # name, content of the file before the start, switches of the launcher
 STATES = {
@@ -44,6 +46,8 @@ STATES = {
     "launcher": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "launcher-limit": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "read-only": (None, {}),
+    "deck": (None, {"SteamDeck": "1"}),
+    "deck-choices": ("fps_limit=60\n", {"SteamDeck": "1", "RSX_RES_SCALE": "1", "GCM_FLIP_LIMIT_RESERVE": "1"}),
     "question": (None, {}),
     "wreckreation": (None, {}),
     "wreckreation-only": (None, {}),
@@ -54,6 +58,11 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "if (index >= 0) chosen[i] = index;", "if (true) chosen[i] = index;", "file"),
     (OPTIONS, "    read_file();\n", "", "file"),
     (OPTIONS, "    std::memcpy(saved, chosen, sizeof saved);\n", "", "launcher"),
+    (OPTIONS, "    deck_presets();\n", "", "deck"),
+    (OPTIONS, "if (!device || std::strcmp(device, \"1\")) return;", "(void)device;", "menu"),
+    (OPTIONS, "else if (!given || !*given) set_variable(preset", "else set_variable(preset", "deck-choices"),
+    (OPTIONS, "        else if (!given || !*given) set_variable(preset.variable, preset.value);\n", "", "deck"),
+    (OPTIONS, "    deck_presets();\n    read_file();\n", "    read_file();\n    deck_presets();\n", "deck-choices"),
     (OPTIONS, "values[saved[i]]", "values[chosen[i] < 0 ? 0 : chosen[i]]", "launcher"),
     (OPTIONS, "values[saved[i]]", "values[chosen[i] < 0 ? 0 : chosen[i]]", "launcher-limit"),
     (OPTIONS, "saved[option] = chosen[option] =", "chosen[option] =", "menu"),

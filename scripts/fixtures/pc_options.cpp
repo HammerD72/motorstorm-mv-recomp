@@ -476,6 +476,22 @@ static void read_only() {
     CHECK(words(ROW) == row_of("VSYNC OFF|FPS LIMIT OFF") && (syncs == std::vector<int>{0}));
 }
 
+// A Steam Deck: the first start has the presets of its screen, and the switches behind them. "deck-choices": the file
+// of the player and the switches of the launcher win.
+static void deck(bool choices) {
+    const char* const given = choices ? "1" : "2";
+    CHECK(!std::strcmp(variable("GCM_FLIP_LIMIT_RESERVE"), given) && !std::strcmp(variable("RSX_VC_CACHE_MB"), "1024"));
+    CHECK(!std::strcmp(variable("RSX_VC_CACHE_GPU_UPLOAD"), "0"));
+    CHECK(!std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), choices ? "60" : "30") && !std::strcmp(variable("RSX_ASPECT"), "16:10"));
+    CHECK(!std::strcmp(variable("RSX_RES_SCALE"), choices ? "1" : "10/9") && !std::strcmp(variable("RSX_DISPLAY_MODE"), "borderless"));
+    CHECK(!std::strcmp(variable("RSX_VSYNC"), "1") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
+    enter();
+    put(ROW + SELECTED, 4);
+    event(4);
+    CHECK(words(ROW) == std::string("VSYNC ON|FPS LIMIT ") + (choices ? "60|RESOLUTION 720" : "30|RESOLUTION 800") +
+          "|SHADOWS NORMAL|ANTI-ALIASING OFF|DISPLAY MODE BORDERLESS|ASPECT RATIO 16:10|HUD MIDDLE");
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     const std::string mode = argv[1];
@@ -487,6 +503,7 @@ int main(int argc, char** argv) {
     else if (mode == "launcher") launcher(argv[2]);
     else if (mode == "launcher-limit") launcher_limit(argv[2]);
     else if (mode == "read-only") read_only();
+    else if (mode.rfind("deck", 0) == 0) deck(mode == "deck-choices");
     else if (mode == "question") question();
     else if (wreck) wreckreation_word(mode == "wreckreation-only");
     else return 2;

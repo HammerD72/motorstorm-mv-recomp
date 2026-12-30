@@ -70,6 +70,17 @@ const Option kOptions[] = {
 };
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 
+// The presets on a Steam Deck: Steam sets SteamDeck=1 for a game that it starts there. The screen
+// has 1280 x 800 pixels, and a race runs at 30 frames a second with two finished ones in reserve.
+struct Preset { const char* variable; const char* value; };
+const Preset kDeck[] = {
+    {"GCM_FLIP_LIMIT_FPS", "30"}, {"RSX_RES_SCALE", "10/9"}, {"RSX_DISPLAY_MODE", "borderless"}, {"RSX_ASPECT", "16:10"},
+    // Switches without a word in the menu.
+    {"GCM_FLIP_LIMIT_RESERVE", "2"},
+    {"RSX_VC_CACHE_MB", "1024"},          // the vertex cache grows in a race otherwise, and that stops the picture for 0.1 s
+    {"RSX_VC_CACHE_GPU_UPLOAD", "0"},     // the graphics memory of its own is only 1 GB
+};
+
 int chosen[kCount];        // index into names and values; -1: the launcher set a value that is not in the list
 int saved[kCount];         // what the file keeps: the choices of the player, without the values of the launcher
 std::string file;
@@ -85,6 +96,19 @@ void set_variable(const char* name, const char* value) {
 #else
     setenv(name, value, 1);
 #endif
+}
+
+void deck_presets() {
+    const char* const device = std::getenv("SteamDeck");
+    if (!device || std::strcmp(device, "1")) return;
+    for (const Preset& preset : kDeck) {
+        int i = 0;
+        while (i < kCount && std::strcmp(kOptions[i].variable, preset.variable)) ++i;
+        const char* const given = std::getenv(preset.variable);
+        if (i < kCount) chosen[i] = find(kOptions[i], preset.value);
+        else if (!given || !*given) set_variable(preset.variable, preset.value);
+    }
+    std::fputs("[pc-options] Steam Deck: its own presets\n", stderr);
 }
 
 void read_file() {
@@ -133,6 +157,7 @@ void load() {
     rsx_d3d12_allow_vsync_change();
     rsx_d3d12_allow_window_change();
     for (int i = 0; i < kCount; ++i) chosen[i] = kOptions[i].preset;
+    deck_presets();
     read_file();
     std::memcpy(saved, chosen, sizeof saved);
     for (int i = 0; i < kCount; ++i) {
