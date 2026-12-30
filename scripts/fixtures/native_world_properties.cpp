@@ -286,6 +286,8 @@ Failure invalid_case(unsigned variant, unsigned mode) {
     if (variant == 1) parent.data()[0] = std::numeric_limits<std::uint32_t>::max();
     if (variant == 2) root.data()[0] = 1;
     if (variant == 3) root.data()[1] = 1;
+    const bool stale = variant == 2 || variant == 3;
+    if (stale) local.data()[0].row[3].value[0] = 3;
     if (variant == 4) local.data()[0].row[0].value[0] = from_bits(0x7f800000u);
     if (variant == 5) { local.data()[0].row[0].value[0] = from_bits(0x7f7fffffu); local.data()[1].row[0].value[0] = 2; }
     if (variant == 6) { parent.data()[1] = 2; root.data()[0] = root.data()[1] = 99; }
@@ -293,11 +295,18 @@ Failure invalid_case(unsigned variant, unsigned mode) {
     const auto before_parent = parent.storage, before_root = root.storage;
     WorldTransforms h{n, local.data(), world.data(), parent.data(), root.data(), variant != 6, variant == 6};
     const auto result = invoke(h, mode);
-    const auto expected = variant < 4 || variant == 6 ? Error::invalid : Error::domain;
+    const auto expected = stale ? Error::none : (variant == 4 || variant == 5 ? Error::domain : Error::invalid);
     if (result.mxcsr != mode) return failure("mxcsr", "invalid", mode);
     if (result.error != expected) return failure("expected_exception", "invalid", mode);
     if (!local.same(before_local) || !parent.same(before_parent)) return failure("immutable_input", "invalid", mode);
     if (!world.guards(before_world) || !root.guards(before_root)) return failure("output_guard", "invalid", mode);
+    if (stale) {
+        if (!h.stale_roots || h.transforms_dirty || h.topology_dirty)
+            return failure("stale_flags", "invalid", mode);
+        for (unsigned i = 0; i < n; ++i)
+            if (root.data()[i] != 0 || world.data()[i].row[3].value[0] != 3)
+                return failure("stale_root_translation", "invalid", mode);
+    }
     // No assertions about pending output contents or flags after an exception:
     // the header explicitly requires the caller to discard them.
     return {};
@@ -360,7 +369,7 @@ int main(int argc, char** argv) {
                 _mm_setcsr(original); return 1;
             }
         _mm_setcsr(original);
-        std::printf("PASS seed=%llu generated_forests=%u evaluated_orderings=%u caller_modes=%u calls=%llu checked_nodes=%llu invalid_cases=7\n",
+        std::printf("PASS seed=%llu generated_forests=%u evaluated_orderings=%u caller_modes=%u calls=%llu checked_nodes=%llu invalid_cases=5 stale_roots=2\n",
             static_cast<unsigned long long>(seed), replay ? 0u : selected >= 0 ? 1u : 512u, forests,
             static_cast<unsigned>(modes.size()), static_cast<unsigned long long>(calls), static_cast<unsigned long long>(checked_nodes));
         return 0;

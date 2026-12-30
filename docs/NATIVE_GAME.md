@@ -504,7 +504,7 @@ recovery script and hashes are preserved outside latest-five run rotation.
 
 [`world_transforms.h`](../src/motorstorm/world_transforms.h) defines caller-owned host matrices, parent indices, root indices and dirty flags. [`world_transforms.cpp`](../src/motorstorm/world_transforms.cpp) evaluates the operation directly on x86, without guest registers, local-store access or instruction dispatch. Parents precede children. A root's translation is restored after the relative hierarchy composition. CPU-only translation scratch is outside this interface.
 
-Compile this operation separately with AVX2/FMA and strict floating-point behavior. Its paired fused products use toward-zero rounding and flush subnormal results. The complete caller MXCSR is restored on normal and exceptional exits. Parent/root ownership, non-finite inputs and arithmetic range violations throw. Callers must use pending host outputs and discard them on failure; the kernel does not provide a transaction over caller buffers. A production adapter must check host instruction support before entering this compiled operation.
+Compile this operation separately with AVX2/FMA and strict floating-point behavior. Its paired fused products use toward-zero rounding and flush subnormal results. The complete caller MXCSR is restored on normal and exceptional exits. Invalid parents, non-finite inputs and overflow throw. A stale root index is corrected in the pending host buffer only. Callers must discard pending outputs on failure. A production adapter must check host instruction support before entering this compiled operation.
 
 Run `python scripts/check_native_world_transforms.py` on an x86-64 AVX2/FMA host with a C++ compiler. Windows accepts `MV_CLANG`; other hosts accept `CXX`. The authored fixture checks independent rounding, fusion, rotation, translation, roots, dirty flags, rejected inputs and caller FP state. A deliberately wrong-rounding implementation must fail the independent product oracle. Build products remain under ignored `build/self-tests/`.
 
@@ -582,9 +582,13 @@ Measured result: none. No run yet.
 
 [`scene_hierarchy.cpp`](../src/motorstorm/scene_hierarchy.cpp) converts active, dirty hierarchy inputs into pending host buffers. It checks list/object/layout/data ownership and buffer overlaps before committing world matrices and dirty flags. Inactive, clean and empty work avoids unnecessary matrix access. Topology-dirty or unsupported numeric inputs visibly execute the retained original operation before any native guest writes. The adapter does not change root indices, CPU-only translation scratch, job markers or the original implementation flag. This synchronous game operation replaces its original submission and wait for supported work.
 
+Two states are supported and no longer fall back. The first is a result below the smallest normal number: an SPU gives +0 for it, and the native code with flush-to-zero and the sign of zero removed gives the same bits. Invalid results, division by zero and overflow still execute the original. The second is a root table that does not agree with the parents while the topology flag is clear, as after a part comes loose: the SPU job takes the root from the parents, so the native code does too, and the table in guest memory keeps its bytes.
+
+`MS_NATIVE_HIERARCHY=shadow` runs the original operation each time and compares its world matrices and dirty flags with the native ones. The original results stay in use. A difference prints `[native-world] SHADOW difference=N` (the first 32, then each 256th), and each 4096 hierarchies print the totals. When another thread wrote a local matrix between the native read and the job, the hierarchy counts as `inputs_moved` and not as a difference. A fallback prints `[native-world] ORIGINAL fallback=N` with its reason, the first 16 times and then each 256th time.
+
 The adapter moves each array between guest memory and host buffers as whole 4-byte words. The scalar form loads up to 8 words, swaps each word's bytes once, then stores the words in rising address order. The result is the same byte sequence as one `std::memcpy` call per word with a byte swap. The read of the five input arrays, the check that the guest inputs did not change, and the commit use the same word functions. On a host with AVX2 and FMA (`supports_native_world_transforms()`), a vector form swaps four words per instruction and leaves the last words to the scalar form. Other hosts use the scalar form. Source and destination are different memories (host buffer and guest VM), so they never overlap. `python scripts/check_native_scene.py` proves both forms with a fixture over 16400 cases (lengths 0 to 4096 in steps of 4, source and destination alignments 0 to 3): the copy equals the reference loop, and the compare reports equal words as equal and one changed word as different. The fixture places each buffer at the end of a mapped page and must reject seven broken forms: a missing byte swap, a wrong tail length and a read past the source in the scalar copy; a missing byte swap in the two vector copy steps; a blind compare in the scalar form and in the vector form. The budget report (`temp/framerate/out/budget_ride/report.md`, section 5.3) lists 1.33 ms of `memcpy` and 0.32 ms of adapter time per riding frame on the guest main thread. No frame time was measured for this change.
 
-[`native_cpu.cpp`](../src/motorstorm/native_cpu.cpp) is compiled without AVX flags and checks AVX2/FMA, XSAVE/OSXSAVE and enabled XMM/YMM OS state before entering the separately compiled kernel. Unsupported hosts retain original execution. `MS_NATIVE_HIERARCHY=0` selects that reference path in a bound build; `1` enables native work, which is the bound default. Native-operation counters and visible fallback records describe coverage; they are not FPS measurements.
+[`native_cpu.cpp`](../src/motorstorm/native_cpu.cpp) is compiled without AVX flags and checks AVX2/FMA, XSAVE/OSXSAVE and enabled XMM/YMM OS state before entering the separately compiled kernel. Unsupported hosts retain original execution. `MS_NATIVE_HIERARCHY=0` selects that reference path in a bound build; `1` enables native work, which is the bound default. `shadow` compares both. Native-operation counters and visible fallback records describe coverage; they are not FPS measurements.
 
 Run `python scripts/check_native_game_binding.py` and `python scripts/check_native_scene.py` for authored binding/transaction tests. They verify unchanged originals and direct/table callers, stable repeated preparation, wrong identities and junction rejection, native commits, whole-list fallback without partial writes, CPU/OS capability requirements, context/FP preservation, reference mode and the byte-swapping copy. A bad-commit mutant must fail the independently expected world result.
 
@@ -746,16 +750,17 @@ to the runtime and to each lifted unit.
 The call site computes `(page byte | ppu_fm_slow) & (read mask or write
 mask)`. A nonzero result sends the access to the out-of-line function.
 That function keeps each exact test: the bounds test with the width of
-the access, the ref-poll compare and `vm_cpu_read_sync` for a read of a
-marked page.
+the access, the ref-poll compare, and for an access of a marked page
+`vm_cpu_read_sync` (a read) or `vm_cpu_write_sync` (a store).
 
 `ppu_fm_arm` fills the page byte at boot. It flags each page that is not
 entirely inside `ppu_vm_size`, and the page before the end. The read sync
 and the alias table are the two writers at run time.
 `vm_read_sync_mark_range` calls the hook
 `ppu_fm_mark_sync` after its marks and after its flag. The hook sets
-`PPU_FM_K_READ | PPU_FM_K_SYNC` on the pages of its range and
-`PPU_FM_K_READ` on the page before the range. Each writer changes the
+`PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC` on the pages of its range
+and `PPU_FM_K_READ | PPU_FM_K_WRITE` on the page before the range. Each
+writer changes the
 byte with one atomic operation.
 
 Move 2 puts the answer of the alias window into the page byte. The bit

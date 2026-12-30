@@ -37,6 +37,23 @@ def arena_seam(backend):
             '{ return vp_upload_allocate(NULL, bytes, b); }']
 
 
+def worker_seam(backend):
+    """The vertex helper thread has its own check (check_rsx_vertex_worker.py); here each draw is converted at once."""
+    if 'vertex_worker_slot(' not in backend:
+        return []
+    return ['typedef struct { rsx_vertex_fetch_plan plan; u32 first, count, nslots; int quads; '
+            'rsx_vertex_value* out; } VertexJob;\n'
+            'static VertexJob* vertex_worker_slot(u32 vertices) { (void)vertices; return NULL; }\n'
+            'static void vertex_worker_push(VertexJob* job) { (void)job; }']
+
+
+def drain_seam(backend):
+    """vc_join_run waits for the helper; no job is ever queued here."""
+    if 'vertex_worker_drain(VW_READ)' not in backend:
+        return []
+    return ['enum { VW_READ = 6 };\nstatic void vertex_worker_drain(int site) { (void)site; }']
+
+
 def unit(backend, baseline=None):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -47,6 +64,7 @@ def unit(backend, baseline=None):
     profile_start = backend.index('/* RSX_VERTEX_PROFILE=1:')
     profile = backend[profile_start:backend.index('static void rsx_vertex_profile_finish(', profile_start)]
     parts += [profile, 'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;']
+    parts += drain_seam(backend)
     signatures = ['static void vp_upload_reserve_bytes(', 'static void vp_upload_reserve(',
                   'static void vp_vs_unref(', 'static void vp_layout_begin(',
                   'static u32 rsx_record_color_masks(', 'static u32 rsx_cull_key(',
@@ -69,13 +87,35 @@ def unit(backend, baseline=None):
     return '\n\n'.join(parts)
 
 
+# Broken versions of deform_brush_get: the name, the text, the changed text, and the line of the brush cases that it has to fail with.
 BRUSH_MUTANTS = [
-    ('if (at->bytes && at->key == key) {', 'if (i == 0 && at->bytes && at->key == key) {'),
-    ('if (at->used < b->used) b = at;', 'if (at->used > b->used) b = at;'),
-    ('if (!held || b->frame != frame) {', 'if (!held) {'),
-    ('b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)', 'b->raw_bytes != raw_bytes'),
-    ('memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, raw_bytes - 1)'),
-    ('    b->used = ++s_deform_brush_draws;\n', ''),
+    ('guest bytes never compared', 'if (!held || b->frame != frame) {', 'if (!held) {',
+     'the second track is stamped with the brush of the first'),
+    ('the result of the comparison is not used', 'b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)',
+     'b->raw_bytes != raw_bytes', 'the second track is stamped with the brush of the first'),
+    ('compared at each use', 'if (!held || b->frame != frame) {', 'if (1) {',
+     'not one comparison in each later frame'),
+    ('frame not noted after the comparison', '        b->frame = frame;\n', '',
+     'not one comparison in each later frame'),
+    ('the frame count is the note', 'const u64 key = deform_brush_key(t), frame = s_deform_batch;',
+     'const u64 key = deform_brush_key(t), frame = s_d3d.frame_count;',
+     'the first use in the next batch does not compare when the frame count repeats'),
+    ('decoded in each frame', 'if (!held || b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)) {', 'if (1) {',
+     'the same bytes are decoded again'),
+    ('comparison without the row pitch', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, texels)',
+     'the last row of a brush with a pitch is not compared'),
+    ('the last byte is not compared', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, raw_bytes - 1u)',
+     'bytes that arrive late are missed'),
+    ('last row read to its full pitch', '(size_t)layout.row_bytes * (height - 1u) + width;', '(size_t)layout.row_bytes * height;',
+     'the bytes behind the last texel count'),
+    ('only the first slot is searched', 'if (at->bytes && at->key == key) {', 'if (i == 0 && at->bytes && at->key == key) {',
+     'the same bytes are decoded again'),
+    ('the brush used last goes', 'if (at->used < b->used) b = at;', 'if (at->used > b->used) b = at;',
+     'a held brush is decoded again'),
+    ('the use is never noted', '    b->used = ++s_deform_brush_draws;\n', '',
+     'a held brush is decoded again'),
+    ('the use is noted only at a new brush', 'b->used = ++s_deform_brush_draws;', 'if (!held) b->used = ++s_deform_brush_draws;',
+     'a brush in use lost its slot'),
 ]
 
 
@@ -106,8 +146,13 @@ def deform_unit(backend, deform):
         function(deform, 'static u32 deform_guest_index('),
         deform_paint_sec,
         function(deform, 'static void rsx_deform_capture('),
+        '/* The shadow comparison (section C) is not in this unit. */\n'
+        'static void deform_shadow_compare(RsxDeformSurface* s) { (void)s; }',
+        function(deform, 'static void rsx_deform_batch_end(void)'),
         profile,
         'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
+        *drain_seam(backend),
+        *worker_seam(backend),
         *[function(backend, sig) for sig in vc_helpers],
         backend[decl_start:decl_end],
         *arena_seam(backend),
@@ -219,18 +264,17 @@ def main():
         print('FAIL deform-continuation', deform_row['stdout'], deform_row['stderr'])
     else:
         print(deform_row['stdout'].strip())
-    # Each mutant of the brush cache must fail the brush cases.
     report['brush_mutants'] = []
-    for index, (old, new) in enumerate(BRUSH_MUTANTS):
+    for index, (name, old, new, reason) in enumerate(BRUSH_MUTANTS):
         if deform_src.count(old) != 1:
-            raise SystemExit(f'brush mutant {index}: the text is not in the source once: {old}')
-        mutant_exe = build(f'deform-brush-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
-                           extra_sources=(VIDEO / 'rsx_texture_layout.c',))
-        row = run(mutant_exe, [])
-        report['brush_mutants'].append({'old': old, 'new': new, **row})
-        if not row['returncode'] or 'FAIL brush cache' not in row['stderr']:
-            raise SystemExit(f'brush mutant {index} passed the brush cases: {old} -> {new}')
-    print(f'PASS: {len(BRUSH_MUTANTS)} brush cache mutants rejected')
+            raise SystemExit(f'broken brush version "{name}": its text is not in the source once')
+        mutant = build(f'deform-brush-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
+                       extra_sources=(VIDEO / 'rsx_texture_layout.c',))
+        row = run(mutant, [])
+        report['brush_mutants'].append({'name': name, 'reason': reason, **row})
+        if not row['returncode'] or f'FAIL brush: {reason}\n' not in row['stderr']:
+            raise SystemExit(f'broken brush version "{name}" does not fail with: {reason}')
+    print(f'PASS: {len(BRUSH_MUTANTS)} broken brush versions rejected, each with the line that names its fault')
     if args.baseline:
         baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
         report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()
