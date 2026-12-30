@@ -28,6 +28,7 @@ u32 rsx_find_vram_upload(u32 offset) { (void)offset; return 0; }
 void rsx_reset_upload_claims(void) {}
 void ps3_ms(const char* key) { (void)key; }
 void vm_read_sync_set_handler(vm_read_sync_handler handler, void* opaque) { (void)handler; (void)opaque; }
+void vm_write_sync_set_handler(vm_read_sync_handler handler, void* opaque) { (void)handler; (void)opaque; }
 int vm_read_sync_mark_range(uint32_t address, uint64_t bytes) { (void)address; (void)bytes; return 0; }
 int vm_read_sync_mark_edge(unsigned first_page) { (void)first_page; return 0; }
 void vm_read_snapshot_set_handler(vm_read_snapshot_handler handler, void* opaque) { (void)handler; (void)opaque; }
