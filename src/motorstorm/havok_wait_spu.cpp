@@ -29,7 +29,7 @@ std::uint32_t guest_be32(std::uint32_t address) {
 // store; the word at r80 + 4 is the guest address of the counter. The last round alone leaves the registers and
 // the frame as 1000 rounds do.
 void motorstorm_havok_spu_delay(spu_context* ctx) {
-    if (havok_wait::enabled && ctx->gpr[6]._u32[0] == 0 && ctx->gpr[7]._u32[0] == 1000) {
+    if (havok_wait::enabled() && ctx->gpr[6]._u32[0] == 0 && ctx->gpr[7]._u32[0] == 1000) {
         havok_wait::wait_counter(local_be32(ctx, ctx->gpr[80]._u32[0] + 4));
         for (unsigned i = 0; i < 4; ++i) ctx->gpr[6]._u32[i] = 999;
     }
@@ -41,14 +41,14 @@ void motorstorm_havok_spu_delay(spu_context* ctx) {
 void motorstorm_havok_spu_release(spu_context* ctx) {
     const std::uint32_t counter = ctx->gpr[7]._u32[0] | (ctx->gpr[3]._u32[0] & 124u);
     game_original_havok_spu_release(ctx);
-    if (havok_wait::enabled) havok_wait::released(counter, 1);
+    if (havok_wait::enabled()) havok_wait::released(counter, 1);
 }
 
 // 0xAFD8 waits until the ticket that is served (the halfword at the mutex) is the own ticket, the low halfword of
 // r8. r3 is the guest address of the line, r6 the mutex in the local copy. The guest code reads the line again
 // afterwards, so an early end of the wait here is safe.
 void motorstorm_havok_spu_ticket(spu_context* ctx) {
-    if (havok_wait::enabled) {
+    if (havok_wait::enabled()) {
         const std::uint32_t mutex = (ctx->gpr[3]._u32[0] & ~127u) | (ctx->gpr[6]._u32[0] & 124u);
         const std::uint32_t ticket = ctx->gpr[8]._u32[0] & 0xFFFFu;
         havok_wait::pause_until([&] { return guest_be32(mutex) >> 16 == ticket; });

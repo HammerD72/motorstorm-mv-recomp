@@ -20,10 +20,14 @@ void game_original_havok_semaphore_release(ppu_context*);
 extern "C" std::uint32_t sysmem_spu_alias_fixup(std::uint32_t);
 
 namespace havok_wait {
-const bool enabled = [] {
-    const char* const text = std::getenv("MS_HAVOK_WAIT");
-    return text && text[0] == '1' && !text[1];
-}();
+// At the first wait and not at the start of the process: main() can set switches first.
+bool enabled() {
+    static const bool on = [] {
+        const char* const text = std::getenv("MS_HAVOK_WAIT");
+        return text && text[0] == '1' && !text[1];
+    }();
+    return on;
+}
 
 namespace {
 // How many threads sleep, by the line of their counter. It is only a filter: a release with
@@ -70,7 +74,7 @@ void released(std::uint32_t counter, int count) {
 // counter. It takes one count, or waits until there is one. The registers are those that the attempt of the
 // guest leaves when it succeeds; ctr and the word below the stack pointer, which only its delay changes, are dead.
 void motorstorm_havok_semaphore_acquire(ppu_context* context) {
-    if (!havok_wait::enabled) { game_original_havok_semaphore_acquire(context); return; }
+    if (!havok_wait::enabled()) { game_original_havok_semaphore_acquire(context); return; }
     const std::uint32_t counter = vm_read32(static_cast<std::uint32_t>(context->gpr[3]) + 4);
     for (;;) {
         const std::uint32_t value = vm_read32(counter);
@@ -91,7 +95,7 @@ void motorstorm_havok_semaphore_acquire(ppu_context* context) {
 // Guest function hkSemaphoreBusyWait::release(int) 0xB159D4: r3 = this, r4 = counts. SPU tasks and PPU
 // workers wait on semaphores of the same kind, so each release looks for sleepers of both.
 void motorstorm_havok_semaphore_release(ppu_context* context) {
-    if (!havok_wait::enabled) { game_original_havok_semaphore_release(context); return; }
+    if (!havok_wait::enabled()) { game_original_havok_semaphore_release(context); return; }
     const std::uint32_t counter = vm_read32(static_cast<std::uint32_t>(context->gpr[3]) + 4);
     const int count = static_cast<std::int32_t>(context->gpr[4]);
     game_original_havok_semaphore_release(context);
