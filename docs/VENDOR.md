@@ -6538,7 +6538,16 @@ Unset or `1`: the render thread alone, as before. The bytes are the same.
 Log: `[RTFILL] 0x00A80500 4096x4096 fmt=0x09: 1.60 ms on 4 threads` for each such
 fill. Check: `python scripts/check_rsx_surface_upload.py` compares both ways byte
 by byte in 30 sizes with 1 to 8 threads, and eight broken versions must fail.
-Not in the fork yet.
+
+The fork `robbe1912/ps3recomp` carries the two vendor files on branch
+`review/ready93-lead`. Commit
+`4474d4166d6ef76f51919e6ed82dabce0848f0a7` holds
+`libs/video/rsx_d3d12_backend.c` with the blob id
+`5a6fce3ce68813a281af65da16997338662530e8` and `libs/video/rsx_rt_fill.h` with
+the blob id `9f8c314887c73b912282dcb89770aa30685f8442`, equal to the blobs of
+the game files on this branch. In a clone of the fork,
+`git log --all --find-object=5a6fce3ce68813a281af65da16997338662530e8` finds the
+commit.
 
 ## Render target feedback snapshot (#472)
 
