@@ -290,6 +290,22 @@ PCM_CUBIC = Contract(PRODUCTION.elf_sha256,
     context='spu_context', directory='spu/spu_0000_at_00EDE500',
     matcher='game_pcm_cubic_code_matches',
     windows=((0xee535c, 0x9d5c, 1140), (0xeeafc0, 0xf9c0, 368)))
+# The two Fourier transforms of the same program (src/motorstorm/mixer_transform.cpp). The windows
+# hold the code of both and their constants, so one matcher serves the two entries.
+MIXER_FORWARD = Contract(PRODUCTION.elf_sha256,
+    '9e5466e0f65113ff1b1038aa8ba36fa18c4929506aa5c40da505eae193ac091e',
+    'spu_0000_at_00EDE500_spu_func_00006E40',
+    'game_original_mixer_forward', 'motorstorm_mixer_forward',
+    context='spu_context', directory='spu/spu_0000_at_00EDE500',
+    matcher='game_mixer_transform_code_matches',
+    windows=((0xee05f0, 0x4ff0, 0x180), (0xee1518, 0x5f18, 0x1110), (0xeea6a0, 0xf0a0, 0x110)))
+MIXER_INVERSE = Contract(PRODUCTION.elf_sha256,
+    '48e63e4d3fd744d30e6081e31a0776d5aca7dbd5b8baa7a5fd3ca73c37cc7f0f',
+    'spu_0000_at_00EDE500_spu_func_00006450',
+    'game_original_mixer_inverse', 'motorstorm_mixer_inverse',
+    context='spu_context', directory='spu/spu_0000_at_00EDE500')
+# What --pcm-cubic binds: the native work of the sound mixer.
+MIXER = (PCM_CUBIC, MIXER_FORWARD, MIXER_INVERSE)
 # Particle ports of SPU image 213 (jobmod_556b30b5e654_e12e20).
 PARTICLE_RANDOM = Contract(PRODUCTION.elf_sha256,
     '84dc7ff8a5a43c9eafed59de63a9e0a61a96fab485ec6a054b7159d0811e99aa',
@@ -567,7 +583,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, *MIXER, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
@@ -748,7 +764,8 @@ def main():
     parser.add_argument('--job-wait', action='store_true')
     parser.add_argument('--visibility', action='store_true')
     parser.add_argument('--visibility-batch', action='store_true')
-    parser.add_argument('--pcm-cubic', action='store_true')
+    parser.add_argument('--pcm-cubic', action='store_true',
+                        help='Bind the resampler and the Fourier transforms of the sound mixer')
     parser.add_argument('--depth-observer', action='store_true')
     parser.add_argument('--menu-boot', action='store_true')
     parser.add_argument('--frame-time', action='store_true',
@@ -776,7 +793,7 @@ def main():
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
-    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
+    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + (list(MIXER) if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
