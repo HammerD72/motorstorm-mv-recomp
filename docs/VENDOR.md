@@ -7294,9 +7294,9 @@ next start reads them.
 ### Half registers keep their extra bits (RSX_FP_HALF_ROUND=0)
 
 Game source commit: this branch. Each write to a half register of a fragment
-program rounds to 16 bits with `f16tof32(f32tof16(x))`. The two conversions are
-a third to a half of the instructions of a material program of the race, and a
-host has no cheaper way to write them.
+program rounds to 16 bits with `f16tof32(f32tof16(x))`. In the 230 programs of
+the scene on the disc the two conversions are 48 % of all operations, counted for
+each lane, and a host has no cheaper way to write them.
 
 `rsx_fp_decompiler.c`:
 

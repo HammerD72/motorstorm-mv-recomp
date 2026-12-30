@@ -2148,10 +2148,11 @@ Game-free coverage:
 
 `--rsx-switch RSX_FP_HALF_ROUND=0` keeps the extra bits of half registers. A
 fragment program of the PS3 has registers of 16 bits, and the translated program
-rounds each value that it writes to one: `f16tof32(f32tof16(x))`. A material
-program of the race has 50 to 200 of these pairs, a third to a half of all its
-instructions. With 0 a value keeps its 32 bits in the register, and it is rounded
-only where the picture can depend on it:
+rounds each value that it writes to one: `f16tof32(f32tof16(x))`. In the 230
+programs of the scene on the disc these conversions are 48 % of all operations,
+counted for each lane in the output of FXC. With 0 the programs have 35 % fewer
+instructions: a value keeps its 32 bits in the register, and it is rounded only
+where the picture can depend on it:
 
 - where a small difference becomes a large one: a comparison, a fraction, a
   floor, a packed word, a condition code;
