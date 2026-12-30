@@ -6852,6 +6852,19 @@ TRIANGLES continuation.
 headless with the switch off and on, with and without the vertex cache, and
 compares the pixels. It rejects 5 mutants.
 
+Vendor blob of this tree: `rsx_d3d12_backend.c`
+`674010d4898084223fe402e719237bf5ac39b73c`. Fork branch
+`review/ready93-lead`, commit
+`b293b86a4ff580bd18032131937dd3a07c57918e` holds it. The strip block stands
+below `record_tex_copy`: the fixtures of two checks extract the backend from
+the strip comment and stub that function. A strip record prints
+`[rsx-strip] records=<n> vertices=<n>` at the first strip record and then
+every 65536.
+
+Steam Deck (29 December, 5 adjacent pairs, main before the draw merge): mean
+FPS 26.33 off against 25.60 on, paired -0.72 FPS (95 % -1.94 to +0.50), p99
++23.0 ms. No gain: the switch stays off by default.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
