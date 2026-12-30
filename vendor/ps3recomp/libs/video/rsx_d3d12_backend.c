@@ -8129,11 +8129,12 @@ static void shader_prepare_draw(D3D12DrawRecord* dr,int use_pool)
     }
 }
 
+/* `atlas`: whether the batch of the draw had the legacy atlas when it was
+ * closed. The next batch can bind another texture while this one is replayed. */
 static ID3D12PipelineState* vp_select_draw_pso(const D3D12DrawRecord* dr,
-                                               ID3D12PipelineState* compiled)
+                                               ID3D12PipelineState* compiled, int atlas)
 {
-    return rsx_d3d12_fallback_select(compiled,
-        rsx_atlas_present(s_d3d.tex_ready, s_d3d.tex_skipped), dr->depth_slot != 0,
+    return rsx_d3d12_fallback_select(compiled, atlas, dr->depth_slot != 0,
         s_d3d.pipeline_state_vp, s_d3d.pipeline_state_vp_color,
         s_d3d.pipeline_state_vp_no_depth, s_d3d.pipeline_state_vp_color_no_depth);
 }
@@ -8217,6 +8218,7 @@ typedef struct {
     u32 count, fi;
     D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle;
     int helper;
+    int atlas;   /* rsx_atlas_present at the hand-over: a bind of the next batch changes its inputs */
 } replay_batch;
 /* What the third part needs from the first. */
 static struct {
@@ -8229,6 +8231,8 @@ static void replay_vp_pass(const replay_batch* B);
 enum { REPLAY_IDLE, REPLAY_RUNNING, REPLAY_DONE };
 static struct {
     _Atomic int state;
+    _Atomic int stop;  /* the helper ends at the next `go` */
+    int on;            /* 0: RSX_REPLAY_THREAD is not read yet, 1: the helper runs, -1: no helper */
     HANDLE thread, go, done;
     DWORD id, owner;   /* the helper, and the render thread that hands batches over */
     replay_batch batch;
@@ -8240,6 +8244,7 @@ static DWORD WINAPI replay_main(LPVOID unused)
     extern void* cellGcm_fifo_kick_event(void);
     for (;;) {
         if (WaitForSingleObject(s_replay.go, INFINITE) != WAIT_OBJECT_0) abort();
+        if (atomic_load_explicit(&s_replay.stop, memory_order_acquire)) return 0;
         replay_vp_pass(&s_replay.batch);
         atomic_store_explicit(&s_replay.state, REPLAY_DONE, memory_order_release);
         SetEvent(s_replay.done);
@@ -8276,6 +8281,22 @@ static void replay_join(void)
     }
     replay_end();
 }
+/* The end of the helper, and of its events. No batch is with it: the shutdown
+ * joins first, and a start that failed never had one. A later start of the
+ * backend can have a new helper. */
+static void replay_stop(void)
+{
+    if (s_replay.thread) {
+        atomic_store_explicit(&s_replay.stop, 1, memory_order_release);
+        if (!SetEvent(s_replay.go) || WaitForSingleObject(s_replay.thread, INFINITE) != WAIT_OBJECT_0) abort();
+        CloseHandle(s_replay.thread);
+    }
+    if (s_replay.go) CloseHandle(s_replay.go);
+    if (s_replay.done) CloseHandle(s_replay.done);
+    s_replay.thread = s_replay.go = s_replay.done = NULL;
+    atomic_store_explicit(&s_replay.stop, 0, memory_order_relaxed);
+    s_replay.on = 0;
+}
 /* At a draw boundary or a message pump. Another thread leaves the batch alone. */
 static void replay_poll(int wanted)
 {
@@ -8303,29 +8324,29 @@ static void replay_report(void)
 }
 static int replay_on(void)
 {
-    static int on = -1;
-    if (on >= 0) return on;
+    if (s_replay.on) return s_replay.on > 0;
+    s_replay.on = -1;
     const char* e = rsx_env_once("RSX_REPLAY_THREAD");
-    on = e && e[0] == '1' && !e[1];
-    if (!on) return 0;
+    if (!(e && e[0] == '1' && !e[1])) return 0;
     static const char* const inline_only[] = {"RTT_SAVERT", "RSX_CAP_ARM_FILE", "VP_PROBE", "VP_SUBMIT", "DRAWARGS",
         "D3D12_IQ", "VP_TESTTRI", "RT_CLEARDBG", "RT_REBIND", "RSX_DRAW_CSV"};
     for (unsigned i = 0; i < sizeof inline_only / sizeof inline_only[0]; i++)
-        if (getenv(inline_only[i])) { fprintf(stderr, "[REPLAY] off: %s is set\n", inline_only[i]); return on = 0; }
+        if (getenv(inline_only[i])) { fprintf(stderr, "[REPLAY] off: %s is set\n", inline_only[i]); return 0; }
     if (!replay_capture_ok(getenv("RSX_CAP"), getenv("RSX_CAP_BACKBUFFER_ONLY"), getenv("RSX_CAP_PAD_MASK"))) {
         fprintf(stderr, "[REPLAY] off: RSX_CAP takes whole captures (RSX_CAP_BACKBUFFER_ONLY=1 without RSX_CAP_PAD_MASK does not)\n");
-        return on = 0;
+        return 0;
     }
     if (!batch_ring_on() || gpu_scale_on() || perf_on() || phase_on() || phase_draw_csv_on()) {
         fprintf(stderr, "[REPLAY] off: it needs RSX_BATCHES_IN_FLIGHT above 1 and no draw statistics\n");
-        return on = 0;
+        return 0;
     }
     s_replay.go = CreateEventA(NULL, FALSE, FALSE, NULL);
     s_replay.done = CreateEventA(NULL, FALSE, FALSE, NULL);
     if (s_replay.go && s_replay.done) s_replay.thread = CreateThread(NULL, 0, replay_main, NULL, 0, &s_replay.id);
-    if (!s_replay.thread) { fprintf(stderr, "[REPLAY] off: no thread\n"); return on = 0; }
+    if (!s_replay.thread) { fprintf(stderr, "[REPLAY] off: no thread\n"); replay_stop(); s_replay.on = -1; return 0; }
     SetThreadPriority(s_replay.thread, GetThreadPriority(GetCurrentThread()));
     fprintf(stderr, "[REPLAY] on\n");
+    s_replay.on = 1;
     return 1;
 }
 /* 1 when the helper may record this batch. */
@@ -9410,7 +9431,8 @@ static void render_frame(void)
     const int helper = replay_take();
     s_rf.fi = fi; s_rf.helper = helper; s_rf.present = s_present_this_frame; s_rf.gscale = gscale;
     s_rf.rf0 = _rf0; s_rf.ph0 = ph0; s_rf.rtv_handle = rtv_handle;
-    const replay_batch batch = {s_d3d.draws, s_d3d.draw_count, fi, rtv_handle, helper};
+    const replay_batch batch = {s_d3d.draws, s_d3d.draw_count, fi, rtv_handle, helper,
+                                rsx_atlas_present(s_d3d.tex_ready, s_d3d.tex_skipped)};
     if (helper) replay_start(&batch); else replay_vp_pass(&batch);
     s_rf.ph_replay_end = phase_on() ? perf_now() : 0.0;
     if (phase_on()) s_phase.replay = s_rf.ph_replay_end - ph_replay;
@@ -9544,7 +9566,7 @@ static void replay_vp_pass(const replay_batch* B)
         /* Textured geometry (dbgfont atlas) uses the sampling PS; untextured 3D
          * (vkcube) uses the colour-only PS. Fall back to whichever exists. */
         ID3D12PipelineState* vpso =
-            (rsx_atlas_present(s_d3d.tex_ready, s_d3d.tex_skipped) && s_d3d.pipeline_state_vp)
+            (B->atlas && s_d3d.pipeline_state_vp)
                 ? s_d3d.pipeline_state_vp : s_d3d.pipeline_state_vp_color;
         if (!vpso) vpso = s_d3d.pipeline_state_vp;
         { static int cap = -1, n = 0;
@@ -9810,7 +9832,7 @@ static void replay_vp_pass(const replay_batch* B)
                     }
                     if (phase_on()) s_phase.pso += perf_now() - ph_pso;
                 }
-                ID3D12PipelineState* next_pso = vp_select_draw_pso(dr, dpso);
+                ID3D12PipelineState* next_pso = vp_select_draw_pso(dr, dpso, B->atlas);
                 if (!next_pso) {
                     fprintf(stderr, "[D3D12] No compatible VP fallback pipeline (depth=%u)\n", dr->depth_slot);
                     abort();
@@ -13210,6 +13232,7 @@ void rsx_d3d12_backend_shutdown(void)
     if (!s_d3d.initialized) return;
     replay_join();
     if (s_replay.handed) replay_report();
+    replay_stop();
     cellGcm_set_drain_boundary(NULL,NULL);
     cpu_surface_shutdown();
     if (s_d3d.cmd_queue && s_d3d.fence && s_d3d.fence_event) wait_for_gpu_required();

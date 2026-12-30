@@ -7708,6 +7708,9 @@ The rules:
 - The helper takes a batch only when part 1 resolved a pipeline for each draw.
   It compiles nothing, evicts nothing and reads no guest memory. Batches of
   fewer than 64 records stay inline, because a wake costs about as much.
+- What the next batch changes goes with the hand-over: `replay_batch` holds
+  whether the legacy atlas was there (`atlas`), because a bind of the next batch
+  can end that while the helper selects its pipelines.
 - The write counters of the surfaces move before the helper starts, so only
   the render thread publishes them to the client threads. The cube copies
   compare a counter of their own (`replay_writes`), which moves in draw order.
@@ -7727,10 +7730,15 @@ The rules:
 The log has `[REPLAY] on` and, every 500 batches and at the shutdown, the counts
 of handed-over and inline batches and the time that joins waited.
 
+`rsx_d3d12_backend_shutdown` joins the last batch and then ends the helper
+(`replay_stop`): an end signal, a wait for the thread, and the handles of the
+thread and of its two events. A start that fails closes the events too.
+
 `scripts/check_rsx_replay_thread.py --mutants` runs the pending list against a
 model with random draws, reads and hand-overs, checks that each path that
-needs the batch submitted joins first and that a capture is a step of part 3,
-and rejects 35 broken versions.
+needs the batch submitted joins first and that a capture is a step of part 3.
+It also runs the helper itself: hand-overs, the end at a shutdown, a second start
+and a start that fails. 49 broken versions fail.
 
 ## Wake the FIFO walker at frame submit (#571)
 
