@@ -303,6 +303,8 @@ jobs:
         run: python scripts/check_rsx_working_sets.py
       - name: Guest sampler tables, checked retirement and compiled-PS mask
         run: python scripts/check_rsx_sampler_tables.py
+      - name: A draw record copies the vertex constants that its program reads
+        run: python scripts/check_rsx_vp_const_list.py
       - name: Per-draw sampler-table hash and render-target index
         run: python scripts/check_rsx_render_lookups.py
       - name: The 2026 Steam Controller as the pad of port 0
@@ -557,6 +559,8 @@ jobs:
         run: python scripts/check_rsx_working_sets.py
       - name: Guest sampler tables, checked retirement and compiled-PS mask
         run: python scripts/check_rsx_sampler_tables.py
+      - name: A draw record copies the vertex constants that its program reads
+        run: python scripts/check_rsx_vp_const_list.py
       - name: Per-draw sampler-table hash and render-target index
         run: python scripts/check_rsx_render_lookups.py
       - name: The 2026 Steam Controller as the pad of port 0

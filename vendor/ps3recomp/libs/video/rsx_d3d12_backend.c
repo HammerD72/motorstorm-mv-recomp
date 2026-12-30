@@ -33,6 +33,7 @@
 #include "rsx_capture_event.h"
 #include "rsx_texture_capture.h"
 #include "rsx_env_once.h"   /* read-once debug switches on hot paths */
+#include "rsx_vp_const_list.h"  /* RSX_VP_CONST_LIST: the constants that a vertex program reads */
 #include "rsx_retire_stats.h"   /* RSX_RETIRE_STATS=1: submission reasons per batch */
 #include "rsx_texture_watch.h"   /* RSX_TEX_WATCH: skip re-hashing unwritten held textures */
 #include "rsx_record_capacity.h"   /* RSX_DRAWS=<n>: records per batch before a capacity drain */
@@ -395,6 +396,18 @@ typedef struct {
  * Sixteen slots thrashed every frame and the memmove eviction shifted every
  * slot under recorded draws (wrong vertex program; PSO_MISS vs_idx/vs_hash). */
 #define VP_VS_CACHE RSX_DRAWS_LIMIT
+/* RSX_VP_CONST_LIST: the constant registers that the program of each slot
+ * reads. The list has those of the primary program too, because the fallback
+ * pipelines use that one with the constants of any record. The primary program
+ * can be compiled later, so the list is made at its first use. */
+_Static_assert(RSX_CONST_BANK == RSX_MAX_VERTEX_CONSTANTS, "the list covers the bank");
+typedef struct { rsx_const_marks marks; u8 indexed, made; rsx_const_list list; } VPConstUse;
+static VPConstUse s_vp_const_use[VP_VS_CACHE], s_vp_const_primary;
+static void vp_const_use_set(VPConstUse* use, const char* hlsl)
+{
+    use->indexed = (u8)!rsx_const_marks_of(hlsl, &use->marks);
+    use->made = 0;
+}
 
 /* Compiled guest-FP pipeline cache: decompiled VS (by cache slot) + decompiled
  * PS (fragment ucode at fp_addr). */
@@ -3250,6 +3263,7 @@ static void compile_vp(void)
      * have c[0..3] stomped nor the viewport z-lane overridden. */
     s_d3d.vp_uses_c03 = (strstr(hlsl, "vp_c[0]") || strstr(hlsl, "vp_c[1]") ||
                          strstr(hlsl, "vp_c[2]") || strstr(hlsl, "vp_c[3]")) ? 1 : 0;
+    vp_const_use_set(&s_vp_const_primary, hlsl);
     if (ni <= 0) { printf("[VP] decompile failed (%d)\n", ni); s_d3d.vp_compiled_bytes = st->vp_ucode_bytes; return; }
     if (rsx_env_once("VP_DUMP")) {
         FILE* vf = fopen("vp_dump.hlsl", "w");
@@ -3610,6 +3624,7 @@ static int vp_get_vs(const rsx_state* st)
     s_d3d.vp_vs[slot].uses_c03 =
         (strstr(hlsl, "vp_c[0]") || strstr(hlsl, "vp_c[1]") ||
          strstr(hlsl, "vp_c[2]") || strstr(hlsl, "vp_c[3]")) ? 1 : 0;
+    vp_const_use_set(&s_vp_const_use[slot], hlsl);
     s_d3d.vp_vs[slot].input_mask = rsx_vp_layout_mask(input_mask);
     s_d3d.vp_vs[slot].refs = 1;
     s_d3d.vp_vs[slot].last_frame = s_d3d.frame_count;
@@ -6035,13 +6050,68 @@ static void vp_serve_pso_consts(u32 slot, D3D12DrawRecord* dr, u32 pso_n)
 #include "rsx_d3d12_sampler_tables.inc"
 #include "rsx_d3d12_native_depth.inc"
 
+/* RSX_VP_CONST_LIST: the vertex constants of a record.
+ * 0 (default): a new record copies the bank up to the last register that the
+ *    title has written, and the compare with the record before looks at each
+ *    register written since then.
+ * 1: both look at the registers that the vertex program reads, and at no other
+ *    (rsx_vp_const_list.h). The other registers of a slot have old bytes. No
+ *    draw reads them: only a draw with the same program uses the slot again.
+ *    A program with an address register uses the whole bank as before.
+ * 2: works as 0 and makes both compares. old_only counts the records that the
+ *    old compare calls equal and the new one does not. It must stay 0.
+ * One [VPCONST] line each 600 batches. The switches of the list below read or
+ * write whole slots, so the mode is 0 with one of them. A capture (RSX_CAP)
+ * lists whole slots too: with mode 1 it can show old bytes in registers that
+ * the program does not read. */
+static int vp_const_list_mode(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        static const char* const whole_slots[] = {"VP_MVP", "RSX_DBG_CB", "RSX_PHASE_GPU_DRAWS", "RSX_VP_RAW", "DBG_ZOOM", "VP_FIXPROJ", "FP_PICK"};
+        const char* e = rsx_env_once("RSX_VP_CONST_LIST");
+        int mode = e && (e[0] == '1' || e[0] == '2') && !e[1] ? e[0] - '0' : 0;
+        for (unsigned i = 0; mode && i < sizeof whole_slots / sizeof whole_slots[0]; i++) {
+            const char* other = getenv(whole_slots[i]);
+            if (other && strcmp(other, "0")) { fprintf(stderr, "[VPCONST] off: %s is set\n", whole_slots[i]); mode = 0; }
+        }
+        if (mode) fprintf(stderr, "[VPCONST] mode %d\n", mode);
+        v = mode;
+    }
+    return v;
+}
+/* The list for a record with the program of vs_idx. NULL: the whole bank. */
+static const rsx_const_list* vp_const_list(int vs_idx)
+{
+    if (!s_d3d.vp_ready || vs_idx < 0 || vs_idx >= s_d3d.vp_vs_n) return NULL;
+    VPConstUse* use = &s_vp_const_use[vs_idx];
+    if (!use->made) {
+        rsx_const_list_make(&use->list, &use->marks, &s_vp_const_primary.marks);
+        if (use->indexed || s_vp_const_primary.indexed) use->list.whole = 1;
+        use->made = 1;
+    }
+    return use->list.whole ? NULL : &use->list;
+}
+/* The registers of the list as the slot of the last new record has them.
+ * vs_idx is the program of that record, or -1 when the slot has other bytes. */
+static struct { int vs_idx; float value[RSX_CONST_MOST][4]; } s_cb_list = {-1, {{0}}};
+static struct { u64 records, listed, registers, old_only, list_only; u32 batches; } s_vp_const;
+static void vp_const_list_batch(void)
+{
+    if (!vp_const_list_mode() || ++s_vp_const.batches % 600u) return;
+    fprintf(stderr, "[VPCONST] mode=%d batches=%u new_slots=%llu listed=%llu registers=%llu bytes_a_batch=%llu old_only=%llu list_only=%llu\n",
+            vp_const_list_mode(), s_vp_const.batches, (unsigned long long)s_vp_const.records, (unsigned long long)s_vp_const.listed,
+            (unsigned long long)s_vp_const.registers, (unsigned long long)(s_vp_const.registers * 16u / s_vp_const.batches),
+            (unsigned long long)s_vp_const.old_only, (unsigned long long)s_vp_const.list_only);
+}
+
 static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
 {
     guest_sampler_record(dr);
     native_depth_clear(dr);
     const rsx_state* st = s_d3d.current_rsx_state;
+    s_cb_list.vs_idx = -1;
     if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
-    (void)vs_idx;
     /* FP inline constants + alpha reference (b1). */
     vp_record_fp_b1(slot, dr);
     char* dst = (char*)s_d3d.vp_cb_mapped
@@ -6051,8 +6121,16 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
      * writer), and the slot is zero above the mark as well: its first record
      * copies the whole bank, the mark never decreases, and the projection
      * fallback below rewrites c0..c15 only. A new heap has no whole-copied
-     * slot. Render path is single-threaded. */
-    { static u8 whole[RSX_DRAWS_LIMIT * RSX_BATCH_RING_MAX]; static u32 mark; static void* heap;
+     * slot. Render path is single-threaded.
+     * RSX_VP_CONST_LIST=1 copies the registers of a list. Those above the mark
+     * are zero in the state, so the slot stays zero there. */
+    const int list_mode = vp_const_list_mode();
+    const rsx_const_list* const list = list_mode ? vp_const_list(vs_idx) : NULL;
+    const int listed = list && list_mode == 1;
+    if (list) rsx_const_list_store(list, st->vertex_constants, listed ? dst : NULL, s_cb_list.value);
+    if (list_mode) { s_vp_const.records++; s_vp_const.listed += (u64)(list != NULL); }
+    if (listed) s_vp_const.registers += list->registers;
+    if (!listed) { static u8 whole[RSX_DRAWS_LIMIT * RSX_BATCH_RING_MAX]; static u32 mark; static void* heap;
       const u32 top = st->vertex_constants_hi < RSX_MAX_VERTEX_CONSTANTS
                    ? st->vertex_constants_hi + 1u : RSX_MAX_VERTEX_CONSTANTS;
       if (mark < top) mark = top;
@@ -6061,6 +6139,7 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
       u32 n = RSX_MAX_VERTEX_CONSTANTS;
       if (*w) n = mark < 16u ? 16u : mark;
       else *w = 1;
+      s_vp_const.registers += n;
       memcpy(dst, st->vertex_constants, (size_t)n * 16u); }
     { static int cap = -1, seen = 0;
       if (cap < 0) { const char* e = getenv("VP_MVP"); cap = e ? atoi(e) : 0; }
@@ -6131,7 +6210,7 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
         c[0]=1.358f; c[5]=2.414f; c[11]=1.0f;
         c[10]=1.0f/99.0f; c[14]=-1.0f/99.0f;
         vpx2 = 1.0f; vpx6 = 0.0f;
-    }
+    } else if (list) s_cb_list.vs_idx = vs_idx;   /* the slot has the registers of the title */
     vpx[0] = vpx0; vpx[1] = vpx1; vpx[2] = vpx2; vpx[3] = vpx3;
     vpx[4] = vpx4; vpx[5] = vpx5; vpx[6] = vpx6; vpx[7] = vpx7;
 }
@@ -6364,10 +6443,16 @@ static int vp_cb_equal(const D3D12DrawRecord* pv, const D3D12DrawRecord* dr,
     memcpy(epilogue, &st->viewport_scale[2], 4);
     memcpy(epilogue + 1, &st->viewport_offset[2], 4);
     if (pv->vp_epilogue[0] != epilogue[0] || pv->vp_epilogue[1] != epilogue[1]) return 0;
+    /* RSX_VP_CONST_LIST: the registers that the program reads. */
+    const int list_mode = vp_const_list_mode();
+    const rsx_const_list* const list = list_mode ? vp_const_list(vs_idx) : NULL;
+    const int listed = list && s_cb_list.vs_idx == vs_idx && rsx_const_list_equal(list, st->vertex_constants, s_cb_list.value);
+    if (list && list_mode == 1) return listed;
     /* The copy holds the bytes of the slot of pv. Each slot written since
      * that record has them or starts the slot of the next new record. */
     if (!s_cb_bank_ok) return 0;
     s_cb_bank_ok = vp_bank_sync(st);
+    if (list) { s_vp_const.old_only += (u64)(s_cb_bank_ok && !listed); s_vp_const.list_only += (u64)(listed && !s_cb_bank_ok); }
     return s_cb_bank_ok;
 }
 /* The constant slot of the new record at index slot, written by vp_record_cb.
@@ -6386,10 +6471,13 @@ static void vp_record_cb_merge(u32 slot, D3D12DrawRecord* dr)
      * above the capacity. */
     if (s_d3d.vp_cb_mapped && slot < MAX_DRAWS) s_merge_stats.copies++;
     dr->cb_stable = (u8)vp_b1_fixed(dr);
-    /* The slot of this record holds the bank as it is now. */
-    if (s_cb_bank_fresh) vp_bank_sync(st);
-    else vp_bank_store(st);
-    s_cb_bank_ok = 1;
+    /* The slot of this record holds the bank as it is now. With a list the
+     * copy of the bank is not used (s_cb_list). */
+    if (!(vp_const_list_mode() == 1 && vp_const_list(dr->vs_idx))) {
+        if (s_cb_bank_fresh) vp_bank_sync(st);
+        else vp_bank_store(st);
+        s_cb_bank_ok = 1;
+    }
     memcpy(dr->vp_epilogue, &st->viewport_scale[2], 4);
     memcpy(dr->vp_epilogue + 1, &st->viewport_offset[2], 4);
 }
@@ -9564,6 +9652,7 @@ static void render_frame(void)
     s_d3d.draw_count = 0;
     if (helper)   /* the next batch gets the other record array */
         s_d3d.draws = s_d3d.draws == s_draw_store[0] ? s_draw_store[1] : s_draw_store[0];
+    vp_const_list_batch();
     s_d3d.vp_parity = (int)(((u32)s_d3d.vp_parity + 1u) % vp_segments());  /* next frame's records go to the next segment */
     /* The frame's draw records are gone, so their VP cache references die
      * with them; the blobs stay for cross-frame reuse by hash. An actual

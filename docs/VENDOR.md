@@ -8013,3 +8013,20 @@ each lane, and a host has no cheaper way to write them.
   shader cache stay valid. The switch changes the text, and with it the name.
 
 The check is `check_rsx_fp_half_round.py` (both CI jobs).
+
+### A draw record copies the vertex constants that its program reads (RSX_VP_CONST_LIST)
+
+Game source commit: this branch.
+
+- `rsx_vp_const_list.h` (new): finds the registers `vp_c[N]` in the HLSL text of a
+  vertex program and makes a list of at most 16 runs and 128 registers from them. A
+  read with an address register, more runs or more registers: no list, the whole
+  bank. Copy and compare of a list are loads and stores of 16 bytes, no call.
+- `rsx_d3d12_backend.c`: `vp_get_vs` and `compile_vp` keep the marks of each
+  program. The list of a program has the registers of the primary program too,
+  because the fallback pipelines use that one with the constants of any record.
+  `vp_record_cb` copies the runs into the slot and into a copy in normal memory
+  (`s_cb_list`), and `vp_cb_equal` compares the state with that copy.
+- Unset or 0, both functions do what they did before. 2 makes both compares.
+
+The check is `check_rsx_vp_const_list.py` (both CI jobs).

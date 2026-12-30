@@ -1,0 +1,249 @@
+/* RSX_VP_CONST_LIST: the constant slots of the records of random batches.
+ *
+ * check_rsx_vp_const_list.py puts the production functions at the mark: the
+ * scan of the program text, the write of a slot, the compare with the record
+ * before. The program makes vertex programs from
+ * sets of registers that it chose itself, writes constants as the title does,
+ * and records draws. After each record it looks into the slot: each register
+ * that the program of the record or the primary program reads must have the
+ * bits that the title has at that moment. No other slot may change.
+ *
+ * Usage: test <seed> <records> runs the batches. test --lists reads programs
+ * from stdin and prints the list of each. test --time measures one record. */
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <emmintrin.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>      /* --time only: memory as that of an upload heap */
+#endif
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+#include "rsx_env_once.h"
+#include "rsx_vp_const_list.h"
+#define RSX_MAX_VERTEX_CONSTANTS 512
+#ifndef RSX_DRAWS_LIMIT
+#define RSX_DRAWS_LIMIT 24        /* small batches, so that slots are used again soon; --time has those of the renderer */
+#endif
+#define MAX_DRAWS ((u32)RSX_DRAWS_LIMIT)
+#define RSX_BATCH_RING_MAX 3
+#define VP_CB_STRIDE 8448
+#define VP_VS_CACHE 10
+typedef struct {
+    float vertex_constants[RSX_MAX_VERTEX_CONSTANTS][4];
+    u32 vertex_constants_slot_seq[RSX_MAX_VERTEX_CONSTANTS], vertex_constants_seq, vertex_constants_hi;
+    float viewport_scale[4], viewport_offset[4];
+} rsx_state;
+typedef struct {
+    int is_vp, is_clear, vs_idx;
+    u32 cb_slot, fp_addr, fp_snap, fp_const_n, alpha_ref_raw, rt_fmt, fog_mode, fog_p0, fog_p1, vp_epilogue[2];
+    u8 cb_stable;
+    struct { u32 raw; } tex[1];
+} D3D12DrawRecord;
+static struct {
+    void* vp_cb_mapped;
+    u32 vp_parity;
+    int vp_ready, vp_uses_c03, vp_vs_n;
+    struct { int uses_c03; } vp_vs[VP_VS_CACHE];
+    D3D12DrawRecord* draws;
+    const rsx_state* current_rsx_state;
+} s_d3d;
+static int s_lock_valid;
+static float s_lock_x, s_lock_y;
+static int vp_raw_on(void) { return 0; }
+static int draw_merge_on(void) { return 1; }
+static struct { u64 copies; } s_merge_stats;
+static void guest_sampler_record(D3D12DrawRecord* dr) { (void)dr; }
+static void native_depth_clear(D3D12DrawRecord* dr) { (void)dr; }
+static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* dr) { (void)slot; dr->fp_const_n = 1; }
+static int vp_b1_fixed(const D3D12DrawRecord* dr) { (void)dr; return 1; }
+/* ---- production text ---- */
+@PRODUCTION@
+/* As vp_draw_merge and the record path do it: a draw whose constants equal those of the record before goes into that
+ * record, and any other draw is a new record with a slot of its own. Here a merged draw stays a record with that slot. */
+static void record(u32 d, D3D12DrawRecord* r)
+{
+    if (d && vp_cb_equal(r - 1, r, s_d3d.current_rsx_state, r->vs_idx)) *r = r[-1];
+    else vp_record_cb_merge(d, r);
+}
+/* ---- random programs ---- */
+static u64 rng = 88172645463325252ull;
+static u32 rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (u32)(rng >> 32); }
+static u32 below(u32 n) { return rnd() % n; }
+static int one_in(u32 n) { return !below(n); }
+static unsigned failures;
+static void fail(const char* what, u32 a, u32 b) { if (failures++ < 12) printf("FAIL %s (%u, %u)\n", what, a, b); }
+typedef struct { u8 reads[RSX_MAX_VERTEX_CONSTANTS]; int indexed; } Program;
+static Program programs[VP_VS_CACHE], primary;
+static char text[1 << 16];
+/* The registers first, then a text that reads them: a few clusters, as the
+ * matrices and colours of a title, and now and then a register alone. */
+static void program_make(Program* p)
+{
+    memset(p, 0, sizeof *p);
+    size_t n = 0;
+    const u32 clusters = one_in(12) ? 20u + below(8) : 1 + below(6);
+    for (u32 i = 0; i < clusters; i++) {
+        const u32 first = one_in(8) ? below(4) : below(RSX_MAX_VERTEX_CONSTANTS), count = one_in(10) ? 30 + below(60) : 1 + below(5);
+        for (u32 c = first; c < first + count && c < RSX_MAX_VERTEX_CONSTANTS; c++) if (count < 3 || !one_in(4)) p->reads[c] = 1;
+    }
+    if (one_in(9)) p->reads[511] = 1;
+    p->indexed = one_in(9);
+    n += (size_t)sprintf(text + n, "cbuffer VPConstants : register(b0) {\n    float4 vp_c[512];\n    float4 vp_posscale;\n};\nfloat4 main() : SV_Position {\n");
+    for (u32 k = 0; k < RSX_MAX_VERTEX_CONSTANTS; k++) {
+        const u32 c = (k * 197u) % RSX_MAX_VERTEX_CONSTANTS;         /* the order of a text is not that of the registers */
+        if (p->reads[c]) n += (size_t)sprintf(text + n, "    { float4 _v = vp_mul((v[%u]),((vp_c[%u]).xyzw))+(-(vp_c[%u]).wwww); r[1] = _v; }\n", c & 15u, c, c);
+    }
+    if (p->indexed) n += (size_t)sprintf(text + n, "    r[2] = (vp_c[(%uu + a%u.x) & 511u]);\n", below(512), below(2));
+    sprintf(text + n, "}\n");
+}
+static int uses_c03(const Program* p) { return p->reads[0] | p->reads[1] | p->reads[2] | p->reads[3]; }
+static void program_into(u32 slot)
+{
+    program_make(&programs[slot]);
+    s_d3d.vp_vs[slot].uses_c03 = uses_c03(&programs[slot]);
+    vp_const_use_set(&s_vp_const_use[slot], text);
+}
+/* ---- the title ---- */
+static rsx_state g;
+static void guest_write(u32 c, u32 lane, u32 bits)      /* as SET_TRANSFORM_CONSTANT in rsx_commands.c */
+{
+    memcpy(&g.vertex_constants[c][lane], &bits, 4);
+    g.vertex_constants_slot_seq[c] = ++g.vertex_constants_seq;
+    if (c > g.vertex_constants_hi) g.vertex_constants_hi = c;
+}
+static u32 some_bits(void)
+{
+    static const u32 special[] = {0, 0x80000000u, 1, 0x807FFFFFu, 0x7F800000u, 0xFF800000u, 0x7FC00001u, 0x7F800001u, 0x3F800000u, 0xBF800000u, 0x7F7FFFFFu};
+    return one_in(3) ? special[below(sizeof special / sizeof special[0])] : rnd();
+}
+#define HEAP_BYTES ((size_t)RSX_BATCH_RING_MAX * RSX_DRAWS_LIMIT * VP_CB_STRIDE)
+static u8* heap, *before;
+static D3D12DrawRecord draws[RSX_DRAWS_LIMIT];
+/* The slot of the record has what each draw with it can read. */
+static void look(u32 d, int fallback)
+{
+    const D3D12DrawRecord* r = &draws[d];
+    const Program* p = &programs[r->vs_idx < 0 ? 0 : r->vs_idx];
+    const u8* slot = heap + ((size_t)s_d3d.vp_parity * MAX_DRAWS + r->cb_slot) * VP_CB_STRIDE;
+    for (u32 c = 0; c < RSX_MAX_VERTEX_CONSTANTS; c++) {
+        if (!(r->vs_idx < 0 || p->indexed || p->reads[c] || primary.reads[c] || primary.indexed) || (fallback && c < 4)) continue;
+        if (memcmp(slot + c * 16, g.vertex_constants[c], 16)) { fail("a register that the program reads has other bits", d, c); return; }
+    }
+    float epilogue[8]; memcpy(epilogue, slot + RSX_MAX_VERTEX_CONSTANTS * 16, 32);
+    const float z = !fallback && g.viewport_scale[2] != 0.0f ? g.viewport_scale[2] : 1.0f, o = !fallback && g.viewport_scale[2] != 0.0f ? g.viewport_offset[2] : 0.0f;
+    if (epilogue[0] != 1 || epilogue[1] != 1 || epilogue[2] != z || epilogue[3] != 1 || epilogue[4] != 0 || epilogue[5] != 0 || epilogue[6] != o) fail("the viewport epilogue", d, 0);
+}
+static double seconds(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+
+int main(int argc, char** argv)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "--lists")) {
+        /* One program a line, "\t" for a new line. Prints: marks ok, whole, registers, then first+count of each run. */
+        static char line[1 << 20];
+        rsx_const_marks none; memset(&none, 0, sizeof none);
+        while (fgets(line, sizeof line, stdin)) {
+            rsx_const_marks marks; rsx_const_list l;
+            const int plain = rsx_const_marks_of(line, &marks);
+            rsx_const_list_make(&l, &marks, &none);
+            printf("%d %u %u", plain, l.whole, l.whole ? 0 : l.registers);
+            for (u32 i = 0; i < l.runs && !l.whole; i++) printf(" %u+%u", l.run[i].first, l.run[i].count);
+            printf("\n");
+        }
+        return 0;
+    }
+    heap = (u8*)calloc(1, HEAP_BYTES); before = (u8*)calloc(1, HEAP_BYTES);
+    if (!heap || !before) return 2;
+    s_d3d.vp_cb_mapped = heap; s_d3d.draws = draws; s_d3d.current_rsx_state = &g; s_d3d.vp_vs_n = VP_VS_CACHE;
+    if (argc > 1 && !strcmp(argv[1], "--time")) {
+        /* A program with 16 registers in 4 runs, a title that wrote 483 registers and changes 8 for each draw. */
+        const u32 runs[4] = {0, 256, 300, 467};
+        size_t n = 0;
+        for (u32 i = 0; i < 16; i++) n += (size_t)sprintf(text + n, "vp_c[%u] ", runs[i / 4] + i % 4);
+#ifdef _WIN32
+        void* const combined = VirtualAlloc(NULL, HEAP_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE | PAGE_WRITECOMBINE);
+        if (combined) s_d3d.vp_cb_mapped = combined;
+#endif
+        vp_const_use_set(&s_vp_const_primary, text);
+        for (u32 i = 0; i < VP_VS_CACHE; i++) { s_d3d.vp_vs[i].uses_c03 = 0; vp_const_use_set(&s_vp_const_use[i], text); }
+        s_d3d.vp_ready = 1;
+        for (u32 c = 0; c < 483; c++) guest_write(c, 0, rnd());
+        double best = 1;
+        for (u32 round = 0; round < 60; round++) {
+            for (u32 i = 0; i < 4; i++) guest_write(0, i, 0x3F800000u + i);
+            const double t = seconds();
+            for (u32 d = 0; d < RSX_DRAWS_LIMIT; d++) {
+                for (u32 i = 0; i < 8; i++) guest_write(256 + i, 0, rnd());
+                memset(&draws[d], 0, sizeof draws[d]); draws[d].is_vp = 1; draws[d].vs_idx = 1;
+                record(d, &draws[d]);
+            }
+            _mm_sfence();
+            const double took = (seconds() - t) / RSX_DRAWS_LIMIT;
+            if (took < best) best = took;
+            s_d3d.vp_parity = (s_d3d.vp_parity + 1u) % RSX_BATCH_RING_MAX;
+        }
+        printf("%.0f ns a record\n", best * 1e9);
+        return 0;
+    }
+    if (argc < 3) return 2;
+    rng ^= (u64)strtoul(argv[1], NULL, 10) * 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < 8; i++) (void)rnd();
+    const u32 records = (u32)strtoul(argv[2], NULL, 10);
+    for (u32 i = 0; i < VP_VS_CACHE; i++) program_into(i);
+    do program_make(&primary); while (primary.indexed && !one_in(4));
+    u64 reused = 0, fallbacks = 0, indexed = 0;
+    u32 d = 0;
+    for (u32 n = 0; n < records && failures < 12; n++) {
+        if (n == 5) { program_make(&primary); primary.indexed = strtoul(argv[1], NULL, 10) % 6u == 5u; }        /* the primary program comes after some records */
+        if (d == RSX_DRAWS_LIMIT || (d && one_in(14))) {      /* the next batch: other slots, and a program can leave the cache */
+            d = 0; s_d3d.vp_parity = (s_d3d.vp_parity + 1u) % RSX_BATCH_RING_MAX;
+            if (one_in(3)) program_into(below(VP_VS_CACHE));
+        }
+        if (n == 5) {
+            /* the text of the primary program again, from its registers */
+            size_t at = 0;
+            for (u32 c = 0; c < RSX_MAX_VERTEX_CONSTANTS; c++) if (primary.reads[c]) at += (size_t)sprintf(text + at, "vp_c[%u] ", c);
+            sprintf(text + at, primary.indexed ? "vp_c[(1u + a0.x) & 511u]" : " ");
+            vp_const_use_set(&s_vp_const_primary, text);
+            s_d3d.vp_uses_c03 = uses_c03(&primary); s_d3d.vp_ready = 1;
+        }
+        if (!one_in(4)) {      /* the title writes: a matrix, one register, or the same value again */
+            const u32 first = one_in(3) ? below(4) : one_in(2) ? below(RSX_MAX_VERTEX_CONSTANTS) : 256 + below(8), count = one_in(6) ? 1 + below(40) : 1 + below(4);
+            for (u32 c = first; c < first + count && c < RSX_MAX_VERTEX_CONSTANTS; c++)
+                for (u32 lane = 0; lane < 4; lane++) {
+                    u32 now; memcpy(&now, &g.vertex_constants[c][lane], 4);
+                    guest_write(c, lane, one_in(3) ? now : some_bits());
+                }
+        }
+        if (!one_in(3)) { const float ok = 1.5f; u32 b; memcpy(&b, &ok, 4); guest_write(0, 0, b); }     /* a projection that needs no repair */
+        if (one_in(10)) { g.viewport_scale[2] = (float)below(3) * 0.5f; g.viewport_offset[2] = (float)below(3) * 0.25f; }
+        D3D12DrawRecord* r = &draws[d];
+        memset(r, 0, sizeof *r);
+        r->is_vp = 1; r->vs_idx = d && !one_in(3) ? draws[d - 1].vs_idx : one_in(15) ? -1 : (int)below(VP_VS_CACHE);
+        r->alpha_ref_raw = one_in(9); r->fp_addr = 64;
+        memcpy(before, heap, HEAP_BYTES);
+        const int use = r->vs_idx >= 0 ? s_d3d.vp_vs[r->vs_idx].uses_c03 : s_d3d.vp_uses_c03;
+        const float c00 = g.vertex_constants[0][0];
+        const int fallback = !(c00 > 0.0f && c00 < 8.0f) && use;
+        record(d, r);
+        look(d, fallback);
+        reused += r->cb_slot != d; fallbacks += (u64)fallback; indexed += (u64)(r->vs_idx >= 0 && programs[r->vs_idx].indexed);
+        /* nothing outside of the own slot changes, and nothing at all when the slot of the record before is used */
+        const size_t own = ((size_t)s_d3d.vp_parity * MAX_DRAWS + d) * VP_CB_STRIDE;
+        if (memcmp(heap, before, own) || memcmp(heap + own + VP_CB_STRIDE, before + own + VP_CB_STRIDE, HEAP_BYTES - own - VP_CB_STRIDE) ||
+            (r->cb_slot != d && memcmp(heap + own, before + own, VP_CB_STRIDE))) fail("another slot changed", d, r->cb_slot);
+        d++;
+    }
+    printf("records=%u reused=%llu fallbacks=%llu indexed=%llu registers=%llu listed=%llu old_only=%llu list_only=%llu failures=%u\n", records, (unsigned long long)reused,
+           (unsigned long long)fallbacks, (unsigned long long)indexed, (unsigned long long)s_vp_const.registers, (unsigned long long)s_vp_const.listed,
+           (unsigned long long)s_vp_const.old_only, (unsigned long long)s_vp_const.list_only, failures);
+    for (u32 i = 0; i < 600; i++) vp_const_list_batch();
+    return failures ? 1 : 0;
+}
