@@ -32,6 +32,7 @@ static LONG InterlockedCompareExchange(volatile LONG *p, LONG value, LONG expect
 static void AcquireSRWLockExclusive(SRWLOCK *p) { pthread_mutex_lock(p); }
 static void ReleaseSRWLockExclusive(SRWLOCK *p) { pthread_mutex_unlock(p); }
 static int QueryPerformanceCounter(LARGE_INTEGER *p) { p->QuadPart = 1; return 1; }
+static u64 GetTickCount64(void) { return 1; }
 static void yield_thread(void) { sched_yield(); }
 #endif
 

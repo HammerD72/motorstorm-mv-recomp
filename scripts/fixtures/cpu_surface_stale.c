@@ -29,9 +29,6 @@ typedef struct {
   u32 cpu_address[4], cpu_pitch[4];
   unsigned rt_fmt;
 } D3D12DrawRecord;
-/* The bind of the production tail marks the last coherent read (our branch).
- * The model owns the memo; no test reads it. */
-static rsx_read_sync_memo s_cpu_surface_mark_memo;
 /* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
 #define replay_join() ((void)0)
 /* PRODUCTION_REGION */

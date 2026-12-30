@@ -163,6 +163,7 @@ GUARDS = [
     (SURFACE, 'static void cpu_surface_copy(OffRT *r) {', 'replay_join();', 'gpu_generation'),
     (SURFACE, 'static void cpu_surface_read(u32 address,u32 bytes) {', 'replay_join();', 's_cpu_surface_recording'),
     (SURFACE, 'static void cpu_surface_write(u32 address,u32 bytes) {', 'replay_join();', 'gpu_generation'),
+    (SURFACE, 'static void cpu_surface_forget(u32 address,u32 bytes) {', 'replay_join();', 's_cpu_surface_recording'),
     (SURFACE, 'static void cpu_surface_write_request(u32 address,u32 bytes,void *opaque) {', 'replay_join();', 's_cpu_surface_recording'),
     # The client threads must not see a surface as current while the helper records a write to it.
     (BACKEND, 'static void replay_start(const replay_batch* batch)\n{', 'cpu_surface_written(', 'SetEvent(s_replay.go)'),

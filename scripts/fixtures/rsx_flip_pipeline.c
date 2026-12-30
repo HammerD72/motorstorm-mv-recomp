@@ -7,9 +7,10 @@
  *     sites that the switches change.
  *   PRODUCTION_REGION   rsx_cpu_surface.inc, from CpuSurfaceRequest to
  *     cpu_surface_snapshot_trace.
- *   PRODUCTION_REST     rsx_cpu_surface.inc, from cpu_surface_service to the
- *     end of the file, without the client request function. The client side
- *     of the queue is not under test; the scenario queues a request itself.
+ *   PRODUCTION_REST     rsx_cpu_surface.inc, from cpu_surface_unmark to the
+ *     end of the file, without the client functions that queue a request. The
+ *     client side of the queue is not under test; the scenario queues a
+ *     request itself.
  *   PRODUCTION_CAPACITY submit_record_capacity of rsx_d3d12_backend.c.
  *
  * One run takes a scenario and a mode. Mode off leaves the switch of the
@@ -50,6 +51,13 @@ static struct {
   ID3D12Fence *fence;
   const rsx_state *current_rsx_state;
   u32 draw_count;
+  struct {
+    struct {
+      u32 offset;
+      int initialized;
+    } surfaces[1];
+    u32 count;
+  } depth_cache;
 } s_d3d;
 /* The record of one draw, as far as the unit reads it. */
 typedef struct {
@@ -130,12 +138,31 @@ static const char *flip_getenv(const char *name) {
 #include "rsx_env_once.h"
 #include "rsx_retire_stats.h"
 #include "rsx_surface_samples.h"
-/* The client side of the queue is not under test: init installs this name. */
+/* The client side of the queue is not under test: init installs these names. */
 static void cpu_surface_request(u32 address, u32 bytes, void *opaque) {
   (void)address;
   (void)bytes;
   (void)opaque;
   REQUIRE(0, "no read reaches the client request of this scenario");
+}
+static void cpu_surface_given_request(u32 address, u32 bytes, void *opaque) {
+  (void)address;
+  (void)bytes;
+  (void)opaque;
+  REQUIRE(0, "no allocator gives memory away in this scenario");
+}
+/* The names of the backend that end the targets of such a block. */
+static void wait_for_gpu_required(void) {
+  REQUIRE(0, "no scenario waits for the end of a target");
+}
+static void rt_cube_forget(u32 address, u64 end) {
+  (void)address;
+  (void)end;
+  REQUIRE(0, "no cube of a target ends in this scenario");
+}
+static void off_rt_drop(int slot) {
+  (void)slot;
+  REQUIRE(0, "no target ends in this scenario");
 }
 
 /* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
@@ -156,7 +183,6 @@ static int cpu_surface_snapshot(const VmReadSnapshotRange *ranges, u32 count,
   (void)output_bytes;
   return VM_READ_SNAPSHOT_UNAVAILABLE;
 }
-static rsx_read_sync_memo s_cpu_surface_mark_memo;
 
 /* PRODUCTION_REST */
 

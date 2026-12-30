@@ -33,9 +33,6 @@ typedef struct {
 static int rsx_surface_readback_rows(void *guest, size_t guest_bytes, unsigned guest_pitch,
                                      const void *gpu, size_t gpu_bytes, unsigned gpu_pitch,
                                      unsigned width, unsigned height, unsigned format);
-/* The bind of the production tail marks the last coherent read (our branch).
- * The model owns the memo; no test reads it. */
-static rsx_read_sync_memo s_cpu_surface_mark_memo;
 /* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
 #define replay_join() ((void)0)
 /* PRODUCTION_REGION */

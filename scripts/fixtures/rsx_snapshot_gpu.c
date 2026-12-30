@@ -61,6 +61,13 @@ static struct {
   ID3D12Fence *fence;
   u64 fence_values[2];
   u32 frame_index;
+  struct {
+    struct {
+      u32 offset;
+      int initialized;
+    } surfaces[1];
+    u32 count;
+  } depth_cache;
 } s_d3d;
 static uint8_t *memory;
 uint8_t *vm_base;
@@ -98,6 +105,18 @@ static void gpu_scale_drained_all(void) {}
 /* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
 #define replay_join() ((void)0)
 #define replay_in_flight() 0
+/* The names of the backend that end the targets of memory with a new owner
+ * (cpu_surface_forget). No allocator gives memory away here. */
+static void wait_for_gpu_required(void);
+static void rt_cube_forget(u32 address, u64 end) {
+  (void)address;
+  (void)end;
+  CHECK(!"a cube of a target ends");
+}
+static void off_rt_drop(int slot) {
+  (void)slot;
+  CHECK(!"a target ends");
+}
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 

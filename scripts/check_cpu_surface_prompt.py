@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MARK = "/* Prompt service between batches."
+GIVEN = "#define CPU_SURFACE_GIVEN_MS "   # how long a given block leaves the batch open; the service follows
 
 
 def main():
@@ -35,13 +36,25 @@ def main():
     # slice read. Reference them: their value is not under test here.
     helper += "\nstatic void cpu_surface_slice_switches_used(void){(void)s_cpu_surface_snapshot_fast;}\n"
     assert source.count(MARK) == 1
-    prompt = source[source.index(MARK) : source.index("static void cpu_surface_init")]
+    assert source.count(GIVEN) == 1
+    given = source[
+        source.index(GIVEN) : source.index("static void cpu_surface_service(")
+    ]
+    prompt = (
+        given
+        + source[source.index(MARK) : source.index("static void cpu_surface_init")]
+    )
     capture = source[source.index("static void cpu_surface_capture") :]
-    assert (
-        "cpu_surface_service_ready();" in capture
-        and "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],rows)"
-        in capture
-    ), "recorded draws must register pending targets, then serve"
+    steps = [
+        "const u32 address=draw->cpu_address[i],pitch=draw->cpu_pitch[i];",
+        "rsx_read_sync_memo_mark(&s_cpu_surface_mark_memo,address,(u64)pitch*rows);",
+        "cpu_surface_pending_add(address,pitch,rows);",
+        "cpu_surface_service_ready();",
+    ]
+    places = [capture.index(step) for step in steps]
+    assert places == sorted(
+        places
+    ), "recorded draws must mark and register pending targets, then serve"
     init = source[
         source.index("static void cpu_surface_init") : source.index(
             "static void cpu_surface_retire"
@@ -186,8 +199,13 @@ def main():
         ("ignores-overflow", "    if(cpu_surface_view_load(&s_cpu_surface_pending_overflow))return 1;\n", ""),
         (
             "flush-ignores-overlap",
-            "wanted=cpu_surface_pending_overlaps(request->address,request->bytes);",
-            "wanted=1;",
+            "(s_cpu_surface_flush && cpu_surface_pending_overlaps(request->address,request->bytes));",
+            "s_cpu_surface_flush;",
+        ),
+        (
+            "flush-ignores-its-switch",
+            "(s_cpu_surface_flush && cpu_surface_pending_overlaps(",
+            "((s_cpu_surface_flush || request) && cpu_surface_pending_overlaps(",
         ),
         (
             "flush-head-only",
@@ -223,18 +241,51 @@ def main():
         [
             (
                 "flush-recording-before-owner",
-                "    if(!s_cpu_surface_flush)return 0;",
-                "    if(!s_cpu_surface_flush || s_cpu_surface_recording)return 0;",
+                "return 0;   /* unlocked hint, as in service_ready */",
+                "return 0;\n    if(s_cpu_surface_recording)return 0;",
             ),
             (
+                # The barrier never holds, but the loop still reads `behind`: a
+                # mutant must fail at run time, not by an unused variable
+                # (-Werror=unused-but-set-variable on clang).
                 "flush-bypasses-snapshot-barrier",
-                "        if(request->snapshot_ranges)break;",
+                "        if(behind && request->write!=CPU_SURFACE_GIVEN)continue;\n",
+                "        if((behind && request->write!=CPU_SURFACE_GIVEN) && 0)continue;\n",
+            ),
+            (
+                "store-served-as-a-read",
+                "if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(",
+                "cpu_surface_read(",
+            ),
+            (
+                "given-served-between-draws",
+                "if(request->write==CPU_SURFACE_GIVEN || cpu_surface_pending_overlaps(",
+                "if(cpu_surface_pending_overlaps(",
+            ),
+            (
+                "given-ends-the-batch-at-once",
+                "(request->write==CPU_SURFACE_GIVEN && !cpu_surface_given_early(request))",
+                "(request->write==CPU_SURFACE_GIVEN)",
+            ),
+            (
+                "given-never-ends-the-batch",
+                "(request->write==CPU_SURFACE_GIVEN && !cpu_surface_given_early(request)) || ",
                 "",
             ),
             (
                 "store-served-as-a-read",
                 "if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(",
                 "cpu_surface_read(",
+            ),
+            (
+                "given-waits-for-the-flush-switch",
+                "wanted=(request->write==CPU_SURFACE_GIVEN && ",
+                "wanted=(s_cpu_surface_flush && request->write==CPU_SURFACE_GIVEN && ",
+            ),
+            (
+                "each-request-waits-as-a-given-block",
+                "return request->write==CPU_SURFACE_GIVEN && GetTickCount64()",
+                "return GetTickCount64()",
             ),
         ]
     )
