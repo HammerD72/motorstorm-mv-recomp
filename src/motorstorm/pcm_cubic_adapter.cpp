@@ -130,6 +130,9 @@ const char* prepare(spu_context* ctx, Prepared& p) {
         overlaps(p.destination, 4096, stack, 368) ||
         overlaps(p.destination, 4096, table, 224) ||
         overlaps(p.destination, 4096, 0x3000, 0xd3a0)) return "output alias";
+    // The routine stores its positions on the stack in every pass. A later pass
+    // must not find them in its samples or in its table.
+    if (overlaps(stack + 32, 16, source, bytes) || overlaps(stack + 32, 16, table, 224)) return "stack alias";
     p.samples.resize(std::size_t(count));
     for (std::size_t i = 0; i < count; ++i) {
         const auto bits = std::uint16_t((ctx->ls[source + i * 2] << 8) | ctx->ls[source + i * 2 + 1]);

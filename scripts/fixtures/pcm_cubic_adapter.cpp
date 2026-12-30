@@ -316,6 +316,13 @@ int run_refused() {
             for (u32 group = 0; group < 4; ++group) for (u32 lane = 0; lane < 4; ++lane) c.gpr[73 - group]._u32[lane] = bits(group);
             for (u32& step : c.gpr[65]._u32) step = bits(1);
             c.gpr[69]._u32[0] = p.source + (3 + 252 + 3) * 2 / 16 * 16; }},
+        {"the source over the positions on the stack", [](spu_context& c, Place& p) {
+            // A pass stores its positions there, and a later pass would read them as samples.
+            for (u32& step : c.gpr[65]._u32) step = bits(4);
+            c.gpr[80]._u32[0] = p.stack - 1024 + 16 * rng.below(60); }},
+        {"the table over the positions on the stack", [](spu_context& c, Place& p) {
+            c.gpr[81]._u32[0] = p.stack + 32;
+            std::memcpy(c.ls + p.stack + 32, c.ls + 0xfa50, 224); }},
         {"samples over the stack", [](spu_context& c, Place& p) { c.gpr[69]._u32[0] = p.stack - 4080; }},
         {"samples over the saved registers", [](spu_context& c, Place& p) { c.gpr[69]._u32[0] = p.stack + 352; }},
         {"samples over a table elsewhere", [](spu_context& c, Place&) { std::memcpy(c.ls + 0x30000, c.ls + 0xfa50, 224); c.gpr[81]._u32[0] = 0x30000; c.gpr[69]._u32[0] = 0x30000 + 208; }},

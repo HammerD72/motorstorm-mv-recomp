@@ -30,6 +30,8 @@ MUTANTS = (
     ("leaves two passes", "bits = 63;", "bits = 62;", "native"),
     ("writes over its own source", "overlaps(p.destination, 4096, source, bytes) ||", "", "refused"),
     ("writes over the stack", "overlaps(p.destination, 4096, stack, 368) ||", "", "refused"),
+    ("reads its own positions as samples", "overlaps(stack + 32, 16, source, bytes) ||", "", "refused"),
+    ("lets the positions change the table", " || overlaps(stack + 32, 16, table, 224)", "", "refused"),
     ("reads past the local store", 'if (count > (SPU_LS_SIZE - source) / 2) return "PCM window";', "", "refused"),
     ("does not look at the table", 'if (std::memcmp(ctx->ls + table, ctx->ls + 0xfa50, 224)) return "sample permutation table";', "", "refused"),
     ("does not look at the code", 'if (!game_pcm_cubic_code_matches(ctx)) return "code/table identity";', "", "refused"),
