@@ -6819,11 +6819,11 @@ and it differs from the target only where something was drawn since.
 because it paints the same triangles into guest memory. It writes up to six
 boxes into the draw record (`paint_known`, `paint`), one texel larger on each
 side. `off_rt_painted` adds them to the list of the target, at most 16 boxes
-(`rsx_paint_boxes.h`), right after `cpu_surface_written` counts the write.
+(`rsx_paint_boxes.h`), right after `cpu_surface_replayed` counts the write.
 `off_rt_snapshot_take` then copies one of three things:
 - nothing, when no write came since the last copy;
 - the boxes, when each write since then told its boxes (`paint_writes` is
-  `gpu_generation`);
+  `replay_writes`);
 - the whole target in each other case: the first copy, a clear, a second colour
   target, a draw of another program or one that the painter leaves to the GPU,
   and a target without the CPU buffer (`RSX_DEFORM_BUFFER`).
