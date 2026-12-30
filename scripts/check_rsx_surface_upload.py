@@ -134,7 +134,7 @@ def mutate(header, old, new):
 
 
 def wiring(backend):
-    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
+    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address)')
     for text in ('u32 gbpp = want_fmt == rsx_surface_dxgi(rsx_fmt) ? rsx_surface_upload_bpp(rsx_fmt) : 0u;',
                  'u32 bpp = gbpp ? rsx_surface_upload_host_bpp(rsx_fmt) : 4u;',
                  'u32 gpitch = (gbpp && guest_pitch >= grow) ? guest_pitch : grow;',
@@ -146,8 +146,8 @@ def wiring(backend):
     assert '* w * bpp' not in get, 'off_rt_get: guest rows sized from the host format'
     frame = function(backend, 'static void render_frame(void)')
     assert frame.count('off_rt_get(') == 2
-    assert 'off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0]);' in frame
-    assert 'off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1]);' in frame
+    assert 'off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0], dr->cpu_address[0]);' in frame
+    assert 'off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1], dr->cpu_address[_m + 1]);' in frame
     dxgi = function(backend, 'static DXGI_FORMAT rsx_surface_dxgi(u32 fmt)')
     for case in ('case 0x0B: return DXGI_FORMAT_R16G16B16A16_FLOAT;',
                  'case 0x0C: return DXGI_FORMAT_R32G32B32A32_FLOAT;',

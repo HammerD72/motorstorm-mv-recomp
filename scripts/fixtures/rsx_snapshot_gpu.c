@@ -61,6 +61,13 @@ static struct {
   ID3D12Fence *fence;
   u64 fence_values[2];
   u32 frame_index;
+  struct {
+    struct {
+      u32 offset;
+      int initialized;
+    } surfaces[1];
+    u32 count;
+  } depth_cache;
 } s_d3d;
 static uint8_t *memory;
 uint8_t *vm_base;
@@ -95,6 +102,18 @@ static void gpu_scale_submitted(unsigned slot, unsigned frame) {
   (void)frame;
 }
 static void gpu_scale_drained_all(void) {}
+/* The names of the backend that end the targets of memory with a new owner
+ * (cpu_surface_forget). No allocator gives memory away here. */
+static void wait_for_gpu_required(void);
+static void rt_cube_forget(u32 address, u64 end) {
+  (void)address;
+  (void)end;
+  CHECK(!"a cube of a target ends");
+}
+static void off_rt_drop(int slot) {
+  (void)slot;
+  CHECK(!"a target ends");
+}
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 
