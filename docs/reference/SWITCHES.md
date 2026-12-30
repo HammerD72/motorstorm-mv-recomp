@@ -299,6 +299,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--release-crt` | flag | scripts/project.py | `Link the release CRT in the Debug build (measurement build; default off)` | `docs/BUILDING.md` |
 | `--replay` | flag | scripts/check_native_world_properties.py | `replay a minimized WORLD_FOREST_V1 input; mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--replay-observe-seconds` | flag | scripts/run.py | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
+| `--replay-race` | flag | scripts/run.py | `MS_REPLAY_RACE=M with --replay-ticket: the ticket opens with its race M selected (1 to 4: upper left, upper right, lower left, lower right), so the next CROSS starts it (default: off, the first race)` | `docs/OPERATIONS.md` |
 | `--replay-screen-stride` | flag | scripts/run.py | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--replay-ticket` | flag | scripts/run.py | `MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
@@ -619,6 +620,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_PARTICLE_BOX_REJECT` | env | src/motorstorm/particle_box_collision_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_PC_OPTIONS` | env | src/pc_options.cpp |  | `docs/OPERATIONS.md` |
+| `MS_REPLAY_RACE` | env | src/motorstorm/replay_ticket.cpp |  | `docs/OPERATIONS.md` |
 | `MS_REPLAY_TICKET` | env | src/motorstorm/replay_ticket.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |

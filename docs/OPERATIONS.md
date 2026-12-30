@@ -684,16 +684,22 @@ on the ticket, `#01/21` to `#21/21`:
 
 The open ticket shows its races in this order: upper left, upper right, lower left, lower right.
 CROSS opens the ticket with the first race selected. LEFT and RIGHT change the column, UP and DOWN
-the row. `Mucked Up` on The Mudpool is `--replay-ticket 2`, then CROSS, DOWN, CROSS on the ticket
-page. A ride there without a driver:
+the row. The page takes no press while the ticket opens.
+
+`--replay-race M` (`MS_REPLAY_RACE=M`) with it selects race M of the table in place of the first when
+this ticket opens for the first time, so a replay needs no direction. `Mucked Up` on The Mudpool is
+`--replay-ticket 2 --replay-race 3`, then CROSS and CROSS on the ticket page. A ride there without a
+driver:
 
 ```powershell
-python scripts/run.py --replay-ticket 2 --ai-drive 1 --menu-replay PRIVATE_PROFILE.json
+python scripts/run.py --replay-ticket 2 --replay-race 3 --ai-drive 1 --menu-replay PRIVATE_PROFILE.json
 ```
 
 - When the page stands on the ticket, the log names it:
   `[replay-ticket] ticket 7 "Rolling Thunder" chosen, open for this run only`. `launch.json` holds
-  `MS_REPLAY_TICKET`. Neither of them names the race that was started: keep a frame for that.
+  `MS_REPLAY_TICKET` and `MS_REPLAY_RACE`.
+- Each start of a race on this page names it:
+  `[replay-ticket] ticket 2, race 3 "Mucked Up" on "The Mudpool" starts`.
 - Only the first visit of the page in a process starts there. After it the player or the replay
   moves as always, and the ticket stays open. With a new save the help card is there again after a
   race, and it leads to ticket 1.
@@ -712,7 +718,8 @@ help card first, as always, and the page then goes from the card to ticket N in 
   frame of this ticket, or set the `roi` to the line `TOTAL POINTS`, which is the same on each
   ticket. With that line, give the step a `min_delay_s`: it is there before the ticket has stopped,
   and the page takes no press while the ticket moves.
-- One more step for each move to another race on the open ticket.
+- No step for the choice of the race with `--replay-race`. Without it, one more step for each move to
+  another race on the open ticket.
 - After the ticket, only a race on The Grizzly asks for the class of the vehicle. All others go
   to the vehicles of their class at once.
 
