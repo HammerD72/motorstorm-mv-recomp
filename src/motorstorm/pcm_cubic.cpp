@@ -20,18 +20,15 @@ private:
     unsigned saved_;
 };
 
-__m128 canonical(__m128 value) {
-    const auto bits = _mm_castps_si128(value);
-    const auto magnitude = _mm_and_si128(bits, _mm_set1_epi32(0x7fffffff));
-    return _mm_castsi128_ps(_mm_andnot_si128(
-        _mm_cmpeq_epi32(magnitude, _mm_setzero_si128()), bits));
-}
-__m128 add(__m128 a, __m128 b) { return canonical(_mm_add_ps(a, b)); }
-__m128 sub(__m128 a, __m128 b) { return canonical(_mm_sub_ps(a, b)); }
-__m128 mul(__m128 a, __m128 b) { return canonical(_mm_mul_ps(a, b)); }
-__m128 fused(__m128 a, __m128 b, __m128 c) {
-    return canonical(_mm_fmadd_ps(a, b, c));
-}
+// The guest has one zero, and x86 can leave -0 in its place. The sign of a zero
+// changes no result that is not a zero itself: here are only sums and products.
+// So it is removed where a value leaves the resampler, not after each operation.
+// In this mode x + 0 is +0 for both zeros and x for every other number.
+__m128 canonical(__m128 value) { return _mm_add_ps(value, _mm_setzero_ps()); }
+__m128 add(__m128 a, __m128 b) { return _mm_add_ps(a, b); }
+__m128 sub(__m128 a, __m128 b) { return _mm_sub_ps(a, b); }
+__m128 mul(__m128 a, __m128 b) { return _mm_mul_ps(a, b); }
+__m128 fused(__m128 a, __m128 b, __m128 c) { return _mm_fmadd_ps(a, b, c); }
 
 bool overlaps(const void* a, std::size_t an, const void* b, std::size_t bn) {
     if (!an || !bn) return false;
@@ -45,7 +42,7 @@ void advance(PcmCubicState& state) {
     auto position = _mm_loadu_ps(state.positions.data() + 12);
     for (unsigned group = 0; group < 4; ++group) {
         position = add(position, step);
-        _mm_storeu_ps(state.positions.data() + group * 4, position);
+        _mm_storeu_ps(state.positions.data() + group * 4, canonical(position));
     }
 }
 
@@ -81,7 +78,7 @@ __m128 interpolate(std::span<const std::int16_t> samples, __m128 position) {
     const auto negative_l = _mm_xor_ps(l, _mm_set1_ps(-0.0f));
     const auto m = fused(t, k, negative_l);
     const auto n = fused(t, m, u);
-    return fused(t, n, x1);
+    return canonical(fused(t, n, x1));
 }
 
 } // namespace

@@ -101,9 +101,9 @@ core = ROOT/'src/motorstorm/pcm_cubic.cpp'
 report['sources'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [core, core.with_suffix('.h'), ROOT/'scripts/fixtures/pcm_cubic.cpp']}
 native = build(core, 'native')
 mutant = OUT/'mutant.cpp'
-text = core.read_text(); old = 'canonical(_mm_fmadd_ps(a, b, c))'
+text = core.read_text(); old = 'return _mm_fmadd_ps(a, b, c);'
 assert text.count(old) == 1
-mutant.write_text(text.replace(old, 'canonical(_mm_add_ps(_mm_mul_ps(a, b), c))'))
+mutant.write_text(text.replace(old, 'return _mm_add_ps(_mm_mul_ps(a, b), c);'))
 wrong = build(mutant, 'unfused')
 rng = random.Random(288)
 pcm = [rng.randrange(-32768, 32768) for _ in range(4096)]
@@ -113,6 +113,11 @@ for seed in range(10):
     cases.append(('random'+str(seed), state, 256, 0, pcm))
 cases += [('zeros', [0]*20, 64, 0, [0]*4096), ('negative-zero', [0x80000000]*20, 16, 0, pcm),
           ('subnormal', [1]*20, 16, 0, pcm), ('empty', [0]*20, 0, 0, pcm)]
+# Positions so small that a product can end below 2^-126. Such a result is zero, and the guest has one zero.
+faint = [300, 0, -7, 12000] + [rng.choice((0, 0, 1, -1, rng.randrange(-32768, 32768))) for _ in range(4092)]
+for exponent in (-30, -45, -60, -90, -113, -120, -126):
+    state = [bits(rng.uniform(1, 2) * 2.0 ** exponent) for _ in range(16)] + [bits(2.0 ** exponent), 0, bits(2.0 ** -126), 1]
+    cases.append(('tiny' + str(exponent), state, 48, 0, faint))
 valid = [bits(4)]*16 + [bits(1)]*4
 for name, state, count, flags, source in [
     ('nan', [0x7fc00001]+valid[1:], 16, 1, pcm),
@@ -124,6 +129,7 @@ for name, state, count, flags, source in [
     ('short-source', [0]*20, 16, 1, pcm[:3]),
     ('partial-group', valid, 17, 1, pcm)]: cases.append((name, state, count, flags, source))
 
+accepted = []
 mutant_differences = 0
 for n, (name, state, count, flags, source) in enumerate(cases):
     path = OUT/(name+'.bin')
@@ -135,10 +141,27 @@ for n, (name, state, count, flags, source) in enumerate(cases):
         command([native, path, out, hex(csr)], ENV)
         assert out.read_bytes() == expected, f'{name} disagrees with rational oracle at MXCSR {csr:X}'
         report['runs'].append({'case': name, 'mxcsr': csr, 'matched': True})
+    if not flags: accepted.append((path, expected))
     if not flags and count:
         out = OUT/'mutant-output.bin'; command([wrong, path, out, '0'], ENV)
         mutant_differences += out.read_bytes() != expected
 assert mutant_differences, 'Unfused arithmetic mutant escaped'
+
+# Each of these changes must give a wrong result in one of the cases.
+broken = {
+    'the sign of a zero in a sample': ('return canonical(fused(t, n, x1));', 'return fused(t, n, x1);'),
+    'the sign of a zero in a position': ('group * 4, canonical(position));', 'group * 4, position);'),
+}
+for n, (name, (before, after)) in enumerate(broken.items()):
+    assert text.count(before) == 1, f'{name}: the line occurs {text.count(before)} times'
+    changed = OUT/f'broken{n}.cpp'; changed.write_text(text.replace(before, after))
+    program = build(changed, f'broken{n}'); found = 0
+    for path, expected in accepted:
+        out = OUT/'broken-output.bin'; command([program, path, out, '0'], ENV)
+        found += out.read_bytes() != expected
+    assert found, f'{name}: escaped'
+    report.setdefault('broken', {})[name] = found
+print(f'PASS {len(broken)} broken resamplers rejected: ' + ', '.join(f'{name} ({found} cases)' for name, found in report['broken'].items()))
 report['mutant_differences'] = mutant_differences
 (OUT/'result.json').write_text(json.dumps(report, indent=2))
 print(f'PASS {len(cases)} authored cases x16 caller FP modes; unfused mutant rejected in {mutant_differences} cases; no game/performance claim')
