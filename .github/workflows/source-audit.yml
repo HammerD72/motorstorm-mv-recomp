@@ -34,6 +34,8 @@ jobs:
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate
         run: python scripts/check_video_pace.py
+      - name: Log of the race camera and its report
+        run: python scripts/check_camera_log.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -48,6 +50,8 @@ jobs:
         run: python scripts/check_screen_mud.py
       - name: Parts of the game that count their calls keep the pace of the console
         run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -558,6 +562,8 @@ jobs:
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate
         run: python scripts/check_video_pace.py
+      - name: Log of the race camera and its report
+        run: python scripts/check_camera_log.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: AI drives the vehicle of the player
@@ -572,6 +578,8 @@ jobs:
         run: python scripts/check_screen_mud.py
       - name: Parts of the game that count their calls keep the pace of the console
         run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
