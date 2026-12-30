@@ -50,6 +50,8 @@ jobs:
         run: python scripts/check_screen_mud.py
       - name: Parts of the game that count their calls keep the pace of the console
         run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -574,6 +576,8 @@ jobs:
         run: python scripts/check_screen_mud.py
       - name: Parts of the game that count their calls keep the pace of the console
         run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
