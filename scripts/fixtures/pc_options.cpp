@@ -482,6 +482,7 @@ static void deck(bool choices) {
     const char* const given = choices ? "1" : "2";
     CHECK(!std::strcmp(variable("GCM_FLIP_LIMIT_RESERVE"), given) && !std::strcmp(variable("RSX_VC_CACHE_MB"), "1024"));
     CHECK(!std::strcmp(variable("RSX_VC_CACHE_GPU_UPLOAD"), "0"));
+    CHECK(!std::strcmp(variable("MS_HAVOK_WAIT"), "1"));
     CHECK(!std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), choices ? "60" : "30") && !std::strcmp(variable("RSX_ASPECT"), "16:10"));
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), choices ? "1" : "10/9") && !std::strcmp(variable("RSX_DISPLAY_MODE"), "borderless"));
     CHECK(!std::strcmp(variable("RSX_VSYNC"), "1") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));

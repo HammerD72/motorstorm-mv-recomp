@@ -79,6 +79,7 @@ const Preset kDeck[] = {
     {"GCM_FLIP_LIMIT_RESERVE", "2"},
     {"RSX_VC_CACHE_MB", "1024"},          // the vertex cache grows in a race otherwise, and that stops the picture for 0.1 s
     {"RSX_VC_CACHE_GPU_UPLOAD", "0"},     // the graphics memory of its own is only 1 GB
+    {"MS_HAVOK_WAIT", "1"},               // threads that wait inside a physics step sleep: all eight are needed
 };
 
 int chosen[kCount];        // index into names and values; -1: the launcher set a value that is not in the list

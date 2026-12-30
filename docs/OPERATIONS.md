@@ -490,9 +490,9 @@ a change in the menu still acts in that run. The value of the launcher is never
 written to the file, so the next normal start has the choices of the player again.
 
 A Steam Deck has presets of its own (Steam sets `SteamDeck=1` for a game that it starts
-there): FPS LIMIT 30, RESOLUTION 800, DISPLAY MODE BORDERLESS, ASPECT RATIO 16:10, and three
-switches without a word in the menu: `GCM_FLIP_LIMIT_RESERVE=2`, `RSX_VC_CACHE_MB=1024` and
-`RSX_VC_CACHE_GPU_UPLOAD=0`. The file and the launcher win over them too.
+there): FPS LIMIT 30, RESOLUTION 800, DISPLAY MODE BORDERLESS, ASPECT RATIO 16:10, and four
+switches without a word in the menu: `GCM_FLIP_LIMIT_RESERVE=2`, `RSX_VC_CACHE_MB=1024`,
+`RSX_VC_CACHE_GPU_UPLOAD=0` and `MS_HAVOK_WAIT=1`. The file and the launcher win over them too.
 
 `src/motorstorm/pc_options_menu.cpp` binds the entry, the exit and the update of
 `MainMenuState` and `MenuState::HandleEvent`, and calls the row of the game,

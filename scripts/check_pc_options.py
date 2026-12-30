@@ -36,7 +36,7 @@ struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
 SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA",
             "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE", "SteamDeck", "GCM_FLIP_LIMIT_RESERVE", "RSX_VC_CACHE_MB",
-            "RSX_VC_CACHE_GPU_UPLOAD")
+            "RSX_VC_CACHE_GPU_UPLOAD", "MS_HAVOK_WAIT")
 OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nnothing\n"
 # name, content of the file before the start, switches of the launcher
 STATES = {
