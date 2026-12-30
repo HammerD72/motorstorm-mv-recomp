@@ -26,6 +26,14 @@ holds the file with this change. The blob id of that commit
 (`3c4370134882879c63f21fdf6892bca30baebeb9`) is equal to the blob of the game
 at the head of #599.
 
+## Wake the present thread at the flip wait, and the walker position (#430)
+
+`libs/video/cellGcmSys.c`: `cellGcmSetWaitFlip` signals the kick event when a
+flip is outstanding (`GCM_FLIP_KICK=1`, default off). `cellGcm_fifo_get` returns
+the IO offset of the word that the walker reads next, for the object lists on
+helper threads (`src/motorstorm/list_worker.cpp`). Fork: branch
+`review/ready93-lead`, commit `f15de775e8c2ff8d3f051bf340743ba2f10b909f`.
+
 ## Screen capture after a draw drain (#430)
 
 Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
