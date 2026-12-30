@@ -12318,8 +12318,8 @@ void rsx_d3d12_backend_shutdown(void)
         shader_forget_vs_source(s_d3d.vp_vs[i].disk_source);s_d3d.vp_vs[i].disk_source=NULL;
     }
     shader_prepare_finish();
-    pipeline_store_shutdown();
     driver_prepare_finish();
+    pipeline_store_shutdown();
     shader_pool_finish();
     rsx_shader_cache_clear(&s_fp_bytecode,&s_fp_blob_ops);
     /* Per-draw decompiled VS cache had no teardown of its own. */
