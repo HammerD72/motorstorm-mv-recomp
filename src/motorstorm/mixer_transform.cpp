@@ -37,6 +37,16 @@ private:
 
 constexpr unsigned kPoints = 1024, kQuarter = 256;
 
+// The same work for the four quarters of an array. Written out like this, the
+// compiler keeps the results of a pass in registers.
+template <class Work>
+inline void for_quarters(Work work) {
+    work(0u);
+    work(1u);
+    work(2u);
+    work(3u);
+}
+
 inline Vector add(Vector a, Vector b) { return _mm256_add_ps(a, b); }
 inline Vector subtract(Vector a, Vector b) { return _mm256_sub_ps(a, b); }
 inline Vector multiply(Vector a, Vector b) { return _mm256_mul_ps(a, b); }
@@ -61,8 +71,11 @@ inline void store_bytes(std::uint8_t* bytes, Vector a) {
 inline __m256i magnitude(Vector a) {
     return _mm256_and_si256(_mm256_castps_si256(a), _mm256_set1_epi32(0x7fffffff));
 }
-// A sum of all 1024 values below 2^63, turned and scaled, is far below 2^127.
-// There the host and the SPU give the same result.
+// Up to 2^127 the host and the SPU give the same results. With all input values
+// below 2^63 and with the limits of read_mixer_tables no step goes beyond 2^115:
+// the window makes a value at most 2 times as large, each of the first four
+// stages 16 times, the last stage 4 times and the division 2^44 times. The
+// division comes after the scale of 1/1024.
 inline bool too_large(__m256i largest) {
     return _mm256_movemask_epi8(_mm256_cmpgt_epi32(largest, _mm256_set1_epi32(0x5effffff))) != 0;
 }
@@ -118,10 +131,10 @@ struct Arrays {
 };
 
 inline void store_rows(Arrays& x, const Rows& r, unsigned place, unsigned distance) {
-    for (unsigned row = 0; row < 4; ++row) {
+    for_quarters([&](unsigned row) {
         store(x.a + place + row * distance, r.a[row]);
         store(x.b + place + row * distance, r.b[row]);
-    }
+    });
 }
 
 // The second and the third stage: groups of four rows, each `Size` values long.
@@ -139,25 +152,33 @@ inline void stage(Arrays& x, const float (&factor)[6][Size]) {
 }
 
 // In the fourth stage a row has four values, half a register. The two halves of
-// a register work on two neighbouring groups. The results stay in this order:
-// 32 values hold row 0 of both groups, row 1 of both, and so on.
-inline unsigned place_after_fourth(unsigned column) {
-    return 32 * (column >> 3) + 8 * (column & 3) + 4 * ((column >> 2) & 1);
+// a register work on two groups that are 128 values apart. So the results have
+// column n and column n + 32 of a quarter in one register. The exchange makes
+// two neighbouring columns from them.
+constexpr unsigned kOtherGroup = 128;
+constexpr unsigned place_of_row(unsigned row) { return 8 * (row & 1) + kOtherGroup * (row >> 1); }
+constexpr unsigned place_of_column(unsigned column) {
+    return 16 * ((column >> 2) & 7) + place_of_row(column & 3) + 4 * (column >> 5);
 }
 inline Halves halves_of_groups(const float* values) {
     const Vector rows01 = load(values), rows23 = load(values + 8);
-    const Vector next01 = load(values + 16), next23 = load(values + 24);
-    return halves(_mm256_permute2f128_ps(rows01, next01, 0x20), _mm256_permute2f128_ps(rows01, next01, 0x31),
-                  _mm256_permute2f128_ps(rows23, next23, 0x20), _mm256_permute2f128_ps(rows23, next23, 0x31));
+    const Vector other01 = load(values + kOtherGroup), other23 = load(values + kOtherGroup + 8);
+    return halves(_mm256_permute2f128_ps(rows01, other01, 0x20), _mm256_permute2f128_ps(rows01, other01, 0x31),
+                  _mm256_permute2f128_ps(rows23, other23, 0x20), _mm256_permute2f128_ps(rows23, other23, 0x31));
 }
 
 void middle_stages(const MixerTables& tables, Arrays& x, MixerLastPair& last) {
     stage(x, tables.second);
     stage(x, tables.third);
-    for (unsigned groups = 0; groups < kPoints; groups += 32) {
-        Rows r = butterfly(halves_of_groups(x.a + groups), halves_of_groups(x.b + groups));
-        turn(r, tables.fourth, 0);
-        store_rows(x, r, groups, 8);
+    for (unsigned quarter = 0; quarter < kPoints; quarter += kQuarter) {
+        for (unsigned group = quarter; group < quarter + kOtherGroup; group += 16) {
+            Rows r = butterfly(halves_of_groups(x.a + group), halves_of_groups(x.b + group));
+            turn(r, tables.fourth, 0);
+            for_quarters([&](unsigned row) {
+                store(x.a + group + place_of_row(row), r.a[row]);
+                store(x.b + group + place_of_row(row), r.b[row]);
+            });
+        }
     }
     const __m128 zero = _mm_setzero_ps();
     for (unsigned side = 0; side < 2; ++side) {
@@ -169,14 +190,11 @@ void middle_stages(const MixerTables& tables, Arrays& x, MixerLastPair& last) {
     }
 }
 
-// Reads two columns from their places before the exchange. The exchange also
-// turns the 4 x 4 values of a column: value k of the four quarters becomes a row.
-inline Halves halves_of_columns(const float* values, unsigned place0, unsigned place1) {
-    const auto quarter = [&](unsigned q) {
-        return _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(values + place0 + q * kQuarter)),
-                                    _mm_load_ps(values + place1 + q * kQuarter), 1);
-    };
-    const Vector q0 = quarter(0), q1 = quarter(1), q2 = quarter(2), q3 = quarter(3);
+// Reads two columns. The exchange also turns the 4 x 4 values of a column: value
+// k of the four quarters becomes a row.
+inline Halves halves_of_columns(const float* values) {
+    const Vector q0 = load(values), q1 = load(values + kQuarter);
+    const Vector q2 = load(values + 2 * kQuarter), q3 = load(values + 3 * kQuarter);
     const Vector low02 = _mm256_unpacklo_ps(q0, q2), low13 = _mm256_unpacklo_ps(q1, q3);
     const Vector high02 = _mm256_unpackhi_ps(q0, q2), high13 = _mm256_unpackhi_ps(q1, q3);
     return halves(_mm256_shuffle_ps(low02, low13, 0x44), _mm256_shuffle_ps(low02, low13, 0xee),
@@ -188,8 +206,8 @@ inline Halves halves_of_columns(const float* values, unsigned place0, unsigned p
 template <class Finish>
 inline void last_stage(const MixerTables& tables, const Arrays& x, Finish finish) {
     for (unsigned column = 0; column < 64; column += 2) {
-        const unsigned place0 = tables.source[column], place1 = tables.source[column + 1];
-        const Rows r = butterfly(halves_of_columns(x.a, place0, place1), halves_of_columns(x.b, place0, place1));
+        const unsigned place = tables.source[column / 2];
+        const Rows r = butterfly(halves_of_columns(x.a + place), halves_of_columns(x.b + place));
         finish(column, Rows{{r.a[0], r.a[2], r.a[1], r.a[3]}, {r.b[0], r.b[2], r.b[1], r.b[3]}});
     }
 }
@@ -204,11 +222,11 @@ MIXER_NOINLINE bool forward(const MixerTables& tables, std::uint8_t* input, std:
     // The first stage. The imaginary parts are zero, so half of its work is left out.
     for (unsigned i = 0; i < kQuarter; i += 8) {
         Vector row[4];
-        for (unsigned q = 0; q < 4; ++q) {
+        for_quarters([&](unsigned q) {
             row[q] = load_guest(input + 4 * i + q * kQuarterBytes);
             largest = _mm256_max_epi32(largest, magnitude(row[q]));
             if constexpr (Windowed) row[q] = multiply(row[q], load(tables.window + i + q * kQuarter));
-        }
+        });
         const Halves h = halves(row[0], row[1], row[2], row[3]);
         const auto factor = [&](unsigned n) { return load(tables.first[n] + i); };
         const Vector difference = subtract(h.even_sum, h.odd_sum);
@@ -228,16 +246,16 @@ MIXER_NOINLINE bool forward(const MixerTables& tables, std::uint8_t* input, std:
     if (too_large(largest)) return false;
     middle_stages(tables, x, last);
     last_stage(tables, x, [&](unsigned column, const Rows& r) {
-        for (unsigned q = 0; q < 4; ++q) {
+        for_quarters([&](unsigned q) {
             const Vector real = swap_bytes(positive_zero(r.a[q])), imaginary = swap_bytes(positive_zero(r.b[q]));
             store_bytes(input + 16 * column + q * kQuarterBytes, real);
             store_bytes(work + 16 * column + q * kQuarterBytes, imaginary);
-            if (q >= 2) continue;
+            if (q >= 2) return;
             const Vector low = _mm256_unpacklo_ps(real, imaginary), high = _mm256_unpackhi_ps(real, imaginary);
             std::uint8_t* const place = output + 32 * column + 2 * q * kQuarterBytes;
             store_bytes(place, _mm256_permute2f128_ps(low, high, 0x20));
             store_bytes(place + 32, _mm256_permute2f128_ps(low, high, 0x31));
-        }
+        });
     });
     return true;
 }
@@ -279,11 +297,11 @@ constexpr float kScale = 0x1p-10f; // 1 / 1024
 
 // Stores the rows of two columns in the work arrays and returns the bytes of the real parts.
 inline void store_work(std::uint8_t* work, unsigned column, const Rows& r, Vector (&real)[4]) {
-    for (unsigned q = 0; q < 4; ++q) {
+    for_quarters([&](unsigned q) {
         real[q] = swap_bytes(positive_zero(r.b[q]));
         store_bytes(work + 16 * column + q * kQuarterBytes, real[q]);
         store_bytes(work + 4096 + 16 * column + q * kQuarterBytes, swap_bytes(positive_zero(r.a[q])));
-    }
+    });
 }
 
 inline Vector add_overlap(Vector value, const std::uint8_t* overlap) {
@@ -300,11 +318,12 @@ MIXER_NOINLINE bool inverse_overlap(const MixerTables& tables, const std::uint8_
     last_stage(tables, x, [&](unsigned column, const Rows& r) {
         Vector real[4];
         store_work(work, column, r, real);
-        for (unsigned q = 0; q < 2; ++q) {
+        for_quarters([&](unsigned q) {
+            if (q >= 2) return;
             const unsigned place = 16 * column + q * kQuarterBytes;
             store_bytes(output + place, swap_bytes(add_overlap(r.b[q], overlap + place)));
             store_bytes(overlap + place, real[q + 2]);
-        }
+        });
     });
     return true;
 }
@@ -317,7 +336,7 @@ MIXER_NOINLINE bool inverse_window(const MixerTables& tables, const std::uint8_t
     last_stage(tables, x, [&](unsigned column, const Rows& r) {
         Vector real[4];
         store_work(work, column, r, real);
-        for (unsigned q = 0; q < 4; ++q) {
+        for_quarters([&](unsigned q) {
             // The division of the SPU: the product with the estimate, then one correction.
             const Vector window = load(tables.window + 4 * column + q * kQuarter);
             const Vector reciprocal = load(tables.reciprocal + 4 * column + q * kQuarter);
@@ -326,7 +345,7 @@ MIXER_NOINLINE bool inverse_window(const MixerTables& tables, const std::uint8_t
             const Vector rest = _mm256_fnmadd_ps(quotient, window, value);
             store_bytes(output + 16 * column + q * kQuarterBytes,
                         swap_bytes(positive_zero(_mm256_fmadd_ps(rest, reciprocal, quotient))));
-        }
+        });
     });
     return true;
 }
@@ -358,7 +377,9 @@ bool read_values(const std::uint8_t* bytes, float* values, unsigned count, std::
     return good;
 }
 
-constexpr std::uint32_t kTwo = 0x40000000u, kSmall = 0x35800000u /* 2^-20 */, kLarge = 0x4a000000u /* 2^21 */;
+// The limits of the tables: 2 for the factors and the window, 2^-20 for the smallest window
+// value, and 2^21 for a reciprocal. The tables of the program are far inside of them.
+constexpr std::uint32_t kTwo = 0x40000000u, kSmall = 0x35800000u, kLarge = 0x4a000000u;
 
 } // namespace
 
@@ -378,16 +399,26 @@ bool read_mixer_tables(const std::uint8_t* local_store, const float* reciprocal,
         good = good && (bits & 0x7fffffffu) <= kLarge;
         tables.reciprocal[i] = reciprocal[i];
     }
+    // The pairs have to name each column once. The program exchanges a number with the one that has
+    // its six bits in reverse order, so columns 2n and 2n + 1 come from columns 32 apart.
+    std::uint8_t from[64];
     std::uint64_t seen = 0;
-    for (unsigned pair = 0; pair < 36 && good; ++pair) {
+    for (unsigned pair = 0; pair < 36; ++pair) {
         const std::uint32_t one = read_word(local_store + kMixerOrder + 8 * pair);
         const std::uint32_t other = read_word(local_store + kMixerOrder + 8 * pair + 4);
         if (one >= 64 || other >= 64 || (seen >> one & 1) || (seen >> other & 1)) return false;
         seen |= std::uint64_t(1) << one | std::uint64_t(1) << other;
-        tables.source[one] = tables.last_pair[1] = std::uint16_t(place_after_fourth(other));
-        tables.source[other] = tables.last_pair[0] = std::uint16_t(place_after_fourth(one));
+        from[one] = std::uint8_t(other);
+        from[other] = std::uint8_t(one);
+        tables.last_pair[0] = std::uint16_t(place_of_column(one));
+        tables.last_pair[1] = std::uint16_t(place_of_column(other));
     }
-    return good && seen == ~std::uint64_t(0);
+    if (seen != ~std::uint64_t(0)) return false;
+    for (unsigned n = 0; n < 32; ++n) {
+        good = good && from[2 * n + 1] == from[2 * n] + 32;
+        tables.source[n] = std::uint16_t(place_of_column(from[2 * n]));
+    }
+    return good;
 }
 
 MixerResult mix_forward(const MixerTables& tables, std::uint8_t* input, std::uint8_t* output,

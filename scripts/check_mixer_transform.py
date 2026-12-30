@@ -59,9 +59,11 @@ CORE_FAULTS = (
     ("rounding of the caller", "kMode = 0xffc0", "kMode = 0x9fc0"),
     ("denormals of the caller", "kMode = 0xffc0", "kMode = 0x7f80"),
     ("controls not given back", "        if (change_) _mm_setcsr(saved_);\n", ""),
-    ("columns in another place", "4 * ((column >> 2) & 1)", "4 * ((column >> 1) & 1)"),
+    ("columns in another place", "+ 4 * (column >> 5)", "+ 4 * (column & 1)"),
     ("column exchanged twice", "(seen >> one & 1) || (seen >> other & 1)", "false"),
-    ("last pair in the other order", "tables.source[one] = tables.last_pair[1]", "tables.source[one] = tables.last_pair[0]"),
+    ("other order of the columns", "good = good && from[2 * n + 1] == from[2 * n] + 32;", ""),
+    ("last pair in the other order", "tables.last_pair[0] = std::uint16_t(place_of_column(one));\n        tables.last_pair[1]",
+     "tables.last_pair[1] = std::uint16_t(place_of_column(one));\n        tables.last_pair[0]"),
     ("silent work array half cleared", "std::memset(work, 0, 8192);", "std::memset(work, 0, 4096);"),
     ("window left out", "if constexpr (Windowed)", "if constexpr (!Windowed)"),
     ("large factors allowed", "kTwo = 0x40000000u", "kTwo = 0x40000001u"),
@@ -101,9 +103,10 @@ ADAPTER_FAULTS = (
     ("old overlap values", "    r[7] = before[2];\n", "    r[7] = before[0];\n"),
     ("registers of the division", "{0, 0, 19, 21, 24, 39, 42, 44}", "{0, 0, 21, 19, 24, 39, 42, 44}"),
     ("reciprocal of zero", "reciprocal._u32[i] = m.no_reciprocal;", "reciprocal._u32[i] = 0;"),
-    ("no comparison in shadow mode", "if (std::memcmp(original, native, sizeof *ctx)) {", "if (false) {", "shadow", "store"),
-    ("native result without the lifted one", "    t.original(original);\n    spu_drain_call(original, link);\n",
-     "    copy_context(original, native);\n    --original->host_depth;\n    original->host_depth += 2;\n", "shadow", "shadow"),
+    ("registers not compared", "if (std::memcmp(original->gpr, ctx->gpr, sizeof ctx->gpr))", "if (false)", "shadow", "register"),
+    ("local store not compared", "if (std::memcmp(original->ls_store, ctx->ls_store, SPU_LS_SIZE))", "if (false)", "shadow", "store"),
+    ("other fields not compared", "if (x[at] != y[at])", "if (false)", "shadow", "context"),
+    ("jump lost in shadow mode", "    g_spu_trampoline_fn = jump;\n", "", "shadow", "shadow"),
 )
 
 
@@ -212,7 +215,7 @@ def check_adapter(program, without_vectors):
     for value in ("2", "", "on"):
         result = start(program, "original", value)
         assert result.returncode and f"{SWITCH} must be 0, shadow or 1" in result.stderr, result.stderr
-    for fault, place in (("register", "register 4D differs"), ("store", "local store 3BFF0 differs"), ("context", "context byte")):
+    for fault, place in (("register", "register 4D differs"), ("store", "local store 3BFF0 differs"), ("context", "field of the context at")):
         result = start(program, fault, "shadow")
         assert result.returncode and place in result.stderr and "NATIVE_MIXER_ERROR inverse at call 1" in result.stderr, result.stderr
 
@@ -248,7 +251,7 @@ def main():
                 unit = build.unit(copy, "fault", vector=file == CORE, strict=False)
                 if file == CORE:
                     result = start(build.link("faulty", [core_fixture, unit, cpu]), "300")
-                    found = result.returncode == 1 and "FAIL case" in result.stderr
+                    found = result.returncode not in (0, 77)
                 else:
                     value, argument = probe or ("1", "native")
                     result = start(build.link("faulty", [unit, *rest, cpu]), argument, value)

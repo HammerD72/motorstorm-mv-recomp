@@ -41,14 +41,15 @@ struct MixerTables {
     alignas(32) float window[1024];
     alignas(32) float reciprocal[1024];
     // Between the fourth and the last stage the program exchanges pairs of
-    // columns. Here the last stage reads column i from place source[i].
-    std::uint16_t source[64];
+    // columns. Here the last stage makes columns 2n and 2n + 1 from the values
+    // at source[n].
+    std::uint16_t source[32];
     std::uint16_t last_pair[2]; // the places of the pair that is exchanged last
 };
 
 // Reads the tables from a local store. `reciprocal` holds 1/window as the SPU
-// estimates it. Returns false when a value is outside the range that the
-// transforms are made for, or when the pairs do not name each column once.
+// estimates it. Returns false when a value or the order of the columns is not
+// what the transforms are made for.
 bool read_mixer_tables(const std::uint8_t* local_store, const float* reciprocal, MixerTables& tables);
 
 // The pair of columns that the program exchanges last, before the exchange:

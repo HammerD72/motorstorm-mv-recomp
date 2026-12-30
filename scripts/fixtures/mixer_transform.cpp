@@ -68,15 +68,22 @@ void make_tables(const Store& s, float* reciprocal, bool ordinary) {
         // An estimate need not be exact.
         reciprocal[i] = 1.0f / window * (1.0f + (ordinary ? 0.0f : between(-1e-3f, 1e-3f)));
     }
-    Word order[64];
-    for (Word i = 0; i < 64; ++i) order[i] = i;
-    for (Word i = 63; i > 0; --i) std::swap(order[i], order[below(i + 1)]);
-    // 28 pairs of different columns and 8 columns that are exchanged with themselves, mixed.
+    // A column is exchanged with the one that has the first and the last of its six bits swapped and
+    // the four bits between them changed: 12 of their 16 values in pairs, 4 values not. That is
+    // the order of the program with another meaning of the middle bits.
+    Word middle[16], partner[16];
+    for (Word i = 0; i < 16; ++i) middle[i] = i;
+    for (Word i = 15; i > 0; --i) std::swap(middle[i], middle[below(i + 1)]);
+    for (Word i = 0; i < 16; ++i) partner[middle[i]] = middle[i < 12 ? i ^ 1 : i];
     Word pairs[36][2], next = 0;
-    for (Word i = 0; i < 36; ++i) {
-        pairs[i][0] = order[next++];
-        pairs[i][1] = i < 28 ? order[next++] : pairs[i][0];
+    for (Word i = 0; i < 64; ++i) {
+        const Word other = ((i & 1) << 5) | (partner[(i >> 1) & 15] << 1) | (i >> 5);
+        if (other < i) continue;
+        const Word side = below(2);
+        pairs[next][side] = i;
+        pairs[next++][side ^ 1] = other;
     }
+    CHECK(next == 36);
     for (Word i = 35; i > 0; --i) {
         const Word k = below(i + 1);
         std::swap(pairs[i][0], pairs[k][0]);
@@ -101,8 +108,8 @@ void make_values(const Store& s, Word address, Word count, unsigned kind) {
     case 2: each([&](Word at, Word) { if (below(4) == 0) s.put(at, random_word() & 0x807fffffu); }); break; // denormals
     case 3: each([&](Word at, Word i) { if (i > count / 3) s.put(at, 0); }); break; // the sound ends
     case 4: { const Word one = below(count); each([&](Word at, Word i) { if (i != one) s.put(at, 0); }); break; } // one value
-    case 5: each([&](Word at, Word) { s.put(at, random_word() % kLimit | (random_word() & reference::kSign)); }); break; // any value
-    case 6: each([&](Word at, Word) { s.put(at, kLimit - 1 | (random_word() & reference::kSign)); }); break; // the largest
+    case 5: each([&](Word at, Word) { s.put(at, (random_word() % kLimit) | (random_word() & reference::kSign)); }); break; // any value
+    case 6: each([&](Word at, Word) { s.put(at, (kLimit - 1) | (random_word() & reference::kSign)); }); break; // the largest
     case 7: each([&](Word at, Word) { s.put(at, random_word() & 0x807fffffu); }); break; // silent: denormals only
     case 8: each([&](Word at, Word) { s.put(at, random_word() & reference::kSign); }); break; // silent: zeros of both signs
     case 9: each([&](Word at, Word) { s.put(at, 0); }); break; // silent
@@ -223,10 +230,35 @@ void check_table_limits(const Bytes& start, const float* reciprocal) {
         CHECK(!reads(place, 64, good) && !reads(place, 0xffffffffu, good)); // no such column
         CHECK(!reads(place, s.get(other), good));                          // a column twice
     }
-    // All columns are named, but four pairs come twice.
-    Bytes repeated = start;
-    for (Word i = 0; i < 72; ++i) Store{repeated.data()}.put(kMixerOrder + 4 * i, i % 64);
     auto tables = std::make_unique<MixerTables>();
+    // Each column once, but the neighbours of some columns come from other places.
+    Bytes other_order = start;
+    const Store o{other_order.data()};
+    Word first = 0;
+    while (o.get(kMixerOrder + 8 * first) == o.get(kMixerOrder + 8 * first + 4)) ++first;
+    Word second = first + 1;
+    while (o.get(kMixerOrder + 8 * second) == o.get(kMixerOrder + 8 * second + 4)) ++second;
+    const Word swapped = o.get(kMixerOrder + 8 * first);
+    o.put(kMixerOrder + 8 * first, o.get(kMixerOrder + 8 * second));
+    o.put(kMixerOrder + 8 * second, swapped);
+    CHECK(!read_mixer_tables(other_order.data(), reciprocal, *tables));
+    // A column without a pair.
+    Bytes missing = start;
+    const Store m{missing.data()};
+    m.put(kMixerOrder + 8 * first, m.get(kMixerOrder + 8 * first + 4));
+    CHECK(!read_mixer_tables(missing.data(), reciprocal, *tables));
+    // 32 pairs name all columns and keep the neighbours, but four of them come twice.
+    Bytes repeated = start;
+    Word pair = 0;
+    for (Word i = 0; i < 64; ++i) {
+        const Word other = ((i & 1) << 5) | ((((i >> 1) & 15) ^ 1) << 1) | (i >> 5);
+        if (other < i) continue;
+        for (Word place = pair++; place < 36; place += 32) {
+            Store{repeated.data()}.put(kMixerOrder + 8 * place, i);
+            Store{repeated.data()}.put(kMixerOrder + 8 * place + 4, other);
+        }
+    }
+    CHECK(pair == 32);
     CHECK(!read_mixer_tables(repeated.data(), reciprocal, *tables));
 }
 

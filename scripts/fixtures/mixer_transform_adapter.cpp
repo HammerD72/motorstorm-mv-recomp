@@ -7,7 +7,7 @@
 // called once and must get the context as it was.
 //
 // Arguments: native | shadow | original | none (a processor without AVX2), or a fault that the
-// stand-in makes in shadow mode: register, store, context.
+// stand-in makes in shadow mode: in a register, in the local store or in another field.
 #include "mixer_transform_reference.h"
 #include "spu_context.h"
 #include "spu_helpers.h"
@@ -48,6 +48,7 @@ Word random_word() {
 }
 
 std::string g_fault;         // the fault of the stand-in, or empty
+bool g_native = false;       // the native form runs on the context
 unsigned g_lifted = 0;       // calls of the stand-in
 bool g_only_record = false;  // the stand-in returns at once
 const spu_context* g_entry = nullptr; // what it has to get
@@ -390,7 +391,7 @@ spu_context* prepare(const Call& call, float scale = 1.0f) {
 void enter(spu_context* ctx, bool forward) { forward ? motorstorm_mixer_forward(ctx) : motorstorm_mixer_inverse(ctx); }
 
 // Runs the adapter and the stand-in from one state and compares the contexts. `lifted`: how often
-// the adapter has to call the stand-in.
+// the adapter has to call the stand-in. In shadow mode it does that on a copy.
 void compare(spu_context* ctx, const Call& call, unsigned lifted) {
     static auto expected = std::make_unique<spu_context>();
     std::memcpy(expected.get(), ctx, sizeof *ctx);
@@ -402,7 +403,7 @@ void compare(spu_context* ctx, const Call& call, unsigned lifted) {
     g_fault = fault;
     g_lifted = 0;
     enter(ctx, call.forward);
-    if (lifted == 0) {
+    if (g_native) {
         // The return of a lifted function: at depth 0 the resolver of the runtime goes on.
         CHECK(ctx->pc == kLink);
         CHECK(g_spu_trampoline_fn == (ctx->host_depth ? nullptr : spu_indirect_branch));
@@ -550,6 +551,7 @@ int main(int, char** argv) {
     const std::string mode = argv[1];
     g_spu_ls_gate = 0; // the probes of the local store are read and off
     g_spu_ls_probe = g_spu_smc_watch = 0;
+    g_native = mode == "native" || mode == "shadow";
     if (mode == "native") {
         equal_contexts(0);
         refusals();
