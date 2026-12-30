@@ -297,6 +297,20 @@ VISIBILITY_BATCH = Contract(PRODUCTION.elf_sha256,
     'motorstorm_visibility_batch', context='spu_context',
     directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_batch_code_matches',
     windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
+# The occluder stage of the same job, 0x4C80 to 0x5957, with its three shuffle patterns.
+VISIBILITY_OCCLUDERS = Contract(PRODUCTION.elf_sha256,
+    'd0bd70f3a9c33c152cbc91a6dc772badb2319903171f6cb77440693b0fdf3d6f',
+    'jobmod_056ac0eea1a6_e12270_spu_func_00004C80', 'game_original_visibility_occluders',
+    'motorstorm_visibility_occluders', context='spu_context',
+    directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_occluders_code_matches',
+    windows=((0xf77c00, 0x4c80, 0xcd8), (0xf89330, 0x163b0, 0x30)))
+# The test of each occluder behind each other one, 0xF084 to 0xF337. It stores nothing.
+VISIBILITY_HIDDEN = Contract(PRODUCTION.elf_sha256,
+    '15b4e4335693f3706e4afc3346edf9c7b6294209bc709dacac92b6b9eded331d',
+    'jobmod_056ac0eea1a6_e12270_spu_func_0000F084', 'game_original_visibility_hidden',
+    'motorstorm_visibility_hidden', context='spu_context',
+    directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_hidden_code_matches',
+    windows=((0xf81fe0, 0xf060, 0x540),))
 PCM_CUBIC = Contract(PRODUCTION.elf_sha256,
     'b05fee5d4213b0ff372550313a07ad170788714135bbe979fbecfa86f4999d4f',
     'spu_0000_at_00EDE500_spu_func_00009D5C',
@@ -581,7 +595,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
@@ -793,7 +807,7 @@ def main():
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
-    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
+    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:

@@ -1,5 +1,5 @@
 """Muted native run with unique output ownership and resource guards."""
-import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, threading, time
+import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, sys, threading, time
 from pathlib import Path
 import psutil
 from project import ROOT, config
@@ -85,6 +85,7 @@ def main():
     ap.add_argument('--native-particle-thresholds',choices=('0','shadow','1'),default='0',help='Explicit verified particle threshold scan mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility',choices=('0','shadow','1'),default='0',help='Explicit verified visibility mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility-batch',choices=('0','shadow','1'),default='0',help='Explicit visibility batch mode; requires matching native-enabled build')
+    ap.add_argument('--native-occluders',choices=('0','shadow','1'),default='0',help='Occluder stage of the visibility jobs in native code; requires a --native-visibility-batch build')
     ap.add_argument('--rider-lean-time',choices=('0','1'),default='0',help='1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
@@ -272,6 +273,13 @@ def main():
             identity=admitted['build_identity']
             if not identity.get(flag) or identity.get('sha256') != admitted['exe_sha256']:
                 raise SystemExit(f'{description} mode requires a matching --{flag.replace("_","-")} build; no process launched')
+    if args.native_occluders != '0':
+        identity=admitted['build_identity']
+        if not identity.get('native_visibility_batch'):
+            print('[native-occluders] this build has no native visibility batch; the lever does nothing',file=sys.stderr)
+            raise SystemExit(2)
+        if not identity.get('native_occluders') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Native occluder mode requires a --native-visibility-batch build that holds it; no process launched')
     if args.depth_observer:
         identity=admitted['build_identity']
         if not identity.get('depth_observer') or identity.get('sha256') != hashlib.sha256(exe.read_bytes()).hexdigest():
@@ -365,6 +373,7 @@ def main():
     env['MS_NATIVE_PARTICLE_RANDOM']=args.native_particle_random
     env['MS_NATIVE_VISIBILITY']=args.native_visibility
     env['MS_NATIVE_VISIBILITY_BATCH']=args.native_visibility_batch
+    env['MS_NATIVE_OCCLUDERS']=args.native_occluders
     env['MS_NATIVE_COMPRESSOR_BLOCK']=args.native_compressor_block
     env.pop('MS_RIDER_LEAN_TIME',None)
     if args.rider_lean_time=='1':env['MS_RIDER_LEAN_TIME']=args.rider_lean_time
