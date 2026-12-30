@@ -139,10 +139,10 @@ MUTANTS = [
     ('hint-in-the-other-batch', 'hit<count && hit>=s_cpu_surface_pending_split && ', 'hit<count && '),
     ('split-stays', '    s_cpu_surface_pending_split=0;\n', ''),
     ('split-not-set', '    s_cpu_surface_pending_split=cpu_surface_view_load(&s_cpu_surface_pending_count);\n', ''),
-    ('whole-capture', 'picture_only && !strcmp(picture_only, "1") && ', ''),
+    ('whole-capture', 'picture_only && !strcmp(picture_only, "1") && ', '(void)picture_only, '),   # the parameter stays read: -Wextra of Linux
     ('picture-switch-off', '!strcmp(picture_only, "1")', '1'),
-    ('button-capture', ' && !button', ''),
-    ('no-capture', '!capture || ', ''),
+    ('button-capture', ' && !button', ' && ((void)button, 1)'),
+    ('no-capture', '!capture || ', '((void)capture, 0) || '),
     ('recorded-bit', 'cpu_surface_view_recorded(count>split || s_cpu_surface_pending_overflow_new);', 'cpu_surface_view_recorded(0);'),
 ]
 
