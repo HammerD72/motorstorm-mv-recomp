@@ -7119,15 +7119,19 @@ The rules:
   queued store is served as a store there too: a read keeps the older copy of
   a surface of `RSX_CPU_SURFACE_STALE`, and a later copy would then go over the
   stored bytes.
-- The per-draw statistics, the capture switches and `RSX_GPU_SCALE` keep the
-  old path, and the log says so once.
+- The per-draw statistics, whole captures and `RSX_GPU_SCALE` keep the old
+  path, and the log says so once. A whole capture lists the draw records, which
+  are those of the next batch in part 3. A capture of the display picture alone
+  (`RSX_CAP` with `RSX_CAP_BACKBUFFER_ONLY=1`) reads only the picture that part 3
+  has just submitted, on the render thread, so it leaves the helper on.
 
-The log has `[REPLAY] on` and every 2000 batches the counts of handed-over and
-inline batches and the time that joins waited.
+The log has `[REPLAY] on` and, every 500 batches and at the shutdown, the counts
+of handed-over and inline batches and the time that joins waited.
 
 `scripts/check_rsx_replay_thread.py --mutants` runs the pending list against a
 model with random draws, reads and hand-overs, checks that each path that
-needs the batch submitted joins first, and rejects 28 broken versions.
+needs the batch submitted joins first and that a capture is a step of part 3,
+and rejects 35 broken versions.
 
 ## Wake the FIFO walker at frame submit (#571)
 

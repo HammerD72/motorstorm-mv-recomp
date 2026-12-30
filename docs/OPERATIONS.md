@@ -1999,9 +1999,12 @@ buffers. See [VENDOR.md](VENDOR.md), section "Batches in flight".
 helper turns a recorded batch into D3D12 commands while the render thread
 already records the next one. Unset or 0 keeps this work on the render thread.
 The switch needs `RSX_BATCHES_IN_FLIGHT=2` or `3`. It turns itself off with
-`RSX_GPU_SCALE`, with the per-draw statistics and with the capture switches,
-and the log says why (`[REPLAY] off: ...`). See [VENDOR.md](VENDOR.md),
-section "The replay helper".
+`RSX_GPU_SCALE`, with the per-draw statistics and with whole captures
+(`RSX_CAP_ARM_FILE`, or `RSX_CAP` without `RSX_CAP_BACKBUFFER_ONLY=1` or with
+`RSX_CAP_PAD_MASK`), and the log says why (`[REPLAY] off: ...`). Captures of the
+display picture alone leave it on. The log has `[REPLAY] on` at the first batch,
+and `[REPLAY] handed=<n> ...` after every 500 batches and at the end. See
+[VENDOR.md](VENDOR.md), section "The replay helper".
 
 `--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
 (default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits

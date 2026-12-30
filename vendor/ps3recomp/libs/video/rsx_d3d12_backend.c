@@ -7512,7 +7512,7 @@ static void rsx_vertex_profile_finish(void);
  *
  * The helper takes a batch only when the first part resolved a pipeline for
  * each draw. So it compiles nothing, evicts nothing and reads no guest memory.
- * Small batches and the statistics and capture switches stay inline. */
+ * Small batches, the statistics switches and whole captures stay inline. */
 typedef struct {
     D3D12DrawRecord* draws;
     u32 count, fi;
@@ -7586,6 +7586,22 @@ static void replay_poll(int wanted)
     else if (state == REPLAY_DONE) replay_end();
 }
 #define REPLAY_MIN_DRAWS 64u   /* a wake costs about as much as this many draws */
+/* A capture of the display picture alone (RSX_CAP with RSX_CAP_BACKBUFFER_ONLY=1) leaves the
+ * helper on: the third part takes it, on the render thread and after the helper ended. A whole
+ * capture also lists the draw records, which are those of the next batch by then, and a button
+ * (RSX_CAP_PAD_MASK) arms whole captures. */
+static int replay_capture_ok(const char* capture, const char* picture_only, const char* button)
+{
+    return !capture || (picture_only && !strcmp(picture_only, "1") && !button);
+}
+/* The proof of the helper in a log: every 500 batches and at the shutdown. */
+static void replay_report(void)
+{
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    fprintf(stderr, "[REPLAY] handed=%llu small=%llu unresolved=%llu joins=%llu waits=%llu wait_ms=%.1f\n",
+        (unsigned long long)s_replay.handed, (unsigned long long)s_replay.inline_small, (unsigned long long)s_replay.inline_unresolved,
+        (unsigned long long)s_replay.joins, (unsigned long long)s_replay.waits, 1e3 * (double)s_replay.wait_ticks / (double)f.QuadPart);
+}
 static int replay_on(void)
 {
     static int on = -1;
@@ -7593,10 +7609,14 @@ static int replay_on(void)
     const char* e = rsx_env_once("RSX_REPLAY_THREAD");
     on = e && e[0] == '1' && !e[1];
     if (!on) return 0;
-    static const char* const inline_only[] = {"RTT_SAVERT", "RSX_CAP", "RSX_CAP_ARM_FILE", "VP_PROBE", "VP_SUBMIT", "DRAWARGS",
+    static const char* const inline_only[] = {"RTT_SAVERT", "RSX_CAP_ARM_FILE", "VP_PROBE", "VP_SUBMIT", "DRAWARGS",
         "D3D12_IQ", "VP_TESTTRI", "RT_CLEARDBG", "RT_REBIND", "RSX_DRAW_CSV"};
     for (unsigned i = 0; i < sizeof inline_only / sizeof inline_only[0]; i++)
         if (getenv(inline_only[i])) { fprintf(stderr, "[REPLAY] off: %s is set\n", inline_only[i]); return on = 0; }
+    if (!replay_capture_ok(getenv("RSX_CAP"), getenv("RSX_CAP_BACKBUFFER_ONLY"), getenv("RSX_CAP_PAD_MASK"))) {
+        fprintf(stderr, "[REPLAY] off: RSX_CAP takes whole captures (RSX_CAP_BACKBUFFER_ONLY=1 without RSX_CAP_PAD_MASK does not)\n");
+        return on = 0;
+    }
     if (!batch_ring_on() || gpu_scale_on() || perf_on() || phase_on() || phase_draw_csv_on()) {
         fprintf(stderr, "[REPLAY] off: it needs RSX_BATCHES_IN_FLIGHT above 1 and no draw statistics\n");
         return on = 0;
@@ -7640,12 +7660,7 @@ static void replay_start(const replay_batch* batch)
     s_replay.owner = GetCurrentThreadId();
     atomic_store_explicit(&s_replay.state, REPLAY_RUNNING, memory_order_release);
     if (!SetEvent(s_replay.go)) abort();
-    if (++s_replay.handed % 2000 == 0) {
-        LARGE_INTEGER f; QueryPerformanceFrequency(&f);
-        fprintf(stderr, "[REPLAY] handed=%llu small=%llu unresolved=%llu joins=%llu waits=%llu wait_ms=%.1f\n",
-            (unsigned long long)s_replay.handed, (unsigned long long)s_replay.inline_small, (unsigned long long)s_replay.inline_unresolved,
-            (unsigned long long)s_replay.joins, (unsigned long long)s_replay.waits, 1e3 * (double)s_replay.wait_ticks / (double)f.QuadPart);
-    }
+    if (++s_replay.handed % 500 == 0) replay_report();
 }
 static void render_frame(void)
 {
@@ -12334,6 +12349,7 @@ void rsx_d3d12_backend_shutdown(void)
 {
     if (!s_d3d.initialized) return;
     replay_join();
+    if (s_replay.handed) replay_report();
     cellGcm_set_drain_boundary(NULL,NULL);
     cpu_surface_shutdown();
     if (s_d3d.cmd_queue && s_d3d.fence && s_d3d.fence_event) wait_for_gpu_required();

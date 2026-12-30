@@ -8,6 +8,7 @@ hand-overs, and fails when
   - a read misses a target that is not submitted yet;
   - a target of the submitted batch stays in the list;
   - an overflow of one batch is lost or outlives that batch.
+It tries which captures leave the helper on: those of the display picture alone.
 It also checks that every path that needs the batch submitted ends the helper's
 batch first. --mutants breaks each rule and expects a failure.
 """
@@ -104,10 +105,19 @@ static int run(uint32_t seed, uint32_t targets, int helper)
     }
     return 0;
 }
+static int captures(void)
+{
+    REQUIRE(replay_capture_ok(NULL, NULL, NULL) && replay_capture_ok(NULL, "1", "0x1000"));   /* no capture */
+    REQUIRE(replay_capture_ok("1:420:45", "1", NULL));
+    REQUIRE(!replay_capture_ok("1:420:45", NULL, NULL) && !replay_capture_ok("1:420:45", "0", NULL));
+    REQUIRE(!replay_capture_ok("1:420:45", "1", "0x1000"));
+    return 0;
+}
 int main(void)
 {
     static const uint32_t targets[] = {3, 20, 40, 70};
     (void)s_cpu_surface_prompt;
+    if (captures()) return 1;
     for (int helper = 0; helper < 2; helper++)
         for (int t = 0; t < 4; t++)
             for (uint32_t seed = 1; seed <= 6; seed++)
@@ -129,6 +139,10 @@ MUTANTS = [
     ('hint-in-the-other-batch', 'hit<count && hit>=s_cpu_surface_pending_split && ', 'hit<count && '),
     ('split-stays', '    s_cpu_surface_pending_split=0;\n', ''),
     ('split-not-set', '    s_cpu_surface_pending_split=cpu_surface_view_load(&s_cpu_surface_pending_count);\n', ''),
+    ('whole-capture', 'picture_only && !strcmp(picture_only, "1") && ', ''),
+    ('picture-switch-off', '!strcmp(picture_only, "1")', '1'),
+    ('button-capture', ' && !button', ''),
+    ('no-capture', '!capture || ', ''),
     ('recorded-bit', 'cpu_surface_view_recorded(count>split || s_cpu_surface_pending_overflow_new);', 'cpu_surface_view_recorded(0);'),
 ]
 
@@ -155,7 +169,16 @@ GUARDS = [
     # The statistics and capture switches keep the pass inline.
     (BACKEND, 'static int replay_take(void)\n{', '!s_draw_pso[d].resolved', 'return 1;'),
     (BACKEND, 'static int replay_on(void)\n{', '!batch_ring_on()', 'CreateThread('),
+    (BACKEND, 'static int replay_on(void)\n{', '!replay_capture_ok(getenv("RSX_CAP"), getenv("RSX_CAP_BACKBUFFER_ONLY"), getenv("RSX_CAP_PAD_MASK"))', 'CreateThread('),
+    (BACKEND, 'static int replay_on(void)\n{', '"RSX_CAP_ARM_FILE"', 'CreateThread('),
+    # A capture is a step of the third part, before the present. The helper has ended there.
+    (BACKEND, 'static void render_frame_finish(void)\n{', 'rsx_capture_frame(', '->Present('),
 ]
+
+
+def capture_code(text):
+    start = text.index('static int replay_capture_ok(')
+    return text[start:text.index('\n}\n', start) + 3]
 
 
 def list_code(text):
@@ -221,7 +244,7 @@ def main():
     problem = guards_ok(texts)
     if problem:
         raise SystemExit('FAIL ' + problem)
-    code = list_code(texts[SURFACE])
+    code = list_code(texts[SURFACE]) + capture_code(texts[BACKEND])
     caught = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         folder = Path(folder)
@@ -241,7 +264,7 @@ def main():
                 if not guards_ok({**texts, file: texts[file][:at] + texts[file][at + len(guard):]}):
                     raise SystemExit(f'FAIL removed guard {guard!r} in {scope!r} was not caught')
                 caught += 1
-    print(f'PASS: pending list of two batches and the joins of the helper ({caught} mutants caught)')
+    print(f'PASS: pending list of two batches, the joins of the helper and its captures ({caught} mutants caught)')
 
 
 if __name__ == '__main__':
