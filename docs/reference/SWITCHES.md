@@ -67,6 +67,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py |  |  |
 | `--against` | flag | scripts/bench_spu_call_path.py | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
 | `--ai-drive` | flag | scripts/run.py | `1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)` | `docs/OPERATIONS.md` |
+| `--ai-steer-time` | flag | scripts/run.py | `1: MS_AI_STEER_TIME=1 scales AI steering by the last race step, up to one console frame per call. Longer steps do not catch up. 0: one step per call (default)` | `docs/OPERATIONS.md` |
 | `--all` | flag | scripts/gen_hle_nids.py | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
 | `--allow-stale-lift` | flag | scripts/project.py | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
@@ -80,6 +81,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--build-dir` | flag | scripts/project.py | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
 | `--cache` | flag | scripts/bench_spu_call_path.py | `measure the admission cache fixture of scripts/fixtures/spu_owned_cache.h in the gate of the hop loop against the worktree` |  |
 | `--camera-follow-time` | flag | scripts/run.py | `1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)` | `docs/OPERATIONS.md` |
+| `--camera-log` | flag | scripts/run.py | `1: MS_CAMERA_LOG=1 writes a line [camera] to native.err for each picture of a race: number, clock, step of the race, place of the vehicle and of the camera. scripts/analysis/camera_report.py measures the jumps of the view. Not for speed ...` | `docs/OPERATIONS.md` |
 | `--camera-path-time` | flag | scripts/run.py | `1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)` | `docs/OPERATIONS.md` |
 | `--camera-shake-time` | flag | scripts/run.py | `1: MS_CAMERA_SHAKE_TIME=1 lets the camera shake at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
 | `--capture-bike` | flag | scripts/run.py | `Prepare bike observer; arm with the owned bike/arm.txt before observed input` | `docs/OPERATIONS.md` |
@@ -170,7 +172,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--jobmod-header-fnv` | flag | scripts/run.py | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
 | `--jobs` | flag | scripts/check_pvs_kernel.py | `number of complete jobs (default: all)` | `docs/BUILDING.md` |
-| `--json` | flag | scripts/spu/lift_coverage.py | `also write the full result to this file` |  |
+| `--json` | flag | scripts/analysis/camera_report.py | `write a list of results` | `docs/OPERATIONS.md` |
 | `--keep` | flag | scripts/prune_latest_runs.py |  |  |
 | `--keys-dir` | flag | scripts/project.py | `Private headers and optional keys.json` | `docs/BUILDING.md` |
 | `--label` | flag | scripts/native_pad.py |  |  |
@@ -308,6 +310,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py | `only the audit and the actual adapter` |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py | `read each production file below this directory when it exists there` | `docs/VENDOR.md` |
+| `--speed` | flag | scripts/analysis/camera_report.py | `least speed of the vehicle in metres per second (default 12)` | `docs/OPERATIONS.md` |
 | `--spu-dma-fast` | flag | scripts/run.py | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py | `Second generated tree that holds the lifted SPU images` |  |
@@ -363,7 +366,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--warp-only` | flag | scripts/check_rsx_depth_admission.py |  |  |
 | `--watch-compare` | flag | scripts/run.py | `With --texture-watch or --vertex-cache: a guest page that faults this many times within two seconds stays writable and is compared with a copy (PS3RECOMP_VM_WATCH_COMPARE; 0 = off, the default; 8 is the tested value)` | `docs/OPERATIONS.md` |
 | `--width` | flag | scripts/check_spu_csflt.py | `width of the exhaustive sweeps: every magnitude below 2^width (default 32, every int32 value; without --quick the complete sweep runs at the scales 155 and 255)` | `docs/VENDOR.md` |
-| `--window` | flag | scripts/analysis/cpu_surface_report.py | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
+| `--window` | flag | scripts/analysis/camera_report.py | `seconds of the host clock since the first line` | `docs/CPU_SURFACE_REPORT.md` |
 | `--window-state` | flag | scripts/run.py | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
 | `--without-world-transforms` | flag | scripts/native_game_binding.py |  |  |
 | `--write-expected` | flag | scripts/check_native_bind_auto.py | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
@@ -543,8 +546,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MS_AI_DRIVE` | env | src/motorstorm/ai_drive.cpp |  | `docs/OPERATIONS.md` |
+| `MS_AI_STEER_TIME` | env | src/motorstorm/ai_steering.cpp |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_FOLLOW_TIME` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
+| `MS_CAMERA_LOG` | env | src/motorstorm/camera_log.h |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_PATH_TIME` | env | src/motorstorm/camera_path.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_SHAKE_TIME` | env | src/motorstorm/camera_shake.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CONSOLE_FRAMES` | env | src/motorstorm/console_frames.cpp |  | `docs/OPERATIONS.md` |
@@ -800,6 +805,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_CPU_SURFACE_PROMPT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  |  |
 | `RSX_CPU_SURFACE_SNAPSHOT_FAST` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/VENDOR.md` |
 | `RSX_CPU_SURFACE_STALE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/OPERATIONS.md` |
+| `RSX_CPU_SURFACE_WRITE_SYNC` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/OPERATIONS.md` |
 | `RSX_CUBE_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_D3D12_WARP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_D3D_DEBUG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
@@ -1236,7 +1242,7 @@ switches of the game.
 | `INCLUDE` | env host | scripts/check_ppu_fp_console.py |  |  |
 | `LIB` | env host | scripts/check_ppu_fp_console.py |  |  |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py |  | `docs/NATIVE_GAME.md` |
-| `MV_CLANGXX` | env host | scripts/check_ppu_fp_console.py |  |  |
+| `MV_CLANGXX` | env host | scripts/check_cpu_surface_display_rows.py |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py |  | `docs/NATIVE_GAME.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py |  |  |
 | `VCINSTALLDIR` | env host | scripts/check_spu_stage_probe.py |  |  |
