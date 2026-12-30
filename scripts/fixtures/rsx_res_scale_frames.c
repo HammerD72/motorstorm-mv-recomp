@@ -98,7 +98,7 @@ static void depth_only(u32 at) { m(NV4097_SET_COLOR_MASK, 0); draw(at, 3, FP_COL
 
 static void frame(void)
 {
-    target(T_SHADOW, 512, 512, 8, 0, 2048, T_SHADOW); clear(0xFF000000u); depth(1, 1); depth_only(g_shade_at);
+    target(T_SHADOW, 512, 512, 8, 0, 2048, T_SHADOW); clear(0xFF000000u, 0xFFFFFF00u, 0xF3u); depth(1, 1); depth_only(g_shade_at);
     target(Z_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); clear_part(0, 0x03u); depth_only(g_first_at);
     target(T_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); clear_part(0xFF000000u, 0xF0u); draw(g_wall, 6 + SPOKES * 3, FP_COL);
     target(Z_SCENE, 180, 320, 8, 3, 1440, Z_SCENE); depth_only(g_second_at);
@@ -107,15 +107,15 @@ static void frame(void)
     target(T_HEIGHT, 1024, 1024, 9, 0, 1024, T_HEIGHT); draw(g_quad, 6, FP_COL);
     target(T_WPOS, 180, 320, 12, 3, 5760, 0); draw(g_quad, 6, FP_WPOS);
     target(T_WPOS1, 200, 120, 12, 0, 3200, 0); draw(g_quad, 6, FP_WPOS);
-    target(T_SMALL, 80, 45, 8, 0, 320, T_SMALL); texture(T_SCENE, 360, 320, 0xA5, 1440, 0); draw(g_quad, 6, FP_TEX);
-    target(T_DEPTH, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xB0, 1440, 0); draw(g_quad, 6, FP_TEX);
-    target(T_ALIAS, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xA5, 1440, 0); draw(g_quad, 6, FP_TEX);
-    target(T_LIT, 200, 120, 8, 0, 800, 0); texture(T_SHADOW, 512, 512, 0xB0, 2048, 0); draw(g_quad, 6, FP_TEX);
-    target(T_RESOLVE, 180, 320, 8, 0, 720, T_RESOLVE); texture(T_SCENE, 360, 320, 0xA5, 1440, 1); draw(g_quad, 6, FP_TEX);
-    texture(T_RESOLVE, 180, 320, 0xA5, 720, 0); draw(g_quad, 6, FP_TEX);   /* each pixel reads itself */
+    target(T_SMALL, 80, 45, 8, 0, 320, T_SMALL); texture(T_SCENE, 360, 320, 0xA5, 1440, 0, 0); draw(g_quad, 6, FP_TEX);
+    target(T_DEPTH, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xB0, 1440, 0, 0); draw(g_quad, 6, FP_TEX);
+    target(T_ALIAS, 200, 120, 8, 0, 800, 0); texture(Z_SCENE, 360, 320, 0xA5, 1440, 0, 0); draw(g_quad, 6, FP_TEX);
+    target(T_LIT, 200, 120, 8, 0, 800, 0); texture(T_SHADOW, 512, 512, 0xB0, 2048, 0, 0); draw(g_quad, 6, FP_TEX);
+    target(T_RESOLVE, 180, 320, 8, 0, 720, T_RESOLVE); texture(T_SCENE, 360, 320, 0xA5, 1440, 1, 0); draw(g_quad, 6, FP_TEX);
+    texture(T_RESOLVE, 180, 320, 0xA5, 720, 0, 0); draw(g_quad, 6, FP_TEX);   /* each pixel reads itself */
     target(T_FILL, DW, DH, 8, 0, 1280, 0);
     m(NV4097_SET_VIEWPORT_HORIZONTAL, (100u << 16) | 40u); m(NV4097_SET_VIEWPORT_VERTICAL, (60u << 16) | 20u); draw(g_white, 6, FP_COL);
-    target(0, DW, DH, 8, 0, 1280, 0); texture(T_RESOLVE, 180, 320, 0xA5, 720, 1); draw(g_turn, 6, FP_TEX);
+    target(0, DW, DH, 8, 0, 1280, 0); texture(T_RESOLVE, 180, 320, 0xA5, 720, 1, 0); draw(g_turn, 6, FP_TEX);
 }
 
 /* ---- the checks ---- */
