@@ -112,6 +112,7 @@ def main():
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
+    ap.add_argument('--camera-log',choices=('0','1'),default='0',help='1: MS_CAMERA_LOG=1 writes a line [camera] to native.err for each picture of a race: number, clock, step of the race, place of the vehicle and of the camera. scripts/analysis/camera_report.py measures the jumps of the view. Not for speed tests (default 0)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
     ap.add_argument('--camera-shake-time',choices=('0','1'),default='0',help='1: MS_CAMERA_SHAKE_TIME=1 lets the camera shake at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
@@ -285,7 +286,7 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('frame_submit') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--put-kick requires a matching --frame-time build; no process launched')
-    if args.camera_follow_time=='1' or args.camera_path_time=='1' or args.camera_shake_time=='1' or args.rider_lean_time=='1' or args.ai_steer_time=='1':
+    if args.camera_follow_time=='1' or args.camera_path_time=='1' or args.camera_shake_time=='1' or args.rider_lean_time=='1' or args.ai_steer_time=='1' or args.camera_log=='1':
         from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, CAMERA_SHAKE, STEER_WEIGHTS, AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE
         identity=admitted['build_identity']
         manifest=identity.get('native_world_binding')
@@ -298,6 +299,8 @@ def main():
             raise SystemExit('--rider-lean-time 1 requires a matching --frame-time build with the rider lean binding; no process launched')
         if args.camera_follow_time=='1' and not (bound(VEHICLE_CAMERA) and bound(FIXED_CAMERA)):
             raise SystemExit('--camera-follow-time 1 requires a matching --frame-time build with both camera bindings; no process launched')
+        if args.camera_log=='1' and not (bound(VEHICLE_CAMERA) and bound(FIXED_CAMERA)):
+            raise SystemExit('--camera-log 1 requires a matching --frame-time build with both camera bindings; no process launched')
         if args.camera_path_time=='1' and not bound(CAMERA_LOCATION):
             raise SystemExit('--camera-path-time 1 requires a matching --frame-time build with the camera path binding; no process launched')
         if args.camera_shake_time=='1' and not bound(CAMERA_SHAKE):
@@ -477,6 +480,8 @@ def main():
     if args.dynamic_fps is not None:env['MS_DYNAMIC_FPS']=args.dynamic_fps
     env.pop('MS_CAMERA_FOLLOW_TIME',None)
     if args.camera_follow_time=='1':env['MS_CAMERA_FOLLOW_TIME']=args.camera_follow_time
+    env.pop('MS_CAMERA_LOG',None)
+    if args.camera_log=='1':env['MS_CAMERA_LOG']=args.camera_log
     env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
     if args.vehicle_substep_uncap is not None:env['MS_VEHICLE_SUBSTEP_UNCAP']=args.vehicle_substep_uncap
     env.pop('MS_CAMERA_SHAKE_TIME',None)
@@ -570,6 +575,7 @@ def main():
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
     if 'MS_CAMERA_FOLLOW_TIME' in env:record['environment']['MS_CAMERA_FOLLOW_TIME']=env['MS_CAMERA_FOLLOW_TIME']
+    if 'MS_CAMERA_LOG' in env:record['environment']['MS_CAMERA_LOG']=env['MS_CAMERA_LOG']
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     if 'MS_CAMERA_SHAKE_TIME' in env:record['environment']['MS_CAMERA_SHAKE_TIME']=env['MS_CAMERA_SHAKE_TIME']
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
