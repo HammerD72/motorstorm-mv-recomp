@@ -64,6 +64,7 @@ MUTANTS = (
     ("disc_shaders.cpp", "if (!mode || std::strcmp(mode, \"1\")) return;", ""),
     ("disc_shaders.cpp", "!= at_.back() || error", "== 0 || error"),
     ("disc_shaders.cpp", "std::memset(block, 0, kBlock);", "{}"),
+    ("disc_shaders.cpp", "if (!std::filesystem::exists(disc / \"cache_ps3.cnk\", error) && std::filesystem::exists(flat / \"cache_ps3.cnk\", error)) return flat;", ""),
 )
 
 
@@ -372,6 +373,9 @@ class Test:
                 return f"{name}: {len(found)} programs; {calm} {log}"
             if listed.read_text() != text or list(cache.iterdir()) != [listed]:
                 return f"{name}: the list changed"
+        found, calm, log = self.start(target, self.disc / "PS3_GAME", folder / "cache5")   # the launcher config: the root is PS3_GAME
+        if sorted(found) != wanted or not calm or "from all blocks" not in log:
+            return f"PS3_GAME as the root: {len(found)} programs; {calm} {log}"
         found, calm, log = self.start(target, self.damaged, folder / "cache2")
         lost = {f"{fnv(program):016x}" for program in self.programs if self.places[program] // BLOCK in (2, 128, 150)}
         if len(lost) != 3 or {h for h, _ in found} != {h for h, _ in wanted} - lost:

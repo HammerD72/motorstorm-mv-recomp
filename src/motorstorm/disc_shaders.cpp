@@ -32,7 +32,7 @@
 #include <windows.h>
 #endif
 
-extern "C" const char* ppu_vfs_root;   // the folder with PS3_GAME
+extern "C" const char* ppu_vfs_root;   // the disc folder, or the PS3_GAME folder itself (the launcher config)
 extern "C" int rsx_shader_prepare_ahead(int on);
 extern "C" int rsx_shader_prepare_directory(wchar_t* out, unsigned capacity);
 
@@ -210,12 +210,21 @@ bool prepare_list(const Pack& pack, const std::vector<Place>& places) {
     return true;
 }
 
+// The folder of the packed file. The root is the disc folder (<root>/PS3_GAME/USRDIR) or, with the launcher
+// config, the PS3_GAME folder itself (<root>/USRDIR); the file system of the runtime accepts both shapes.
+std::filesystem::path packed_folder(const std::filesystem::path& root) {
+    const std::filesystem::path disc = root / "PS3_GAME" / "USRDIR", flat = root / "USRDIR";
+    std::error_code error;
+    if (!std::filesystem::exists(disc / "cache_ps3.cnk", error) && std::filesystem::exists(flat / "cache_ps3.cnk", error)) return flat;
+    return disc;
+}
+
 void work(const std::filesystem::path& folder, const std::filesystem::path& list) {
     low_priority();
     const auto start = std::chrono::steady_clock::now();
     Pack pack;
     if (!pack.open(folder)) {
-        std::fprintf(stderr, "[DISCSHADERS] no packed file of this format\n");
+        std::fprintf(stderr, "[DISCSHADERS] no packed file of this format: %s\n", folder.string().c_str());
         return;
     }
     rsx_shader_prepare_ahead(1);
@@ -241,7 +250,7 @@ void motorstorm_disc_shaders_start() {
             std::fprintf(stderr, "[DISCSHADERS] off: it needs RSX_SHADER_PREPARE=1 and the disk cache of the shaders\n");
             return;
         }
-        const std::filesystem::path folder = std::filesystem::u8path(ppu_vfs_root) / "PS3_GAME" / "USRDIR";
+        const std::filesystem::path folder = packed_folder(std::filesystem::u8path(ppu_vfs_root));
         std::thread(work, folder, std::filesystem::path(cache) / "disc-shaders.txt").detach();
     });
 }
