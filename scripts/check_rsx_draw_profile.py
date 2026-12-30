@@ -474,8 +474,8 @@ def audit(source, launcher, samplers):
         "the viewport flag compares the values given to the command list"
     collect = function(source, "phase_gpu_collect")
     assert collect.count(WRITE_CALL) == 1, "one write per readback"
-    assert collect.index("->Unmap(") < collect.index(WRITE_CALL) < collect.index("s_phase_query_n = 0;"), \
-        "the rows are written with the readback timestamps"
+    assert collect.index("->Map(") < collect.index(WRITE_CALL) < collect.index("->Unmap("), \
+        "the rows must read timestamps while the buffer is mapped"
     row_function = function(text, "phase_draw_row")
     assert "row->vs_hash = dr->vs_idx >= 0 && dr->vs_idx < s_d3d.vp_vs_n ? s_d3d.vp_vs[dr->vs_idx].hash : 0;" \
         in row_function, "the row takes the vertex program hash from the slot of the record"
@@ -638,7 +638,7 @@ def main():
         source.replace("                    row_flags |= PHASE_DRAW_PSO;\n", "", 1),
         source.replace("                    row_flags |= PHASE_DRAW_TARGETS;\n", "", 1),
         source.replace("                        row_flags |= PHASE_DRAW_VIEWPORT;\n", "", 1),
-        moved(source, "    " + WRITE_CALL + "\n", "    s_phase_query_n = 0;\n"),
+        moved(source, "        " + WRITE_CALL + "\n", "    s_phase_query_n = 0;\n"),
         source.replace(WRITE_CALL, "", 1),
         source.replace("v = s_phase_gpu_draws && s_phase_readback && path != NULL;", "v = 1;", 1),
         source.replace("            " + RESET + "\n", "", 1),

@@ -633,6 +633,10 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
      * an earlier run would be restored over this job's arguments. */
     { extern void spu_irq_regs_forget(spu_context*); spu_irq_regs_forget(ctx); }
     ctx->steps = 0;   /* fresh run: step 0 is the entry */
+    /* The repeat guard of the DMA counts one run too. An idle job manager
+     * reads its empty job list twice in each run, and 65536 equal reads
+     * halted it after some minutes of a session. */
+    memset(ctx->dma_rep, 0, sizeof ctx->dma_rep);
     /* The host stack is empty here by definition, so no lifted caller frame
      * is live. A persistent context (a SPURS policy module re-entered every
      * scheduling quantum) otherwise carries the depth its last quantum
@@ -1206,6 +1210,9 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
                       m[0],m[1],m[2],m[3], m[4],m[5],m[6],m[7], m[8],m[9],m[10],m[11], m[12],m[13],m[14],m[15]);
           } }
         spu_lockline_unlock();
+        /* Issue 333: an SPU task that reads one unchanged line again parks here
+         * after SPU_COH_SPIN_STREAK reads, until a writer of the line wakes it. */
+        spu_coh_spin_backoff(ctx, ea, ls, mem);
         /* SPU_LLARWATCH=<hex EA>: every GETLLAR of that line, with the LSA it
          * used and the first word as it lands in BOTH places.
          *

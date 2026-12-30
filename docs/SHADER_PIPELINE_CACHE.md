@@ -42,6 +42,52 @@ minimum FPS. The prior R48 owner runs motivate this port; the new public source
 candidate still requires owner acceptance. Readable-span caching and unrelated
 renderer fixes are outside this change.
 
+## Only sampled textures are inputs of a program
+
+A texture unit stays bound until the title sets it again, so a draw can carry
+cube, volume, texel-space or aliased textures that its program never samples.
+The renderer reduces these masks to the units that the microcode samples
+(rsx_fp_texture_units, one walk per program) before it derives the HLSL text and
+the pipeline key. Without this, each such leftover gave the same program another
+text, another compile and another pipeline. Cached entries of the former texts
+stay valid but unused.
+
+## Programs compiled while the title loads
+
+RSX_SHADER_PREPARE=1 compiles fragment and vertex programs before their first
+draw. It is off by default, it needs the disk cache, and each build with the native frame
+ time has it. Use `scripts/run.py --rsx-switch RSX_SHADER_PREPARE=1`.
+
+The game reads all shaders of a track, a vehicle or a menu while it loads them
+(Shader::Variant::Program::Read, 0x7A8B58), in its own "SHO" format. The hook in
+src/motorstorm/fragment_prepare.cpp takes the microcode and the shader-control
+word of each loaded program. The format does not say which samplers are cube or
+volume textures, so the hook knows them by the hash of their names. With
+RSX_DEPTH_TEXTURE=1 it also passes the view of the shadow map (shadMap). All of
+this goes to rsx_shader_prepare_fragment(). Low-priority workers (the count of
+ rsx_fxc_default_threads) skip duplicate jobs and put compiled programs
+ in the disk cache. They do not use the renderer's bytecode cache, a PSO
+ or the device. At the first draw the renderer checks the disk entry as
+ usual. If a worker is compiling that same text
+at that moment, the renderer waits up to two seconds before it checks the
+cache again. After 6144 different programs, `[SHADERPREP] program limit=`
+reports that the queue accepts no new programs. The renderer can still
+compile at a draw. At shutdown the game drops queued work and waits up to
+five seconds for the workers.
+
+A vertex program goes to rsx_shader_prepare_vertex() with the store slot it is
+ linked for. The renderer can reuse the result when it is ready. The
+renderer and the workers make the text with one function (vp_renderer_text), and
+the decompiler keeps its working state per thread.
+
+The HLSL text of a fragment program also depends on draw state that the loader does not know: the
+alpha test, texel-space coordinates, render-target aliases and depth textures
+other than the shadow map. Such a variant compiles at its first draw, as before.
+
+RSX_SHADER_CACHE_STATS=1 writes a [SHADERPREP] line for each program that still
+compiles at a draw, with its time and the draw state. A line with the totals
+appears each time the queue is empty.
+
 ## The files in memory (RSX_SHADER_PRELOAD)
 
 The first open of a cache file in a session can take several milliseconds. The
@@ -57,7 +103,8 @@ the payload SHA256. Bytes that fail a check do not answer, and the load reads th
 file. A program that a file has, but memory does not, comes from the file too.
 
 A store and a removal drop the image of their file, so a program that the driver
-refused does not come back from memory. A file that changed between its read and
+refused does not come back from memory. That holds as well when its file cannot be
+deleted: the cache blocks such a file, and the preload does not enter it. A file that changed between its read and
 its entry is not entered. One line reports the result:
 
     [SHADERPRELOAD] files=357 bytes=10874877 ms=414
@@ -159,3 +206,45 @@ actual preparation/draw functions with the production default lookup and
 worker settings, real FXC and an authored device spy. Restoring the former
 consumer gate must fail the queued-work assertion. Disk storage is disabled
 in that cold-source fixture to make a compile miss deterministic.
+
+## Translated texts kept in memory
+
+RSX_FP_TEXT_STORE=1 keeps the HLSL text and the bytecode of each translated fragment
+ program in memory. It is off by default. Use `scripts/run.py --rsx-switch RSX_FP_TEXT_STORE=1`.
+ A pipeline miss needs the text again: another
+blend state, write mask or vertex program gives another pipeline, and the disk cache is
+keyed by the text. Translating a program takes milliseconds of the renderer thread, and a
+scene that shows many new surfaces at once has many misses in one frame.
+
+The workers of RSX_SHADER_PREPARE=1 put each program into the store
+(rsx_fp_text_store.h) while the title loads it, and the renderer adds its own
+translations. An entry is found by the structural hash, the export bits of the shader
+control word, the cube and volume units and the depth view, and is used only if the
+instruction words are equal. The inline constants are not part of the text: the renderer
+reads them from the program of the draw. The kept bytecode is used only if nothing
+rewrites the text (alpha test, texel-space coordinates, aliases). The store holds at most
+2048 programs and 96 MiB; the oldest leave first. If the bytecode of a
+stored text does not fit, the renderer keeps only the text. `[FPTEXT] limits`
+shows the first full store, eviction or refusal. `[FPTEXT] programs=` gives
+the counts once per second in the game window and at shutdown.
+
+RSX_FP_TEXT_STORE=verify translates on a pipeline miss and checks saved text and
+constants. Before pipeline creation it compares cached fragment bytecode with a
+fresh FXC result. This includes memory and disk hits without saved bytecode.
+The draw uses the fresh result. A new compile needs no second compile.
+A pipeline hit skips these checks. `[FPTEXT]` gives the counts. With
+RSX_SHADER_CACHE_STATS=1 a `[FPTEXT] miss` line names each missing program.
+The store treats automatic export selection separately from explicit control bits.
+
+With `1` or `verify`, a rejected cached fragment or a bytecode mismatch can
+leave a locked file on disk. The cache refuses reads of up to 16 such keys
+until it can remove or replace each file. A further distinct failure or an
+unknown removal key stops **all disk reads** in this cache instance, including
+vertex and unrelated shaders. Writes can continue. Replacement does not lift
+this global stop. These restrictions do not survive a restart. Another process
+can still read the old file. With the text store off, removal remains best
+effort. If both stages come from disk and the vertex retry fails, the renderer
+leaves the fragment caches intact in that mode.
+
+The translator itself writes its text with rsx_fp_format.h, a replacement of snprintf for
+the few conversions that it needs. The text is the same.

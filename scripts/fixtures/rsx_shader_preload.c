@@ -37,6 +37,14 @@ static int loads(unsigned i,unsigned blob)
 }
 static int store(unsigned i,unsigned blob)
 { return rsx_shader_disk_store(&cache,&keys[i],blobs[blob]->lpVtbl->GetBufferPointer(blobs[blob]),blobs[blob]->lpVtbl->GetBufferSize(blobs[blob])); }
+/* 1 when memory gives program i by the SHA-256 of its bytes. */
+static int payload(unsigned i)
+{
+ unsigned char digest[32];void* data=NULL;size_t bytes=0;const size_t size=blobs[i]->lpVtbl->GetBufferSize(blobs[i]);
+ const void* code=blobs[i]->lpVtbl->GetBufferPointer(blobs[i]);CHECK(rsx_shader_digest(code,size,digest));
+ if(!rsx_shader_disk_payload(&cache,digest,&data,&bytes))return 0;
+ CHECK(bytes==size && !memcmp(data,code,size));free(data);return 1;
+}
 /* An empty folder and a new cache on it. */
 static void start(void)
 {
@@ -119,6 +127,21 @@ int main(int argc,char** argv)
  /* A file that is removed or replaced between its read and its entry. */
  start();CHECK(store(0,0));after_read=remove_first;CHECK(rsx_shader_disk_preload(&cache)==0);CHECK(!after_read);CHECK(!loads(0,0));
  start();CHECK(store(0,0));after_read=store_first;CHECK(rsx_shader_disk_preload(&cache)==0);CHECK(!after_read);CHECK(loads(0,1));
+ /* A refused program whose file cannot be deleted, because another program has it open: neither
+  * the image nor a later preload gives it, by its key or by its bytes. A new store ends that. */
+ for(int late=0;late<2;late++){
+  start();CHECK(store(0,0));CHECK(store(3,3));if(!late)CHECK(rsx_shader_disk_preload(&cache)==2);
+  CHECK(payload(0)==!late);file_of(&keys[0],path);
+  HANDLE held=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);CHECK(held!=INVALID_HANDLE_VALUE);
+  rsx_shader_disk_invalidate(&cache,&keys[0],1);CHECK(cache.blocked_count==1);
+  if(late)CHECK(rsx_shader_disk_preload(&cache)==1);
+  CHECK(!loads(0,0));CHECK(!payload(0));CHECK(loads(3,3));CHECK(payload(3));
+  CHECK(CloseHandle(held));CHECK(store(0,0));CHECK(!cache.blocked_count);CHECK(loads(0,0));
+ }
+ /* A refused program without a key: the cache gives nothing more, memory neither. */
+ start();CHECK(store(0,0));CHECK(rsx_shader_disk_preload(&cache)==1);CHECK(payload(0));
+ {rsx_shader_key none=keys[0];none.name=NULL;rsx_shader_disk_invalidate(&cache,&none,1);}
+ CHECK(cache.stop_reads);CHECK(!loads(0,0));CHECK(!payload(0));
  /* A name that lies: the header has the hash of key 1, the key inside is key 0. */
  start();CHECK(store(0,0));file_of(&keys[0],path);
  {wchar_t target[1200];file_of(&keys[1],target);copy_file(path,wcsrchr(target,L'\\')+1,24,hash_of(&keys[1]),32);}
