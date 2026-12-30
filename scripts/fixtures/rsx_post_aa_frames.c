@@ -128,9 +128,9 @@ int main(int argc, char** argv)
     if (s_post_aa_passes - before != (on ? 2u : 0u)) FAIL("a clear: %llu passes", (unsigned long long)(s_post_aa_passes - before));
     one("first", g_scene, on, on ? 1 : 0);
     one("second", g_scene2, on, on ? 1 : 0);
-    /* Two reads of one state of the picture: one pass. */
+    /* Two reads of one state of the picture: one pass. The HUD between them keeps the draw merge from making them one. */
     before = s_post_aa_passes;
-    picture(g_scene2); show(); show(); hud(); bench_present();
+    picture(g_scene2); show(); hud(); show(); hud(); bench_present();
     if (s_post_aa_passes - before != (on ? 1u : 0u)) FAIL("two reads: %llu passes", (unsigned long long)(s_post_aa_passes - before));
     /* The picture changes between two reads: two passes, and the display shows the second one. */
     before = s_post_aa_passes;
@@ -144,13 +144,18 @@ int main(int argc, char** argv)
     rsx_d3d12_set_res_scale("1.5"); one("larger", g_scene2, 1, 1);
     rsx_d3d12_set_res_scale("0.75"); one("smaller", g_scene2, 1, 1);
     /* The target of the picture is made again and nobody shows it: its copy must not wait for the next
-     * resource at the old address. */
+     * resource at the old address. The old targets stay alive here, so that no new one can have their address. */
+    ID3D12Resource* old[256]; unsigned olds = 0;
+    for (int k = 0; k < s_d3d.off_rt_cap && olds < 256; k++) if (s_d3d.off_rt[k].res) {
+        old[olds] = s_d3d.off_rt[k].res; old[olds]->lpVtbl->AddRef(old[olds]); olds++;
+    }
     rsx_d3d12_set_res_scale("2"); picture(g_scene2); other(); hud(); bench_present();
     for (unsigned i = 0; i < POST_AA_CAPACITY; i++) {
         int live = !s_post_aa[i].src;
         for (int k = 0; k < s_d3d.off_rt_cap; k++) live |= s_d3d.off_rt[k].res == s_post_aa[i].src;
         if (!live) FAIL("copy %u names a target that is gone", i);
     }
+    while (olds) { olds--; old[olds]->lpVtbl->Release(old[olds]); }
     one("twice", g_scene2, 1, 1);
     printf("%s: %d failures\n", argv[1], g_failed);
     return g_failed ? 1 : 0;
