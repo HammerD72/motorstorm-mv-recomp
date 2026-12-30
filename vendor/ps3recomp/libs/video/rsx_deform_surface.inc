@@ -692,6 +692,21 @@ typedef struct RsxDeformSurface {
 static RsxDeformSurface s_deform_surface[RSX_DEFORM_TARGETS_MAX];
 static _Atomic u64 s_deform_reads;
 
+/* ---- a target that is gone ------------------------------------------------ */
+
+/* Renderer thread. No surface is in this record until the next paint: the
+ * reads and the copies of its range take the GPU path. The binding and the
+ * size stay, so a read of the game thread that began before this change stays
+ * inside the copy of the old binding. The readers know an empty record by its
+ * sequence. */
+static void deform_record_empty(RsxDeformSurface* s)
+{
+    s->level = NULL;   /* the next surface can get the same address: RSX_DEFORM_SHADOW starts its copies anew */
+    if (!atomic_load_explicit(&s->sequence, memory_order_relaxed)) return;
+    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);
+    atomic_store_explicit(&s->sequence, 0, memory_order_release);
+}
+
 /* ---- the first destination of a texel in a draw --------------------------- */
 
 /* Renderer thread. A new table of `cap` entries that holds the entries of the
@@ -799,6 +814,15 @@ static int rsx_deform_owned(u32 offset)
 {
     RsxDeformSurface* s = deform_buffer_on() ? deform_surface_at(offset) : NULL;
     return s && atomic_load_explicit(&s->sequence, memory_order_acquire) != 0;
+}
+
+/* Renderer thread. The block has a new owner: the records that begin in it end. */
+static void rsx_deform_given(u32 address, u32 bytes)
+{
+    for (int i = 0; i < s_deform.n_offsets; i++)
+        if (s_deform_surface[i].guest_address >= address
+            && (u64)s_deform_surface[i].guest_address < (u64)address + bytes)
+            deform_record_empty(&s_deform_surface[i]);
 }
 
 /* 1 when the target keeps its clip size: the backend must not replace the
@@ -961,7 +985,7 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
     u64 sequence = deform_rebind_begin(s);
     /* A reader of the game thread can still hold the private copies of the
      * last binding. They are released at this binding, one binding later. */
-    int resized = sequence && (s->pitch != pitch || s->width != dr->rt_w || s->height != dr->rt_h);
+    int resized = s->width && (s->pitch != pitch || s->width != dr->rt_w || s->height != dr->rt_h);
     if (resized) {
         for (int k = 0; k < RSX_DEFORM_OP_COUNT; k++) {
             free(s->retired[k]);
@@ -1983,6 +2007,7 @@ static void rsx_deform_init(void)
     s_cpu_surface_deform.serve = rsx_deform_serve_range;
     s_cpu_surface_deform.owned = rsx_deform_owned;
     s_cpu_surface_deform.sequence = rsx_deform_sequence;
+    s_cpu_surface_deform.given = rsx_deform_given;
     atexit(deform_row_stats_print);
 }
 

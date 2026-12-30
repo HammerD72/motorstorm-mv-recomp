@@ -118,10 +118,13 @@ def main():
         part("static void cpu_surface_batch_submitted(void) {", "static void cpu_surface_service_ready("),
     ])
     request = part("static void cpu_surface_request(", "\n}\n")
+    queue = part("static void cpu_surface_queue(", "\n}\n")
     first = request.index("cpu_surface_near_current(write,address,bytes)")
     assert (request.index("s_cpu_surface_thread") < first < request.index("cpu_surface_near_find(1,address,bytes)")
             < request.index("cpu_surface_write_clear(address,bytes)") < request.index("cpu_surface_stale_request(")
-            < request.index("cpu_surface_near_find(0,address,bytes)") < request.index("CreateEventA(")), "order of the client paths"
+            < request.index("cpu_surface_near_find(0,address,bytes)")
+            < request.index("cpu_surface_queue(address,bytes,write,client_thread);")), "order of the client paths"
+    assert "CreateEventA(" in queue and "CreateEventA(" not in request, "a client waits for the renderer only in cpu_surface_queue"
     assert "&& !s_cpu_surface_profile" in request, "the profile counts each access"
     out = ROOT / "build/self-tests/cpu-surface-near"
     compiler = os.environ.get("MV_CLANGXX") or os.environ.get("CC") or (
