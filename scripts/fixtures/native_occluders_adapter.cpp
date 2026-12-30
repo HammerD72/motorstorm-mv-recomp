@@ -1,5 +1,6 @@
 /* The adapter of the native occluder stage (visibility_occluders_adapter.cpp) beside authored stand-ins for the
- * lifted functions, the stage and the runtime. The first argument names the scenario, the environment the mode. */
+ * lifted functions, the stage and the runtime. The first argument names the scenario, the environment the mode.
+ * The lines of the adapter (the mode, the totals at exit) are read by the check script. */
 #include "visibility_occluders_adapter.cpp"
 #include <string>
 #include <vector>
@@ -19,7 +20,7 @@ void expect(bool ok, const char* text) {
     failed = 1;
 }
 std::string calls;
-bool same_code = true, stage_runs = true, merge = false;
+bool same_code = true, stage_runs = true, merge = false, drain_fails = false;
 int different = -1, stops_at = 2, test_writes = -1;
 uint32_t wanted = 0x120000, wanted_size = 64;
 spu_ipm_state records;
@@ -50,7 +51,7 @@ void work(uint8_t* ls) {
 }
 void block(spu_context* ctx) {   /* one more block of the lifted stage or of the test */
     calls += "block ";
-    ctx->pc = 0x44f8;
+    ctx->pc = drain_fails ? 0x4420 : 0x44f8;   /* an interrupt handler or a stop ends the stage elsewhere */
 }
 void part(spu_context* ctx) {    /* a block of the test, which has two occluders here */
     calls += "part ";
@@ -74,7 +75,7 @@ uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea & 0x3fffffffu; }
 void spu_drain_call(spu_context* ctx, uint32_t to) {
     calls += "drain ";
     while (g_spu_trampoline_fn) { auto next = g_spu_trampoline_fn; g_spu_trampoline_fn = nullptr; next(ctx); }
-    expect(ctx->pc == to, "the lifted stage ends at its caller");
+    if (!drain_fails) expect(ctx->pc == to, "the lifted stage ends at its caller");
 }
 int game_visibility_occluders_code_matches(const spu_context*) { return same_code; }
 int game_visibility_hidden_code_matches(const spu_context*) { return same_code; }
@@ -95,10 +96,11 @@ void game_original_visibility_hidden(spu_context* ctx) {
     ctx->pc = 0xf0e0;
     g_spu_trampoline_fn = part;
 }
-int motorstorm_visibility_occluder_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, void* owner) {
+int motorstorm_visibility_occluder_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, void* owner, MotorstormOccluderRefusal* refusal) {
     calls += "stage ";
     expect(arena == kArena && owner == ls, "the stage gets the local store and the allocator");
-    if (!stage_runs || !read(0x27100, wanted, wanted_size, owner)) return 0;
+    if (!stage_runs) { *refusal = OCCLUDER_NO_BODY; return 0; }
+    if (!read(0x27100, wanted, wanted_size, owner)) { *refusal = OCCLUDER_NO_MEMORY; return 0; }
     work(ls);
     return 1;
 }
@@ -176,6 +178,7 @@ int main(int count, char** arguments) {
         same_code = true;
         ctx = fresh(); ctx->pc = 0xf084; motorstorm_visibility_hidden(ctx);
         expect(calls.empty() && ctx->pc == 0xf338 && g_spu_trampoline_fn == jobmod_056ac0eea1a6_e12270_spu_func_0000F338, "native: the way goes past the test");
+        expect(state().tests_skipped == 1, "native: the lifted test that does not run is counted");
         ctx = fresh(); ctx->ls = vm_base; motorstorm_visibility_hidden(ctx);
         expect(calls == "test ", "with a local store of someone else the test runs lifted");
     } else if (what == "mode") {
@@ -185,12 +188,17 @@ int main(int count, char** arguments) {
         if (what == "shadow-byte") different = 0x1bbe5;
         if (what == "shadow-register") different = 1000000;
         if (what == "shadow-refused") stage_runs = false, different = 0x1bbe5;
+        if (what == "drain-fails") different = 0x1bbe5, drain_fails = true;
         if (what == "test-writes") test_writes = 0x26940;
         if (what == "test-stops") stops_at = 0;
         if (what == "test-stops-later") stops_at = 1;
         spu_context* ctx = fresh();
         motorstorm_visibility_occluders(ctx);
-        expect(calls == "stage original drain block " && ctx->pc == 0x44f8 && !g_spu_trampoline_fn, "shadow: both stages run and the lifted one counts");
+        if (drain_fails)
+            expect(calls == "stage original drain block " && ctx->pc == 0x4420 && state().compared == 0 && state().by_cause[unsigned(Cause::drain)] == 1,
+                   "shadow: a lifted stage that does not return counts as a fallback, without a comparison");
+        else
+            expect(calls == "stage original drain block " && ctx->pc == 0x44f8 && !g_spu_trampoline_fn, "shadow: both stages run and the lifted one counts");
         expect(ctx->ls[kStack - 20] == 0x55, "shadow: the live local store is that of the lifted stage");
         ctx = fresh();
         ctx->pc = 0xf084;

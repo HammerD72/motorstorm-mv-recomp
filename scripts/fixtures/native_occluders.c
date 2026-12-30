@@ -14,6 +14,7 @@ enum { LS_SIZE = 0x40000, MEMORY_SIZE = 0x200000, TABLE = 0x1bbe0, PLACE = 304, 
 static uint8_t* memory;
 static uint8_t start[LS_SIZE], plain[LS_SIZE], fast[LS_SIZE];
 static unsigned reads, fail_at;
+static MotorstormOccluderRefusal why;
 int g_spu_ls_watch_n;
 
 static void require(int condition, const char* what, int round) {
@@ -249,11 +250,11 @@ static int read_memory(uint32_t local_address, uint32_t address, uint32_t size, 
 static int run_fast(void) {
     memcpy(fast, start, LS_SIZE);
     reads = 0;
-    return motorstorm_visibility_occluder_stage(fast, ARENA, read_memory, fast);
+    return motorstorm_visibility_occluder_stage(fast, ARENA, read_memory, fast, &why);
 }
-/* After a refusal the original runs from its start: the state of the stage is as before. */
-static void refused(const char* what) {
-    require(!run_fast(), what, 0);
+/* After a refusal the original runs from its start: the state of the stage is as before. The cause is the one named. */
+static void refused(const char* what, MotorstormOccluderRefusal cause) {
+    require(!run_fast() && why == cause, what, 0);
     require(!memcmp(fast + 0x16580, start + 0x16580, 16) && !memcmp(fast + 0x16680, start + 0x16680, 0x167c0 - 0x16680) &&
             !memcmp(fast + ARENA, start + ARENA, 20), "a refusal leaves the state as it was", 0);
 }
@@ -262,7 +263,7 @@ int main(void) {
     memory = calloc(MEMORY_SIZE, 1);
     if (!memory) return 2;
     prepare(3, 1);
-    require(!run_fast(), "without the mode of the SPU the stage does not run", 0);
+    require(!run_fast() && why == OCCLUDER_NO_FLOAT_MODE, "without the mode of the SPU the stage does not run", 0);
     const uint64_t scope = spu_sf_simd_enter();
     if (g_spu_sf_simd_scope != 2) { puts("SKIP: this host has no fused operations"); return 0; }
     unsigned bodies = 0;
@@ -288,19 +289,20 @@ int main(void) {
     put(memory + record + 4, 5);
     const uint32_t faces = word(memory + record + 12), edges = word(memory + record + 16);
     const uint32_t old_face = word(memory + faces + 4), old_corner = word(memory + edges + 12), corners = word(memory + record + 8);
-    put(memory + faces + 4, 5); refused("a face with an edge that is not there"); put(memory + faces + 4, old_face);
-    put(memory + edges + 12, corners); refused("an edge with a corner that is not there"); put(memory + edges + 12, old_corner);
-    put(memory + record, 0); refused("a body without a face"); put(memory + record, 2);
-    put(memory + record + 4, 0); refused("a body without an edge"); put(memory + record + 4, 5);
-    put(memory + record + 8, 46); refused("more corners than the buffer holds"); put(memory + record + 8, corners);
+    put(memory + faces + 4, 5); refused("a face with an edge that is not there", OCCLUDER_NO_INDEX); put(memory + faces + 4, old_face);
+    put(memory + edges + 12, corners); refused("an edge with a corner that is not there", OCCLUDER_NO_INDEX); put(memory + edges + 12, old_corner);
+    put(memory + record, 0); refused("a body without a face", OCCLUDER_NO_BODY); put(memory + record, 2);
+    put(memory + record + 4, 0); refused("a body without an edge", OCCLUDER_NO_BODY); put(memory + record + 4, 5);
+    put(memory + record + 8, 46); refused("more corners than the buffer holds", OCCLUDER_NO_BODY); put(memory + record + 8, corners);
     require(run_fast() && reads > 9, "the same bodies without a fault run", 0);
     const unsigned all = reads;
-    for (fail_at = 1; fail_at <= all; ++fail_at) refused("a read that fails");
+    for (fail_at = 1; fail_at <= all; ++fail_at) refused("a read that fails", OCCLUDER_NO_MEMORY);
     fail_at = 0;
-    put(start + 0x166b0, 0); refused("no body"); put(start + 0x166b0, 4);
-    put(start + 0x166c0, TABLE + 16); refused("another table"); put(start + 0x166c0, TABLE);
-    put(start + ARENA + 12, 0x26000); refused("buffers in the fixed data"); put(start + ARENA + 12, 0x3ffb0); refused("buffers behind the end");
-    prepare(145, 1); refused("more bodies than the table holds");
+    put(start + 0x166b0, 0); refused("no body", OCCLUDER_NO_LIST); put(start + 0x166b0, 4);
+    put(start + 0x166c0, TABLE + 16); refused("another table", OCCLUDER_NO_LIST); put(start + 0x166c0, TABLE);
+    put(start + ARENA + 12, 0x26000); refused("buffers in the fixed data", OCCLUDER_NO_BUFFERS);
+    put(start + ARENA + 12, 0x3ffb0); refused("buffers behind the end", OCCLUDER_NO_BUFFERS);
+    prepare(145, 1); refused("more bodies than the table holds", OCCLUDER_NO_LIST);
     spu_sf_simd_leave(scope);
     printf("PASS occluder stage: 3000 rounds, %u bodies, every byte of the local store equal\n", bodies);
     free(memory);

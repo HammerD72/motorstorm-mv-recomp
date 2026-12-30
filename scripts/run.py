@@ -1,5 +1,5 @@
 """Muted native run with unique output ownership and resource guards."""
-import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, threading, time
+import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, sys, threading, time
 from pathlib import Path
 import psutil
 from project import ROOT, config
@@ -290,6 +290,9 @@ def main():
                 raise SystemExit(f'{description} mode requires a matching --{flag.replace("_","-")} build; no process launched')
     if args.native_occluders != '0':
         identity=admitted['build_identity']
+        if not identity.get('native_visibility_batch'):
+            print('[native-occluders] this build has no native visibility batch; the lever does nothing',file=sys.stderr)
+            raise SystemExit(2)
         if not identity.get('native_occluders') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('Native occluder mode requires a --native-visibility-batch build that holds it; no process launched')
     if args.particle_box_reject != '0':

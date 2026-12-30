@@ -7935,3 +7935,17 @@ the swap chain has its two buffers and each present its one refresh, as before.
 The check is `check_rsx_frame_reserve.py`; `check_flip_limit.py`,
 `check_rsx_vsync.py` and `check_rsx_headless.py` cover the frame clock, the
 present and the two indices.
+
+### The shader cache works below a mount point of Wine
+
+Game source commit: this branch. The disk cache refuses a folder whose path goes
+through a reparse point. Wine shows each mount point of the host as one, and on
+SteamOS `/home` is a mount point, so the cache stayed off on a Steam Deck and
+each program was compiled during the race.
+
+`rsx_shader_disk_cache.h`: on Wine a mount point in the path is accepted. A link
+or a junction on Windows is refused as before.
+
+The check is `check_shader_pipeline.py` (Windows job): a path through a junction
+is refused, and with the answer of Wine the same path stores the programs and the
+next start reads them.
