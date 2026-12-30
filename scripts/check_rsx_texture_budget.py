@@ -9,7 +9,9 @@ if os.name=="nt":
     from project import build_environment
     os.environ.update(build_environment())
 def function(text,name,returns="void"):
-    start=text.index('static '+returns+' '+name+'(');end=text.index('{',start)+1;depth=1
+    found=re.search('static '+returns+' '+name+r'\([^;{]*\)\s*\{',text)   # the definition, not a prototype above it
+    assert found,'Missing production function '+name
+    start,end=found.span();depth=1
     while depth:depth+=(text[end]=='{')-(text[end]=='}');end+=1
     return text[start:end]
 def main():

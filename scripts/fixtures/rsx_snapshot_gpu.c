@@ -12,6 +12,7 @@
 #include <windows.h>
 #include "rsx_env_once.h"
 #include "rsx_retire_stats.h"
+#include "rsx_surface_samples.h"
 
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -44,6 +45,7 @@ typedef struct {
   int in_begin_end;
   u32 color_target, surface_color_dma[4], surface_color_offset[4],
       surface_color_pitch[4];
+  u32 surface_format, surface_clip_x, surface_clip_y, surface_clip_w, surface_clip_h;
 } rsx_state;
 typedef struct {
   u32 cpu_address[4], cpu_pitch[4], rt_fmt, rt_h;
@@ -59,6 +61,13 @@ static struct {
   ID3D12Fence *fence;
   u64 fence_values[2];
   u32 frame_index;
+  struct {
+    struct {
+      u32 offset;
+      int initialized;
+    } surfaces[1];
+    u32 count;
+  } depth_cache;
 } s_d3d;
 static uint8_t *memory;
 uint8_t *vm_base;
@@ -93,6 +102,18 @@ static void gpu_scale_submitted(unsigned slot, unsigned frame) {
   (void)frame;
 }
 static void gpu_scale_drained_all(void) {}
+/* The names of the backend that end the targets of memory with a new owner
+ * (cpu_surface_forget). No allocator gives memory away here. */
+static void wait_for_gpu_required(void);
+static void rt_cube_forget(u32 address, u64 end) {
+  (void)address;
+  (void)end;
+  CHECK(!"a cube of a target ends");
+}
+static void off_rt_drop(int slot) {
+  (void)slot;
+  CHECK(!"a target ends");
+}
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 
