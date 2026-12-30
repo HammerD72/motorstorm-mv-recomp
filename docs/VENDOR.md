@@ -16,7 +16,8 @@ record of both hashes and the measured result of each change.
 `libs/video/cellGcmSys.c`: `cellGcmSetWaitFlip` signals the kick event when a
 flip is outstanding (`GCM_FLIP_KICK=1`, default off). `cellGcm_fifo_get` returns
 the IO offset of the word that the walker reads next, for the object lists on
-helper threads (`src/motorstorm/list_worker.cpp`). Not in the fork yet.
+helper threads (`src/motorstorm/list_worker.cpp`). Fork: branch
+`review/ready93-lead`, commit `f15de775e8c2ff8d3f051bf340743ba2f10b909f`.
 
 ## Screen capture after a draw drain (#430)
 

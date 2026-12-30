@@ -104,6 +104,10 @@ MUTANTS = {
     'a new table keeps the volumes of the lists before it': ('        if (job.old_table) {', '        if (false) {', {}),
     'a new table keeps the volumes of the old one': ('        all.clear();\n        from = 0;', '        from = 0;', {}),
     'an error in a copy ends the game': ('    } catch (const std::exception& error) {', '    } catch (const std::range_error& error) {', {'FIXTURE_ERROR': '1'}),
+    'the process ends in the middle of a copy': ('        std::atexit(stop_helpers);\n', '', {'FIXTURE_EXIT': '1'}),
+    'the end does not wait for the helpers': ('s.helpers.load() && micros(', 'false && micros(', {'FIXTURE_EXIT': '1'}),
+    'the end is not told to the helpers': ('        s.stop.store(true);\n', '', {'FIXTURE_EXIT': '1'}),
+    'another thread shares a page': ('    if (!main_thread) return;\n', '', {}),
     'the table keeps its volumes': ('            store(vm_base, kOcclusion + kOcclusionCount, 0);\n', '', {}),
     'the stencil mode is not noted': ('            store(vm_base, system + 0x398u, 4);\n', '', {}),
     'a stopped copy is taken': (' run_original(job);\n', ' store(vm_base, job.slot, 0x20000000u | job.back);\n', {}),
@@ -205,6 +209,12 @@ def check_generator(work):
                  '    vm_write32(system + 0x24, technique);\n'):
         assert part in unit, part
     assert unit.replace('lwg_write', 'vm_write').replace('\n#include "motorstorm/list_worker_guard.h"\n', '', 1) == text
+    # A function with a wrapper of another module: the copy has only the body of the game, so it stops there.
+    foreign = binding.AI_ACTION
+    code, message = generate(text + ('\nstatic void %s(ppu_context* ctx) {\n    ctx->gpr[3] = 1;\n}\nvoid %s(ppu_context* ctx) { %s(ctx); }\n'
+                                     % (foreign.original, foreign.symbol, foreign.native)), FUNCTIONS.replace('0074ED74', '0074ED74 ' + foreign.symbol[5:]), work / 'foreign')
+    assert code == 0 and '9 functions, 2 outside' in message and 'wrapper of another module: ' + foreign.symbol[5:] in message, message
+    assert 'lw_' + foreign.symbol[5:] not in (work / 'foreign/list_worker_code.cpp').read_text(encoding='latin-1')
     refusals = {
         'no lifted body for 00000004': (text, FUNCTIONS.replace('0074ED74', '0074ED74 00000004')),
         'no lifted body to guard for 00000008': (text, FUNCTIONS + 'guard 00000008\n'),
@@ -271,10 +281,12 @@ def check_game(work):
     assert code == 0 and draws == reference and "no IO mapping, the game's lists stay" in log, log
     code, draws, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_ERROR': '1'})
     assert code == 0 and draws == reference and '[listw] a copy of the world list stopped: ' in log, (code, log[-800:])
+    code, _, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_EXIT': '1'})
+    assert code == 0 and '[fixture] the helpers are at rest' in log, (code, log[-800:])
     for name, value in (('MS_LIST_WORKER', '5'), ('MS_LIST_WORKER', 'on'), ('MS_LIST_WORKER_THREADS', '0'), ('MS_LIST_WORKER_LISTS', '8')):
         code, _, log = run(target, {'MS_LIST_WORKER': '3', name: value})
         assert code, f'{name}={value} was accepted'
-    print('PASS switch values, a wrong copy, an error in a copy, and no IO mapping')
+    print('PASS switch values, a wrong copy, an error in a copy, the end of the process, and no IO mapping')
     source = WORKER.read_text(encoding='utf-8')
     for number, (name, (before, after, environment)) in enumerate(MUTANTS.items()):
         assert source.count(before) == 1, f'{name}: {source.count(before)} places'

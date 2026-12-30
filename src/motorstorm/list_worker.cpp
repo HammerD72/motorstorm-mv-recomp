@@ -254,6 +254,8 @@ struct State {
     std::mutex lock;
     std::condition_variable wake;
     std::atomic<uint32_t> queued{0}, taken{0}, sleeping{0};
+    std::atomic<bool> stop{false}; /* the process ends */
+    std::atomic<int> helpers{0};   /* threads that did not end yet */
     /* the [listw] report */
     Clock::time_point last{};
     uint32_t runs[kKindCount]{}, wrong[kKindCount]{}, stopped = 0, frames = 0, shares = 0, passes = 0, late_starts = 0;
@@ -262,6 +264,21 @@ struct State {
 };
 void thread_main();
 State& state() { static State* s = new State; return *s; }
+thread_local bool main_thread = false; /* the thread that runs the lists */
+constexpr double kStopMicros = 2e6;
+
+/* exit() leaves the helpers running, but a copy reads the memory of the game and can wait for the
+ * renderer. So the end of the process waits until each helper is out of its copy. */
+void stop_helpers() {
+    State& s = state();
+    {
+        std::lock_guard<std::mutex> guard(s.lock);
+        s.stop.store(true);
+    }
+    s.wake.notify_all();
+    for (const Clock::time_point t0 = Clock::now(); s.helpers.load() && micros(t0, Clock::now()) < kStopMicros;)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
 
 void note_page(uint32_t page) {
     State& s = state();
@@ -319,7 +336,11 @@ bool open() {
         s.table[i & 4095u] = list_worker_functions[n].function;
     }
     fprintf(stderr, "[listw] mode=%d lists=%d threads=%d min=%u functions=%u io=0x%08X\n", s.mode, s.lists, s.threads, s.minimum, list_worker_function_count, s.io);
-    for (int n = s.mode > 1 ? s.threads : 0; n > 0; n--) std::thread(thread_main).detach();
+    if (s.mode > 1) {
+        s.helpers.store(s.threads);
+        std::atexit(stop_helpers);
+        for (int n = s.threads; n > 0; n--) std::thread(thread_main).detach();
+    }
     return true;
 }
 
@@ -369,6 +390,15 @@ bool take_volumes(Job& job) {
 
 uint32_t object_count(ppu_context* ctx);
 /* The copy, on any thread. The page map must be ready. */
+/* The commands of the place are complete: the word that held the reader becomes a word without effect. */
+void release(const Job& job) {
+    std::atomic_thread_fence(std::memory_order_release);
+    store(vm_base, job.slot, 0);
+    /* The title submits parts of a frame early: the reader can stand at this word already. */
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (cellGcm_fifo_get() == job.offset) cellGcm_put_kick();
+}
+
 void run_copy(Job& job, bool unbind) {
     const Clock::time_point t0 = Clock::now();
     const unsigned saved = _mm_getcsr();
@@ -424,11 +454,7 @@ void run_copy(Job& job, bool unbind) {
     job.time = micros(t0, Clock::now());
     if (unbind && result == 2) {
         store(vm_base, job.used, 0x20000000u | job.back);
-        std::atomic_thread_fence(std::memory_order_release);
-        store(vm_base, job.slot, 0);
-        /* The title submits parts of a frame early: the reader can stand at this word already. */
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (cellGcm_fifo_get() == job.offset) cellGcm_put_kick();
+        release(job);
     }
     job.state.store(result, std::memory_order_release);
 }
@@ -444,17 +470,18 @@ bool take_copy() {
 
 void thread_main() {
     State& s = state();
-    for (;;) {
+    while (!s.stop.load()) {
         for (Clock::time_point t0 = Clock::now(); s.taken.load() == s.queued.load() && micros(t0, Clock::now()) < kSpinMicros;)
             for (int i = 0; i < 32; i++) _mm_pause();
         if (s.taken.load() == s.queued.load()) {
             std::unique_lock<std::mutex> guard(s.lock);
             s.sleeping++;
-            s.wake.wait(guard, [&] { return s.taken.load() != s.queued.load(); });
+            s.wake.wait(guard, [&] { return s.stop.load() || s.taken.load() != s.queued.load(); });
             s.sleeping--;
         }
-        take_copy();
+        if (!s.stop.load()) take_copy();
     }
+    s.helpers--;
 }
 
 uint32_t system_of(ppu_context* ctx, uint32_t kind) {
@@ -633,8 +660,7 @@ void run_original(Job& job) {
     memcpy(vm_base + kCommands, commands, 16);
     memcpy(vm_base + kStackTop - kStackSave, frames.data(), frames.size());
     memcpy(vm_base + job.system, system.data(), kRenderSystem);
-    std::atomic_thread_fence(std::memory_order_release);
-    store(vm_base, job.slot, 0);
+    release(job);
 }
 
 void finish(Job& job) {
@@ -748,6 +774,7 @@ const uint8_t* keep_page(uint32_t page) {
 }
 
 void list(ppu_context* ctx, uint32_t kind) {
+    main_thread = true;
     State& s = state();
     if (s.mode && (s.lists >> kind & 1) && open()) {
         if (s.mode == 1) { compare(ctx, kind); return; }
@@ -757,8 +784,11 @@ void list(ppu_context* ctx, uint32_t kind) {
 }
 } // namespace
 
-/* Main thread, before a store to state of the techniques. */
+/* Main thread, before a store to state of the techniques. Some of the guarded functions, such as the release of a
+ * resource, can run on another thread too. Such a store has no order with the lists in the game either, and the lists
+ * of pages here belong to the main thread. */
 void list_worker_share(uint32_t page) {
+    if (!main_thread) return;
     State& s = state();
     const uint32_t seen = list_worker_seen[page];
     list_worker_seen[page] = list_worker_active; /* only this thread reads it */

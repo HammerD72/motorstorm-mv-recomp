@@ -33,6 +33,8 @@ void motorstorm_world_objects(ppu_context*);
 void motorstorm_occlusion_render(ppu_context*);
 void func_007C0000(ppu_context*); /* sets one parameter of a technique, guarded */
 void list_worker_join();
+void list_worker_share(uint32_t page);
+extern "C" uint32_t list_worker_seen[1u << 20];
 void list_worker_frame_start();
 
 namespace {
@@ -237,8 +239,15 @@ void fixture_hold(void) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (!(steps.load() & 1u) && !starting.load() && std::chrono::steady_clock::now() < end) std::this_thread::yield();
 }
-/* An object of kind 4: a copy on a helper thread runs out of memory. */
+/* An object of kind 4: a copy on a helper thread runs out of memory, or the process ends while it runs. */
+std::atomic<int> inside{0};
 void fixture_error(void) {
+    static const bool ends = getenv("FIXTURE_EXIT") != nullptr;
+    if (ends && std::this_thread::get_id() != mainThread) {
+        inside++;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        inside--;
+    }
     if (getenv("FIXTURE_ERROR") && std::this_thread::get_id() != mainThread) throw std::bad_alloc();
 }
 /* PVSPPUThread::Wait on the main thread. */
@@ -259,6 +268,13 @@ int main() {
     vm_base = static_cast<uint8_t*>(mmap(nullptr, 0x100010000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
 #endif
     mainThread = std::this_thread::get_id();
+    if (getenv("FIXTURE_EXIT")) std::atexit([] { /* the first one to be registered is the last one to run */
+        const bool busy = inside.load() != 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        fprintf(stderr, busy || inside.load() ? "[fixture] the process ends in the middle of a copy\n" : "[fixture] the helpers are at rest\n");
+        fflush(stderr);
+        std::_Exit(busy || inside.load() ? 6 : 0);
+    });
     commit(0x0FE00000u, 0x400000u);
     commit(0x10276000u, 0x1000u);
     commit(kSystem & ~0xFFFFu, 0x20000u);
@@ -303,6 +319,10 @@ int main() {
         store(kOcclusion + 0x5A4, have + 1);
         start(motorstorm_shadow_objects, {{4, 7, 0x405, 1, 0, 0}, {4, 7, 0x404, 1, 0, 0}});
         steps.fetch_add(1); /* before the volumes: the check of mode 4 waits for the lists here */
+        /* A guarded store of another thread is none of the lists' business. */
+        list_worker_seen[0x4444u] = 0xABCDu;
+        std::thread([] { list_worker_share(0x4444u); }).join();
+        if (list_worker_seen[0x4444u] != 0xABCDu) { fprintf(stderr, "[fixture] another thread shares a page\n"); return 7; }
         call(motorstorm_occlusion_render, context(0, executor));
         stencil(1);
         parameter(3, 0xC000u + frame);
@@ -391,6 +411,12 @@ int main() {
         }
         /* Every second frame has more lists than places. */
         for (uint32_t i = 0; i < (frame & 1u ? 70u : 3u); i++) start(motorstorm_world_objects, {{i & 7u, i + 1, 0x404, i % 9 == 0, i ? 0u : 4u, 0}, {i & 3u, i + 1, 0x405, 0, 0, 0}});
+        if (frame == 1 && getenv("FIXTURE_EXIT")) {
+            for (int i = 0; i < 300 && !inside.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            for (std::thread& worker : workers) worker.join();
+            workers.clear();
+            std::exit(inside.load() ? 0 : 8);
+        }
         emit(0x1808, frame);
         call(motorstorm_occlusion_render, context(0, executor));
         list_worker_join();

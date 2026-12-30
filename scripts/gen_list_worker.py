@@ -103,7 +103,7 @@ def main():
         for match in re.finditer(r'^void func_([0-9A-F]{8})\(ppu_context\* ctx\) \{ (\w+)\(ctx\); \}', unit.read_text(encoding='latin-1'), re.M):
             if match[1] in wanted | guarded:
                 originals[match[1]] = match[2]
-    names = {}
+    names, foreign = {}, set()
     if originals:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import native_game_binding as binding
@@ -111,6 +111,11 @@ def main():
             for contract in value if isinstance(value, tuple) else (value,):
                 if isinstance(contract, binding.Contract) and contract.symbol[5:] in originals:
                     names[contract.original] = contract.symbol[5:]
+        # The copy has only the body of the game. With a wrapper of another module it would draw something else than
+        # the game's list, so the copy stops there, and the main thread runs the list with the wrapper.
+        own = {contract.symbol[5:] for contract in binding.LIST_WORKER}
+        foreign = {address for address in names.values() if address in wanted and address not in own}
+        wanted -= foreign
     found, prelude = bodies(sorted(args.input.glob('ppu_recomp.cpp_*.cpp')), wanted, names)
     absent = sorted(wanted - set(found))
     if absent:
@@ -130,6 +135,8 @@ def main():
         args.output.write_text(text, encoding='latin-1', newline='\n')
     guard(sorted(args.input.glob('ppu_recomp.cpp_*.cpp')), guarded, names, args.output.parent / 'list_worker_units')
     print('list worker: %d functions, %d outside, %d KB' % (len(found), len(missing), len(text) // 1024))
+    if foreign:
+        print('list worker: a copy stops at a function with a wrapper of another module: ' + ' '.join(sorted(foreign)))
 
 
 if __name__ == '__main__':

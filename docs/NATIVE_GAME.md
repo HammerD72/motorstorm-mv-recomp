@@ -1228,5 +1228,14 @@ Limits:
   were such a case. Compare the picture as well.
 - A list that runs again after a stop reads the memory of the end of the frame.
 - The host needs free cores. The helper threads spin for 0.2 ms before they sleep.
+- The guarded stores belong to the main thread. When another thread reaches one, for example
+  to release a resource, it goes on at once: the lists of pages are not touched.
+- A copy has only the body of the game for each function. When another module binds a wrapper to
+  one of them, the generator leaves the function out and names it in the build log. A copy that
+  reaches it stops, and the main thread runs that list with the wrapper (`stopped=` in the report).
+- At the end of the process an `atexit` handler waits until each helper is out of its copy, two
+  seconds at most.
+- With `MS_LIST_WORKER=0` the guarded stores still test one word. So mode 0 of a build with the
+  helpers is not the same as a build without them.
 - The copy does not follow the alias window of `ppu_fastmem.h`. The lists read no
   such page in the tested races. `--list-worker compare` counts them.
