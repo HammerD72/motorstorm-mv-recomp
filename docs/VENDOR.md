@@ -7976,3 +7976,18 @@ the swap chain has its two buffers and each present its one refresh, as before.
 The check is `check_rsx_frame_reserve.py`; `check_flip_limit.py`,
 `check_rsx_vsync.py` and `check_rsx_headless.py` cover the frame clock, the
 present and the two indices.
+
+### Short waits on Wine use plain timeouts (PS3_HOST_TIMEOUT)
+
+Game source commit: this branch.
+
+- `runtime/platform/host_wait.h` (new): `ps3_host_timeouts()` is 1 on Wine
+  (`wine_get_version` in ntdll.dll), unless `PS3_HOST_TIMEOUT=0`.
+  `ps3_host_sleep` and `ps3_host_wait_for` take the time in units of 100 ns and
+  call `NtDelayExecution` and `NtWaitForSingleObject`.
+- `runtime/syscalls/sys_timer.c` (`lv2_wait_timer_usec`), `libs/video/cellGcmSys.c`
+  (`gcm_sleep1_precise`) and `libs/spurs/cellSpurs.c` (the wait of the kernel
+  thread) use them on Wine, for the same time as the timer object.
+
+On Windows and Linux the functions do what they did. The check is
+`check_host_wait.py` (both CI jobs).

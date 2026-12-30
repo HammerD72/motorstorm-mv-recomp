@@ -3007,6 +3007,22 @@ last 20 ms. `native.err` starts with `[log] LOG_THREAD=1: a thread writes 2 stre
 Measured result: none. No run of this branch yet. Game-free coverage:
 [check_log_thread.py](../scripts/check_log_thread.py).
 
+## Short waits on Wine
+
+Windows ends a wait with a timeout at a tick of its clock, so the runtime waits
+for a high-resolution timer object instead. On Wine such an object belongs to the
+Wine server: each arming and each end is a message to another process and two
+switches of threads. A plain timeout ends within about 60 us of its time there and
+stays in the thread. So on Wine the short waits use one: `sys_timer_usleep`, the
+1 ms wait of the FIFO walker, the timed pass of the SPURS kernel thread and the
+marker waits of the job system. The times are the same. `native.err` says it once:
+`[host-wait] Wine: the short waits use plain timeouts`.
+
+`PS3_HOST_TIMEOUT=0` keeps the timer objects. On Windows nothing changes.
+
+Measured result: none. No run of this branch yet. Game-free coverage:
+[check_host_wait.py](../scripts/check_host_wait.py).
+
 ## Dialogs of a diagnostic build
 
 The game is a debug build and links the debug CRT. Without a setting, each

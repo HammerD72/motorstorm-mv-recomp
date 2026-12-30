@@ -13,6 +13,7 @@
 #include <string>
 #if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
 #include <Windows.h>
+#include "../../vendor/ps3recomp/runtime/platform/host_wait.h"   // on Wine: a plain timeout and no timer object
 #else
 #include <chrono>
 #include <thread>
@@ -209,6 +210,12 @@ bool marker_wake_wait(HANDLE timer) {
 #else
     due.QuadPart = -1000;   // Relative 100 microseconds, the step of the timer path.
 #endif
+    if (ps3_host_timeouts()) {
+        const bool signalled = ps3_host_wait_for(marker_wake_event, static_cast<std::uint64_t>(-due.QuadPart));
+        marker_wake_waiting.store(false, std::memory_order_release);
+        seen = marker_wake_generation.load(std::memory_order_acquire);
+        return signalled;
+    }
     if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
         marker_wake_waiting.store(false, std::memory_order_release);
         throw std::runtime_error("Native job timer setup failed: " + std::to_string(GetLastError()));
@@ -270,6 +277,7 @@ void cooperate(void*) {
         if (marker_wake_wait(timer.handle)) marker_wake_wakes.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (ps3_host_timeouts()) { ps3_host_sleep(1000); return; }
     LARGE_INTEGER due; due.QuadPart = -1000; // Relative 100 microseconds.
     if (!SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
         throw std::runtime_error("Native job timer setup failed: " + std::to_string(GetLastError()));

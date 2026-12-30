@@ -13,6 +13,7 @@
 #include "cellGcmSys.h"
 #include "rsx_fifo_boundary.h"
 #include "../../runtime/platform/win32_compat.h"
+#include "../../runtime/platform/host_wait.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
 #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
@@ -66,6 +67,7 @@ static HANDLE gcm_precise_timer(void)
 
 static void gcm_sleep1_precise(void)
 {
+    if (ps3_host_timeouts()) { ps3_host_sleep(10000); return; }
     HANDLE h = gcm_precise_timer();
     if (h) {
         LARGE_INTEGER due; due.QuadPart = -10000;   /* 1 ms, 100 ns units */
