@@ -2443,15 +2443,42 @@ for builds that run the lifted jobs. The two leaves above serve the interpreter.
 - The test of each chosen occluder behind each other one, `0xF084` to `0xF337`.
   The job does nothing with its result, so the native form goes past it.
 
+The first entry of the adapter prints one line,
+`[native-occluders] mode=0`, `mode=1` or `mode=shadow`. It prints also with the
+switch off: the line is the proof that the wrapper is bound. At a normal exit
+of the process the adapter prints one line with the totals,
+`[native-occluders] exit completed=N fallbacks=N tests_skipped=N`, then
+` shadow_compared=N` in shadow mode only, then one line
+`[native-occluders] exit fallbacks=N reason=<reason>` for each reason with a
+count. `completed` counts the runs of the native stage. `tests_skipped` counts
+the lifted tests that mode 1 does not run. A ride that the guard of `run.py`
+ends (`--seconds`, a stop marker) terminates the process and prints no exit
+line.
+
 The first native run and each 65536th print
 `[native-occluders] completed=N fallbacks=N`. A run that the native stage does
 not take prints `[native-occluders] ORIGINAL fallback=N reason=<reason>` (the
-first 8, then each 4096) and runs lifted. With the reason `bodies or memory` a
-table of the list is unknown to the DMA code so far, or a count is outside of
-its limits. `--native-occluders shadow` runs the lifted parts, compares the
-whole local store with the native result and stops the process at a difference
-(`NATIVE_OCCLUDERS_SHADOW_MISMATCH`).
-`scripts/check_native_occluders.py` checks both parts with authored bodies.
+first 8 of each reason, then each 4096) and runs lifted. Each reason is one
+line. The adapter refuses with `local-store ownership`, `interrupt state`,
+`run state`, `pending event`, `local-store watch`, `caller`, `stack`,
+`allocator` and `code`. The native stage refuses with `float mode` (no FMA3
+or no held SPU float mode), `body list` (no body, more than 144 bodies, or
+another plane table), `buffer address` (the allocator gives no buffer inside
+the local store), `body counts` (a body without a face, an edge or a corner,
+or with more than 45 corners), `face or edge index` (a face names an edge, or
+an edge a corner, that is not there) and `memory page` (a table of main memory
+is unknown to the DMA code so far). `--native-occluders shadow` runs the lifted
+parts, compares the whole local store with the native result and stops the
+process at a difference (`NATIVE_OCCLUDERS_SHADOW_MISMATCH`). A lifted stage
+that does not return to its caller (an interrupt handler or a stop inside it)
+counts as a fallback with the reason `lifted stage did not return`.
+
+`scripts/check_native_occluders.py` checks both parts with authored bodies and
+the guard of `run.py`. It exits with code 3 on a host without FMA3: the stage
+fixture did not run there. `scripts/run.py` refuses `--native-occluders 1` or
+`shadow` on a build without `--native-visibility-batch` with the line
+`[native-occluders] this build has no native visibility batch; the lever does
+nothing` and exit code 2.
 
 A profile may use a `kind: luminance_occupancy` secondary check for an animated
 preview, with explicit `luma_below`, `min_fraction` and `max_fraction` bounds.

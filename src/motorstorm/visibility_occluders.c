@@ -168,12 +168,14 @@ static __m128i next_offset(__m128i used, __m128i size, __m128i mask) {
 static int is_buffer(unsigned address, unsigned size) {
     return !(address & 15) && address >= data_end && address <= store_end && size <= store_end - address;
 }
+/* The stage did not run: say why. */
+static int refused(MotorstormOccluderRefusal* refusal, MotorstormOccluderRefusal why) { *refusal = why; return 0; }
 
 /* The allocator has the bytes in use at +4, its base at +8, the next address at +12 and the alignment mask at +16. */
-static int run_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, void* owner) {
+static int run_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, void* owner, MotorstormOccluderRefusal* refusal) {
     const __m128i count = quad_at(ls, stage_count);
     const unsigned records = first(count);
-    if (!records || records > plane_places || word_at(ls, stage_table) != plane_table) return 0;
+    if (!records || records > plane_places || word_at(ls, stage_table) != plane_table) return refused(refusal, OCCLUDER_NO_LIST);
 
     /* 28 bytes for each record, in whole quadwords */
     const __m128i bytes = _mm_slli_epi32(_mm_sub_epi32(_mm_slli_epi32(count, 3), count), 2);
@@ -184,8 +186,8 @@ static int run_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, v
     put_word(ls, arena + 4, used);
     put_word(ls, arena + 12, word_at(ls, arena + 8) + used);
     put_quad(ls, stage_records, list);
-    if (!is_buffer(first(list), first(size)) ||
-        !read(first(list), word_at(ls, stage_list), first(size), owner)) return 0;
+    if (!is_buffer(first(list), first(size))) return refused(refusal, OCCLUDER_NO_BUFFERS);
+    if (!read(first(list), word_at(ls, stage_list), first(size), owner)) return refused(refusal, OCCLUDER_NO_MEMORY);
 
     /* room for 15 faces, 31 edges, 15 normals and 45 corners */
     const __m128i base = words_from(ls, arena + 8), faces = words_from(ls, arena + 12);
@@ -202,7 +204,7 @@ static int run_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, v
     put_word(ls, arena + 12, first(base) + end);
     const Buffers at = { first(faces), first(base) + first(edges), first(base) + first(normals), first(base) + first(corners) };
     if (!is_buffer(at.faces, 192) || !is_buffer(at.edges, 256) || !is_buffer(at.normals, 240) ||
-        !is_buffer(at.corners, 720)) return 0;
+        !is_buffer(at.corners, 720)) return refused(refusal, OCCLUDER_NO_BUFFERS);
 
     const __m128i eye = quad_at(ls, stage_eye);
     for (unsigned index = 0; index < records; ++index) {
@@ -210,35 +212,37 @@ static int run_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, v
         const unsigned face_count = word_at(ls, record), edge_count = word_at(ls, record + 4);
         const unsigned corner_count = word_at(ls, record + 8);
         if (face_count > 15 || edge_count > 31) continue;   /* the original passes over it too */
-        if (!face_count || !edge_count || !corner_count || corner_count > 45) return 0;
+        if (!face_count || !edge_count || !corner_count || corner_count > 45) return refused(refusal, OCCLUDER_NO_BODY);
         if (!read(at.faces, word_at(ls, record + 12), (12 * face_count + 15) & ~15u, owner) ||
             !read(at.edges, word_at(ls, record + 16), (8 * edge_count + 15) & ~15u, owner) ||
             !read(at.normals, word_at(ls, record + 24), 16 * face_count, owner) ||
-            !read(at.corners, word_at(ls, record + 20), 16 * corner_count, owner)) return 0;
+            !read(at.corners, word_at(ls, record + 20), 16 * corner_count, owner)) return refused(refusal, OCCLUDER_NO_MEMORY);
         for (unsigned i = 0; i < 3 * face_count; ++i)
-            if (word_at(ls, at.faces + 4 * i) >= edge_count) return 0;
+            if (word_at(ls, at.faces + 4 * i) >= edge_count) return refused(refusal, OCCLUDER_NO_INDEX);
         for (unsigned i = 0; i < 2 * edge_count; ++i)
-            if (word_at(ls, at.edges + 4 * i) >= corner_count) return 0;
+            if (word_at(ls, at.edges + 4 * i) >= corner_count) return refused(refusal, OCCLUDER_NO_INDEX);
         make_planes(ls, face_count, edge_count, plane_table + place_size * index, &at, eye);
     }
     return 1;
 }
 #endif
 
-int motorstorm_visibility_occluder_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, void* owner) {
+int motorstorm_visibility_occluder_stage(uint8_t* ls, unsigned arena, MotorstormOccluderRead read, void* owner,
+                                         MotorstormOccluderRefusal* refusal) {
 #if SPU_SF_FAST
-    if ((arena & 3) || arena < data_end || arena > store_end - 20 ||
-        g_spu_sf_simd_scope != 2 || !spu_sf_in_held_spu_mode()) return 0;
+    if ((arena & 3) || arena < data_end || arena > store_end - 20) return refused(refusal, OCCLUDER_NO_BUFFERS);
+    if (g_spu_sf_simd_scope != 2 || !spu_sf_in_held_spu_mode()) return refused(refusal, OCCLUDER_NO_FLOAT_MODE);
     uint8_t side[16], state[stage_state_end - stage_records], words[20];
     memcpy(side, ls + stage_side, sizeof(side));
     memcpy(state, ls + stage_records, sizeof(state));
     memcpy(words, ls + arena, sizeof(words));
-    if (run_stage(ls, arena, read, owner)) return 1;
+    if (run_stage(ls, arena, read, owner, refusal)) return 1;
     memcpy(ls + stage_side, side, sizeof(side));
     memcpy(ls + stage_records, state, sizeof(state));
     memcpy(ls + arena, words, sizeof(words));
 #else
     (void)ls; (void)arena; (void)read; (void)owner;
+    *refusal = OCCLUDER_NO_FLOAT_MODE;
 #endif
     return 0;
 }
