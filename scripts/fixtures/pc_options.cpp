@@ -275,11 +275,11 @@ static void menu(const char* file) {
     event(0); event(0);
     CHECK(get(ROW + SELECTED) == 2 && scales.empty());
     event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 1080|SHADOWS NORMAL|ANTI-ALIASING NONE" + kWindow);
-    event(4); event(4); event(4);
+    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 800|SHADOWS NORMAL|ANTI-ALIASING NONE" + kWindow);
+    event(4); event(4); event(4); event(4);
     event(0); event(4); event(4);
     CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS ULTRA|ANTI-ALIASING NONE" + kWindow);
-    CHECK((scales == std::vector<std::string>{"picture 1.5", "picture 2", "picture 3", "picture 1", "shadows 2", "shadows 4"}));
+    CHECK((scales == std::vector<std::string>{"picture 10/9", "picture 1.5", "picture 2", "picture 3", "picture 1", "shadows 2", "shadows 4"}));
     CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=4\nanti_aliasing=none\n" + kWindowFile);
     event(4);
     CHECK(scales.back() == "shadows 1" && syncs.size() == 2 && limits.size() == 7);
@@ -314,13 +314,13 @@ static void menu(const char* file) {
     CHECK(event(1) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
     // Back: the same words, help texts and states, on our word.
     CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP" && get(ROW + SELECTED) == 4 && appears == 2);
-    CHECK(sounds.back() == 2 && sounds.size() == 32);
+    CHECK(sounds.back() == 2 && sounds.size() == 33);
     update();
     CHECK(original_updates == 2 && base_updates == 1);
     const int before = original_events;
     event(0x3F);
     CHECK(get(ROW + SELECTED) == 3 && event(4) == 0x30 && get(STATE + CHOICE) == 0x28 && original_events == before + 2);
-    CHECK(sounds.size() == 32);
+    CHECK(sounds.size() == 33);
     // Out of the menu with the options open, and in again.
     put(STATE + CHOICE, 0xFFFFFFFFu);
     put(ROW + SELECTED, 4);

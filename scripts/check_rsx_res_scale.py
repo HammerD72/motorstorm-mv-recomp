@@ -3,7 +3,7 @@ RSX_DISPLAY_MODE and RSX_ASPECT: the picture in a window of any size, in its own
 
 1. The arithmetic of rsx_res_scale.h and rsx_window_fit.h and the program scan of rsx_fp_wpos.h, on every host.
 2. On Windows: frames of the complete backend on the software adapter (scripts/fixtures/rsx_res_scale_frames.c), at
-   five pairs of scales and in ten windows, and again after the host or the user chose others while the frames run.
+   five pairs of scales and in twelve windows, and again after the host or the user chose others while the frames run.
    Each target is compared pixel by pixel with the authored geometry: the scene, the window position on a scaled and on
    an unscaled target, reads of colour, depth, packed depth and a shadow map, a target that reads itself, the final
    picture, the window around it, the first fill from guest memory and both ways back to it. The same windows once
@@ -40,6 +40,7 @@ WINDOWS = (
     (('1.5', '1', '320x400', None, '480x270', '320x180+0+110'), ('0.75', '1', '1000x200', '32:9', '480x135', '711x200+144+0')),
     (('0.5', '1', '320x400', '21:9', '210x90', '320x137+0+131'), ('2', '0.5', '344x144', '21:9', '860x360', '344x144+0+0')),
     (('1', '1', '240x180', '4:3', '240x180', '240x180+0+0'), ('1.5', '2', '500x200', '16:10', '432x270', '320x200+90+0')),
+    (('10/9', '1', '320x200', '16:10', '320x200', '320x200+0+0'), ('10/9', '1.5', '400x225', '16:9', '356x200', '400x225+0+0')),
 )
 
 # RSX_POST_AA at the start, with the second scale, and alone after it.
@@ -65,6 +66,9 @@ int main(void)
         {"3.75", 1, 15, 4}, {"4", 1, 4, 1}, {"4.00", 1, 4, 1},
         {"0", -1, 1, 1}, {"0.25", -1, 1, 1}, {"0.49", -1, 1, 1}, {"4.25", -1, 1, 1}, {"1.3", -1, 1, 1}, {"1.51", -1, 1, 1}, {"-2", -1, 1, 1},
         {"1,5", -1, 1, 1}, {" 2", -1, 1, 1}, {"2 ", -1, 1, 1}, {"2x", -1, 1, 1}, {"1.", -1, 1, 1}, {".", -1, 1, 1}, {"1.500", -1, 1, 1},
+        {"10/9", 1, 10, 9}, {"800/720", 1, 10, 9}, {"1/2", 1, 1, 2}, {"4/1", 1, 4, 1}, {"9999/9998", 1, 9999, 9998}, {"1/1", 1, 1, 1},
+        {"1/3", -1, 1, 1}, {"9/2", -1, 1, 1}, {"0/1", -1, 1, 1}, {"1/0", -1, 1, 1}, {"0/0", -1, 1, 1}, {"10/", -1, 1, 1}, {"/9", -1, 1, 1}, {"/", -1, 1, 1},
+        {"10/9/2", -1, 1, 1}, {"1.5/2", -1, 1, 1}, {"10000/9999", -1, 1, 1}, {"10 /9", -1, 1, 1}, {"10/9 ", -1, 1, 1},
         {"1.5.0", -1, 1, 1}, {"10", -1, 1, 1}, {"200%", -1, 1, 1}, {"99999999999999999999", -1, 1, 1} };
     for (size_t i = 0; i < sizeof parse / sizeof parse[0]; i++) {
         rsx_res_ratio s = {9, 9};
@@ -251,7 +255,8 @@ int main(void)
     static const struct { uint32_t num, den, w, h; int other; uint32_t columns, lines; } drawn[] = {
         {1, 1, 1920, 1440, 1, 960, 720}, {2, 1, 2304, 1440, 1, 2304, 1440}, {3, 2, 1152, 720, 1, 1728, 1080},
         {1, 1, 3440, 1440, 1, 1720, 720}, {2, 1, 3440, 1440, 1, 3440, 1440}, {3, 2, 3440, 1440, 1, 2580, 1080}, {1, 1, 2560, 1080, 1, 1706, 720},
-        {2, 1, 5120, 1440, 1, 5120, 1440}, {1, 2, 3440, 1440, 1, 860, 360}, {2, 1, 2560, 1440, 0, 2560, 1440}, {2, 1, 1366, 768, 0, 2560, 1440}, {1, 1, 1, 2000, 1, 2, 720} };
+        {2, 1, 5120, 1440, 1, 5120, 1440}, {1, 2, 3440, 1440, 1, 860, 360}, {2, 1, 2560, 1440, 0, 2560, 1440}, {2, 1, 1366, 768, 0, 2560, 1440}, {1, 1, 1, 2000, 1, 2, 720},
+        {10, 9, 1280, 800, 1, 1280, 800}, {10, 9, 1280, 720, 0, 1422, 800}, {10, 9, 1920, 1080, 0, 1422, 800}, {4, 3, 1280, 720, 0, 1706, 960}, {3, 4, 640, 360, 0, 960, 540} };
     for (size_t i = 0; i < sizeof drawn / sizeof drawn[0]; i++) {
         const rsx_window_rect r = {0, 0, drawn[i].w, drawn[i].h};
         const rsx_res_scale t = rsx_window_picture_scale(rsx_res_ratio_of(drawn[i].num, drawn[i].den), 1280, 720, r, drawn[i].other);
@@ -270,6 +275,10 @@ UNIT_MUTANTS = {
     'no upper limit': ('rsx_res_scale.h', '|| hundredths > 400u ', ''),
     'a text behind the number': ('rsx_res_scale.h', "if (*p < '0' || *p > '9' || digits == 4 || (point && decimals == 2)) return -1;",
                                  "if (*p < '0' || *p > '9' || digits == 4 || (point && decimals == 2)) break;"),
+    'a ratio of any size': ('rsx_res_scale.h', ' || part[0] > part[1] * 4u', ''),
+    'a ratio near nothing': ('rsx_res_scale.h', 'part[0] * 2u < part[1] || ', ''),
+    'a ratio of longer numbers': ('rsx_res_scale.h', "|| ++digits > 4) return -1;", "|| ++digits > 5) return -1;"),
+    'half a column': ('rsx_window_fit.h', 'other || (uint64_t)w * res.num % res.den', 'other'),
     'not reduced': ('rsx_res_scale.h', 'while (b) { const uint64_t rest = a % b; a = b; b = rest; }', 'a = b = 1;'),
     'only the columns count': ('rsx_res_scale.h', 'return s.x.num != s.x.den || s.y.num != s.y.den;', 'return s.x.num != s.x.den;'),
     'turned is the same': ('rsx_res_scale.h', 't = {s.y, s.x};', 't = {s.x, s.y};'),
@@ -297,7 +306,7 @@ UNIT_MUTANTS = {
     'the picture at the edge': ('rsx_window_fit.h', 'r.x = (w - r.w) / 2u;', 'r.x = 0;'),
     'a window larger than the screen': ('rsx_window_fit.h', 'if (room_w && r.w > room_w) {', 'if (0) {'),
     'an odd number of columns': ('rsx_window_fit.h', '(num + den) / (den * 2u) * 2u;', '(num * 2u + den) / (den * 2u);'),
-    'the picture without the shape': ('rsx_window_fit.h', 'if (other && shown.w && shown.h) {', 'if (0) {'),
+    'the picture without the shape': ('rsx_window_fit.h', 'if ((other || (uint64_t)w * res.num % res.den) && shown.w && shown.h) {', 'if (0) {'),
 }
 
 SCALED, FITTED, WIDE = SCALES[2], WINDOWS[1], WINDOWS[3]

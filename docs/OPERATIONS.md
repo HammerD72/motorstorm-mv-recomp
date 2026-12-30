@@ -468,7 +468,7 @@ YES, and starts on NO. YES closes the window, as a click on its cross does.
 |---|---|---|
 | VSYNC | ON, OFF | `RSX_VSYNC` |
 | FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
-| RESOLUTION | 720, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 1.5, 2, 3 |
+| RESOLUTION | 720, 800, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 10/9, 1.5, 2, 3 |
 | SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
 | ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, FXAA | `RSX_POST_AA` = none, 0, fxaa, fxaa-only |
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
@@ -536,7 +536,9 @@ direction, and `RSX_SHADOW_SCALE=<n>` does the same for the shadow maps. Both
 take a multiple of 0.25 from 0.5 to 4; 1 is the default and changes nothing.
 With 1.5 the game's 1280 x 720 becomes 1920 x 1080, with 2 it becomes
 2560 x 1440. The load on the graphics card grows with the square: 2 means four
-times as many pixels. Values below 1 help a slow graphics card.
+times as many pixels. Values below 1 help a slow graphics card. A ratio of two
+numbers in the same range is for a screen with other lines: `RSX_RES_SCALE=10/9`
+with `RSX_ASPECT=16:10` draws the 1280 x 800 pixels of a Steam Deck.
 
 The game keeps its sizes. Only the picture itself is larger: the display buffer
 and each target with the sides of the display (the scene of MotorStorm, 1440 x

@@ -44,13 +44,31 @@ static inline int rsx_res_scale_on(rsx_res_scale s) { return s.x.num != s.x.den 
 static inline int rsx_res_scale_same(rsx_res_scale a, rsx_res_scale b)
 { return a.x.num == b.x.num && a.x.den == b.x.den && a.y.num == b.y.num && a.y.den == b.y.den; }
 
+/* "10/9": two numbers of up to four digits. 1: *out holds them, reduced. -1:
+ * anything else, or less than a half or more than four; *out stays. */
+static inline int rsx_res_ratio_parse(const char* text, rsx_res_ratio* out)
+{
+    uint32_t part[2] = {0, 0}, digits = 0;
+    int side = 0;
+    for (const char* p = text; *p; p++) {
+        if (*p == '/' && !side && digits) { side = 1; digits = 0; continue; }
+        if (*p < '0' || *p > '9' || ++digits > 4) return -1;
+        part[side] = part[side] * 10u + (uint32_t)(*p - '0');
+    }
+    if (!part[1] || part[0] * 2u < part[1] || part[0] > part[1] * 4u) return -1;
+    *out = rsx_res_ratio_of(part[0], part[1]);
+    return 1;
+}
+
 /* "1", "1.5", "2", "0.75": a multiple of 0.25 from 0.5 to 4, so that the sides
- * of a display (multiples of 4) stay whole. 1: *out holds it, reduced.
+ * of a display (multiples of 4) stay whole. "10/9": another ratio, for a screen
+ * with other lines: 800 for the 720 of the title. 1: *out holds it, reduced.
  * 0: unset or empty, *out is one. -1: anything else, *out is one. */
 static inline int rsx_res_scale_parse(const char* text, rsx_res_ratio* out)
 {
     *out = rsx_res_ratio_of(1, 1);
     if (!text || !*text) return 0;
+    if (strchr(text, '/')) return rsx_res_ratio_parse(text, out);
     uint32_t hundredths = 0, digits = 0, decimals = 0;
     int point = 0;
     for (const char* p = text; *p; p++) {
