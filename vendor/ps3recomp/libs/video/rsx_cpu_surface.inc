@@ -17,11 +17,12 @@ typedef struct CpuSurfaceRequest {
     u32 snapshot_trace_sequence;
     u32 client_thread;
     HANDLE done;
-    int write;   /* a store: cpu_surface_write serves it */
+    int write;   /* CPU_SURFACE_LOAD, _STORE or _GIVEN: what serves it */
     int status;
     u64 queued_ms;
     RsxCpuSurfaceProfile profile;
 } CpuSurfaceRequest;
+enum { CPU_SURFACE_LOAD, CPU_SURFACE_STORE, CPU_SURFACE_GIVEN };
 static SRWLOCK s_cpu_surface_lock = SRWLOCK_INIT;
 static _Atomic(CpuSurfaceRequest*) s_cpu_surface_head;
 static CpuSurfaceRequest *s_cpu_surface_tail;
@@ -33,6 +34,9 @@ static HANDLE s_cpu_surface_event;
 static u64 s_cpu_surface_fence_value;
 static int s_cpu_surface_live;
 static int s_cpu_surface_recording;
+/* Ranges of the read sync marks: a bind of a surface that an earlier bind marked
+ * makes no second mark (rsx_read_sync_memo.h). The render thread owns it. */
+static rsx_read_sync_memo s_cpu_surface_mark_memo;
 static void cpu_surface_fail(const char *operation, HRESULT result) {
     fprintf(stderr,"[CPUSURFACE] %s failed: 0x%08lX\n",operation,(unsigned long)result);abort();
 }
@@ -165,6 +169,7 @@ static struct {
     int (*serve)(u32 address,u32 bytes);   /* 1: the CPU buffer holds every byte of the range */
     int (*owned)(u32 rsx_offset);          /* 1: level 0 of a listed surface, buffer mode on   */
     u64 (*sequence)(void);                 /* sum of the paint sequence numbers               */
+    void (*given)(u32 address,u32 bytes);  /* the memory has a new owner: the buffers that begin there end */
 } s_cpu_surface_deform;
 /* Defined with the prompt service: the recorded draws of the current batch. */
 static _Atomic u64 s_cpu_surface_pending_sequence;
@@ -1024,6 +1029,7 @@ static void cpu_surface_write(u32 address,u32 bytes) {
         if(address>=stop || (u64)address+bytes<=first)continue;
         if(s_cpu_surface_write_copies++<8)fprintf(stderr,"[CPUSURFACE_WRITE] ea=%08X bytes=%u surface=%08X offset=%08X pitch=%u size=%ux%u generation=%llu\n",
             address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);
+        if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->matched++;
         cpu_surface_copy(r);
     }
 }
@@ -1124,6 +1130,71 @@ static int cpu_surface_snapshot(const VmReadSnapshotRange *ranges,u32 count,
     }
     return VM_READ_SNAPSHOT_OK;
 }
+/* Renderer thread. The marks of the pages of [begin,end) that no target
+ * touches end. The memo then holds ranges without a mark, so it starts anew. */
+static void cpu_surface_unmark(u64 begin,u64 end) {
+    const u32 last=(u32)((end-1)>>12);
+    for(u32 page=(u32)(begin>>12);page<=last;) {
+        u32 stop=last+1,held=0;   /* the pages from `page` up to stop are free, or held ones up to held */
+        for(int i=0;i<CPU_SURFACE_CAPACITY;i++) {
+            const OffRT *r=&s_d3d.off_rt[i];
+            if(!r->res || !r->cpu_address || !r->cpu_pitch || !r->h)continue;
+            const u32 first=r->cpu_address>>12,behind=(u32)(((u64)r->cpu_address+(u64)r->cpu_pitch*r->h-1)>>12)+1;
+            if(first<=page && page<behind){if(behind>held)held=behind;}
+            else if(first>page && first<stop)stop=first;
+        }
+        if(held){page=held;continue;}
+        vm_read_sync_unmark_range(page,stop-1);
+        page=stop;
+    }
+    rsx_read_sync_memo_clear(&s_cpu_surface_mark_memo);
+}
+extern u32 cellGcmResolveLocated(int local,u32 offset);
+static u64 s_cpu_surface_given[3];   /* blocks, targets, targets with a picture that would have landed */
+/* Renderer thread, between two batches. The title's allocator handed out memory
+ * of the old block [address, address+bytes) again (vm_memory_given), so the
+ * targets that begin in it are gone. The console had each picture in memory
+ * long before; here a pending one would land over the data of the new owner,
+ * whoever writes them: vector stores, SPU transfers and the painter of the
+ * deformation buffer tell nobody. A texture or a target at an old offset is
+ * another one from now on. A target that begins outside of the block stays,
+ * also when its registered rows reach into it. */
+static void cpu_surface_forget(u32 address,u32 bytes) {
+    const u64 end=(u64)address+bytes;
+    u64 last=end;
+    unsigned gone=0,pending=0;
+    if(s_cpu_surface_recording)cpu_surface_fail("memory given away while a batch is recorded",E_FAIL);
+    if(s_cpu_surface_deform.given)s_cpu_surface_deform.given(address,bytes);
+    for(int i=0;i<CPU_SURFACE_CAPACITY;i++) {
+        OffRT *r=&s_d3d.off_rt[i];
+        if(!r->res || !r->cpu_address || r->cpu_address<address || r->cpu_address>=end)continue;
+        const u64 behind=(u64)r->cpu_address+(u64)r->cpu_pitch*r->h;
+        if(behind>last)last=behind;
+        pending+=r->gpu_generation && r->cpu_generation!=r->gpu_generation;
+        r->cpu_generation=r->gpu_generation;   /* nothing of it lands */
+        if(!gone++)wait_for_gpu_required();
+        if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->matched++;   /* the retire counts a hit */
+        off_rt_drop(i);
+    }
+    rt_cube_forget(address,end);   /* also a cube whose face 0 left the pool before */
+    /* A depth surface that begins in the block holds nothing for a texture unit before the next owner draws into it. */
+    for(u32 i=0;i<s_d3d.depth_cache.count;i++) {
+        const u32 zeta=cellGcmResolveLocated(1,s_d3d.depth_cache.surfaces[i].offset);
+        if(zeta>=address && zeta<end)s_d3d.depth_cache.surfaces[i].initialized=0;
+    }
+    cpu_surface_unmark(address,last);
+    s_cpu_surface_given[0]++;s_cpu_surface_given[1]+=gone;s_cpu_surface_given[2]+=pending;
+    if(gone && s_cpu_surface_given[1]-gone<64)fprintf(stderr,"[CPUSURFACE_GIVEN] block=%08X bytes=%u targets=%u pending=%u\n",address,bytes,gone,pending);
+}
+/* A given block waits until the FIFO walker has read every published command:
+ * a draw of the old owner that comes later would make its target again, and
+ * nobody reports the block a second time. But not for long: the title can wait
+ * inside of a command list that the walker cannot finish. */
+#define CPU_SURFACE_GIVEN_MS 250u
+static int cpu_surface_given_early(const CpuSurfaceRequest *request) {
+    return request->write==CPU_SURFACE_GIVEN && GetTickCount64()-request->queued_ms<CPU_SURFACE_GIVEN_MS;
+}
+static int s_cpu_surface_flush;   /* RSX_CPU_SURFACE_FLUSH, defined with the prompt service below */
 static void cpu_surface_service(int snapshot_boundary) {
     LONG thread=(LONG)GetCurrentThreadId();
     LONG owner=InterlockedCompareExchange(&s_cpu_surface_thread,thread,0);
@@ -1135,14 +1206,21 @@ static void cpu_surface_service(int snapshot_boundary) {
         s_rsx_flip_head_hint.fell_back++;
     }
     AcquireSRWLockExclusive(&s_cpu_surface_lock);
-    CpuSurfaceRequest *request=s_cpu_surface_head;
-    if(snapshot_boundary)s_cpu_surface_head=s_cpu_surface_tail=NULL;
-    else {
-        CpuSurfaceRequest *before=NULL,*cursor=request;
-        while(cursor && !cursor->snapshot_ranges){before=cursor;cursor=cursor->next;}
-        if(before){before->next=NULL;s_cpu_surface_head=cursor;if(!cursor)s_cpu_surface_tail=NULL;}
-        else request=NULL;
+    CpuSurfaceRequest *pending=s_cpu_surface_head,*request=NULL,**taken=&request,*kept=NULL;
+    int behind=0;   /* a snapshot and its suffix wait for their boundary; a given block does not wait for them */
+    for(CpuSurfaceRequest **link=&pending;*link;) {
+        CpuSurfaceRequest *r=*link;
+        const int given=r->write==CPU_SURFACE_GIVEN;
+        if(r->snapshot_ranges && !snapshot_boundary)behind=1;
+        /* A recorded or a published draw can still use an old target. An access that came after the look of
+         * cpu_surface_flush_wanted and needs a recorded draw waits for the next look. */
+        if(given?s_d3d.draw_count || (!snapshot_boundary && cpu_surface_given_early(r))
+                :behind || (!r->snapshot_ranges && s_cpu_surface_flush && s_d3d.draw_count && cpu_surface_pending_overlaps(r->address,r->bytes))){
+            kept=r;link=&r->next;continue;
+        }
+        *link=r->next;r->next=NULL;*taken=r;taken=&r->next;
     }
+    s_cpu_surface_head=pending;s_cpu_surface_tail=kept;
     ReleaseSRWLockExclusive(&s_cpu_surface_lock);
     while(request) {
         CpuSurfaceRequest *next=request->next;
@@ -1152,7 +1230,8 @@ static void cpu_surface_service(int snapshot_boundary) {
             cpu_surface_snapshot_trace(request);
             request->snapshot_result=cpu_surface_snapshot(request->snapshot_ranges,request->snapshot_count,
                 request->snapshot_staging,request->snapshot_output_bytes);
-        } else if(request->write)cpu_surface_write(request->address,request->bytes);
+        } else if(request->write==CPU_SURFACE_GIVEN)cpu_surface_forget(request->address,request->bytes);
+        else if(request->write)cpu_surface_write(request->address,request->bytes);
         else cpu_surface_read(request->address,request->bytes);
         request->status=0;
         s_cpu_surface_profile_active=NULL;
@@ -1191,8 +1270,72 @@ static int cpu_surface_snapshot_pending(void) {
         s_rsx_flip_head_hint.fell_back++;
     }
     int pending=0;AcquireSRWLockShared(&s_cpu_surface_lock);
-    for(CpuSurfaceRequest *r=s_cpu_surface_head;r;r=r->next)if(r->snapshot_ranges){pending=1;break;}
+    for(CpuSurfaceRequest *r=s_cpu_surface_head;r;r=r->next)if(r->snapshot_ranges || r->write==CPU_SURFACE_GIVEN){pending=1;break;}
     ReleaseSRWLockShared(&s_cpu_surface_lock);return pending;
+}
+/* A thread that loads a track waits here with its report while the disk is busiest, and a drive that resets can hold the
+ * renderer for half a minute. So a report gets ten times the time of an access. */
+static DWORD cpu_surface_wait(const CpuSurfaceRequest *request) {
+    DWORD wait=WaitForSingleObject(request->done,30000);
+    for(u32 n=1;wait==WAIT_TIMEOUT && request->write==CPU_SURFACE_GIVEN && n<10u;n++) {
+        fprintf(stderr,"[CPUSURFACE_GIVEN] still waiting for the renderer: address=%08X bytes=%u after %u s\n",request->address,request->bytes,n*30u);
+        wait=WaitForSingleObject(request->done,30000);
+    }
+    return wait;
+}
+/* Client thread. Queues a request for the renderer and waits until it is served. */
+static void cpu_surface_queue(u32 address,u32 bytes,int write,u32 client_thread) {
+    CpuSurfaceRequest request={0};request.address=address;request.bytes=bytes;request.client_thread=client_thread;request.write=write;request.status=-1;request.queued_ms=GetTickCount64();request.profile.queued=cpu_surface_tick();
+    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);
+    if(!request.done)cpu_surface_fail("CPU read event creation",E_FAIL);
+    AcquireSRWLockExclusive(&s_cpu_surface_lock);
+    if(!s_cpu_surface_live){ReleaseSRWLockExclusive(&s_cpu_surface_lock);CloseHandle(request.done);return;}
+    if(s_cpu_surface_tail)s_cpu_surface_tail->next=&request;else s_cpu_surface_head=&request;
+    s_cpu_surface_tail=&request;ReleaseSRWLockExclusive(&s_cpu_surface_lock);
+    extern void *cellGcm_fifo_kick_event(void);
+    HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();if(kick&&!SetEvent(kick))cpu_surface_fail("renderer kick",E_FAIL);
+    DWORD wait=cpu_surface_wait(&request);
+    DWORD wait_error=wait==WAIT_FAILED?GetLastError():0;
+    if(wait!=WAIT_OBJECT_0 || request.status) {
+        fprintf(stderr,"[CPUSURFACE] request address=%08X bytes=%u wait=%08lX error=%lu status=%d elapsed_ms=%llu requester=%lu renderer=%ld\n",
+            address,bytes,(unsigned long)wait,(unsigned long)wait_error,request.status,
+            (unsigned long long)(GetTickCount64()-request.queued_ms),
+            (unsigned long)GetCurrentThreadId(),s_cpu_surface_thread);
+        cpu_surface_fail("CPU read synchronization",E_FAIL);
+    }
+    request.profile.returned=cpu_surface_tick();
+    cpu_surface_profile_emit(&request);
+    CloseHandle(request.done);
+}
+/* The allocator of the title handed out memory of this old block again. Most
+ * blocks never held a target: then nobody waits. A target gets its marks and
+ * its entry in the list of the recorded draws when its first draw is recorded
+ * (cpu_surface_capture). A report can end the marks while the draw is still
+ * recorded; the bind of the batch sets them again. So the list comes first: an
+ * entry leaves it after the marks are there. */
+static void cpu_surface_given_request(u32 address,u32 bytes,void *opaque) {
+    (void)opaque;
+    const u32 client_thread=(u32)GetCurrentThreadId();
+    if((LONG)client_thread==InterlockedCompareExchange(&s_cpu_surface_thread,0,0))return;   /* no title code runs there */
+    const u64 listed=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+    int wanted=(listed&1) || cpu_surface_pending_overlaps(address,bytes) || cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=listed;
+    /* A page that the block has for itself, or a target that begins in the block. The first and the last page can have
+     * the mark of a neighbour that lives on. Without views (RSX_CPU_SURFACE_WRITE_SYNC=0 and no other reader of them)
+     * nothing tells whose mark it is: then both count. */
+    const u64 views=cpu_surface_view_load(&s_cpu_surface_views),part=views?4095u:0;
+    const u32 behind=(u32)(((u64)address+bytes+4095u-part)>>12);
+    for(u32 page=(u32)(((u64)address+part)>>12);!wanted && page<behind;page++)wanted=vm_read_sync_page(page);
+    CpuSurfaceView *v=(CpuSurfaceView *)(uintptr_t)(views&CPU_SURFACE_VIEW_ADDRESS);
+    for(u64 i=views>>CPU_SURFACE_VIEW_COUNT;i && !wanted;i--,v++) {
+        const u64 begin=cpu_surface_view_load(&v->begin);
+        wanted=begin>=address && begin<(u64)address+bytes && cpu_surface_view_load(&v->end)>begin;
+    }
+    /* A depth surface has no mark. Its entry stays in its place, and count grows after it is filled. */
+    for(u32 i=0;i<s_d3d.depth_cache.count && !wanted;i++) {
+        const u32 zeta=cellGcmResolveLocated(1,s_d3d.depth_cache.surfaces[i].offset);
+        wanted=zeta>=address && zeta<(u64)address+bytes;
+    }
+    if(wanted)cpu_surface_queue(address,bytes,CPU_SURFACE_GIVEN,client_thread);
 }
 /* The handler of the guest reads. The store handler below calls it with a non-NULL opaque. */
 static void cpu_surface_request(u32 address,u32 bytes,void *opaque) {
@@ -1217,27 +1360,7 @@ static void cpu_surface_request(u32 address,u32 bytes,void *opaque) {
         /* The scans above answer only for a load that meets a surface. */
         if(near_on && cpu_surface_near_find(0,address,bytes))return;
     }
-    CpuSurfaceRequest request={0};request.address=address;request.bytes=bytes;request.client_thread=client_thread;request.write=write;request.status=-1;request.queued_ms=GetTickCount64();request.profile.queued=cpu_surface_tick();
-    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);
-    if(!request.done)cpu_surface_fail("CPU read event creation",E_FAIL);
-    AcquireSRWLockExclusive(&s_cpu_surface_lock);
-    if(!s_cpu_surface_live){ReleaseSRWLockExclusive(&s_cpu_surface_lock);CloseHandle(request.done);return;}
-    if(s_cpu_surface_tail)s_cpu_surface_tail->next=&request;else s_cpu_surface_head=&request;
-    s_cpu_surface_tail=&request;ReleaseSRWLockExclusive(&s_cpu_surface_lock);
-    extern void *cellGcm_fifo_kick_event(void);
-    HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();if(kick&&!SetEvent(kick))cpu_surface_fail("renderer kick",E_FAIL);
-    DWORD wait=WaitForSingleObject(request.done,30000);
-    DWORD wait_error=wait==WAIT_FAILED?GetLastError():0;
-    if(wait!=WAIT_OBJECT_0 || request.status) {
-        fprintf(stderr,"[CPUSURFACE] request address=%08X bytes=%u wait=%08lX error=%lu status=%d elapsed_ms=%llu requester=%lu renderer=%ld\n",
-            address,bytes,(unsigned long)wait,(unsigned long)wait_error,request.status,
-            (unsigned long long)(GetTickCount64()-request.queued_ms),
-            (unsigned long)GetCurrentThreadId(),s_cpu_surface_thread);
-        cpu_surface_fail("CPU read synchronization",E_FAIL);
-    }
-    request.profile.returned=cpu_surface_tick();
-    cpu_surface_profile_emit(&request);
-    CloseHandle(request.done);
+    cpu_surface_queue(address,bytes,write,client_thread);
 }
 /* The store side. A store of the renderer thread while it records a batch
  * cannot wait for that batch: it goes to the guest memory at once. */
@@ -1551,7 +1674,8 @@ static void cpu_surface_service_ready(void) {
         CpuSurfaceRequest *request=*link;
         /* Snapshot requests retain their owned FIFO-boundary barrier. */
         if(request->snapshot_ranges){kept=s_cpu_surface_tail;break;}
-        if(cpu_surface_pending_overlaps(request->address,request->bytes)){kept=request;link=&request->next;continue;}
+        /* A given block needs the end of the batch: its draws can sample an old target. */
+        if(request->write==CPU_SURFACE_GIVEN || cpu_surface_pending_overlaps(request->address,request->bytes)){kept=request;link=&request->next;continue;}
         *link=request->next;request->next=NULL;*ready_tail=request;ready_tail=&request->next;
     }
     atomic_store_explicit(&s_cpu_surface_head,pending,memory_order_release);
@@ -1561,7 +1685,8 @@ static void cpu_surface_service_ready(void) {
         CpuSurfaceRequest *next=ready->next;
         ready->profile.started=cpu_surface_tick();
         s_cpu_surface_profile_active=s_cpu_surface_profile?&ready->profile:NULL;
-        cpu_surface_read(ready->address,ready->bytes);ready->status=0;
+        if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(ready->address,ready->bytes);
+        ready->status=0;
         s_cpu_surface_profile_active=NULL;
         ready->profile.finished=cpu_surface_tick();
         if(!SetEvent(ready->done))cpu_surface_fail("CPU completion event",E_FAIL);
@@ -1586,16 +1711,18 @@ static int cpu_surface_drain_boundary(void *opaque) {
 static int s_cpu_surface_flush;
 static unsigned long long s_cpu_surface_flushes[2];
 static int cpu_surface_flush_wanted(int at_pump) {
-    if(!s_cpu_surface_flush)return 0;
     if(!atomic_load_explicit(&s_cpu_surface_head,memory_order_acquire))return 0;   /* unlocked hint, as in service_ready */
     if(InterlockedCompareExchange(&s_cpu_surface_thread,0,0)!=(LONG)GetCurrentThreadId())return 0;
     if(s_cpu_surface_recording)return 0;
-    int wanted=0;
+    int wanted=0,behind=0;
     AcquireSRWLockExclusive(&s_cpu_surface_lock);
     for(CpuSurfaceRequest *request=s_cpu_surface_head;request && !wanted;request=request->next) {
         /* The snapshot and its suffix wait for their owned FIFO boundary. */
-        if(request->snapshot_ranges)break;
-        wanted=cpu_surface_pending_overlaps(request->address,request->bytes);
+        if(request->snapshot_ranges)behind=1;
+        if(behind && request->write!=CPU_SURFACE_GIVEN)continue;
+        /* A given block waits for the end of the batch, and the thread that waits for it can be the one that
+         * records the frame: it ends the batch with RSX_CPU_SURFACE_FLUSH=0 too. */
+        wanted=(request->write==CPU_SURFACE_GIVEN && !cpu_surface_given_early(request)) || (s_cpu_surface_flush && cpu_surface_pending_overlaps(request->address,request->bytes));
     }
     ReleaseSRWLockExclusive(&s_cpu_surface_lock);
     if(wanted && s_cpu_surface_profile && !(++s_cpu_surface_flushes[at_pump?1:0]&63))
@@ -1641,6 +1768,7 @@ static void cpu_surface_init(void) {
     cpu_surface_prefetch_init();
     s_cpu_surface_live=1;vm_read_snapshot_set_handler(cpu_surface_snapshot_request,NULL);vm_read_sync_set_handler(cpu_surface_request,NULL);
     if(s_cpu_surface_write_sync)vm_write_sync_set_handler(cpu_surface_write_request,NULL);
+    vm_memory_given_set_handler(cpu_surface_given_request,NULL);
 }
 static void cpu_surface_retire(OffRT *r) {
     cpu_surface_prefetch_retire(r);
@@ -1652,6 +1780,9 @@ static void cpu_surface_shutdown(void) {
     rsx_flip_pipeline_print();
     vm_read_sync_set_handler(NULL,NULL);
     vm_write_sync_set_handler(NULL,NULL);
+    vm_memory_given_set_handler(NULL,NULL);
+    if(s_cpu_surface_given[0])fprintf(stderr,"[CPUSURFACE_GIVEN] blocks=%llu targets=%llu pending=%llu\n",
+        (unsigned long long)s_cpu_surface_given[0],(unsigned long long)s_cpu_surface_given[1],(unsigned long long)s_cpu_surface_given[2]);
     vm_read_snapshot_set_handler(NULL,NULL);
     cpu_surface_prefetch_shutdown();
     AcquireSRWLockExclusive(&s_cpu_surface_lock);
@@ -1693,13 +1824,17 @@ static void cpu_surface_capture(D3D12DrawRecord *draw) {
     /* Every recorded draw/clear passes here; its targets are pending until
      * the batch is submitted. Then serve the reads none of them touch. */
     u32 rows=cpu_surface_recorded_height(draw,st);
-    for(unsigned i=0;i<4;i++)cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],rows);
+    for(unsigned i=0;i<4;i++) {
+        const u32 address=draw->cpu_address[i],pitch=draw->cpu_pitch[i];
+        /* The marks before the bind: they can end (cpu_surface_unmark), and a guest access of a target whose first draw
+         * is only recorded has to find the list. */
+        if((i?draw->rt_mrt[i-1]:draw->rt_off) && rows && address && address!=0xffffffffu && pitch)
+            (void)rsx_read_sync_memo_mark(&s_cpu_surface_mark_memo,address,(u64)pitch*rows);
+        cpu_surface_pending_add(address,pitch,rows);
+    }
     /* RSX_SERVICE_AT_BOUNDARY=1: the drain boundary and the pump serve the queue. */
     if(s_rsx_flip_service_boundary.on)s_rsx_flip_service_boundary.ran++;else cpu_surface_service_ready();
 }
-/* Ranges of the read sync marks: a bind of a surface that an earlier bind marked
- * makes no second mark (rsx_read_sync_memo.h). The render thread owns it. */
-static rsx_read_sync_memo s_cpu_surface_mark_memo;
 static void cpu_surface_bind(int index,const D3D12DrawRecord *draw,unsigned target) {
     if(index<0)return;OffRT *r=&s_d3d.off_rt[index];
     u32 address=draw->cpu_address[target],pitch=draw->cpu_pitch[target];

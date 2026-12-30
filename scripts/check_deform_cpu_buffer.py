@@ -96,13 +96,15 @@ def wiring(backend, cpu, deform, header, query):
         "cpu_surface_pending_add": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,(u32)((u64)pitch*height)))return;",
         "cpu_surface_view_update": OWNED, "cpu_surface_copy": OWNED, "cpu_surface_snapshot": OWNED,
         "cpu_surface_snapshot_clear": "if(s_cpu_surface_deform.sequence)sequences+=s_cpu_surface_deform.sequence();",
+        "cpu_surface_forget": "if(s_cpu_surface_deform.given)s_cpu_surface_deform.given(address,bytes);",
     }
     for name, text in expected.items():
         start = ("static int " if name in ("cpu_surface_fast_request", "cpu_surface_snapshot", "cpu_surface_snapshot_clear")
                  else "static void ") + name + "("
         assert text in function(cpu, start), name + " asks the deform hooks"
     init = function(deform, DEFORM_INIT)
-    for hook in ("serve = rsx_deform_serve_range;", "owned = rsx_deform_owned;", "sequence = rsx_deform_sequence;"):
+    for hook in ("serve = rsx_deform_serve_range;", "owned = rsx_deform_owned;", "sequence = rsx_deform_sequence;",
+                 "given = rsx_deform_given;"):
         assert "s_cpu_surface_deform." + hook in init, "rsx_deform_init installs " + hook
     assert "atexit(deform_row_stats_print);" in init, \
         "rsx_deform_init prints the count line of the row reads at the end of the process"
@@ -387,6 +389,18 @@ int main(void)
     printf("PASS mode on: level 0 and row 0 of level 1 served, the count line of the row reads, "
            "a changing record ends the wait, the bound gives 0, no wheel line\n");
 
+    /* Memory with a new owner: the record that begins in the block ends, so
+     * the reads take the GPU path. A block before or behind that byte ends
+     * nothing. */
+    s = bind();
+    rsx_deform_given(BASE - 64, 64);
+    rsx_deform_given(BASE + 1, PITCH * ROWS);
+    CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_owned(0x00A80500) == 1 && rsx_deform_sequence() == 2);
+    rsx_deform_given(BASE - 64, 65);
+    CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0 && rsx_deform_sequence() == 0);
+    CHECK(rsx_deform_sample(BASE, offsets, out) == 0);
+    printf("PASS memory with a new owner: the record that begins in the block ends, no other\n");
+
     /* The shadow mode: the game reads the GPU bytes, the sample reads the
      * private copy, and the wheel line stops after RSX_DEFORM_LOG frames. */
     configure("00A80500", "1", "1", "");
@@ -656,6 +670,11 @@ RUNTIME_MUTANTS = [
     ("auto-lists-twice", "    if (deform_listed(offset)) return 1;\n", ""),
     ("auto-without-limit", "    if (n >= (int)RSX_DEFORM_TARGETS_MAX) {", "    if (n >= 64) {"),
     ("auto-without-switch", "    if (!s_deform.auto_find || !offset) return 0;", "    if (!offset) return 0;"),
+    ("given-ends-a-record-before-the-block",
+     "        if (s_deform_surface[i].guest_address >= address\n            && (u64)s_deform_surface[i]",
+     "        if ((u64)s_deform_surface[i]"),
+    ("given-ends-a-record-behind-the-block", "guest_address < (u64)address + bytes)", "guest_address <= (u64)address + bytes)"),
+    ("given-ends-nothing", "            deform_record_empty(&s_deform_surface[i]);\n}\n", "            (void)0;\n}\n"),
 ]
 QUERY_MUTANTS = [
     ("cpu-path-ignored", CPU_BRANCH, "    if (false) {"),
@@ -677,6 +696,8 @@ WIRING_MUTANTS = [
     ("backend-without-auto-note", {"backend": lambda text: text.replace(AUTO_NOTE, "")}),
     ("init-without-serve-hook",
      {"deform": lambda text: text.replace("    s_cpu_surface_deform.serve = rsx_deform_serve_range;\n", "")}),
+    ("init-without-given-hook",
+     {"deform": lambda text: text.replace("    s_cpu_surface_deform.given = rsx_deform_given;\n", "")}),
     ("init-without-row-line",
      {"deform": lambda text: text.replace("    atexit(deform_row_stats_print);\n", "")}),
     ("copy-ignores-owned",
@@ -774,8 +795,7 @@ def main():
         (folder / "build.log").write_text(built.stdout + built.stderr, encoding="utf-8")
         report["commands"].append({"name": label, "command": cmd, "returncode": built.returncode, "kind": "build"})
         save()
-        if built.returncode:
-            return "build failed: " + (built.stdout + built.stderr).strip()[-400:]
+        assert built.returncode == 0, label + " does not build: " + (built.stdout + built.stderr).strip()[-900:]
         done = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
         (folder / "run.log").write_text(done.stdout + done.stderr, encoding="utf-8")
         report["commands"].append({"name": label, "returncode": done.returncode, "kind": "run"})

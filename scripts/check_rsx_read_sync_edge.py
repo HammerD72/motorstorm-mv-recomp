@@ -1,8 +1,9 @@
-"""Check the edge refresh of the read sync memo against the mark it skips, no GPU.
+"""Check the edge refresh of the read sync memo against the mark it skips, and the end of the marks. No GPU.
 
 The CPU surface bind marks each surface for the read sync at every draw
 (rsx_read_sync_memo_mark). The marks, the flag and the page bytes of a marked
-range stay set. A second mark of a range changes one thing only: the page byte
+range stay set until vm_read_sync_unmark_range ends the marks of whole pages.
+A second mark of a range changes one thing only: the page byte
 of the page before the range, which the alias table can clear
 (ppu_fm_window_end). vm_read_sync_mark_edge runs the edge hook of the PPU for
 that page, and the memo skips a range it holds when that page is inside a
@@ -22,6 +23,14 @@ again and must call the page-or function once, for the page before the range.
 Without it, the calls must be those of the reference. A window end keeps the
 route bits of ppu_fm_arm. A static audit checks the installer, the edge
 function and the runtime rule. Mutants must fail.
+
+Ended marks (the memory of the surfaces got a new owner): with the hook of
+ppu_fm_arm each page byte gets the value that it has without the marks. The
+route bits go. They stay on a marked page and on the page before a marked one.
+The bits of the flag word, of a coherent line and of the arm rule stay, and the
+alias table keeps the bytes of its window. A bit that another thread sets while
+the hook works stays too. Directed steps, and a random
+schedule of marks and ends against a model of the page byte.
 No game input; no performance claim.
 Run: python scripts/check_rsx_read_sync_edge.py
 """
@@ -116,10 +125,14 @@ static int vm_read_sync_mark_range(uint32_t address, uint64_t bytes)
 #define PPU_FM_ALIAS_IDENTITY 0u
 #define PPU_FM_ALIAS_ALIAS    1u
 #define PPU_FM_ALIAS_MIXED    2u
+#define PPU_FM_ALIAS_LO       @ALIAS_LO@
+#define PPU_FM_ALIAS_HI       @ALIAS_HI@
 
-/* The page table of the fast memory path, authored: every page is plain. */
+/* The page table of the fast memory path, authored: every page is plain,
+ * and the arm rule reads one page out of line. */
 unsigned char ppu_fm_kind[PPU_FM_PAGES];
-static unsigned char ppu_fm_page_kind(uint32_t e) { (void)e; return 0; }
+enum { ARM_PAGE = 0xA16u };
+static unsigned char ppu_fm_page_kind(uint32_t e) { return (e >> PPU_FM_PAGE_SHIFT) == ARM_PAGE ? PPU_FM_K_READ : 0u; }
 
 /* Every call of the production page-or function, in order. */
 static struct { uint32_t page; unsigned char bits; } calls[1u << 15];
@@ -142,6 +155,20 @@ static void log_call(uint32_t page, unsigned char bits)
 @EDGE@
 #undef ppu_fm_mark_sync
 #undef ppu_fm_mark_sync_edge
+/* The unmark hook reads the marks between its read of a page byte and the
+ * exchange. An SPU thread that marks a coherent line can come just then. */
+static uint32_t coherent_soon;            /* the page of that line; 0: none */
+static unsigned char page_mark(uint32_t p)
+{
+    if (p && p == coherent_soon) {
+        coherent_soon = 0;
+        ppu_fm_kind[p] |= PPU_FM_K_WRITE | PPU_FM_K_COH;
+    }
+    return vm_read_sync_page(p);
+}
+#define vm_read_sync_page page_mark
+@UNMARK@
+#undef vm_read_sync_page
 @WINDOW_END@
 
 static void ppu_fm_page_or(uint32_t page, unsigned char bits)
@@ -246,12 +273,108 @@ static void window_end(uint32_t page, int state)
 static unsigned seed = 20261129u;
 static unsigned rnd(void) { seed = seed * 1103515245u + 12345u; return seed >> 8; }
 
+#define ROUTE  (PPU_FM_K_READ | PPU_FM_K_WRITE)
+#define MARKED (ROUTE | PPU_FM_K_SYNC)
+#define SLOW   (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)
+enum { E0 = 0xA00u, EN = 96u };          /* the pages of the ended marks: the schedule of main uses others */
+static unsigned ended;
+static void mark_pages(uint32_t first, uint32_t last)
+{
+    CHECK(!production_mark_range(first << 12, (uint64_t)(last - first + 1u) << 12));
+}
+static void end_pages(uint32_t first, uint32_t last)
+{
+    vm_read_sync_unmark_range(first, last);
+    ended++;
+}
+
+/* The marks of whole pages end. hook: the hook of the page bytes is installed. */
+static void ended_marks(int hook)
+{
+    const uint32_t p = E0;
+    /* 8. A range of its own. Without the hook only the marks go. */
+    mark_pages(p, p + 3u);
+    end_pages(p, p + 3u);
+    CHECK(!vm_read_sync_pages[p] && !vm_read_sync_pages[p + 3u]);
+    if (!hook) { CHECK(ppu_fm_kind[p] == (mark_mode ? MARKED : 0)); return; }
+    CHECK(!ppu_fm_kind[p] && !ppu_fm_kind[p + 1u] && !ppu_fm_kind[p + 3u]);
+    CHECK(!ppu_fm_kind[p - 1u]);         /* the page before the range */
+    /* 9. A range between two others that stay. */
+    mark_pages(p + 8u, p + 9u); mark_pages(p + 10u, p + 13u); mark_pages(p + 14u, p + 15u);
+    end_pages(p + 10u, p + 13u);
+    CHECK(ppu_fm_kind[p + 9u] == MARKED && ppu_fm_kind[p + 14u] == MARKED);
+    CHECK(ppu_fm_kind[p + 13u] == ROUTE);   /* it lies before a marked page */
+    CHECK(vm_read_sync_any);             /* the accesses still look at the marks */
+    CHECK(!ppu_fm_kind[p + 10u] && !ppu_fm_kind[p + 12u]);
+    /* 10. The bits of the other writers: the flag word, a coherent line, the arm rule. */
+    ppu_fm_kind[p + 20u] |= SLOW;
+    ppu_fm_kind[p + 21u] |= PPU_FM_K_WRITE | PPU_FM_K_COH;
+    ppu_fm_kind[ARM_PAGE] |= ppu_fm_page_kind(ARM_PAGE << 12);
+    mark_pages(p + 19u, p + 23u);
+    end_pages(p + 19u, p + 23u);
+    CHECK(ppu_fm_kind[p + 20u] == SLOW);
+    CHECK(ppu_fm_kind[p + 21u] == (PPU_FM_K_WRITE | PPU_FM_K_COH));
+    CHECK(ppu_fm_kind[ARM_PAGE] == PPU_FM_K_READ);
+    mark_pages(p + 24u, p + 26u);        /* page 24 keeps its mark, so the hook reads the mark of page 25 only for page 25 */
+    coherent_soon = p + 25u;
+    end_pages(p + 25u, p + 26u);
+    CHECK(!coherent_soon && ppu_fm_kind[p + 25u] == (PPU_FM_K_WRITE | PPU_FM_K_COH) && !ppu_fm_kind[p + 26u]);
+    end_pages(p + 24u, p + 24u);
+    /* 11. The alias table owns the page bytes of its window: they stay out of line. */
+    const uint32_t a = PPU_FM_ALIAS_LO >> PPU_FM_PAGE_SHIFT, b = PPU_FM_ALIAS_HI >> PPU_FM_PAGE_SHIFT;
+    mark_pages(a - 2u, a + 1u); mark_pages(b - 2u, b + 1u);
+    end_pages(a - 2u, a + 1u); end_pages(b - 2u, b + 1u);
+    CHECK(ppu_fm_kind[a] == MARKED && ppu_fm_kind[a + 1u] == MARKED && ppu_fm_kind[b - 1u] == MARKED);
+    CHECK(!vm_read_sync_pages[a] && !vm_read_sync_pages[b - 1u]);
+    CHECK(!ppu_fm_kind[a - 2u] && !ppu_fm_kind[a - 1u] && !ppu_fm_kind[b] && !ppu_fm_kind[b + 1u]);
+    /* 12. The two ends of the guest space, and ranges that are none. */
+    mark_pages(0, 1u); mark_pages(PPU_FM_PAGES - 2u, PPU_FM_PAGES - 1u);
+    end_pages(0, 1u); end_pages(PPU_FM_PAGES - 2u, PPU_FM_PAGES - 1u);
+    CHECK(!ppu_fm_kind[0] && !ppu_fm_kind[1] && !ppu_fm_kind[PPU_FM_PAGES - 2u] && !ppu_fm_kind[PPU_FM_PAGES - 1u]);
+    mark_pages(p + 30u, p + 30u);
+    end_pages(p + 30u, PPU_FM_PAGES); end_pages(p + 31u, p + 30u);
+    CHECK(vm_read_sync_pages[p + 30u] && ppu_fm_kind[p + 30u] == MARKED);
+    end_pages(p + 30u, p + 30u);
+    /* 13. The memo skips a second mark. After the end of the marks it has to forget the range. */
+    static rsx_read_sync_memo memo;
+    CHECK(!rsx_read_sync_memo_mark(&memo, (p + 40u) << 12, 0x2000u));
+    end_pages(p + 40u, p + 41u);
+    rsx_read_sync_memo_clear(&memo);
+    CHECK(!rsx_read_sync_memo_mark(&memo, (p + 40u) << 12, 0x2000u));
+    CHECK(vm_read_sync_pages[p + 40u] && vm_read_sync_pages[p + 41u] && ppu_fm_kind[p + 41u] == MARKED);
+    /* 14. A random schedule. The page byte is a function of the marks of the moment and of the other writers. */
+    static unsigned char other[EN + 8u];
+    for (uint32_t i = 0; i < EN + 8u; i++) other[i] = ppu_fm_kind[E0 + i] & (unsigned char)(SLOW | PPU_FM_K_COH);
+    for (int s = 0; s < 4000; s++) {
+        const uint32_t first = E0 + rnd() % EN, last = first + rnd() % 7u;
+        const unsigned r = rnd() % 16u;
+        unsigned wrong = 0;
+        if (r < 7u) mark_pages(first, last);
+        else if (r < 15u) end_pages(first, last);
+        else {
+            const unsigned char bits = rnd() % 2u ? SLOW : PPU_FM_K_COH;
+            other[first - E0] |= bits;
+            ppu_fm_kind[first] |= bits;
+            if (bits & PPU_FM_K_COH) ppu_fm_kind[first] |= PPU_FM_K_WRITE;
+        }
+        for (uint32_t q = E0; q < E0 + EN + 7u; q++) {
+            unsigned char want = (unsigned char)(ppu_fm_page_kind(q << 12) | other[q - E0]);
+            if (want & PPU_FM_K_COH) want |= PPU_FM_K_WRITE;
+            if (vm_read_sync_pages[q]) want |= MARKED;
+            else if (vm_read_sync_pages[q + 1u]) want |= ROUTE;
+            wrong += ppu_fm_kind[q] != want;
+        }
+        CHECK(!wrong);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "edge";
     if (!strcmp(mode, "edge")) {
         vm_read_sync_set_mark_hook(counting_mark_sync);
         vm_read_sync_set_edge_hook(counting_edge);
+        vm_read_sync_set_unmark_hook(ppu_fm_unmark_sync);
         edge_mode = mark_mode = 1;
     } else if (!strcmp(mode, "mark-only")) {
         vm_read_sync_set_mark_hook(counting_mark_sync);
@@ -322,19 +445,23 @@ int main(int argc, char **argv)
             window_end(W0 - 1u + rnd() % (WN + 1u), (int)(rnd() % 3u));
         }
     }
+    ended_marks(edge_mode);
     printf("%s: read sync edge, hooks %s: %u binds, %u skipped by the edge hook, %u skipped as before, "
-           "%u marked again, %u window ends\n", fails ? "COUNTS" : "PASS", mode, total, edge_skips, old_skips,
-           full_marks, ends);
+           "%u marked again, %u window ends, %u ends of marks\n", fails ? "COUNTS" : "PASS", mode, total, edge_skips,
+           old_skips, full_marks, ends, ended);
     if (edge_mode) CHECK(edge_skips > 300u && old_skips > 30u);
     if (mark_mode) CHECK(full_marks > 40u);
     CHECK(ends > 900u && total > 2500u);
+    if (edge_mode) CHECK(ended > 1500u);
     if (fails) return 1;
     return 0;
 }
 '''
 
-INSTALLER = ('    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);\n'
-             '    vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);\n')
+MARK_INSTALLER = '    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);\n'
+EDGE_INSTALLER = '    vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);\n'
+UNMARK_INSTALLER = '    vm_read_sync_set_unmark_hook(ppu_fm_unmark_sync);\n'
+INSTALLER = MARK_INSTALLER + EDGE_INSTALLER + UNMARK_INSTALLER
 RUNTIME = ('    if(!first_page||!s_mark_hook||!s_edge_hook) return 0;\n'
            '    s_edge_hook(first_page);\n'
            '    return 1;\n')
@@ -350,6 +477,9 @@ MARK_BODY = ('{\n'
              '        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC));\n'
              '}\n')
 EDGE_LINE = '    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n'
+UNMARK_CALL = '    if(s_unmark_hook)s_unmark_hook(first_page,last_page);\n'
+UNMARK_LOOP = '    for(unsigned page=first_page;page<=last_page;page++) {\n'
+EXCHANGE = '__atomic_compare_exchange_n(&ppu_fm_kind[p], &old, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)'
 
 
 def parts():
@@ -362,10 +492,11 @@ def parts():
         return match.group(1)
 
     names = ('PPU_FM_K_READ', 'PPU_FM_K_WRITE', 'PPU_FM_K_SYNC', 'PPU_FM_K_ALIAS', 'PPU_FM_K_COH',
-             'PPU_FM_K_SLOW_R', 'PPU_FM_K_SLOW_W')
+             'PPU_FM_K_SLOW_R', 'PPU_FM_K_SLOW_W', 'PPU_FM_ALIAS_LO', 'PPU_FM_ALIAS_HI')
     return {'page_or': function(header, 'static __inline void ppu_fm_page_or('),
             'mark': function(loader, 'static void ppu_fm_mark_sync('),
             'edge': function(loader, 'static void ppu_fm_mark_sync_edge('),
+            'unmark': function(loader, 'static void ppu_fm_unmark_sync('),
             'window_end': function(loader, 'extern "C" void ppu_fm_window_end(unsigned page, int state)'
                            ).replace('extern "C" ', ''),
             'memo': read(MEMO), 'sync_c': sync_c, 'sync_h': read(SYNC_H), 'loader': loader,
@@ -376,8 +507,9 @@ def audit(texts):
     """The installer, the two PPU functions, the runtime rule and the memo text."""
     arm = function(texts['loader'], 'extern "C" void ppu_fm_arm(void)')
     assert arm.count('#if PPU_FM4\n' + INSTALLER + '#endif\n') == 1, \
-        'ppu_fm_arm installs the edge hook next to the mark hook, in the PPU_FM4 block'
+        'ppu_fm_arm installs the edge hook and the unmark hook next to the mark hook, in the PPU_FM4 block'
     assert texts['loader'].count('vm_read_sync_set_edge_hook(') == 1, 'one installer of the edge hook'
+    assert texts['loader'].count('vm_read_sync_set_unmark_hook(') == 1, 'one installer of the unmark hook'
     for name, body in (('mark', MARK_BODY), ('edge', EDGE_BODY)):
         text = texts[name]
         assert compact(text[text.index('{'):]) == compact(body), 'ppu_fm_%s changed' % name
@@ -389,6 +521,8 @@ def audit(texts):
     assert mark.count('if(!bytes || bytes>UINT64_C(0x100000000)-(uint64_t)address) return -1;') == 1 \
         and mark.index('for(unsigned page=first;page<=last;page++)') < mark.index('vm_read_sync_any,1') \
         < mark.index('if(s_mark_hook)s_mark_hook(first,last);'), 'the mark range order: pages, flag, hook'
+    unmark = function(sync_c, 'void vm_read_sync_unmark_range(unsigned first_page, unsigned last_page) ')
+    assert unmark.index(UNMARK_LOOP) < unmark.index(UNMARK_CALL), 'the unmark order: pages, hook'
     assert texts['sync_h'].count('typedef void (*vm_read_sync_edge_hook)(unsigned first_page);\n'
                                  'void vm_read_sync_set_edge_hook(vm_read_sync_edge_hook hook);') == 1 \
         and texts['sync_h'].count('int vm_read_sync_mark_edge(unsigned first_page);') == 1, 'the header declares the API'
@@ -400,7 +534,9 @@ def audit(texts):
 
 
 AUDIT_MUTANTS = [
-    ('installer-removed', 'loader', INSTALLER, '    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);\n'),
+    ('installer-removed', 'loader', EDGE_INSTALLER, ''),
+    ('unmark-installer-removed', 'loader', UNMARK_INSTALLER, ''),
+    ('unmark-hook-before-the-marks-end', 'sync_c', UNMARK_LOOP, UNMARK_CALL + UNMARK_LOOP),
     ('installer-outside-fm4', 'loader', '#if PPU_FM4\n' + INSTALLER, INSTALLER),
     ('edge-sets-sync', 'edge', '(unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n}', '(unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n}'),
     ('edge-sets-first-page', 'edge', 'ppu_fm_page_or(first - 1u,', 'ppu_fm_page_or(first,'),
@@ -435,16 +571,48 @@ RUNTIME_MUTANTS = [
     ('window-end-loses-the-route-bits-of-the-arm', 'window_end',
      '        next |= (unsigned char)(old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W));\n', '', 'edge',
      '(ppu_fm_kind[W0 + 17u] & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)) == (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)'),
+    # The marks end.
+    ('ended-marks-stay', 'sync_c', '__atomic_store_n(&vm_read_sync_pages[page],0,__ATOMIC_RELEASE);', '(void)page;', 'edge',
+     '!vm_read_sync_pages[p] && !vm_read_sync_pages[p + 3u]'),
+    ('unmark-hook-not-called', 'sync_c', UNMARK_CALL, '    (void)s_unmark_hook;\n', 'edge',
+     '!ppu_fm_kind[p] && !ppu_fm_kind[p + 1u] && !ppu_fm_kind[p + 3u]'),
+    ('unmark-hook-before-the-marks-end', 'sync_c', UNMARK_LOOP, UNMARK_CALL + '    s_unmark_hook=0;\n' + UNMARK_LOOP, 'edge',
+     '!ppu_fm_kind[p] && !ppu_fm_kind[p + 1u] && !ppu_fm_kind[p + 3u]'),
+    ('unmark-keeps-the-route-bits', 'unmark', '(arm | (old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)))',
+     '(arm | (old & ~PPU_FM_K_SYNC))', 'edge', '!ppu_fm_kind[p] && !ppu_fm_kind[p + 1u] && !ppu_fm_kind[p + 3u]'),
+    ('unmark-leaves-the-page-before', 'unmark', 'unsigned p = first ? first - 1u : 0u;', 'unsigned p = first;', 'edge', '!ppu_fm_kind[p - 1u]'),
+    ('unmark-takes-a-marked-page', 'unmark',
+     '            if (vm_read_sync_page(p)) next |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC);\n            else if',
+     '            if', 'edge', 'ppu_fm_kind[p + 9u] == MARKED && ppu_fm_kind[p + 14u] == MARKED'),
+    ('unmark-takes-the-page-before-a-marked-one', 'unmark', 'p + 1u < PPU_FM_PAGES && vm_read_sync_page(p + 1u)', '0', 'edge',
+     'ppu_fm_kind[p + 13u] == ROUTE'),
+    ('unmark-loses-the-flag-word', 'unmark', '(arm | (old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)))', '(arm)', 'edge',
+     'ppu_fm_kind[p + 20u] == SLOW'),
+    ('unmark-loses-a-coherent-line', 'unmark',
+     '            if (old & PPU_FM_K_COH) next |= (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH);\n', '', 'edge',
+     'ppu_fm_kind[p + 21u] == (PPU_FM_K_WRITE | PPU_FM_K_COH)'),
+    ('unmark-stores-without-an-exchange', 'unmark', 'while (!' + EXCHANGE + ');', 'while (0);\n        ppu_fm_kind[p] = next;', 'edge',
+     '!coherent_soon && ppu_fm_kind[p + 25u] == (PPU_FM_K_WRITE | PPU_FM_K_COH) && !ppu_fm_kind[p + 26u]'),
+    ('unmark-tries-the-exchange-once', 'unmark', 'while (!' + EXCHANGE + ');', 'while (0);\n        (void)' + EXCHANGE + ';', 'edge',
+     '!coherent_soon && ppu_fm_kind[p + 25u] == (PPU_FM_K_WRITE | PPU_FM_K_COH) && !ppu_fm_kind[p + 26u]'),
+    ('unmark-ends-the-flag', 'sync_c', UNMARK_CALL, '    vm_read_sync_any=0;\n' + UNMARK_CALL, 'edge', 'vm_read_sync_any'),
+    ('unmark-loses-the-arm-rule', 'unmark', '(arm | (old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)))',
+     '((void)arm, old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W))', 'edge', 'ppu_fm_kind[ARM_PAGE] == PPU_FM_K_READ'),
+    ('unmark-changes-the-alias-window', 'unmark', '        if (e >= PPU_FM_ALIAS_LO && e < PPU_FM_ALIAS_HI) continue;\n', '', 'edge',
+     'ppu_fm_kind[a] == MARKED && ppu_fm_kind[a + 1u] == MARKED && ppu_fm_kind[b - 1u] == MARKED'),
+    ('memo-remembers-ended-marks', 'memo', '    memset(memo, 0, sizeof *memo);\n', '    (void)memo;\n', 'edge',
+     'vm_read_sync_pages[p + 40u] && vm_read_sync_pages[p + 41u] && ppu_fm_kind[p + 41u] == MARKED'),
 ]
 
 
 def source(texts):
     text = FIXTURE
     for name, value in texts['kinds'].items():
-        text = text.replace('@K_%s@' % name[len('PPU_FM_K_'):], value)
-    assert '@K_' not in text
+        text = text.replace('@%s@' % name[len('PPU_FM_'):], value)
+    assert '@K_' not in text and '@ALIAS_' not in text
     return (text.replace('@PAGE_OR@\n', texts['page_or'] + '\n').replace('@MARK@\n', texts['mark'] + '\n')
-            .replace('@EDGE@\n', texts['edge'] + '\n').replace('@WINDOW_END@\n', texts['window_end'] + '\n'))
+            .replace('@EDGE@\n', texts['edge'] + '\n').replace('@UNMARK@\n', texts['unmark'] + '\n')
+            .replace('@WINDOW_END@\n', texts['window_end'] + '\n'))
 
 
 def build(cc, texts, out, name):
@@ -475,7 +643,7 @@ def main():
     cc = compiler()
     texts = parts()
     audit(texts)
-    print('audit: installer, ppu_fm_mark_sync, ppu_fm_mark_sync_edge, runtime rule, memo')
+    print('audit: installer of the three hooks, ppu_fm_mark_sync, ppu_fm_mark_sync_edge, runtime rules, memo')
     for name, part, before, after in AUDIT_MUTANTS:
         changed = dict(texts)
         changed[part] = mutate(name, texts[part], before, after)
@@ -498,7 +666,8 @@ def main():
             result = run(build(cc, changed, out / name, 'mutant'), mode)
             assert result.returncode != 0 and 'FAIL ' + failure in result.stdout, (name, result)
             print('mutant', name, 'caught:', failure)
-    print('PASS: read sync edge refresh answers as the mark it skips; hooks, runtime, memo and mutants')
+    print('PASS: read sync edge refresh answers as the mark it skips; the page bytes after ended marks; '
+          'hooks, runtime, memo and mutants')
 
 
 if __name__ == '__main__':
