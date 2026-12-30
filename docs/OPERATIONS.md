@@ -2080,6 +2080,28 @@ refused, by rule (11 counts). Without the log switch, no line prints. See
 Game-free coverage:
 [check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
 
+`--rsx-switch RSX_VP_CONST_LIST=1` gives each draw record only the vertex
+constants that its vertex program reads. The bank of the title has 512 registers
+of 16 bytes, and MotorStorm writes up to register 482. Without the switch (the
+default) each new record copies 7,728 bytes into the upload heap, which the
+processor cannot cache, and the constants rule of the draw merge walks over the
+write marks of all registers. The programs of the race read 11 registers (the
+middle of 142 programs; the most is 37). The list comes from the text of the
+program that is compiled. A program that reads with an address register can reach
+each register and uses the whole bank as before. The other registers of a slot
+have old bytes, and no draw reads them.
+
+`2` works as `0`, makes both compares and counts where they differ: `old_only` in
+the line `[VPCONST] mode=<n> batches=<n> new_slots=<n> listed=<n> registers=<n>
+bytes_a_batch=<n> old_only=<n> list_only=<n>` must stay 0. The line comes once in
+600 batches with 1 or 2. The switches `VP_MVP`, `RSX_DBG_CB`,
+`RSX_PHASE_GPU_DRAWS`, `RSX_VP_RAW`, `DBG_ZOOM`, `VP_FIXPROJ` and `FP_PICK` read or
+write whole slots: with one of them the list is off, and the log says so. A
+capture (`RSX_CAP`) can show old bytes in registers that the program does not read.
+
+Measured result: none. No run yet. Game-free coverage:
+[check_rsx_vp_const_list.py](../scripts/check_rsx_vp_const_list.py).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
