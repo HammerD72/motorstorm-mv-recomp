@@ -28,6 +28,8 @@ void motorstorm_flocking_response(ppu_context*);
 void motorstorm_trial_pause(ppu_context*);
 void motorstorm_trial_ghosts(ppu_context*);
 void motorstorm_draw_bitmap(ppu_context*);
+void motorstorm_create_player(ppu_context*);
+void motorstorm_trial_execute(ppu_context*);
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
@@ -190,6 +192,46 @@ void draw_mode(ppu_context* c) {
 void tail_of_mode(void*) { CHECK(get(mode_now + 0x548) != 0xFFFFFFFFu && memory[mode_now + 0xB0D] == seen_menu); drawn.push_back(0x7A11); }
 void game_original_trial_pause(ppu_context* c) { original("pause", c); draw_mode(c); g_trampoline_fn = tail_of_mode; }
 void game_original_trial_ghosts(ppu_context* c) { original("ghosts", c); draw_mode(c); }
+// The ghosts of the Time Trial, one of each class: what Config::Execute, TimeAttack::execute and turnGhostOff do with them.
+constexpr std::uint32_t GHOSTS = 0x1013A7A0, GHOST_VEHICLES = 0x100658C0, BEST_LAPS = 0x1013A12C, LAPS_TABLE = 0x76000, TRACK_OF_TRIAL = 2;
+struct Ghost { std::uint32_t id; std::string vehicle; bool visible; };
+std::vector<Ghost> ghosts;                                           // the vehicles that exist
+std::uint32_t ghost_name, other_name;
+std::uint32_t lap(int i) { return LAPS_TABLE + TRACK_OF_TRIAL * 0x7B0 + std::uint32_t(i) * 0x5C; }
+std::uint32_t slot(int i) { return get(GHOSTS + 4 * std::uint32_t(i)); }
+Ghost& ghost_with(std::uint32_t id) {
+    for (Ghost& g : ghosts) if (g.id == id) return g;
+    std::printf("no vehicle %X\n", id);
+    std::exit(1);
+}
+bool of_trial;                                                       // the race is our Time Trial, else each tail call is left to the caller
+void finish(ppu_context* c) {
+    CHECK(!g_trampoline_fn == of_trial);
+    while (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(c); }
+    after();
+}
+void number_of_player(void* c) { static_cast<ppu_context*>(c)->gpr[3] = ghosts.back().id; }
+void game_original_create_player(ppu_context* c) {
+    original("player", c);
+    ghosts.push_back({0x30000 + std::uint32_t(ghosts.size()), letters(c->gpr[7]), true});
+    for (int r = 3; r <= 12; ++r) c->gpr[r] = 0xDEAD0000u + unsigned(r);
+    g_trampoline_fn = number_of_player;
+}
+std::uint32_t create(std::uint32_t name, std::uint32_t vehicle, bool ghost = true) {
+    ppu_context c = context(0x74000, 0, name); c.gpr[7] = vehicle;
+    const bool ours = of_trial; of_trial = ours && ghost;
+    motorstorm_create_player(&c); finish(&c);
+    of_trial = ours;
+    ghost_with(std::uint32_t(c.gpr[3])).visible = false;             // the game hides it until the start
+    return std::uint32_t(c.gpr[3]);
+}
+void rest_of_execute(void*) { for (Ghost& g : ghosts) g.visible = true; }   // SetInvincibleGhost shows each of them
+void game_original_trial_execute(ppu_context* c) {
+    original("execute", c);
+    for (int r = 3; r <= 12; ++r) c->gpr[r] = 0xDEAD0000u + unsigned(r);
+    g_trampoline_fn = rest_of_execute;
+}
+void func_00306F24(ppu_context* c) { CHECK(c->gpr[3] == MODE && c->gpr[4] < 7); ghost_with(slot(int(c->gpr[4]))).visible = false; clobber(c); }
 int pull;                                                            // what the rubber band answers
 void game_original_flocking_response(ppu_context* c) {
     original("band", c);
@@ -336,7 +378,9 @@ void off() {
     put(0x10138D98, 0x73000); put(0x73688, 4); memory[MODE + 0xB0D] = 1;
     drawn.clear();   // the question changes nothing without the switch, and the tail is left to the caller
     c = context(MODE, RENDER_INFO); motorstorm_trial_pause(&c); CHECK(seen_menu == 1 && g_trampoline_fn == tail_of_mode); g_trampoline_fn = nullptr; after();
-    CHECK((calls == std::vector<std::string>{"items", "selected", "cancel", "event", "info", "grid", "file", "picture", "liveries", "render", "band", "ghosts", "pause"}));
+    c = context(1, 0, put_text("GHOST")); c.gpr[7] = put_text("bike01_LV01"); motorstorm_create_player(&c); CHECK(g_trampoline_fn == number_of_player); g_trampoline_fn = nullptr; after();
+    c = context(MODE); motorstorm_trial_execute(&c); CHECK(g_trampoline_fn == rest_of_execute); g_trampoline_fn = nullptr; after();
+    CHECK((calls == std::vector<std::string>{"items", "selected", "cancel", "event", "info", "grid", "file", "picture", "liveries", "render", "band", "ghosts", "pause", "player", "execute"}));
 }
 
 void options() {
@@ -582,6 +626,62 @@ void trial() {
     CHECK(trials.size() == 3 && races.size() == 1 && file() == "data\\events\\24.rac");
 }
 
+// The Time Trial has a ghost for each lap and one of the player's class, and shows those that drive a lap.
+void load_ghosts(int own) {                                          // Config::Execute
+    ghosts.clear();
+    for (int i = 0; i < 7; ++i) put(GHOSTS + 4 * std::uint32_t(i), get(lap(i) + 0x74) ? create(ghost_name, lap(i) + 0x34) : 0xFFFFFFFFu);
+    if (slot(own) == 0xFFFFFFFFu) put(GHOSTS + 4 * std::uint32_t(own), create(ghost_name, put_text("the player's")));
+    for (int i = 0; i < 7; ++i) if (slot(i) == 0xFFFFFFFFu) put(GHOSTS + 4 * std::uint32_t(i), create(ghost_name, get(GHOST_VEHICLES + 4 * std::uint32_t(i))));
+}
+std::string seen_ghosts() {                                          // after a frame of the race
+    ppu_context c = context(MODE); motorstorm_trial_execute(&c); finish(&c);
+    std::string all;
+    for (const Ghost& g : ghosts) if (g.visible) all += (all.empty() ? "" : " ") + g.vehicle;
+    return all;
+}
+void ghost_vehicles() {
+    ghost_name = put_text("GHOST"); other_name = put_text("PLAYER");
+    for (int i = 0; i < 7; ++i) {
+        put(GHOST_VEHICLES + 4 * std::uint32_t(i), put_text("class " + std::to_string(i)));
+        const std::string best = "lap " + std::to_string(i);
+        std::memcpy(&memory[lap(i) + 0x34], best.c_str(), best.size() + 1);
+    }
+    put(BEST_LAPS, LAPS_TABLE); put(MODE + 0xAC8, TRACK_OF_TRIAL);
+    const auto best = [](int i, bool on = true) { put(lap(i) + 0x74, 0x5000); put(lap(i) + 0x7C, on); };
+    const auto names = [] { std::string all; for (const Ghost& g : ghosts) all += (all.empty() ? "" : " ") + g.vehicle; return all; };
+    // Not our Time Trial: the game does it alone, also with the same names.
+    CHECK(create(ghost_name, get(GHOST_VEHICLES)) == 0x30000 && create(ghost_name, get(GHOST_VEHICLES)) == 0x30001 && seen_ghosts() == "class 0 class 0");
+    std::memcpy(&memory[ORGANISER + 0x30], "bike02_LV02", 12);
+    wreckreation::choose_vehicle("bike02_LV02");
+    ppu_context c = context(); CHECK(wreckreation_time_trial(&c)); after();
+    of_trial = true;
+    // No lap at all: one ghost for all places, and nobody sees it.
+    load_ghosts(2);
+    CHECK(names() == "the player's" && seen_ghosts().empty());
+    for (int i = 0; i < 7; ++i) CHECK(slot(i) == ghosts[0].id);
+    put(lap(2) + 0x7C, 1); CHECK(seen_ghosts().empty());             // switched on, but there is no way to drive
+    // The first lap of the player.
+    best(2); CHECK(seen_ghosts() == "the player's");
+    put(lap(2) + 0x7C, 0); CHECK(seen_ghosts().empty());             // switched off in the list
+    // Laps of other classes.
+    best(0); best(4); best(5, false);
+    load_ghosts(2);
+    CHECK(names() == "lap 0 lap 2 lap 4 lap 5" && seen_ghosts() == "lap 0 lap 4");
+    for (int i : {1, 3, 6}) CHECK(slot(i) == ghosts.back().id);
+    put(lap(4) + 0x7C, 0); put(lap(5) + 0x7C, 1); CHECK(seen_ghosts() == "lap 0 lap 5");
+    // Another vehicle in that race is no ghost.
+    CHECK(create(other_name, get(GHOST_VEHICLES + 4), false) == ghosts.back().id && ghosts.size() == 5);
+    // An empty place that the game leaves empty.
+    put(GHOSTS + 4 * 6, 0xFFFFFFFFu); CHECK(seen_ghosts() == "lap 0 lap 5 class 1");
+    // A track that is not in the table.
+    put(MODE + 0xAC8, 0xFFFFFFFFu); CHECK(seen_ghosts() == "lap 0 lap 2 lap 4 lap 5 class 1"); put(MODE + 0xAC8, TRACK_OF_TRIAL);
+    // The next Time Trial begins with an empty list: the first vehicle for an empty place is a real one.
+    c = context(); CHECK(wreckreation_time_trial(&c)); after();
+    ghosts.clear(); for (std::uint32_t i = 0; i < 7; ++i) put(GHOSTS + 4 * i, 0xFFFFFFFFu);
+    CHECK(create(ghost_name, get(GHOST_VEHICLES + 4 * 3)) == 0x30000 && names() == "class 3");
+    CHECK(create(ghost_name, get(GHOST_VEHICLES + 4 * 4)) == 0x30000 && names() == "class 3");
+}
+
 // Pictures that are not on the disc get simple ones in the same place.
 void pictures() {
     const auto inside = [](int i) {
@@ -702,6 +802,7 @@ int main(int argc, char** argv) {
     else if (mode == "pages-race") race(false);
     else if (mode == "pages-throw") race(true);
     else if (mode == "pages-trial") trial();
+    else if (mode == "pages-ghosts") ghost_vehicles();
     else if (mode == "pages-pictures") pictures();
     else if (mode == "pages-question") question();
     else if (mode == "pages-catch-up") catch_up();
