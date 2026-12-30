@@ -430,7 +430,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `D3D12_IQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `DBG_CENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `DBG_LOCK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
-| `DBG_ZOOM` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `DBG_ZOOM` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `DEPTH_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `DRAWARGS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `DRAW_KEEP_BLEND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
@@ -982,7 +982,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RTT_SAVERT_AFTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RTT_SAVERT_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RTT_VIEWRT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
-| `RT_CLEARDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `RT_CLEARDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RT_DISPLAY_BY_SIZE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RT_FORCE_RGBA8` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RT_OFFDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
@@ -1213,11 +1213,11 @@ read consumes. A row gives the earliest read of the name in its file.
 | `VP_MVP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `VP_NOFIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `VP_NOFREQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
-| `VP_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `VP_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `VP_START_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `VP_SUBMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `VP_TESTTRI` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
-| `VP_W_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `VP_W_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `VRAMSCAN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `VRAMSCAN_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `VTX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |

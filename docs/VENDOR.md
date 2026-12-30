@@ -6864,15 +6864,27 @@ and it differs from the target only where something was drawn since.
 `rsx_deform_surface.inc` knows the place of each triangle of a paint draw,
 because it paints the same triangles into guest memory. It writes up to six
 boxes into the draw record (`paint_known`, `paint`), one texel larger on each
-side. `off_rt_painted` adds them to the list of the target, at most 16 boxes
-(`rsx_paint_boxes.h`), right after `cpu_surface_replayed` counts the write.
+side. A triangle that is a line for the painter has a box too: the painter
+rounds a half step of 1/256 texel up, a GPU rounds it to the even step, so the
+line can be a thin triangle there. Only a triangle with two corners in one
+place has none. `off_rt_painted` adds the boxes to the list of the target, at
+most 16 (`rsx_paint_boxes.h`), right after `cpu_surface_replayed` counts the
+write.
 `off_rt_snapshot_take` then copies one of three things:
 - nothing, when no write came since the last copy;
 - the boxes, when each write since then told its boxes (`paint_writes` is
   `replay_writes`);
 - the whole target in each other case: the first copy, a clear, a second colour
   target, a draw of another program or one that the painter leaves to the GPU,
-  and a target without the CPU buffer (`RSX_DEFORM_BUFFER`).
+  a draw with a pipeline of last resort (it has the vertex program of another
+  draw), a record of another size than the target has, and a target without the
+  CPU buffer (`RSX_DEFORM_BUFFER`). The debug switches that paint something no
+  record tells or move the vertices keep the whole copies: `DBG_ZOOM`,
+  `RSX_DBG_SCALE`, `RT_CLEARDBG`, `VP_BYPASS`, `VP_PROBE`, `VP_TESTTRI`,
+  `VP_W_ONE`.
+
+The boxes are right for a vertex program that takes attribute 0 as the place,
+with w = 1. The bytes of the painter need the same. Nothing checks it.
 
 Log lines on `stderr`, prefix `[RTFB]`:
 - `snapshot for RT <slot> (<offset> <width>x<height>)`: the snapshot of one
@@ -6893,13 +6905,18 @@ Measured facts: on the MotorStorm race line 4 to 5 targets get a snapshot.
 The 4096x4096 deformation target gets about one copy per frame.
 
 Check: `check_rt_feedback_copy.py` compiles the production helpers and the
-three inline blocks of `render_frame` (42 states, 27 mutants). The states cover
+inline blocks of `render_frame` (44 states, 39 mutants). The states cover
 the switch, the draw-target test, the detection, the unit use, the snapshot
-resource, the copy count and the miss report. The mutants are: default off;
-detection without the program mask; unit use without the program mask; unit
-use without the draw-target test; draw-target test without the MRT entries;
-failed creation returns a resource; copy count print rule off by one; miss
-report without the program mask; miss report without the pipeline mask.
+resource, the copy count and the miss report. The states of the boxes compare
+the bytes of the snapshot with those of the target, follow each barrier, and
+send records through the calls of the replay loop. The mutants beside those of
+the boxes are: default off; detection without the program mask; unit use
+without the program mask; unit use without the draw-target test; draw-target
+test without the MRT entries; failed creation returns a resource; copy count
+print rule off by one; miss report without the program mask; miss report
+without the pipeline mask. `check_rsx_vertex_continuation.py` compares the
+boxes of the records with the texels that the painter paints, and with those
+that a GPU paints for thin triangles.
 
 ## Cube textures rendered as six offscreen faces (#537)
 
@@ -7933,8 +7950,6 @@ or a junction on Windows is refused as before.
 The check is `check_shader_pipeline.py` (Windows job): a path through a junction
 is refused, and with the answer of Wine the same path stores the programs and the
 next start reads them.
-<<<<<<< HEAD
-=======
 
 ### Finished frames wait for their turn (GCM_FLIP_LIMIT_RESERVE)
 
@@ -7961,4 +7976,3 @@ the swap chain has its two buffers and each present its one refresh, as before.
 The check is `check_rsx_frame_reserve.py`; `check_flip_limit.py`,
 `check_rsx_vsync.py` and `check_rsx_headless.py` cover the frame clock, the
 present and the two indices.
->>>>>>> claude/frame-reserve

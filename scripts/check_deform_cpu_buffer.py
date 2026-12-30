@@ -168,6 +168,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 
 #include "rsx_deform_surface.h"
+#include "rsx_paint_boxes.h"
 
 uint8_t* vm_base;
 typedef struct { u64 gpu_generation, cpu_generation, gpu_fence; int views; } OffRT;
