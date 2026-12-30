@@ -441,6 +441,9 @@ OPTIONS to the main menu, behind SETUP. The accept button on it fills the row
 with the options; the accept button on an option takes its next value, and the
 back button brings the menu back. A change acts on the running game at once.
 
+Behind it stands QUIT TO DESKTOP. It asks first: the row shows the question, NO and
+YES, and starts on NO. YES closes the window, as a click on its cross does.
+
 | Option | Values | Switch at the start |
 |---|---|---|
 | VSYNC | ON, OFF | `RSX_VSYNC` |

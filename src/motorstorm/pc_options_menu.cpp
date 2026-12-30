@@ -1,10 +1,12 @@
-// PC OPTIONS in the main menu, behind SETUP (MS_PC_OPTIONS, src/pc_options.h).
+// PC OPTIONS and QUIT TO DESKTOP in the main menu, behind SETUP (MS_PC_OPTIONS, src/pc_options.h).
 //
 // The main menu of the game is one row of words, evo::HorizontalSlideMenu. The
 // game fills it from text each time it enters the state MainMenuState. This
-// file adds one word. The accept button on it fills the row with the options
-// instead, the accept button on an option takes its next value, and the back
-// button brings the words of the game back. The state of the game stays
+// file adds two words. The accept button on the first one fills the row with
+// the options instead, and the accept button on an option takes its next value.
+// The second one fills the row with a question, NO and YES. The row starts on NO,
+// and left stops there. YES closes the window. The back button brings the words
+// of the game back. The state of the game stays
 // MainMenuState all the time: MenuState::HandleEvent gives its answer to the
 // state machine, and "nothing" (0x30) starts no transition.
 #include "ppu_recomp.h"
@@ -41,6 +43,9 @@ constexpr std::uint32_t kTextInside = 0x4, kTextLength = 0x14, kTextRoom = 0x18;
 constexpr std::uint32_t kFrame = 0x200, kFrameText = 0x100;          // our stack frame, and the text in it
 enum Event { kRight = 0, kAccept = 4, kBack = 8, kNothing = 0x30, kLeft = 0x3F };
 enum Sound { kSoundAccept = 1, kSoundBack = 2 };
+enum Page { kGame, kOptions, kQuestion };                            // what the row shows
+const char* const kQuestionWords[] = {"QUIT TO DESKTOP?", "NO", "YES"};
+constexpr int kNo = 1, kYes = 2;
 
 struct Word {
     std::string text, help;
@@ -48,9 +53,9 @@ struct Word {
 };
 struct {
     std::uint32_t state;        // the MainMenuState while the game is in it
-    int own;                    // our word in its row
-    std::vector<Word> words;    // its row while the options are open
-    bool open;
+    int options, quit;          // our words in its row
+    std::vector<Word> words;    // its row while a page of ours is open
+    Page open;
 } page;
 
 std::uint32_t load(std::uint32_t address) {
@@ -109,13 +114,17 @@ void show(const ppu_context* context, std::uint32_t menu, int selection) {
     call(context, func_0058F9DC, menu, static_cast<std::uint32_t>(selection));
     call(context, func_00596958, menu);
 }
-void open(const ppu_context* context, std::uint32_t menu) {
+void open(const ppu_context* context, std::uint32_t menu, Page which) {
     page.words.clear();
     for (int i = 0; i < items(menu); ++i) page.words.push_back(word(load(menu + kItems) + i * kItemBytes));
     call(context, func_00593D98, menu);
-    for (int i = 0; i < pc_options::count(); ++i) call(context, func_00594000, menu, 0, option_text(i).c_str());
-    show(context, menu, 0);
-    page.open = true;
+    if (which == kOptions) {
+        for (int i = 0; i < pc_options::count(); ++i) call(context, func_00594000, menu, 0, option_text(i).c_str());
+    } else {
+        for (const char* text : kQuestionWords) call(context, func_00594000, menu, 0, text);
+    }
+    show(context, menu, which == kOptions ? 0 : kNo);
+    page.open = which;
 }
 void close(const ppu_context* context, std::uint32_t menu) {
     call(context, func_00593D98, menu);
@@ -124,8 +133,8 @@ void close(const ppu_context* context, std::uint32_t menu) {
         if (!w.help.empty()) call(context, func_00591D0C, menu, static_cast<std::uint32_t>(items(menu) - 1), w.help.c_str(), 5);
         std::memcpy(vm_base + load(menu + kItemsEnd) - kItemBytes + kItemFlags, w.flags, sizeof w.flags);
     }
-    show(context, menu, page.own);
-    page.open = false;
+    show(context, menu, page.open == kOptions ? page.options : page.quit);
+    page.open = kGame;
 }
 
 }  // namespace
@@ -137,14 +146,16 @@ void motorstorm_main_menu_entry(ppu_context* context) {
     complete_calls(context);
     const std::uint32_t menu = load(state + kMenu);
     page.state = state;
-    page.own = items(menu);
-    page.open = false;
+    page.options = items(menu);
+    page.quit = page.options + 1;
+    page.open = kGame;
     call(context, func_00594000, menu, 0, "PC OPTIONS");
+    call(context, func_00594000, menu, 0, "QUIT TO DESKTOP");
 }
 
 void motorstorm_main_menu_exit(ppu_context* context) {
     page.state = 0;
-    page.open = false;
+    page.open = kGame;
     game_original_main_menu_exit(context);
 }
 
@@ -165,22 +176,25 @@ void motorstorm_menu_handle_event(ppu_context* context) {
     const std::uint32_t menu = load(state + kMenu);
     const int selected = static_cast<int>(load(menu + kSelection));
     if (!page.open) {
-        if (event != kAccept || selected != page.own) {
+        if (event != kAccept || (selected != page.options && selected != page.quit)) {
             game_original_menu_handle_event(context);
             return;
         }
         play(context, kSoundAccept);
-        open(context, menu);
-    } else if (event == kRight || event == kLeft) {
-        game_original_menu_handle_event(context);
+        open(context, menu, selected == page.options ? kOptions : kQuestion);
+    } else if (event == kRight || (event == kLeft && !(page.open == kQuestion && selected == kNo))) {
+        game_original_menu_handle_event(context);   // the question is only read: the game draws a word that is switched off too dark
         return;
+    } else if (event == kAccept && page.open == kQuestion && selected == kYes) {
+        play(context, kSoundAccept);
+        pc_options::quit();
+    } else if (event == kBack || (event == kAccept && page.open == kQuestion)) {
+        play(context, kSoundBack);
+        close(context, menu);
     } else if (event == kAccept && selected >= 0 && selected < pc_options::count()) {
         play(context, kSoundAccept);
         pc_options::next(selected);
         call(context, func_005978B0, menu, static_cast<std::uint32_t>(selected), option_text(selected).c_str(), 5);
-    } else if (event == kBack) {
-        play(context, kSoundBack);
-        close(context, menu);
     }
-    context->gpr[3] = kNothing;   // the clock that starts the demo waits while the options are open
+    context->gpr[3] = kNothing;   // the clock that starts the demo waits while a page of ours is open
 }
