@@ -1,6 +1,7 @@
 """Compile the production render-target feedback decisions against authored draws."""
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -185,7 +186,7 @@ static void reset(void) {
         r->w = 320u * (u32)(k + 1);
         r->h = 180u;
         r->dxgi = 87u;
-        r->scale = rsx_res_scale_of(k == 2 ? 6u : 4u);   /* slot 2: RSX_RES_SCALE=1.5 */
+        r->scale = rsx_res_scale_even(rsx_res_ratio_of(k == 2 ? 3u : 2u, 2u));   /* slot 2: RSX_RES_SCALE=1.5 */
         r->st = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
     create_result = 0;
@@ -703,8 +704,8 @@ def parts(source):
     tex = record[record.index('    struct {'):record.index('} tex[16];')]
     miss = function(source[source.rindex(MISS_IF, 0, miss_at):], MISS_IF)
     return (
-        (VIDEO / 'rsx_res_scale.h').read_text(encoding='utf-8') +
-        block(source, 'typedef struct {\n    ID3D12Resource*       res;', 'return rsx_res_scale_px(r->scale, r->h); }'),
+        '#include "rsx_res_scale.h"\n' +
+        block(source, 'typedef struct {\n    ID3D12Resource*       res;', 'return rsx_res_scale_px(r->scale.y, r->h); }'),
         '\n'.join(decl(tex, field) for field in TEX_FIELDS),
         '\n'.join(decl(record, field) for field in FIELDS),
         source[source.index(HELPERS):source.index(TAKE) + len(function(source, TAKE))],
@@ -726,6 +727,7 @@ def main():
     texts = parts(source)
     with tempfile.TemporaryDirectory(prefix='rt-feedback-') as directory:
         out = Path(directory)
+        shutil.copyfile(VIDEO / 'rsx_res_scale.h', out / 'rsx_res_scale.h')
         exe = out / 'check.exe'
         def build(name, unit_texts):
             text = FIXTURE

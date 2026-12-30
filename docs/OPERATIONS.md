@@ -456,6 +456,8 @@ back button brings the menu back. A change acts on the running game at once.
 | RESOLUTION | 720, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 1.5, 2, 3 |
 | SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
 | ANTI-ALIASING | OFF, FXAA | `RSX_POST_AA` = 0, fxaa |
+| DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
+| ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
@@ -486,11 +488,52 @@ deformation map, the exposure, the blur steps, the particle buffer and the dirt
 maps of the vehicles keep their size. When the game reads a scaled target on
 the CPU, it gets one pixel out of each block. The window shows the display
 buffer fitted to its size, so a larger picture needs a larger window to show all
-of its pixels; in a small window it still smooths edges.
+of its pixels; in a small window it still smooths edges. In a fitted window (next
+part) the display buffer has the size of the window instead, so the HUD is always
+drawn with the pixels of the screen, at each resolution of the picture.
 
 Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
 drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
 "Render targets with a scale". Check: `scripts/check_rsx_res_scale.py`.
+
+### Display mode and aspect ratio
+
+`RSX_DISPLAY_MODE=windowed|borderless|exclusive` and `RSX_ASPECT=<w>:<h>` (from
+5:4 to 4:1) choose how the game covers the monitor and which shape its picture
+has. Both are unset by default, and the window then works as before. PC OPTIONS
+has both, and a change there acts at once.
+
+- `borderless` is a window without a border over the whole monitor. Other
+  windows open over it without a change of the screen.
+- `exclusive` gives the monitor to the game while its window is in front. When
+  you turn to another window (Alt+Tab), Windows takes it back; it returns with
+  the window. If Windows says no, the game stays borderless and asks again the
+  next time. Neither mode changes the resolution or the rate of the monitor.
+- The picture keeps its shape in each window: the rest of the window is black. A
+  window that misses the shape by less than 3 % is filled, because the screens
+  sold as 21:9 have 64:27, 43:18 or 12:5.
+
+The game draws each shape itself, nothing is stretched. On a wider picture the
+camera sees more at both sides, and the HUD and the menus keep their size in the
+middle. The game keeps beside the 16:9 page of a menu or of the HUD what waits
+for its turn (tickets, medals, lists, numbers). A wider picture would show it, so
+an object or a text that lies beside the page as a whole is not drawn. The dark
+bars of the menus reach the edges of the picture. The films of the menus and of the
+start fill the width in their own shape and lose a part above and below
+(`src/motorstorm/film_shape.h`, in the wrapper of `MS_VIDEO_PACE`).
+On a narrower one the game does what it does on a television of 4:3: the
+menus stay 16:9 between black bars, the race fills the picture, and below 1.4
+the HUD has a layout of its own, chosen when the race loads. RESOLUTION counts
+the lines of the picture, so 1440 at 21:9 is 3440 x 1440 on such a screen.
+
+Log lines: `[WINDOW] client 3440x1440: picture 2560x1440 at 440,0` and
+`[WINDOW] exclusive fullscreen: on`. `src/motorstorm/picture_shape.cpp` binds
+`GetSysAspectRatio`, four functions of the flat interface layer and the two that
+draw the objects and the texts of the menu scenes and of the HUD
+(`GuiSceneMeshRenderable::Render`, `FontRenderable::pushCommands`); it belongs to
+the menu boot group. Details: [VENDOR.md](VENDOR.md), "The window and the shape
+of the picture". Checks: `scripts/check_picture_shape.py` and
+`scripts/check_rsx_res_scale.py`.
 
 ### Smooth edges
 

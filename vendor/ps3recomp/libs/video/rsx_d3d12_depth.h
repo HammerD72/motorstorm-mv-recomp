@@ -92,16 +92,17 @@ static HRESULT rsx_d3d12_depth_prepare_scaled(rsx_d3d12_depth_cache* cache,
     if (surface->resource && !rsx_res_scale_same(surface->scale, scale)) {
         static unsigned changes;
         if (changes++ < 8)
-            fprintf(stderr, "[D3D12DEPTH] offset=%08X %ux%u: scale %u/%u becomes %u/%u\n", offset,
-                surface->width, surface->height, surface->scale.num, surface->scale.den, scale.num, scale.den);
-        surface->width = surface->height = 0;   /* the room of an unscaled surface, times the scale, would only cost memory */
+            fprintf(stderr, "[D3D12DEPTH] offset=%08X %ux%u: scale %.4gx%.4g becomes %.4gx%.4g\n", offset, surface->width, surface->height,
+                rsx_res_scale_factor(surface->scale.x), rsx_res_scale_factor(surface->scale.y),
+                rsx_res_scale_factor(scale.x), rsx_res_scale_factor(scale.y));
+        surface->width = surface->height = 0;   /* a large scale of a roomy surface would pass the limits of D3D12 */
     }
     if (surface->width > width) width = surface->width;
     if (surface->height > height) height = surface->height;
     properties.Type = D3D12_HEAP_TYPE_DEFAULT;
     description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    description.Width = rsx_res_scale_px(scale, width);
-    description.Height = rsx_res_scale_px(scale, height);
+    description.Width = rsx_res_scale_px(scale.x, width);
+    description.Height = rsx_res_scale_px(scale.y, height);
     description.DepthOrArraySize = 1;
     description.MipLevels = 1;
     /* Typeless so the attachment can also be read as R24_UNORM_X8 (native

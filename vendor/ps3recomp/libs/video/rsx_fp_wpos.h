@@ -40,7 +40,7 @@ static inline int rsx_fp_apply_wpos_scale(char* hlsl, uint32_t hlsl_size, rsx_re
     static const char read[] = "input.position";
     char part[96];
     const int length = snprintf(part, sizeof part, "(input.position*float4(%u.0/%u.0,%u.0/%u.0,1,1))",
-                                scale.den, scale.num, scale.den, scale.num);
+                                scale.x.den, scale.x.num, scale.y.den, scale.y.num);
     if (length < 0 || (size_t)length >= sizeof part) return -1;
     const size_t from = sizeof read - 1, to = (size_t)length;
     size_t used = strlen(hlsl) + 1;

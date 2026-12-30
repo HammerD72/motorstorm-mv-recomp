@@ -234,7 +234,8 @@ function(motorstorm_configure_world_transforms target)
     set(math_sources)
     if(PORT_NATIVE_MENU_BOOT)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_boot.cpp"
-            "${MOTORSTORM_NATIVE_SOURCE_DIR}/pc_options_menu.cpp")
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/pc_options_menu.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/picture_shape.cpp")
     endif()
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_follow.cpp")
