@@ -8,7 +8,11 @@ binding. A call to a function outside of the set ends the copy
 
 The `guard` lines of the function file name functions of the main thread. They
 get a copy of their unit in list_worker_units, in which each store that is not
-on the own stack goes through src/motorstorm/list_worker_guard.h."""
+on the own stack goes through src/motorstorm/list_worker_guard.h.
+
+A copy has only the body of the game. The `same` lines name functions with a
+wrapper of another module that gives what this body gives. The `stop` lines name
+those whose wrapper gives something else: the copy ends there."""
 import argparse
 import re
 import sys
@@ -95,8 +99,11 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     lines = [line.split('#')[0].split() for line in args.functions.read_text(encoding='utf-8').splitlines()]
-    wanted = {w for line in lines if line and line[0] != 'guard' for w in line}
-    guarded = {w for line in lines if line and line[0] == 'guard' for w in line[1:]}
+    wanted = {w for line in lines if line and line[0] not in ('guard', 'same', 'stop') for w in line}
+    guarded, same, stop = ({w for line in lines if line and line[0] == kind for w in line[1:]} for kind in ('guard', 'same', 'stop'))
+    if (same | stop) - wanted or same & stop:
+        raise SystemExit('gen_list_worker: same or stop for functions outside of the set, or both for one: '
+                         + ' '.join(sorted((same | stop) - wanted | same & stop)))
     originals = {}
     for unit in args.input.glob('ppu_recomp.cpp_*.cpp'):
         # `void func_X(ppu_context* ctx) { native(ctx); }` marks a bound function.
@@ -111,10 +118,11 @@ def main():
             for contract in value if isinstance(value, tuple) else (value,):
                 if isinstance(contract, binding.Contract) and contract.symbol[5:] in originals:
                     names[contract.original] = contract.symbol[5:]
-        # The copy has only the body of the game. With a wrapper of another module it would draw something else than
-        # the game's list, so the copy stops there, and the main thread runs the list with the wrapper.
+        # The copy has only the body of the game. With a wrapper of another module it can draw something else than
+        # the game's list, so the copy stops there, and the main thread runs the list with the wrapper. A wrapper
+        # with the same result, such as a faster memcpy, needs no stop. Without a decision the copy stops.
         own = {contract.symbol[5:] for contract in binding.LIST_WORKER}
-        foreign = {address for address in names.values() if address in wanted and address not in own}
+        foreign = {address for address in names.values() if address in wanted and address not in own} - same
         wanted -= foreign
     found, prelude = bodies(sorted(args.input.glob('ppu_recomp.cpp_*.cpp')), wanted, names)
     absent = sorted(wanted - set(found))
@@ -137,6 +145,8 @@ def main():
     print('list worker: %d functions, %d outside, %d KB' % (len(found), len(missing), len(text) // 1024))
     if foreign:
         print('list worker: a copy stops at a function with a wrapper of another module: ' + ' '.join(sorted(foreign)))
+    if foreign - stop:
+        print('list worker: neither same nor stop in %s: %s' % (args.functions.name, ' '.join(sorted(foreign - stop))))
 
 
 if __name__ == '__main__':

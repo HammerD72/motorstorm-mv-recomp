@@ -1231,8 +1231,12 @@ Limits:
 - The guarded stores belong to the main thread. When another thread reaches one, for example
   to release a resource, it goes on at once: the lists of pages are not touched.
 - A copy has only the body of the game for each function. When another module binds a wrapper to
-  one of them, the generator leaves the function out and names it in the build log. A copy that
-  reaches it stops, and the main thread runs that list with the wrapper (`stopped=` in the report).
+  one of them, `list_worker_functions.txt` says what the copy does. `same`: the wrapper gives what the
+  body gives (`BindAutoParams` in native code, `memcpy` and `FwMemcpy` with `memmove`), and the copy
+  runs the body. `stop`: it does not, and the generator leaves the function out. A copy that reaches it
+  stops, and the main thread runs that list with the wrapper (`stopped=` in the report). A wrapper
+  without a name stops the copy too, and `check_list_worker.py` asks for the name: nearly every list
+  calls `BindAutoParams`, so one missing name can cost the whole gain.
 - At the end of the process an `atexit` handler waits until each helper is out of its copy, two
   seconds at most.
 - With `MS_LIST_WORKER=0` the guarded stores still test one word. So mode 0 of a build with the

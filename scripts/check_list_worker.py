@@ -189,6 +189,24 @@ def generate(text, functions, folder):
     return done.returncode, done.stdout + done.stderr
 
 
+def check_wrappers():
+    """Each function of the real set that another module wraps is named same or stop. Without a name every list that
+    reaches it stops: the picture stays right, but the helpers gain nothing."""
+    lines = [line.split('#')[0].split() for line in (SOURCES / 'list_worker_functions.txt').read_text(encoding='utf-8').splitlines()]
+    wanted = {w for line in lines if line and line[0] not in ('guard', 'same', 'stop') for w in line}
+    named = {w for line in lines if line and line[0] in ('same', 'stop') for w in line[1:]}
+    own = {contract.symbol[5:] for contract in binding.LIST_WORKER}
+    wrapped = {}
+    for value in vars(binding).values():
+        for contract in value if isinstance(value, tuple) else (value,):
+            if isinstance(contract, binding.Contract) and contract.symbol[5:] in wanted - own:
+                wrapped[contract.symbol[5:]] = contract.native
+    unnamed = ', '.join(f'{address} ({native})' for address, native in sorted(wrapped.items()) if address not in named)
+    assert wrapped and not unnamed, ('list_worker_functions.txt: name each of these same, when the wrapper gives what the body '
+                                     'of the game gives, or stop: ' + unnamed)
+    print(f'PASS wrappers: other modules wrap {len(wrapped)} functions of the set, each one is named same or stop')
+
+
 def check_generator(work):
     text = UNIT.read_text(encoding='utf-8')
     code, message = generate(text, FUNCTIONS, work / 'set')
@@ -211,13 +229,22 @@ def check_generator(work):
     assert unit.replace('lwg_write', 'vm_write').replace('\n#include "motorstorm/list_worker_guard.h"\n', '', 1) == text
     # A function with a wrapper of another module: the copy has only the body of the game, so it stops there.
     foreign = binding.AI_ACTION
-    code, message = generate(text + ('\nstatic void %s(ppu_context* ctx) {\n    ctx->gpr[3] = 1;\n}\nvoid %s(ppu_context* ctx) { %s(ctx); }\n'
-                                     % (foreign.original, foreign.symbol, foreign.native)), FUNCTIONS.replace('0074ED74', '0074ED74 ' + foreign.symbol[5:]), work / 'foreign')
-    assert code == 0 and '9 functions, 2 outside' in message and 'wrapper of another module: ' + foreign.symbol[5:] in message, message
-    assert 'lw_' + foreign.symbol[5:] not in (work / 'foreign/list_worker_code.cpp').read_text(encoding='latin-1')
+    wrapped, functions = text + ('\nvoid %s(ppu_context* ctx) {\n    ctx->gpr[3] = 1;\n}\nvoid %s(ppu_context* ctx) { %s(ctx); }\n'
+                             % (foreign.original, foreign.symbol, foreign.native)), FUNCTIONS.replace('0074ED74', '0074ED74 ' + foreign.symbol[5:])
+    address = foreign.symbol[5:]
+    for name, decision, stops, decided in (('foreign', '', 1, 0), ('stop', 'stop ' + address + '\n', 1, 1), ('same', 'same ' + address + '\n', 0, 1)):
+        code, message = generate(wrapped, functions + decision, work / name)
+        assert code == 0 and f'{10 - stops} functions, 2 outside' in message, message
+        assert ('wrapper of another module: ' + address in message) == bool(stops) and ('neither same nor stop in functions.txt: ' + address in message) == (not decided), message
+        copy = (work / name / 'list_worker_code.cpp').read_text(encoding='latin-1')
+        assert ('static void lw_' + address + '(ppu_context* ctx) {\n    ctx->gpr[3] = 1;\n}' in copy) == (not stops)   # the body of the game
+        assert ('lw_' + address in copy) == (not stops)
     refusals = {
         'no lifted body for 00000004': (text, FUNCTIONS.replace('0074ED74', '0074ED74 00000004')),
         'no lifted body to guard for 00000008': (text, FUNCTIONS + 'guard 00000008\n'),
+        'same or stop for functions outside of the set, or both for one: 0000000C': (text, FUNCTIONS + 'same 0000000C\n'),
+        'same or stop for functions outside of the set, or both for one: 00000010': (text, FUNCTIONS + 'stop 00000010\n'),
+        'same or stop for functions outside of the set, or both for one: 0074ED74': (text, FUNCTIONS + 'same 0074ED74\nstop 0074ED74\n'),
         'unknown memory access in 007B0400': (text.replace('    ctx->gpr[3] = 0x1830;\n', '    ctx->gpr[3] = vm_base[0];\n'), FUNCTIONS),
     }
     for number, (expected, (body, functions)) in enumerate(refusals.items()):
@@ -321,6 +348,7 @@ def main():
     parser.add_argument('--generated', type=Path, help='lifted tree with a ppu folder: run the generator on it')
     args = parser.parse_args()
     check_lines()
+    check_wrappers()
     with tempfile.TemporaryDirectory(prefix='list-worker-', ignore_cleanup_errors=True) as directory:
         work = Path(directory)
         check_generator(work)
