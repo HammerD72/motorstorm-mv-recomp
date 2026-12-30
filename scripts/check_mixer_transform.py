@@ -71,7 +71,8 @@ CORE_FAULTS = (
 )
 # Each fault of the adapter must fail in the second fixture, in the native mode unless a mode is given.
 ADAPTER_FAULTS = (
-    ("stopped context", 'if (ctx->status != SPU_STATUS_RUNNING) return "context not running";', ""),
+    ("halted context", 'if (ctx->status != SPU_STATUS_RUNNING && ctx->status != SPU_STATUS_STOPPED) return "context halted or waiting";', ""),
+    ("only a context that has waited", "ctx->status != SPU_STATUS_RUNNING && ctx->status != SPU_STATUS_STOPPED", "ctx->status != SPU_STATUS_RUNNING"),
     ("other local store", 'if (ctx->ls != ctx->ls_store) return "local store outside of the context";', ""),
     ("saved registers of an interrupt", "ctx->irq_frame || ctx->irq_saved", "ctx->irq_frame"),
     ("frame of an interrupt", "ctx->irq_frame || ctx->irq_saved", "ctx->irq_saved"),

@@ -440,7 +440,8 @@ per round. Other tables are read again.
 The lifted code runs instead, and gets the state of the call unchanged, when
 
 - the processor or the operating system lacks AVX2 or FMA;
-- the context is stopped, inside an interrupt, or has a pending interrupt or jump;
+- the context was halted or waits for a channel, is inside an interrupt, or has a pending interrupt or
+  jump;
 - the code, the constants or the tables are not those that the native form is made for;
 - a buffer is not at a multiple of 16, leaves the local store, or touches another buffer,
   the stack frame, the constants or the tables;

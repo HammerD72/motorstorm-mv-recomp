@@ -365,7 +365,6 @@ spu_context* prepare(const Call& call, float scale = 1.0f) {
     if (!program) {
         program = std::make_unique<spu_context>();
         spu_context_init(program.get(), 1);
-        program->status = SPU_STATUS_RUNNING;
         program->image_id = 1;
         make_program(program.get());
         for (auto& context : g_context) context = std::make_unique<spu_context>();
@@ -373,6 +372,7 @@ spu_context* prepare(const Call& call, float scale = 1.0f) {
     spu_context* const ctx = g_context[g_next++ & 1].get();
     std::memcpy(ctx, program.get(), sizeof *ctx);
     ctx->ls = ctx->ls_store;
+    ctx->status = g_next & 2 ? SPU_STATUS_RUNNING : SPU_STATUS_STOPPED;   // the game has both
     for (auto& r : ctx->gpr)
         for (auto& w : r._u32) w = random_word();
     const Word values[][2] = {{0, kLink}, {1, kStack}, {3, call.input}, {4, call.output}, {5, call.work}, {6, call.last}};

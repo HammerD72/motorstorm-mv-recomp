@@ -176,7 +176,9 @@ const char* check_program(const spu_context* ctx, Mixer& m) {
 // as if it had arrived a microsecond later.
 const char* check_state(const spu_context* ctx) {
     if (ctx->ls != ctx->ls_store) return "local store outside of the context";
-    if (ctx->status != SPU_STATUS_RUNNING) return "context not running";
+    // The runner of a task leaves the status that spu_context_init sets, STOPPED. RUNNING comes after a
+    // channel wait that has blocked.
+    if (ctx->status != SPU_STATUS_RUNNING && ctx->status != SPU_STATUS_STOPPED) return "context halted or waiting";
     if (ctx->irq_frame || ctx->irq_saved) return "inside an interrupt";
     if (ctx->int_enable && (*static_cast<const volatile std::uint32_t*>(&ctx->event_status) & ctx->event_mask))
         return "interrupt pending";
