@@ -39,6 +39,9 @@ std::uint32_t vm_read32(std::uint64_t address) {
     return value;
 }
 void vm_write8(std::uint64_t address, std::uint8_t value) { cell(address) = value; }
+void vm_write32(std::uint64_t address, std::uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) cell(address + i) = static_cast<std::uint8_t>(value >> (24 - 8 * i));
+}
 
 namespace {
 using u32 = std::uint32_t;
@@ -49,7 +52,7 @@ constexpr u32 IS_DEMO = 0x1013BBA8, EXTRA = 0x10066438, DEMO_TICKET = 0x1006643C
 constexpr u32 MODE = 0x4, CURRENT = 0x8, RACE = 0xC, POINTS = 0x10, BEGIN = 0x20C, END = 0x210;                       // the Organiser
 constexpr u32 COUNT = 0x14, LOCKED = 0x20, RECORD = 0x28, SAVED = 0x108;                                              // a ticket
 constexpr u32 OPEN = 0x23, PLAYED = 0x30, MEDAL = 0x34;                                                               // the record of a race
-constexpr u32 SHOWN = 0xA0, BEFORE = 0xA4, SIGN = 0xAD, STATE = 0xB0, NAME = 0xB4, HELP = 0x2C0, FIRST = 0x2C1;       // the page
+constexpr u32 TRACKS = 0x18, SHOWN = 0xA0, BEFORE = 0xA4, SIGN = 0xAD, STATE = 0xB0, NAME = 0xB4, HELP = 0x2C0, FIRST = 0x2C1;       // the page
 constexpr u32 UNLOCKED = 0xD1, SAVING = 0xDB, PUBLIC_DEMO = 0xDC;                                                     // the settings
 enum Event : u32 { RIGHT = 0, ACCEPT = 4, DOWN = 0x35, BACK = 8, LEFT = 0x3F, NOTHING = 0x30 };
 enum Mode : u32 { FESTIVAL = 1, WRECKREATION = 2, ONLINE = 3 };
@@ -62,6 +65,7 @@ int writes;
 struct Screen {
     std::string points, price, names[4], events[4];
     bool dark, sign;
+    u32 frame;               // the race that the frame is around
 } screen;
 struct Jump {};              // the game leaves a function without a return
 
@@ -76,6 +80,7 @@ u32 ticket_at(u32 index) { return TICKETS + index * TICKET; }
 u32 record(u32 ticket, u32 race) { return ticket + RECORD + 0x40 * race; }
 u32 races_of(u32 index) { return 1 + index % 4; }
 std::string ticket_name(u32 index) { return "Ticket No. " + std::to_string(index + 1); }
+u32 track_of(u32 ticket, u32 race) { return (3 * ticket + race) % 8; }
 std::string race_name(u32 ticket, u32 race) { return "Race " + std::to_string(ticket + 1) + "-" + std::to_string(race + 1); }
 
 // What a save holds of the tickets: from the lock to the last record.
@@ -144,7 +149,7 @@ void choose_in_ticket(u32 event) {
     const u32 now = get(ORGANISER + RACE), next = event == RIGHT || event == LEFT ? now ^ 1 : now ^ 2, ticket = current();
     if (get(PAGE + SHOWN) == NONE || next >= get(ticket + COUNT)) return;
     const bool open = cell(record(ticket, next) + OPEN) || get(get(ticket + 4 + 4 * next) + 0x18) || cell(SETTINGS + UNLOCKED) == 1 || cell(IS_DEMO);
-    if (open) put(ORGANISER + RACE, next);
+    if (open) { put(ORGANISER + RACE, next); screen.frame = next; }
 }
 }  // namespace
 
@@ -164,6 +169,7 @@ void game_original_ticket_races(ppu_context* c) {   // FestivalMenuState::Update
         screen.events[race] = !info ? "" : open ? text(get(info + 4)) : "?";
         jump_out("races");
     }
+    screen.frame = get(ORGANISER + RACE);
     leave(c);
 }
 void game_original_ticket_points(ppu_context* c) {   // FestivalMenuState::UpdatePointsStatus()
@@ -266,6 +272,8 @@ void new_game(Mode mode = FESTIVAL) {
     cell(SETTINGS + SAVING) = 1;
     u32 name = NAMES;
     const auto named = [&](const std::string& value) { const u32 at = name; put_text(at, value); name += 0x20; return at; };
+    put(PAGE + TRACKS, PAGE + 0x800);
+    for (u32 i = 0; i < 8; ++i) put(PAGE + 0x800 + 4 * i, named("Track " + std::to_string(i)));
     for (u32 i = 0; i < 22; ++i) {
         const u32 ticket = ticket_at(i), info = INFO + 0x20 * i;
         put(LIST + 4 * i, ticket);
@@ -278,6 +286,7 @@ void new_game(Mode mode = FESTIVAL) {
         for (u32 race = 0; race < races_of(i); ++race) {
             const u32 row = RACES + 0x100 * i + 0x40 * race;
             put(ticket + 4 + 4 * race, row);
+            put(row, track_of(i, race));
             put(row + 4, named(race_name(i, race)));
             put(row + 0x18, race == 0);
             put(record(ticket, race) + 0x38, 0x7FFFFFFF);
@@ -487,6 +496,42 @@ void from_start_to_end(u32 n, bool progress) {
     CHECK(file == loaded);
 }
 
+// The chosen race m of the chosen ticket n. It is selected when this ticket opens for the first time, on no other ticket
+// and not again. With the unlock code there is no card, and each ticket can be opened.
+void one_race(u32 n, u32 m, bool code) {
+    hooked = true;
+    new_game();
+    if (code) cell(SETTINGS + UNLOCKED) = 1;
+    const std::vector<std::uint8_t> loaded = all_tickets();
+    play();
+    if (code) {
+        CHECK(shown() == n && !race_chosen());
+        event(RIGHT);
+        if (shown() != NONE) {
+            event(ACCEPT);
+            CHECK(get(ORGANISER + RACE) == 0);                                      // another ticket opens as always
+            event(BACK);
+        }
+        event(LEFT);
+    } else {
+        event(ACCEPT);                                                              // from the card to the ticket
+    }
+    CHECK(shown() == n && !race_chosen());
+    CHECK(event(ACCEPT) == NOTHING && get(PAGE + STATE) == 9 && get(ORGANISER + RACE) == m);
+    CHECK(screen.frame == m);                                                       // the frame around it is there too
+    for (u32 i = 0; i < 4; ++i) CHECK(screen.events[i] == (i < races_of(n) ? race_name(n, i) : ""));
+    CHECK(all_tickets() == loaded);
+    // The accept button starts it, and the game asks again while the page leaves.
+    CHECK(call(motorstorm_ticket_event, game_original_ticket_event, PAGE, ACCEPT) == NOTHING && get(PAGE + STATE) == 8);
+    CHECK(call(motorstorm_ticket_event, game_original_ticket_event, PAGE, ACCEPT) == NOTHING && get(PAGE + STATE) == 8);
+    settle();
+    finish(4);
+    put(ORGANISER + RACE, NONE);
+    put(ORGANISER + CURRENT, ticket_at(n)); put(PAGE + SHOWN, n); put(PAGE + STATE, 0);
+    event(ACCEPT);
+    CHECK(get(ORGANISER + RACE) == 0);                                              // from here on the game selects
+}
+
 void demo_build() { put(SETTINGS + PUBLIC_DEMO, 1); }
 void unlock_code() { cell(SETTINGS + UNLOCKED) = 1; }
 void short_list() { put(ORGANISER + END, LIST + 4 * 21); }
@@ -529,7 +574,8 @@ void jumps() {
 
 static int run(const std::string& mode) {
     const char* const chosen = std::getenv("MS_REPLAY_TICKET");
-    const u32 n = chosen ? static_cast<u32>(std::atoi(chosen)) - 1 : 0;
+    const char* const race = std::getenv("MS_REPLAY_RACE");
+    const u32 n = chosen ? static_cast<u32>(std::atoi(chosen)) - 1 : 0, m = race ? static_cast<u32>(std::atoi(race)) - 1 : 0;
     if (mode == "off") {
         for (const Mode m : {FESTIVAL, WRECKREATION, ONLINE}) CHECK(alike(m));
         CHECK(alike(FESTIVAL, some_progress) && alike(FESTIVAL, unlock_code) && alike(FESTIVAL, demo_build));
@@ -537,6 +583,8 @@ static int run(const std::string& mode) {
         from_start_to_end(n, false);
     } else if (mode == "progress") {
         from_start_to_end(n, true);
+    } else if (mode == "race" || mode == "race-code") {
+        one_race(n, m, mode == "race-code");
     } else if (mode == "modes") {
         // Nothing starts elsewhere, nothing opens and everything is saved where the festival does not run.
         hooked = true;

@@ -30,6 +30,7 @@ def require_worktree_private_replay(profile_path, profile):
 
 # MotorStorm race surfaces whose CPU reads --surface-prefetch 1 serves from copies queued ahead.
 SURFACE_PREFETCH='01A80500,00A80500,02A30480'
+TICKET_RACES=(1,3,4,4,2,1,4,2,3,4,3,4,4,4,4,4,2,4,2,3,4)   # the races of the tickets 1 to 21 of the festival (table in docs/OPERATIONS.md)
 
 def job_dump_directory(value):
     """Directory of <image>:<entry>[:<max jobs>[:<every n-th job>]]:<directory>, the value of SPU_JOB_DUMP.
@@ -71,6 +72,7 @@ def main():
     ap.add_argument('--capture-on-pad',type=lambda value:int(value,0),default=0,help='Arm capture burst in native code when PAD_FILE consumes a matching button mask')
     ap.add_argument('--menu-replay',type=Path,help='Private observed-screen profile; normal PAD_FILE input, not a scene jump')
     ap.add_argument('--replay-ticket',type=int,metavar='N',help='MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)')
+    ap.add_argument('--replay-race',type=int,metavar='M',help='MS_REPLAY_RACE=M with --replay-ticket: the ticket opens with its race M selected (1 to 4: upper left, upper right, lower left, lower right), so the next CROSS starts it (default: off, the first race)')
     ap.add_argument('--original-intro',action='store_true',help='Use original language/video startup for reference diagnostics')
     ap.add_argument('--capture-jobs',action='store_true',help='Arm bounded job capture in an owned run-local directory; requires matching build')
     ap.add_argument('--job-capture-seconds',type=float,help='Open capture for 0.05..5 seconds after the independently observed replay target')
@@ -230,6 +232,8 @@ def main():
     if not 1<=args.replay_observe_seconds<=600: raise SystemExit('Replay observation must be 1..600 seconds')
     if args.replay_observe_seconds!=5 and not args.menu_replay: raise SystemExit('Replay observation requires --menu-replay')
     if args.replay_ticket is not None and not 1<=args.replay_ticket<=21: raise SystemExit('Replay ticket must be 1..21; no process launched')
+    if args.replay_race is not None and (args.replay_ticket is None or not 1<=args.replay_race<=TICKET_RACES[args.replay_ticket-1]):
+        raise SystemExit('--replay-race needs --replay-ticket and must be one of the races of that ticket; no process launched')
     if not 1<=args.replay_screen_stride<=120 or (args.replay_screen_stride!=120 and not args.menu_replay):
         raise SystemExit('Replay screen stride must be 1..120 and requires --menu-replay when changed')
     if not 0<=args.trace_task_lifecycle<=4096: raise SystemExit('Task lifecycle trace must be 0..4096 events')
@@ -499,6 +503,8 @@ def main():
     if args.ai_drive=='1':env['MS_AI_DRIVE']='1'
     env.pop('MS_REPLAY_TICKET',None)
     if args.replay_ticket is not None:env['MS_REPLAY_TICKET']=str(args.replay_ticket)
+    env.pop('MS_REPLAY_RACE',None)
+    if args.replay_race is not None:env['MS_REPLAY_RACE']=str(args.replay_race)
     env.pop('MS_SCREEN_MUD',None)
     if args.screen_mud=='0':env['MS_SCREEN_MUD']='0'
     env.pop('MS_CONSOLE_FRAMES',None)
@@ -590,6 +596,7 @@ def main():
         if name in env:record['environment'][name]=env[name]
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
     if 'MS_REPLAY_TICKET' in env:record['environment']['MS_REPLAY_TICKET']=env['MS_REPLAY_TICKET']
+    if 'MS_REPLAY_RACE' in env:record['environment']['MS_REPLAY_RACE']=env['MS_REPLAY_RACE']
     if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
     if 'MS_CONSOLE_FRAMES' in env:record['environment']['MS_CONSOLE_FRAMES']=env['MS_CONSOLE_FRAMES']
     if 'MS_AI_STEER_TIME' in env:record['environment']['MS_AI_STEER_TIME']=env['MS_AI_STEER_TIME']

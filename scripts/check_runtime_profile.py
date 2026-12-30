@@ -1582,11 +1582,35 @@ class ExecutionProfileTests(unittest.TestCase):
             with self.subTest(ticket=ticket):
                 self.rejected('Replay ticket must be 1..21', '--replay-ticket', ticket)
 
+    def test_replay_race_is_one_of_the_ticket(self):
+        from native_game_binding import REPLAY_TICKET
+        for arguments in (('--replay-race', '1'), ('--replay-ticket', '2', '--replay-race', '0'), ('--replay-ticket', '2', '--replay-race', '4'),
+                          ('--replay-ticket', '1', '--replay-race', '2'), ('--replay-ticket', '21', '--replay-race', '5')):
+            with self.subTest(arguments=arguments):
+                self.rejected('--replay-race needs --replay-ticket', *arguments)
+        self.record.update(native_world_binding={'bindings': self.camera_bindings(*REPLAY_TICKET)})
+        self.save_record()
+        with patch.dict(os.environ, {'MS_REPLAY_RACE': '1'}):
+            launch, env = self.launch('--replay-ticket', '2', '--replay-race', '3')
+        for settings in (env, launch['environment']):
+            self.assertEqual((settings['MS_REPLAY_TICKET'], settings['MS_REPLAY_RACE']), ('2', '3'))
+
+    def test_replay_ticket_alone_clears_an_inherited_race(self):
+        from native_game_binding import REPLAY_TICKET
+        self.record.update(native_world_binding={'bindings': self.camera_bindings(*REPLAY_TICKET)})
+        self.save_record()
+        with patch.dict(os.environ, {'MS_REPLAY_RACE': '3'}):
+            launch, env = self.launch('--replay-ticket', '2')
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_REPLAY_TICKET'], '2')
+            self.assertNotIn('MS_REPLAY_RACE', settings)
+
     def test_replay_ticket_default_clears_inherited_setting(self):
-        with patch.dict(os.environ, {'MS_REPLAY_TICKET': '7'}):
+        with patch.dict(os.environ, {'MS_REPLAY_TICKET': '7', 'MS_REPLAY_RACE': '2'}):
             launch, env = self.launch()
         for settings in (env, launch['environment']):
             self.assertNotIn('MS_REPLAY_TICKET', settings)
+            self.assertNotIn('MS_REPLAY_RACE', settings)
 
     def test_menu_boot_uses_selected_capability(self):
         self.record['menu_boot'] = True
