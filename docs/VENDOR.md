@@ -7230,3 +7230,32 @@ store; a load or a store that needs a recorded draw waits for the next look of
 the pump; a recorded draw marks its pages at record time; the profile counts the
 picture under a store; a new target takes its first picture from the address of
 the draw.
+
+## SPU in-place merge: a GET takes no lock, and other jobs leave no record
+
+Game source commit: this branch. Game-repository change; not ported to the
+runtime fork yet. The two files are `runtime/spu/spu_inplace_merge.h` (blob
+`0a5072261c6ca8ed801e25dc782435970c01f68c`) and
+`runtime/spu/spu_inplace_merge_runtime.inc` (blob
+`e669cfb90f7a6a0913b55cc0317b5c2cb657a0f3`).
+
+With `SPU_INPLACE_MERGE=1` each GET of each job lane did two things that only
+the images of `SPU_INPLACE_MERGE_IMAGES` need:
+
+- `spu_ipm_learned` read the table of learned ranges under a shared lock. The
+  table only grows, so a reader needs no lock. A writer still takes the lock
+  and stores the key of a pair last, with release. A reader loads the key with
+  acquire and then the image.
+- A GET from the code of a job outside of the filter left a record
+  (`spu_ipm_foreign_job`). No PUT of such a job can merge or teach, so it
+  leaves none now. It still ends the records of the bytes that it overwrites.
+  The kernel and the policy module fetch input for all jobs. Their code is in
+  no resident span, and their GETs keep a record.
+
+No switch, and nothing changes with `SPU_INPLACE_MERGE=0`. The check is
+`check_spu_inplace_merge.py` (37 mutants rejected, 7 of them new).
+
+Measured in the game (i7-12700K, RTX 4070 SUPER, race start on The Grizzly):
+the lock took 0.72 ms of lane time per frame and takes none now. The frame
+went from 6.90 to 6.53 ms (4 races each, p = 0.14), and in the first 10 s
+after the start from 7.49 to 7.08 ms (p = 0.03).
