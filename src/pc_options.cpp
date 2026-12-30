@@ -1,5 +1,7 @@
 #include "pc_options.h"
 
+#include "motorstorm/hud_place.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +47,8 @@ const char* const kEdgeValues[] = {"0", "fxaa"};
 const char* const kModeNames[] = {"WINDOWED", "BORDERLESS", "EXCLUSIVE"};
 const char* const kModeValues[] = {"windowed", "borderless", "exclusive"};
 const char* const kShapes[] = {"4:3", "16:10", "16:9", "21:9", "32:9"};
+const char* const kPlaceNames[] = {"MIDDLE", "EDGES"};
+const char* const kPlaceValues[] = {"middle", "edges"};
 
 const Option kOptions[] = {
     {"VSYNC", "vsync", "RSX_VSYNC", kSwitchNames, kSwitchValues, 2, 1,
@@ -61,6 +65,8 @@ const Option kOptions[] = {
      [](const char* value) { rsx_d3d12_set_display_mode(value); }},
     {"ASPECT RATIO", "aspect_ratio", "RSX_ASPECT", kShapes, kShapes, 5, 2,
      [](const char* value) { rsx_d3d12_set_aspect(value); }},
+    {"HUD", "hud", "MS_HUD_PLACE", kPlaceNames, kPlaceValues, 2, 0,
+     [](const char* value) { hud_place::choose(value); }},
 };
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 

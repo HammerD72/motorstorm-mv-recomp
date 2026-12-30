@@ -4,9 +4,10 @@ An authored flat layer goes through five functions of the module at five shapes:
 picture; texts, boxes and videos keep their shape in the middle of a wider one; a box over the whole width stays whole;
 the drawings into textures, and a narrower picture, stay as they are. Authored scenes go through the other two, on a
 target that is upright and on one that lies on its side: what lies beside the 16:9 page is not drawn, what crosses its
-edge is drawn whole, and a bar of one colour reaches the edges of the picture with each column drawn once. Each mutant
-changes one line, and the check must fail with it. With a lifted tree the bodies of the seven functions are compared
-with the ones that the module was written for. No game runs.
+edge is drawn whole, and a bar of one colour reaches the edges of the picture with each column drawn once. An authored
+HUD (MS_HUD_PLACE, src/motorstorm/hud_place.h) goes through the last two: its parts stand on the page, or at their edges
+of the picture. Each mutant changes one line, and the check must fail with it. With a lifted tree the bodies of the nine
+functions are compared with the ones that the module was written for. No game runs.
 
 Run: python scripts/check_picture_shape.py [--generated <lifted tree>/ppu]
 """
@@ -73,9 +74,9 @@ MUTANTS = (
     ("return from <= -1.0f && to >= 1.0f;", "return from <= -1.0f || to >= 1.0f;"),
     ("return technique && load(technique + kSamplers) == load(technique + kSamplersEnd);", "return technique != 0;"),
     ("return technique && load(technique + kSamplers) == load(technique + kSamplersEnd);", "return load(technique + kSamplers) == load(technique + kSamplersEnd);"),
-    ("(reach.whole_page() && one_colour(object))", "one_colour(object)"),
+    ("if (!reach.whole_page() || !one_colour(object)) {", "if (!one_colour(object)) {"),
     ("if (part == 1.0f || !object_on_page(object, reach)", "if (!object_on_page(object, reach)"),
-    ("        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;\n", ""),
+    ("        // The game keeps the products of these matrices with the one of the object until another object comes.\n        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;\n", ""),
     ("word_[0] = view_ + (turned ? kViewY : kViewX);", "word_[0] = view_ + kViewX;"),
     ("        for (int i = 0; i < 4; ++i) store(word_[i], before_[i]);\n", ""),
     ("        if (!std::uncaught_exceptions()) set();", "        "),
@@ -98,12 +99,57 @@ MUTANTS = (
     ("        ppu_context c = *context;\n        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(&c);\n        complete_calls(&c);\n", "        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(context);\n        complete_calls(context);\n"),
     ("    if (reach.beside_page()) return;\n", ""),
     ("            store(font + kFontGlyphs, first);   // the next text takes the place of its glyphs\n", ""),
-    ("technique == font + kFontScene && middle() < 1.0f", "middle() < 1.0f"),
-    ("technique == font + kFontScene && middle() < 1.0f", "technique == font + kFontScene"),
+    ("technique == font + kFontScene && part < 1.0f", "part < 1.0f"),
+    ("technique == font + kFontScene && part < 1.0f", "technique == font + kFontScene"),
     ("i < 2 * glyphs", "i < 2"),
     ("(i & 1 ? kGlyphLast : 0)", "0"),
     ("load_float(corner + 4 * axis) * scale", "load_float(corner + 4 * axis)"),
     ("static_cast<std::uint32_t>(context->gpr[8]), reach", "static_cast<std::uint32_t>(context->gpr[4]), reach"),
+    # The parts of the HUD at the edges.
+    ("kLeftGroups = 0x100008", "kLeftGroups = 0x8"),
+    ("kLeftGroups = 0x100008", "kLeftGroups = 0x100000"),
+    ("kRightGroups = 0x200026", "kRightGroups = 0x26"),
+    ("kRightGroups = 0x200026", "kRightGroups = 0x200006"),
+    ("kRightGroups = 0x200026", "kRightGroups = 0x200022"),
+    ("kRightGroups = 0x200026", "kRightGroups = 0x200024"),
+    ("group & kLeftGroups ? -1 : ", "group & kLeftGroups ? 1 : "),
+    ("side && picture < count", "side"),
+    ("                ++picture;\n", ""),
+    ("                ++picture;\n", "                if (side) ++picture;\n"),
+    ("} else if (kind == 1 && side) {", "} else if (side) {"),
+    ("kText * load(entity + kEntityText)", "kText"),
+    ("resource = scene ? load(scene + kSceneResource) : 0;", "resource = load(scene + kSceneResource);"),
+    ("        if (!resource) return;\n", "        if (!scene) return;\n"),
+    ("return component && load(component + kHudScene) == scene_ &&", "return load(component + kHudScene) == scene_ &&"),
+    ("return component && load(component + kHudScene) == scene_ &&", "return component &&"),
+    ("scene_ && load(part.at) == object ?", "scene_ ?"),
+    ("load(part.at + kTextRoom) > kShortString", "true"),
+    ("load(part.at + kTextRoom) > kShortString", "false"),
+    ("void end_of_texts() { texts_.clear(); }", "void end_of_texts() {}"),
+    ("static_cast<float>(side) * (1.0f / part - 1.0f)", "(1.0f / part - 1.0f)"),
+    ("(1.0f / part - 1.0f)", "(1.0f - part)"),
+    ("(1.0f / part - 1.0f) * distance * kHalfPage", "(1.0f / part - 1.0f) * kHalfPage"),
+    ("~AtEdge() { store(place_, before_); }", "~AtEdge() {}"),
+    ("        const PictureAtEdge moved(load(executor + kExecutorSystem), side, part);\n        game_original_scene_object(context);\n        complete_calls(context);\n",
+     "        const PictureAtEdge moved(load(executor + kExecutorSystem), side, part);\n        game_original_scene_object(context);\n"),
+    ("moved_(system + kSystemWorld, side, part)", "moved_(system + kSystemWorld + 4, side, part)"),
+    ("const PictureAtEdge moved(load(executor + kExecutorSystem), side, part);", "const AtEdge moved(object + kObjectWorld, side, part);"),   # too late: the copy is made
+    ("        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;\n        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base",
+     "        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base"),
+    ("if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;", ""),
+    ("if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;", "vm_base[load(system_ + kSystemTechnique) + kTechniqueWorldChanged] = 1;"),
+    ("text_side, part);\n            game_original_scene_text(context);\n            complete_calls(context);\n", "text_side, part);\n            game_original_scene_text(context);\n"),
+    ("if (middle() < 1.0f && hud_place::edges()) hud", "if (middle() < 1.0f) hud"),
+    ("    else hud.clear();\n", ""),
+    ("    game_original_hud_parts(context);\n    complete_calls(context);\n", "    game_original_hud_parts(context);\n"),
+    ("    game_original_hud_text(context);\n    complete_calls(context);\n", "    game_original_hud_text(context);\n"),
+    ("~Line() { text_side = 0; }", "~Line() {}"),
+)
+HEADER = ROOT / "src/motorstorm/hud_place.h"
+HEADER_MUTANTS = (
+    ('!std::strcmp(text, "edges")', 'std::strcmp(text, "middle") != 0'),
+    ("    at_edges = edges;\n", "    at_edges = 1;\n"),
+    ("    if (at_edges < 0) {\n", "    if (false) {\n"),
 )
 
 
@@ -114,9 +160,12 @@ def compiler():
     return name, Path(name).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
 
 
-def build(folder, text, strict=True):
+def build(folder, text, strict=True, header=None):
     name, windows = compiler()
     folder.mkdir()
+    if header:   # this one is found before the one of the source
+        (folder / "motorstorm").mkdir()
+        (folder / "motorstorm/hud_place.h").write_text(header, encoding="utf-8", newline="\n")
     (folder / "ppu_recomp.h").write_text(RECOMP, encoding="utf-8", newline="\n")
     module = folder / "module.cpp"
     module.write_text(text, encoding="utf-8", newline="\n")
@@ -124,10 +173,10 @@ def build(folder, text, strict=True):
     if windows:
         warnings = ["/W4", "/WX"] if strict else ["/w"]
         command = [name, "/nologo", "/std:c++17", "/O1", "/EHsc", *warnings, "/D_CRT_SECURE_NO_WARNINGS", f"/I{folder}",
-                   str(module), str(FIXTURE), f"/Fo{folder}{os.sep}", f"/Fe:{target}"]
+                   f"/I{ROOT / 'src'}", str(module), str(FIXTURE), f"/Fo{folder}{os.sep}", f"/Fe:{target}"]
     else:
         warnings = ["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]
-        command = [name, "-std=c++17", "-O1", *warnings, "-DPICTURE_SHAPE_CHECK", f"-I{folder}", str(module), str(FIXTURE), "-o", str(target)]
+        command = [name, "-std=c++17", "-O1", *warnings, "-DPICTURE_SHAPE_CHECK", f"-I{folder}", f"-I{ROOT / 'src'}", str(module), str(FIXTURE), "-o", str(target)]
     done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
     if done.returncode:
         raise SystemExit(f"build failed\n{done.stdout}{done.stderr}")
@@ -184,7 +233,13 @@ def main():
                 raise SystemExit(f"mutant {number}: {old!r} occurs {text.count(old)} times")
             if passes(build(folder / f"m{number}", text.replace(old, new), strict=False))[0]:
                 raise SystemExit(f"mutant {number} passed: {old!r}")
-        print(f"{len(MUTANTS)} mutants fail")
+        header = HEADER.read_text(encoding="utf-8")
+        for number, (old, new) in enumerate(HEADER_MUTANTS):
+            if header.count(old) != 1:
+                raise SystemExit(f"header mutant {number}: {old!r} occurs {header.count(old)} times")
+            if passes(build(folder / f"h{number}", text, strict=False, header=header.replace(old, new)))[0]:
+                raise SystemExit(f"header mutant {number} passed: {old!r}")
+        print(f"{len(MUTANTS) + len(HEADER_MUTANTS)} mutants fail")
     return 0
 
 
