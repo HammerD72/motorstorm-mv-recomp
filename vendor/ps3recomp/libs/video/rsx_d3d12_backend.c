@@ -1422,6 +1422,8 @@ static struct {
     unsigned frames;      /* that may wait; 0: no reserve */
     HANDLE ready;
     int place;            /* a place is taken, and no frame is in it yet */
+    int held;             /* the next frame has waited for its place */
+    int other_rate;       /* the screen does not run at `refresh`: no reserve until the limit or the screen changes */
     unsigned fps, refresh, interval;   /* the limit, the screen, and the refreshes for each frame; 0: the limit holds the frames */
     ULONGLONG looked;
     rsx_reserve_turns turns;
@@ -1469,13 +1471,17 @@ int rsx_d3d12_frame_place(unsigned fps)
     if (!s_reserve.ready || !s_d3d.vsync || !fps) { s_reserve.interval = 0; return -1; }
     const ULONGLONG now = GetTickCount64();
     if (fps != s_reserve.fps || now - s_reserve.looked >= 1000) {   /* the user can move the window to another screen */
-        const unsigned refresh = window_refresh(), interval = rsx_reserve_interval(refresh, fps);
-        if (fps != s_reserve.fps || refresh != s_reserve.refresh)
+        const unsigned refresh = window_refresh();
+        const int changed = fps != s_reserve.fps || refresh != s_reserve.refresh;
+        if (changed) s_reserve.other_rate = 0;
+        const unsigned interval = s_reserve.other_rate ? 0u : rsx_reserve_interval(refresh, fps);
+        if (changed)
             fprintf(stderr, "[FPSRESERVE] fps=%u refresh=%u interval=%u reserve=%u\n", fps, refresh, interval, interval ? s_reserve.frames : 0u);
         s_reserve.fps = fps; s_reserve.refresh = refresh; s_reserve.interval = interval; s_reserve.looked = now;
     }
     if (!s_reserve.interval) return -1;
     if (!s_reserve.place) s_reserve.place = WaitForSingleObject(s_reserve.ready, 0) == WAIT_OBJECT_0;
+    if (!s_reserve.place) s_reserve.held = 1;
     return s_reserve.place;
 }
 /* Before each Present. A present that no limit held (the boot, a limit without
@@ -1484,12 +1490,21 @@ static void reserve_present(void)
 {
     if (!s_reserve.ready) return;
     if (!s_reserve.place) WaitForSingleObject(s_reserve.ready, 1000);
-    s_reserve.place = 0;
+    const int held = s_reserve.held;
+    s_reserve.place = s_reserve.held = 0;
     if (!s_reserve.interval) return;
     LARGE_INTEGER now, frequency;
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&frequency);
-    rsx_reserve_frame(&s_reserve.turns, (u64)((double)now.QuadPart * 1e9 / (double)frequency.QuadPart), 1000000000ull / s_reserve.fps);
+    const u64 now_ns = (u64)((double)now.QuadPart * 1e9 / (double)frequency.QuadPart);
+    const int late = rsx_reserve_frame(&s_reserve.turns, now_ns, 1000000000ull / s_reserve.fps);
+    const int wrong = rsx_reserve_wrong_rate(&s_reserve.turns, now_ns, s_reserve.frames, held, late);
+    if (wrong) {
+        fprintf(stderr, "[FPSRESERVE] off: the screen shows the frames %s than its %u Hz; the limit holds them\n",
+                wrong > 0 ? "faster" : "slower", s_reserve.refresh);
+        s_reserve.other_rate = 1;
+        s_reserve.interval = 0;
+    }
     if (s_reserve.turns.frames % 1000u == 0) reserve_report();
 }
 static int init_d3d12(u32 width, u32 height)
