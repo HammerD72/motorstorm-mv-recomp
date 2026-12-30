@@ -11,9 +11,11 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 LOADER = ROOT / 'vendor/ps3recomp/runtime/ppu/ppu_loader.cpp'
 MARKER = '/* PRODUCTION_MARK_HOOKS */'
-HOOKS = ('static void ppu_fm_mark_sync(', 'static void ppu_fm_mark_sync_edge(')
+HOOKS = ('static void ppu_fm_mark_sync(', 'static void ppu_fm_mark_sync_edge(',
+         'static unsigned char ppu_fm_page_kind(', 'static void ppu_fm_unmark_sync(')
 INSTALLER = ('    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);\n'
-             '    vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);\n')
+             '    vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);\n'
+             '    vm_read_sync_set_unmark_hook(ppu_fm_unmark_sync);\n')
 
 def function(text, signature):
     """One production function, from its signature to its closing brace at column 0."""
@@ -23,10 +25,11 @@ def function(text, signature):
 
 def mark_hooks():
     """The lean gate (PPU_FM4) routes a read of a marked range by the page byte, not by the
-    marks: ppu_fm_mark_sync sets that byte, and ppu_fm_arm installs the hook. The fixture
-    compiles these two production functions and installs them as ppu_fm_arm does."""
+    marks: ppu_fm_mark_sync sets that byte, ppu_fm_unmark_sync gives it back when the marks
+    end, and ppu_fm_arm installs the hooks. The fixture compiles these production functions
+    and installs them as ppu_fm_arm does."""
     loader = LOADER.read_text(encoding='utf-8')
-    assert loader.count('#if PPU_FM4\n' + INSTALLER + '#endif\n') == 1, 'ppu_fm_arm installs both hooks of the read sync'
+    assert loader.count('#if PPU_FM4\n' + INSTALLER + '#endif\n') == 1, 'ppu_fm_arm installs the three hooks of the read sync'
     return '#if PPU_FM4\n' + '\n'.join(function(loader, signature) for signature in HOOKS) + '#endif\n'
 
 def main():
@@ -57,7 +60,8 @@ def main():
               ROOT / 'vendor/ps3recomp/libs/video/rsx_surface_readback.h']
     result = dict(source_hashes={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
                   build_returncode=build.returncode, game_inputs=False,
-                  production_functions=['ppu_fm_read8/16/32/64', 'ppu_fm_mark_sync/ppu_fm_mark_sync_edge', 'vm_cpu_read_sync', 'rsx_surface_readback_rows'],
+                  production_functions=['ppu_fm_read8/16/32/64', 'ppu_fm_mark_sync/ppu_fm_mark_sync_edge/ppu_fm_unmark_sync',
+                                        'vm_cpu_read_sync', 'vm_read_sync_unmark_range', 'rsx_surface_readback_rows'],
                   authored_device_bytes=True)
     if build.returncode != 0:
         print((out / 'build.log').read_text(encoding='utf-8', errors='replace'))

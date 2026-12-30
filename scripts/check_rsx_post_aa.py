@@ -23,6 +23,7 @@ MUTANTS = {
     'the pipeline of the draw is lost': (INC, 'if (passes) s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, graphics);', '(void)graphics;'),
     'the size of the title': (INC, 'const u32 w = off_rt_host_w(r), h = off_rt_host_h(r);', 'const u32 w = r->w, h = r->h;'),
     'the views of a target that is gone': (INC, 'if (s_post_aa[i].src == target) s_post_aa[i].src = NULL;', '(void)target;'),
+    'a target goes without a word': (BACKEND, '    post_aa_forget(r->res);\n', ''),
     'on for every value': (INC, "if (!text || !*text || !strcmp(text, \"0\")) return 0;", ''),
     'one table for the display and another pass': (BACKEND, '    if (srv_draw_smooths(a) != srv_draw_smooths(b)) return 0;\n', ''),
     'a shared table without the pass': (BACKEND, '                    dr->aa_mask = _pdr->aa_mask;\n', ''),

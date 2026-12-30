@@ -44,9 +44,9 @@ static void build(void)
     g_dot = mesh(s, 6);
 }
 static void picture(u32 scene) { target(T_PICTURE, 180, 320, 8, 0, 720, 0); depth(0, 0); draw(scene, 6 + BLADES * 3, FP_COL); }
-static void show(void) { target(0, DW, DH, 8, 0, 1280, 0); depth(0, 0); texture(T_PICTURE, 180, 320, 0xA5, 720, 1); draw(g_turn, 6, FP_TEX); }
-static void other(void) { target(T_OTHER, 200, 120, 8, 0, 800, 0); texture(T_PICTURE, 180, 320, 0xA5, 720, 0); draw(g_quad, 6, FP_TEX); }
-static void hud(void) { target(0, DW, DH, 8, 0, 1280, 0); texture(T_HUD, 32, 32, 0xA5, 128, 0); draw(g_dot, 6, FP_TEX); }
+static void show(void) { target(0, DW, DH, 8, 0, 1280, 0); depth(0, 0); texture(T_PICTURE, 180, 320, 0xA5, 720, 1, 0); draw(g_turn, 6, FP_TEX); }
+static void other(void) { target(T_OTHER, 200, 120, 8, 0, 800, 0); texture(T_PICTURE, 180, 320, 0xA5, 720, 0, 0); draw(g_quad, 6, FP_TEX); }
+static void hud(void) { target(0, DW, DH, 8, 0, 1280, 0); texture(T_HUD, 32, 32, 0xA5, 128, 0, 0); draw(g_dot, 6, FP_TEX); }
 
 static const u8* at(const Pic* p, u32 x, u32 y) { return p->px + (size_t)y * p->pitch + (size_t)x * p->bpp; }
 /* The share of white of the pixel (x, y) of the picture: 16 x 16 points. */
@@ -118,7 +118,7 @@ int main(int argc, char** argv)
     /* The first batch: draws with the same textures share one table (later batches have small viewports, which
      * turns that off). Another pass reads the picture as it was drawn, and a clear between two reads counts as a change. */
     u64 before = s_post_aa_passes;
-    picture(g_scene2); other(); show(); target(T_PICTURE, 180, 320, 8, 0, 720, 0); clear(0xFF404040u); show(); bench_present();
+    picture(g_scene2); other(); show(); target(T_PICTURE, 180, 320, 8, 0, 720, 0); clear(0xFF404040u, 0xFFFFFF00u, 0xF3u); show(); bench_present();
     {
         const Pic back = grab_back(), oth = grab_rt(T_OTHER);
         if (at(&back, 200, 100)[0] != 0x40) FAIL("a clear between two reads: %d on the display", at(&back, 200, 100)[0]);

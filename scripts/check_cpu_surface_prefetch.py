@@ -127,7 +127,7 @@ def main():
         c = folder / "check.c"
         c.write_text(fixture.replace("/* PRODUCTION */", text), encoding="utf-8")
         exe = folder / exe_name()
-        inc = "vendor/ps3recomp/libs/video"
+        inc, api = "vendor/ps3recomp/libs/video", "vendor/ps3recomp/include"
         if Path(compiler).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
             cmd = [
                 compiler,
@@ -136,6 +136,7 @@ def main():
                 "/UNDEBUG",
                 "/std:c11",
                 "/I" + str(ROOT / inc),
+                "/I" + str(ROOT / api),
                 str(c),
                 "/Fo" + str(folder) + os.sep,
                 "/Fe" + str(exe),
@@ -151,6 +152,7 @@ def main():
                 "-Wno-unused-function",
                 "-Wno-unused-parameter",
                 "-I" + str(ROOT / inc),
+                "-I" + str(ROOT / api),
                 str(c),
                 "-o",
                 str(exe),

@@ -218,7 +218,7 @@ static ID3D12Resource* post_aa_res(int rt)
     e->taken = 1;
     return e->res;
 }
-/* off_rt_get releases a target: the views of its copy name it. */
+/* off_rt_drop releases a target: the views of its copy name it. */
 static void post_aa_forget(const ID3D12Resource* target)
 {
     for (unsigned i = 0; i < POST_AA_CAPACITY; i++)
