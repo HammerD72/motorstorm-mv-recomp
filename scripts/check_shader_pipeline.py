@@ -173,11 +173,12 @@ def main():
  cases={'off':0,'selection':1,'worker':2,'draw':1,'late':1,'verify':0,'equal':0,
         'released':1,'locked':1,'held':1,'verify-disk':0,'off-vs':0,'on-vs':1,'off-locked':0,
         'cold-disk':0,'cold-memory':0,'cold-prefetch':0,'cold-empty':0,'sentinel':1,
-        'stale-code':0,'stale-text':0,'stale-mask':0,'verify-fail':0,'verify-missing':0,'verify-empty':0,'verify-memory-fail':0}
+        'stale-code':0,'stale-text':0,'stale-mask':0,'verify-fail':0,'verify-missing':0,'verify-empty':0,'verify-memory-fail':0,
+        'ready':2,'ready-refused':2}
  stale=('stale-code','stale-text','stale-mask')
  failed=('verify-fail','verify-missing','verify-empty','verify-memory-fail')
  mismatched={'verify','verify-disk','cold-disk','cold-memory','cold-prefetch'}
- rejected={'worker','draw','late','released','locked','held','off-vs','on-vs','off-locked'}
+ rejected={'worker','draw','late','released','locked','held','off-vs','on-vs','off-locked','ready-refused'}
  for mode,submits in cases.items():
   q=run([exe,out/('draw-cache-'+mode),mode])
   reports=[line for line in q.stderr.splitlines() if line.startswith('[FPTEXT] programs=')]
@@ -199,8 +200,9 @@ def main():
   ('keep-rejected','worker','rsx_shader_pso_recovery.h','fp_text_reject(key->source,key->bytes);','','same(fresh_code,s_fp_text.entries'),
   ('forget-lock','locked','rsx_shader_disk_cache.h','else memcpy(c->blocked[c->blocked_count++],digest,32);','else (void)0;',
    '!s_shader_prepare.cached && worker_compiles==1'),
-  ('unblock-failed-store','held','rsx_shader_disk_cache.h','else if(c->blocked_count)rsx_disk_unblock(c,digest);',
-   'if(c->blocked_count)rsx_disk_unblock(c,digest);','!rsx_shader_disk_load(&s_shader_disk,&key,&disk,&length)'),
+  ('unblock-failed-store','held','rsx_shader_disk_cache.h',
+   'else{\n            rsx_shader_disk_image_drop(c,digest);\n            if(c->blocked_count)rsx_disk_unblock(c,digest);\n        }',
+   'else rsx_shader_disk_image_drop(c,digest);\n        if(c->blocked_count)rsx_disk_unblock(c,digest);','!rsx_shader_disk_load(&s_shader_disk,&key,&disk,&length)'),
   ('read-overflow','held','rsx_shader_disk_cache.h','if(c->blocked_count==RSX_SHADER_DISK_BLOCKS)c->stop_reads=1;',
    'if(c->blocked_count==RSX_SHADER_DISK_BLOCKS)c->stop_reads=0;','!rsx_shader_disk_load(&s_shader_disk,&key,&bytes,&n)'),
   ('skip-repair',('verify','verify-disk'),None,'shader_reject_fp(&verify);\n                shader_store_fresh_fp(&verify,pb);','',
@@ -247,7 +249,14 @@ def main():
   ('mask-auto','sentinel','rsx_fp_text_store.h','ctrl==RSX_FP_CTRL_AUTO ? ctrl : ctrl&0x4Eu','ctrl&0x4Eu',
    'same(expected,ps->pShaderBytecode'),
   ('merge-auto-jobs','sentinel','rsx_shader_prepare_backend.h','fp_text_mode()?rsx_fp_text_control(ctrl):(ctrl&0x4Eu)',
-   'ctrl&0x4Eu','rsx_shader_prepare_fragment(code,bytes,draw_control,0,NULL)'))
+   'ctrl&0x4Eu','rsx_shader_prepare_fragment(code,bytes,draw_control,0,NULL)'),
+  # A pipeline of an earlier session (RSX_PIPELINE_PRELOAD).
+  ('pass-by-ready',('ready','ready-refused'),None,'if (pipeline_store_recipe(&pd, &recipe) && (pso = pipeline_store_take(&recipe)) != NULL)','if (0)',
+   's_pipelines.taken==1'),
+  ('submit-ready','ready',None,'(pso = pipeline_store_take(&recipe)) != NULL) hr = S_OK;',
+   '(pso = pipeline_store_take(&recipe)) != NULL) { hr = S_OK; if (submit_kept) s_fp_text_submits++; }','s_fp_text_submits==1 && owner_compiles==refused'),
+  ('keep-refused','ready-refused',None,'if (SUCCEEDED(hr) && pso && pipeline_store_recipe(&pd, &recipe)) pipeline_store_keep(',
+   'if (SUCCEEDED(hr) && pso) pipeline_store_keep(','kept_recipe(refused?fresh_code:disk_code)'))
  rejected_draws=0
  rejected_modes=0
  for name,modes,header,needle,replacement,failure in faults:
