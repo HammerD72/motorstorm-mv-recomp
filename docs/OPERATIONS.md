@@ -454,6 +454,31 @@ wall gives a much lower load than one that drives in the pack.
   develops in its own way. Compare several runs of each arm.
 - The build needs the native frame time, which is on by default.
 
+### Steering of the AI by the time of the race
+
+`python scripts/run.py --ai-steer-time 1` (`MS_AI_STEER_TIME=1`, off by default)
+uses the last race step for AI steering. The launcher requires a `--frame-time`
+build with all three AI steering bindings.
+
+Three numbers of their steering count per call. `FuzzyDriver_GetAction` (`0x72A20`)
+steers by the error, by its change since the last call and by the change of that
+change. `DRIVER::GetAvoidanceForces` (`0x8265C`) adds the avoidance to the distance to
+the line in each call, and `DRIVER::Update` (`0x85EEC`) keeps 0.994 of that distance.
+At 60 FPS the drivers steer with half of the damping and dodge twice as fast. The
+wrappers in `src/motorstorm/ai_steering.cpp` give the controller the error and the
+change of one frame of the console ago, and the two others the time of the last step
+of T1.
+
+The game still makes every AI call. Each steering call counts at most one
+console frame (1/30 s at normal speed). Shorter steps count in proportion.
+Longer steps do not make up the lost time. At a steady 15 FPS with one call
+per frame, steering still advances only 15 steps per second.
+
+`scripts/check_ai_steering.py` lets three authored drivers find their line, dodge for a
+second and come back at 15, 20, 30, 60, 175 and 1500 FPS and at uneven frame times. At
+60 and 175 FPS they stay within 5 cm of the way at 30 FPS. Without the switch they are
+up to 1.6 m and 5.9 m away.
+
 ### Native frame time
 
 Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
@@ -1071,6 +1096,42 @@ values on one axis, not distances measured in a race.
 20, 30, 60 and 175 FPS and at uneven frame times, and compares the camera with the
 console.
 
+### Log of the race camera
+
+`python scripts/run.py --camera-log 1` (`MS_CAMERA_LOG=1`, off by default) writes one
+line to `native.err` for each picture of a race:
+
+```
+[camera] n=412 view=vehicle id=00F0C102 us=8123456 t1=8021 p=x,y,z v=x,y,z c=x,y,z f=x,y,z
+```
+
+| Field | Value |
+|---|---|
+| `n` | number of the camera update since the start of the game; an update without a vehicle counts and has no line |
+| `view` | `vehicle` (`UpdateCameraVehicle`, `0x216F1C`) or `fixed` (`UpdateFixedCamera`, `0x20E808`: the view from the vehicle) |
+| `id` | id of the vehicle in `GameVehicleSystem` |
+| `us` | clock of the host since the first line, in microseconds |
+| `t1` | step of the race (T1) for this picture, in microseconds; 0 in a pause |
+| `p`, `v` | place and speed of the body of the vehicle |
+| `c`, `f` | place and direction of the camera (`g_pCamera`) |
+
+The log needs a `--frame-time` build. It works with and without `--camera-follow-time 1`
+and reads guest memory only. It writes about 30 KB per second at 150 FPS: do not use it in
+a speed test.
+
+`python scripts/analysis/camera_report.py <native.err>...` measures how steadily the camera
+follows. It prints for each view the step, the distance to the vehicle, `jump` and `follow`:
+
+- `jump`: the vehicle jumps in the view. It is the change of the way from the camera to the
+  vehicle between two updates, less the mean of that change before and after it (root mean
+  square, in millimetres).
+- `follow`: what the vehicle moves in the view for each metre of extra way in an uneven step.
+  0: the camera takes the time of the race. 1: the camera takes the same step each time.
+
+A longer step holds a larger jump, so compare rides at about the same frame rate. `--speed`
+sets the least speed (12 m/s), `--window FROM TO` a part of the ride in seconds, and `--json`
+writes the numbers for a script. `scripts/check_camera_log.py` checks the lines and the report.
+
 ### Native vehicle batch verify
 
 `--vehicle-batch {0,verify}` enables shadow verification of standalone host
@@ -1570,6 +1631,15 @@ first skip or upload, then at each 4096th batch. Game-free coverage:
 copies when no recorded surface write waits for submission. The default uses
 the renderer queue. Game-free coverage:
 [check_cpu_surface_fast_read.py](../scripts/check_cpu_surface_fast_read.py).
+
+A guest store to a render target lands the pending GPU bytes of that target
+first, then the store. The game reuses the memory of a race target for other
+data. Before this rule, the first later read of that memory wrote the whole old
+target over the new data. PPU scalar stores and file reads follow the rule. Vector stores (`stvx`),
+`dcbz`, SPU DMA puts and writes of host code through a pointer do not.
+`RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off, for a comparison only. The
+first 8 stores that needed a copy print `[CPUSURFACE_WRITE]`. The check above
+covers the rule too.
 
 `--eager-surface-submit 0|1` (default `0`) sets `RSX_CPU_SURFACE_EAGER` to
 MotorStorm's 64x64 HDR exposure target (`02A30480`). The main thread reads it

@@ -27,8 +27,13 @@ Compiles the vendored runtime/memory/vm_watch.c and drives it:
   compared page and at each 1024th compared page, and once more at the end of
   the process with the count of the last line of the fixture (a ride that is
   measured ends with a terminate, so the end line alone proves nothing);
-- without the switch nothing changes: every write after a watch faults.
+- without the switch nothing changes: every write after a watch faults;
+- faults that are far apart in time do not add up to a hot page.
 Mutants of the source must fail.
+
+The watch counts faults in windows of about two seconds and ends a comparison
+after a time. Here its clock stands still and the test moves it, so a slow host
+cannot end a window or a comparison in the middle of a test.
 
 No GPU, no game data, no performance claim. Run: python scripts/check_vm_watch_compare.py
 """
@@ -66,6 +71,7 @@ static uint64_t now_ms(void)
 #endif
 }
 uint8_t* vm_base;
+uint32_t test_ms = 5000000u;                          /* the clock of the watch */
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 static uint32_t PG;                                   /* host page */
@@ -125,7 +131,7 @@ int main(void)
     const uint64_t other = vm_watch(a + 0xB00u, 0x80);
     CHECK(vm_clean_since(a + 0xB00u, 0x80, other));
     put(a + 0xB10u, (uint8_t)(vm_base[a + 0xB10u] ^ 1));
-    nap(CMP_KEEP_MS + 150u);
+    test_ms += CMP_KEEP_MS + 1u;
     CHECK(!vm_clean_since(lo, len, e));               /* back to the watch */
     e = vm_watch(lo, len);
     /* Another reader's bytes changed during the comparison. The new
@@ -227,6 +233,13 @@ int main(void)
     vm_preserve_end(s);
     CHECK(!vm_clean_since(d, 0x100, e));
 
+    /* Seven faults, then six seconds of rest, again and again: never a hot page. */
+    const uint32_t r = 0x500000u; memset(vm_base + r, 7, PG);
+    const uint64_t before = compared();
+    f = faults();
+    for (int k = 0; k < 4; k++) { frames(r, 0x100, r + 0x800, 7); test_ms += 6000u; }
+    CHECK(compared() == before && faults() == f + 28);
+
     /* More hot pages than copies: the rest keep the normal watch. */
     enum { MANY = 1200 };
     const uint32_t m = 0x800000u; static uint64_t me[MANY];
@@ -298,6 +311,7 @@ MUTANTS = {
     'writes during the comparison are forgotten at its end': (
         'if (s_cmp_at[p]) __atomic_store_n(&s_epoch[p], BUMP(), __ATOMIC_RELEASE);', ''),
     'the time in the comparison has no end': ('now_ms() - s_cmp_born[slot] > CMP_KEEP_MS', '0'),
+    'faults of any time add up': ('(old >> 8) == window ? old & 255u : 0;', 'old & 255u;'),
     'the full copy table is not said': (
         'if (full) fprintf(stderr, "[vm-watch] compared page table full:', 'if (0 && full) fprintf(stderr, "[vm-watch] compared page table full:'),
     'the count line waits for the end of the process': (
@@ -340,8 +354,17 @@ def mutant(name, source):
     return text
 
 
+def own_clock(source):
+    '''The source with the clock of the test: now_ms() returns test_ms.'''
+    head = 'static uint32_t now_ms(void)\n{\n'
+    if source.count(head) != 1:
+        raise SystemExit('FAIL the clock of the watch is not where the check looks for it')
+    start = source.index(head) + len(head)
+    return source[:start] + '    extern uint32_t test_ms;\n    return test_ms;\n' + source[source.index('}\n', start):]
+
+
 def main():
-    source = (base.MEMORY / 'vm_watch.c').read_text(encoding='utf-8')
+    source = own_clock((base.MEMORY / 'vm_watch.c').read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory(prefix='vm-watch-compare-', ignore_cleanup_errors=True) as tmp:
         cc = base.compiler()
         # The production source runs first: an old version of the source is refused by its
