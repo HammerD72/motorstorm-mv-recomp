@@ -67,7 +67,7 @@ def main():
             if args.verbose:
                 print(value, *notes, sep='\n  ')
             assert not failure, f'RSX_POST_AA={value}:\n{failure}'
-            assert (value == 'smaa') == any('must be 0 or fxaa' in line for line in notes), (value, notes)
+            assert (value == 'smaa') == any('must be 0, none, fxaa or fxaa-only' in line for line in notes), (value, notes)
         count = 0
         if not args.no_mutants:
             def one(item):

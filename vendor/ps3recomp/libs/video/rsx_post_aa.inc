@@ -1,6 +1,10 @@
 /* RSX_POST_AA=fxaa: smooth the edges of the picture on its way to the display.
  * Included by rsx_d3d12_backend.c after the offscreen targets.
  *
+ * The title has a smoothing of its own: it draws the scene with two samples a
+ * pixel. RSX_POST_AA=none leaves it out (rsx_res_scale_single), and fxaa-only
+ * has this pass in its place. 0 is the title as it is.
+ *
  * A title draws its scene to an offscreen target, copies the finished picture
  * from a target of the size of the display to the display buffer, and draws its
  * HUD over it. With the switch, a draw to the display buffer that reads such a
@@ -81,30 +85,35 @@ static int s_post_aa_broken;
 static u64 s_post_aa_passes;
 
 /* -1: not read yet. The host can change it while the title runs. */
+enum { POST_AA_FXAA = 1, POST_AA_SINGLE = 2 };
 static volatile LONG s_post_aa_switch = -1;
 static int post_aa_parse(const char* text)
 {
     if (!text || !*text || !strcmp(text, "0")) return 0;
-    if (!strcmp(text, "fxaa")) return 1;
+    if (!strcmp(text, "fxaa")) return POST_AA_FXAA;
+    if (!strcmp(text, "none")) return POST_AA_SINGLE;
+    if (!strcmp(text, "fxaa-only")) return POST_AA_FXAA | POST_AA_SINGLE;
     return -1;
 }
 int rsx_d3d12_set_post_aa(const char* text)
 {
-    const int on = post_aa_parse(text);
-    if (on < 0) return -1;
-    InterlockedExchange(&s_post_aa_switch, on);
+    const int choice = post_aa_parse(text);
+    if (choice < 0) return -1;
+    InterlockedExchange(&s_post_aa_switch, choice);
     return 0;
 }
-static int post_aa_on(void)
+static int post_aa_choice(void)
 {
     if (s_post_aa_switch < 0) {
         const char* text = rsx_env_once("RSX_POST_AA");
-        const int on = post_aa_parse(text);
-        if (on < 0) fprintf(stderr, "[POSTAA] RSX_POST_AA must be 0 or fxaa, got '%s'; it is off\n", text);
-        InterlockedExchange(&s_post_aa_switch, on > 0);
+        const int choice = post_aa_parse(text);
+        if (choice < 0) fprintf(stderr, "[POSTAA] RSX_POST_AA must be 0, none, fxaa or fxaa-only, got '%s'; it is off\n", text);
+        InterlockedCompareExchange(&s_post_aa_switch, choice > 0 ? choice : 0, -1);
     }
-    return s_post_aa_switch > 0;
+    return (int)s_post_aa_switch;
 }
+static int post_aa_on(void) { return (post_aa_choice() & POST_AA_FXAA) != 0; }
+static int post_aa_single(void) { return (post_aa_choice() & POST_AA_SINGLE) != 0; }
 
 static D3D12_CPU_DESCRIPTOR_HANDLE post_aa_view(unsigned entry, unsigned view)
 {

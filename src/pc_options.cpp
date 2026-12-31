@@ -38,8 +38,9 @@ const char* const kLinesNames[] = {"720", "1080", "1440", "2160"};
 const char* const kLinesValues[] = {"1", "1.5", "2", "3"};
 const char* const kShadowNames[] = {"NORMAL", "HIGH", "ULTRA"};
 const char* const kShadowValues[] = {"1", "2", "4"};
-const char* const kEdgeNames[] = {"OFF", "FXAA"};
-const char* const kEdgeValues[] = {"0", "fxaa"};
+// MSAA: the two samples a pixel of the game itself. The words 0 and fxaa keep their meaning in older files.
+const char* const kEdgeNames[] = {"NONE", "MSAA", "MSAA + FXAA", "FXAA"};
+const char* const kEdgeValues[] = {"none", "0", "fxaa", "fxaa-only"};
 const char* const kModeNames[] = {"WINDOWED", "BORDERLESS", "EXCLUSIVE"};
 const char* const kModeValues[] = {"windowed", "borderless", "exclusive"};
 const char* const kShapes[] = {"4:3", "16:10", "16:9", "21:9", "32:9"};
@@ -53,7 +54,7 @@ const Option kOptions[] = {
      [](const char* value) { rsx_d3d12_set_res_scale(value); }},
     {"SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
      [](const char* value) { rsx_d3d12_set_shadow_scale(value); }},
-    {"ANTI-ALIASING", "anti_aliasing", "RSX_POST_AA", kEdgeNames, kEdgeValues, 2, 0,
+    {"ANTI-ALIASING", "anti_aliasing", "RSX_POST_AA", kEdgeNames, kEdgeValues, 4, 0,
      [](const char* value) { rsx_d3d12_set_post_aa(value); }},
     {"DISPLAY MODE", "display_mode", "RSX_DISPLAY_MODE", kModeNames, kModeValues, 3, 0,
      [](const char* value) { rsx_d3d12_set_display_mode(value); }},
