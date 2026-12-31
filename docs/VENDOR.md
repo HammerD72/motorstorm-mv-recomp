@@ -6828,6 +6828,10 @@ and frames of four batches: 40 targets are made once. The old rule makes 40 in
 every frame. A pool of 16 MiB tests the limit, and a device with room for a set number
 of targets tests the way back from a full memory. It rejects 32 mutants.
 
+The fork `robbe1912/ps3recomp` carries the file on branch `review/pr584-rt-pool`,
+commit [`aeba8e1bcd53`](https://github.com/robbe1912/ps3recomp/commit/aeba8e1bcd53f651feaf2e514065315258d8aa6c)
+(parent `4bb5be08` of `combined`), blob `a3077f0eb1cdb46b428f7d429a4e78886531cb9a`.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
