@@ -71,6 +71,7 @@ void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
+int sysmem_alias_own(uint32_t addr, uint32_t size) { return addr == 0x58000000u && size == 0x200000u; }
 void ps3_thread_setname(uintptr_t thread, const char* name) { (void)thread; (void)name; }
 uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size) { (void)key; (void)size; return 0; }
 
