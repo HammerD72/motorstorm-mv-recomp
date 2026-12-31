@@ -3787,6 +3787,20 @@ static void rsx_polygon_depth_bias(u64 key, D3D12_RASTERIZER_DESC* rd)
     else rd->DepthBias = (INT)(value + (value < 0 ? -0.5 : 0.5));
     rd->DepthBiasClamp = 0.0f;
 }
+/* The offset of a draw into a shadow map of another size (RSX_SHADOW_SCALE). The
+ * factor counts the change of depth from one pixel of the map to the next, and
+ * that is smaller in a larger map. The program that reads the map keeps its
+ * distances, which are fractions of the map, so the offset has to stay too. */
+static u64 dr_shadow_offset_key(const D3D12DrawRecord* dr, u64 key)
+{
+    if (!key || s_d3d.shadow_scale.num == s_d3d.shadow_scale.den || !dr_shadow_map(dr)) return key;
+    u32 bits = (u32)(key >> 32);
+    float factor;
+    memcpy(&factor, &bits, sizeof factor);
+    factor *= rsx_res_scale_factor(dr_scale(dr).x);
+    memcpy(&bits, &factor, sizeof bits);
+    return ((u64)bits << 32) | (u32)key;
+}
 
 static u32 rsx_blend_key(const rsx_state* st, int enable)
 {
@@ -4261,6 +4275,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     s_pso_sampler_mask = 0;
     s_pso_last_pso = NULL;
     s_pso_resolved = 0;
+    bias_key = dr_shadow_offset_key(dr, bias_key);
     u32 alias_mask = 0, alias_remap[16] = {0};
     for (unsigned u = 0; u < sizeof dr->tex / sizeof dr->tex[0]; ++u) {
         int rt = dr->tex_rt[u];
