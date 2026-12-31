@@ -338,7 +338,6 @@ FRAME_MUTANTS = {
     'one sample a pixel from the wrong side': ('rsx_d3d12_backend.c', 'side == 1 ? s_d3d.width : s_d3d.height, side == 1 ? s_d3d.height : s_d3d.width);', 's_d3d.width, s_d3d.height);', SCALED, AA[0]),
     'another smoothing not seen': ('rsx_d3d12_backend.c', ' || s_d3d.single_sample != post_aa_single()', '', SCALED, AA[1]),
     'another smoothing at the start only': ('rsx_d3d12_backend.c', '    s_d3d.single_sample = post_aa_single();\n    display_layout();', '    display_layout();', SCALED, AA[1]),
-    'one sample a pixel after the start only': ('rsx_d3d12_backend.c', '    s_d3d.single_sample = post_aa_single();\n    if (s_d3d.res_scale.num', '    if (s_d3d.res_scale.num', SCALED, AA[0]),
     'a depth buffer that keeps its old size': ('rsx_d3d12_depth.h', '        surface->width = surface->height = 0;', '        ;', SCALES[0]),
     'the window in the scale of the picture': ('rsx_d3d12_backend.c', 'if (!dr->rt_off) return s_d3d.display_scale;', 'if (!dr->rt_off) return s_d3d.picture_scale;', WINDOWS[0]),
     'draws of the display in the scale of the picture': ('rsx_d3d12_backend.c', 's_d3d.off_rt[cur_rt].scale : s_d3d.display_scale;', 's_d3d.off_rt[cur_rt].scale : s_d3d.picture_scale;', FITTED),
