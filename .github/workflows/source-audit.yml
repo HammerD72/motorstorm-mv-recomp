@@ -330,6 +330,8 @@ jobs:
         run: python scripts/check_rsx_surface_layout.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
+      - name: Freed memory is used again
+        run: python scripts/check_memory_addresses.py
       - name: Container allocation ABI and accounting
         run: python scripts/check_memory_container.py
       - name: Actual SPURS guest-field contract
@@ -852,6 +854,8 @@ jobs:
         run: python scripts/check_texture_capture.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
+      - name: Freed memory is used again
+        run: python scripts/check_memory_addresses.py
       - name: Container allocation ABI and accounting
         run: python scripts/check_memory_container.py
       - name: Contended lwmutex trylock answers EBUSY
