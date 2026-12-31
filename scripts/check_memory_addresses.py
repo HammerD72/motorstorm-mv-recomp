@@ -8,11 +8,13 @@ No game file is read.
 
 Run: python scripts/check_memory_addresses.py
 """
+import functools
 import os
-from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SYSCALLS = ROOT / "vendor/ps3recomp/runtime/syscalls"
@@ -31,19 +33,28 @@ BROKEN = (
 )
 
 
+@functools.cache
+def compiler_environment():
+    """The environment of the build: on Windows it names the compiler (MV_CLANG)."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from project import build_environment
+    return build_environment()
+
+
 def build(folder, text):
     folder.mkdir()
     (folder / "memory.c").write_text(text, encoding="utf-8")
     target = folder / "addresses.exe"
     inputs = [str(FIXTURES / "memory_addresses.c"), "memory.c", str(SYSCALLS / "spu_ea_alias.c"), str(FIXTURES / "ppu_fm_window_off.c")]
-    name = os.environ.get("MV_CLANG") if os.name == "nt" else shutil.which(os.environ.get("CC", "cc"))
+    environment = compiler_environment()
+    name = environment.get("MV_CLANG") if os.name == "nt" else shutil.which(environment.get("CC", "cc"))
     if not name:
         raise SystemExit("no C compiler: set MV_CLANG or CC")
     if os.name == "nt":
         command = [name, "/nologo", "/TC", "/W3", "/O1", "/D_CRT_SECURE_NO_WARNINGS", f"/I{SYSCALLS}", *inputs, f"/Fe{target}"]
     else:
         command = [name, "-std=gnu17", "-O1", "-pthread", f"-I{SYSCALLS}", "-o", str(target), *inputs]
-    built = subprocess.run(command, cwd=folder, capture_output=True, text=True, errors="replace")
+    built = subprocess.run(command, cwd=folder, env=environment, capture_output=True, text=True, errors="replace")
     if built.returncode:
         raise SystemExit(f"build failed\n{built.stdout}{built.stderr}")
     return target
