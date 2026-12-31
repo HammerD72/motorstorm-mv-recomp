@@ -21,6 +21,7 @@
 void game_original_trial_pause(ppu_context*);     // TimeAttack::osdPauseRender(RenderCallbackInfo&)
 void game_original_trial_ghosts(ppu_context*);    // TimeAttack::osdStartLineRender(RenderCallbackInfo&)
 void game_original_draw_bitmap(ppu_context*);     // EVO_GUI::DrawBitmap(const Rectangle&, int, const Colour&)
+void func_0047C518(ppu_context*);                  // GUIAudio::PlaySound(GUISound)
 void func_008DD388(ppu_context*);                 // EVO_GUI::DrawFilledRectangle(const Rectangle&, const Colour&)
 
 namespace {
@@ -93,6 +94,28 @@ private:
 
 bool in_menu;   // the mode draws its pause menu
 
+// The mode reads the buttons of its pause menu and of its ghost list while it draws them, and it does so without a sound.
+// These are the sounds of the regular pause menu, for a cursor that moves and for a choice.
+constexpr std::uint32_t kGuiAudio = 0x10138D10;                                     // g_pGUIAudio
+constexpr std::uint32_t kPressed = 0x14, kCrossButton = 0x10, kSquareButton = 0x20;             // the mode: the buttons that went down
+constexpr std::uint32_t kMenuCursor = 0x10139F1C, kListColumn = 0x1013A004, kListRow = 0x1013A000;
+enum Sound { kSoundMove = 0, kSoundAccept = 1 };
+class Sounds {
+public:
+    Sounds(const ppu_context* context, std::uint32_t mode, std::uint32_t choices)
+        : context_(context), chose_((load(mode + kPressed) & choices) != 0), menu_(load(kMenuCursor)), column_(load(kListColumn)), row_(load(kListRow)) {}
+    void play() const {
+        const bool moved = menu_ != load(kMenuCursor) || column_ != load(kListColumn) || row_ != load(kListRow);
+        const std::uint32_t audio = load(kGuiAudio);
+        if (audio && (chose_ || moved)) guest::call(context_, func_0047C518, {audio, chose_ ? kSoundAccept : kSoundMove});
+    }
+
+private:
+    const ppu_context* context_;
+    bool chose_;
+    std::uint32_t menu_, column_, row_;
+};
+
 void with_numbers(ppu_context* context, void (*original)(ppu_context*)) {
     if (!wreckreation::enabled()) {
         original(context);
@@ -126,14 +149,18 @@ void motorstorm_trial_pause(ppu_context* context) {
     const std::uint32_t mode = static_cast<std::uint32_t>(context->gpr[3]);
     const Covered covered(mode);
     if (vm_base[mode + kGhostList]) {
+        const Sounds sounds(context, mode, kCrossButton | kSquareButton);
         with_numbers(context, game_original_trial_pause);
+        sounds.play();
         return;
     }
+    const Sounds sounds(context, mode, kCrossButton);
     struct Menu {
         Menu() { in_menu = true; trial_brushes::begin(); }
         ~Menu() { in_menu = false; trial_brushes::end(); }
     } const menu;
     with_numbers(context, game_original_trial_pause);
+    if (!trial_brushes::lines.empty()) sounds.play();   // without lines there is no menu, and the buttons drive
 }
 void motorstorm_trial_ghosts(ppu_context* context) {
     const hud_place::FlatAtEdges middle(false);
