@@ -18,6 +18,7 @@
 // player's class. So the other ghosts without a lap do not come at all (their places show the
 // ghost of the player's class, because the game looks at all seven), and that one stays hidden
 // until it has a lap.
+#include "ghost_effects.h"
 #include "ghost_volumes.h"
 #include "guest_call.h"
 #include "wreckreation_menu.h"
@@ -41,6 +42,11 @@ void game_original_engine_sound(ppu_context*);         // VehicleAudioSystem::Up
 void game_original_tyre_sound(ppu_context*);           // SurfaceAudioManager::UpdateState(int, SurfaceAudioProcessInfo&)
 void game_original_world_transforms(ppu_context*);     // MotorStormRender::EvaluateWorldTransforms()
 void game_original_view_execute(ppu_context*);         // evo::renderer::View::Execute(const Renderable&)
+void game_original_wheel_effect(ppu_context*);         // ParticleEffects::WheelCollision(int, wheelCollisionInfo&)
+void game_original_effect(ppu_context*);               // ParticleEffects::Generate(int, generateInfo)
+void game_original_hit_event(ppu_context*);            // WorldCollisionListener::ProcessEvent(damage_info_struct&)
+void game_original_box_debris(ppu_context*);           // VehicleComponent::boxDebris(DebrisType, ...)
+void game_original_hit_sound(ppu_context*);            // AudioCallbacks::OnAudioCPConfirmedCallback(hkContactPointConfirmedEvent&, ContactPointInfoItem&, float, unsigned)
 void func_00031BA8(ppu_context*);   // std::string::assign(const std::string&, unsigned, unsigned)
 void func_00151C60(ppu_context*);   // AIDriverState::SetCatchup(bool)
 void func_002C63DC(ppu_context*);   // PageManager::Show(DLCPage, const PageParams*)
@@ -85,6 +91,11 @@ constexpr std::uint32_t kFirstVehicle = 0xF0C0FF;                               
 constexpr std::uint32_t kDrivenNumber = 0xEC, kShape = 0x130, kInstance = 0x314;             // a vehicle: its number there; its evo::motorstorm::Vehicle, and the SceneObjectInstance in that
 constexpr std::uint32_t kCharacters = 0x10138E78, kAllCharacters = 0x18;                      // evo::game::CharacterSystem; its vector of characters
 constexpr std::uint32_t kCharacterVehicle = 0x310, kCharacterInstance = 0x90;                // a character: the number of its vehicle; its SceneObjectInstance
+constexpr std::uint32_t kEntity = 0x2C;                                                       // a vehicle: its own number
+constexpr std::uint32_t kFirstBody = 0x28, kSecondBody = 0x2C;                               // damage_info_struct: two rigid bodies
+constexpr std::uint32_t kFirstOfPoint = 0xC, kSecondOfPoint = 0x10;                          // ContactPointInfoItem: the same
+constexpr std::uint32_t kProperties = 0x4C, kPropertyBytes = 0x10, kPropertyValue = 0xC;     // hkRigidBody: array of properties: a key, and a value
+constexpr std::uint32_t kEntityKey = 0, kTypeKey = 1, kVehicleType = 1;
 constexpr std::uint32_t kEffectVehicles = 0x15C, kBoosts = 0x438;                             // MotorStormRender: vector of numbers; a byte of a vehicle
 constexpr std::uint32_t kShadowRender = 0x4;                                                  // ShadowScene: its MotorStormRender
 constexpr std::uint32_t kListViews = 0x80, kViewNumber = 0x410;                              // SceneObjectList: one view of it for each View
@@ -206,6 +217,7 @@ void know_ghosts(const ppu_context* context) {
         const std::uint32_t vehicle = trial && vehicles && number != kNoGhost ? call(context, func_00629048, {vehicles, number}) : 0;
         const std::uint32_t shape = vehicle ? load(vehicle + kShape) : 0;
         ghost_volumes::instances[static_cast<std::size_t>(i)] = shape ? load(shape + kInstance) : 0;
+        ghost_effects::numbers[static_cast<std::size_t>(i)] = vehicle ? number : 0;
         if (!vehicle) continue;
         vm_base[vehicle + kBoostsAtOnce] = 1;
         now.push_back(number);
@@ -267,9 +279,8 @@ private:
     struct Taken { std::uint32_t place, number; };
     std::vector<Taken> taken_;
 };
-// The game goes through a vector of vehicles for the flames of the boost, the dust and the spray. While this lives, the
-// ghosts that are switched off are not in it. Before that, each of them comes once with its boost off: that puts its
-// flames out.
+// The game goes through a vector of vehicles for the flames of the boost, the dust, the debris and the spray. While this
+// lives, the ghosts are not in it. Before that, each of them comes once with its boost off: that puts its flames out.
 class NoEffects {
 public:
     NoEffects(const ppu_context* context, std::uint32_t render) : render_(render), begin_(load(render + kEffectVehicles)), end_(load(render + kEffectVehicles + 4)) {
@@ -281,7 +292,7 @@ public:
         for (std::uint32_t at = begin_; at < end_; at += 4) {
             const std::uint32_t number = load(at);
             all_.push_back(number);
-            if (!is_switched_off(context, vehicles, number)) {
+            if (!is_ghost_of_trial(number) || !call(context, func_00629048, {vehicles, number})) {
                 stay.push_back(number);
                 continue;
             }
@@ -316,6 +327,20 @@ bool of_hidden_ghost(std::uint32_t view, std::uint32_t parts) {
         if (parts == own + kSolidParts || parts == own + kClearParts) return true;
     }
     return false;
+}
+
+// The other effects of a vehicle: the dirt of its wheels, the dust and the lumps where it hits something, and the sound
+// of that. A rigid body has the number of its vehicle.
+bool is_body_of_ghost(std::uint32_t body) {
+    if (!body) return false;
+    const std::uint32_t properties = load(body + kProperties), count = load(body + kProperties + 4);
+    std::uint32_t number = kNoGhost, type = 0;
+    for (std::uint32_t i = 0; properties && i < count && i < 16; ++i) {
+        const std::uint32_t one = properties + i * kPropertyBytes, key = load(one);
+        if (key == kEntityKey) number = load(one + kPropertyValue);
+        if (key == kTypeKey) type = load(one + kPropertyValue);
+    }
+    return type == kVehicleType && is_ghost_of_trial(number);
 }
 
 struct Setup {
@@ -496,6 +521,28 @@ void motorstorm_tyre_sound(ppu_context* context) {
     const std::uint32_t system = static_cast<std::uint32_t>(context->gpr[3]), number = static_cast<std::uint32_t>(context->gpr[4]);
     if (!is_quiet(number)) game_original_tyre_sound(context);
     else if (first_of(quiet_tyres, number)) call(context, func_0088E658, {system, number});
+}
+
+// The turn begins in console_rates.cpp, and worldUpdate makes the effects of the wheels later in the same turn.
+void motorstorm_wheel_effect(ppu_context* context) {
+    if (!ghost_effects::turn_of_ghost || !trial) game_original_wheel_effect(context);
+}
+void motorstorm_effect(ppu_context* context) {
+    if (!ghost_effects::stopped) game_original_effect(context);
+}
+void motorstorm_hit_event(ppu_context* context) {
+    const std::uint32_t hit = static_cast<std::uint32_t>(context->gpr[4]);
+    const ghost_effects::Quiet quiet_hit(trial && (is_body_of_ghost(load(hit + kFirstBody)) || is_body_of_ghost(load(hit + kSecondBody))));
+    game_original_hit_event(context);
+    guest::complete_calls(context);
+}
+void motorstorm_box_debris(ppu_context* context) {
+    if (!is_ghost_of_trial(load(static_cast<std::uint32_t>(context->gpr[3]) + kEntity))) game_original_box_debris(context);
+}
+void motorstorm_hit_sound(ppu_context* context) {
+    const std::uint32_t point = static_cast<std::uint32_t>(context->gpr[5]);
+    if (trial && (is_body_of_ghost(load(point + kFirstOfPoint)) || is_body_of_ghost(load(point + kSecondOfPoint)))) return;
+    game_original_hit_sound(context);
 }
 
 void motorstorm_render_world(ppu_context* context) {
