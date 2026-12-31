@@ -240,6 +240,9 @@ static void randomize(unsigned seed) {
     write_word(0x168c0, next_random() % 3);
 }
 
+/* 2 when the last batch took the fast form, else 1. */
+static int form_since(unsigned long long scopes_before) { return vis_scope_batches > scopes_before ? 2 : 1; }
+
 static int classify(int scoped) {
     int result;
     if (!scoped) return motorstorm_us_visibility_classify(ls, 4, 0, NULL, NULL);
@@ -293,8 +296,11 @@ static void differential(void) {
         configure();
         randomize(seed);
         const unsigned long long used_before = vis_fast_used, declined_before = vis_fast_declined;
+        const unsigned long long scopes_before = vis_scope_batches;
         const int fast = classify(1);
-        if (plain != fast || memcmp(ls, original, sizeof(ls)) != 0) {
+        require(plain == 1, "a round outside a float scope reports the plain form");
+        require(fast == form_since(scopes_before), "the result names the form that ran");
+        if ( memcmp(ls, original, sizeof(ls)) != 0) {
             unsigned address = 0;
             while (address + 4 <= sizeof(ls) && read_word(ls, address) == read_word(original, address)) address += 4;
             fprintf(stderr, "FAIL: seed %u, result %d against %d, first difference at 0x%x: 0x%08x against 0x%08x\n",
@@ -391,8 +397,9 @@ static void scenes(int many_planes) {
         memcpy(original, ls, sizeof(ls));
         for (unsigned i = 0; i < 5; ++i) total[i] += read_word(ls, stats + 4 * i);
         scene(seed, many_planes);
+        const unsigned long long scopes_before = vis_scope_batches;
         const int fast = classify(1);
-        if (plain != 1 || fast != 1 || memcmp(ls, original, sizeof(ls))) {
+        if (plain != 1 || fast != form_since(scopes_before) || memcmp(ls, original, sizeof(ls))) {
             fprintf(stderr, "FAIL: scene %u with %s planes, result %d against %d\n", seed,
                     many_planes ? "8 to 18" : "1 to 7", fast, plain);
             exit(1);
@@ -437,7 +444,8 @@ static void publications(void) {
     for (unsigned seed = 1; seed <= rounds; ++seed) {
         require(publish_scene(seed, 0, &plain) == 1, "batch with a nearly full list accepted");
         memcpy(original, ls, sizeof(ls));
-        require(publish_scene(seed, 1, &fast) == 1, "batch with a nearly full list accepted inside the float scope");
+        const unsigned long long scopes_before = vis_scope_batches;
+        require(publish_scene(seed, 1, &fast) == form_since(scopes_before), "batch with a nearly full list accepted inside the float scope");
         require(fast.calls == plain.calls && fast.flush.local_address == plain.flush.local_address &&
                 fast.flush.high_address == plain.flush.high_address &&
                 fast.flush.low_address == plain.flush.low_address && fast.flush.tag == plain.flush.tag &&

@@ -107,6 +107,8 @@ def main():
                                     "    const unsigned groups = pc > 8 ? pc >> 2 : (pc + 3u) >> 2;",
                                     " with 8 to 18 planes, "),
     }
+    fast_mutants["fast-form-not-named"] = ("publication, ranges) ? 2 : 0;", "publication, ranges) ? 1 : 0;",
+                                           "FAIL: the result names the form that ran")
     if fast_path:
         mutants.update(fast_mutants)
     else:

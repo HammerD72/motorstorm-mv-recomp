@@ -1312,7 +1312,7 @@ int motorstorm_us_visibility_classify(uint8_t* ls, unsigned count, uint32_t outp
     if (!vis_layout(ls, count, publish != NULL, ranges)) return 0;
 #if SPU_SF_FAST
     if (g_spu_sf_simd_scope == 2 && spu_sf_in_held_spu_mode())
-        return classify_scope(ls, count, output_high, publish, publication, ranges);
+        return classify_scope(ls, count, output_high, publish, publication, ranges) ? 2 : 0;
 #endif
     return classify_plain(ls, 0, count, output_high, publish, publication, ranges, 0, 0);
 }
