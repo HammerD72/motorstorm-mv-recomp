@@ -291,6 +291,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-screen-stride` | flag | scripts/run.py | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
 | `--reps` | flag | scripts/bench_spu_call_path.py | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
+| `--require-fast` | flag | scripts/check_native_visibility_batch.py | `fail when this host does not run the fast path` | `docs/NATIVE_GAME.md` |
 | `--require-lift-manifest` | flag | scripts/project.py | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--rider-lean-time` | flag | scripts/run.py | `1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |

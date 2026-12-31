@@ -10,10 +10,12 @@
 #endif
 
 #ifdef VISIBILITY_FLOAT_COUNTS
-unsigned long long vis_fast_used, vis_fast_declined;
+unsigned long long vis_fast_used, vis_fast_declined, vis_scope_batches;
 #define VIS_COUNT(used) ((void)((used) ? ++vis_fast_used : ++vis_fast_declined))
+#define VIS_COUNT_SCOPE() ((void)++vis_scope_batches)
 #else
 #define VIS_COUNT(used) ((void)0)
+#define VIS_COUNT_SCOPE() ((void)0)
 #endif
 
 // Debug US classification slice after the input DMA wait. The arithmetic
@@ -1226,6 +1228,7 @@ static void scope_store_outputs(uint8_t* ls, unsigned stats, const ScopeOutputs*
 static int classify_scope(uint8_t* ls, unsigned count, uint32_t output_high,
                           MotorstormVisibilityPublish publish, void* publication,
                           const VisibilityRange* ranges) {
+    VIS_COUNT_SCOPE();
     ScopeBatch batch;
     scope_load_batch(ls, &batch);
     const unsigned stats = ranges[4].address, primary = ranges[5].address;

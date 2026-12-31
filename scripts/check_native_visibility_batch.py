@@ -1,12 +1,22 @@
 """Check US visibility classification and initialization with authored data,
-and the scoped fast float forms against the scalar path with random data."""
+and the scoped fast float forms against the scalar path with random data.
+
+The fast path runs only on a host with FMA3. Elsewhere its broken versions
+behave like the plain path, so the check leaves them out and says so. With
+--require-fast such a host is a failure: the CI runs use it."""
+import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-fast", action="store_true",
+                        help="fail when this host does not run the fast path")
+    arguments = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     base = root / "build/self-tests/native-visibility-batch"
     base.mkdir(parents=True, exist_ok=True)
@@ -47,6 +57,12 @@ def main():
     if result.returncode != 0 or "PASS 400 random batches" not in result.stdout:
         raise RuntimeError("production fixture failed\n" + result.stdout + result.stderr)
     print(result.stdout.strip().splitlines()[0])
+    fast_batches = re.search(r"^fast path took (\d+) batches$", result.stdout, re.M)
+    if not fast_batches:
+        raise RuntimeError("the fixture does not report the fast path\n" + result.stdout)
+    fast_path = int(fast_batches[1]) > 0
+    if arguments.require_fast and not fast_path:
+        raise RuntimeError("this host does not run the fast path (it needs FMA3), and --require-fast is set")
 
     # Each mutant must fail the fixture with its own message.
     text = (source / "visibility_batch.c").read_text(encoding="utf-8")
@@ -68,7 +84,9 @@ def main():
         "one-track-layout": ("pvs_fixed_end = 0x27010", "pvs_fixed_end = 0x28930",
                              "FAIL: batch at the lowest position is supported"),
         "over-fixed-data": ("pvs_fixed_end = 0x27010", "pvs_fixed_end = 0x27000", "FAIL: batch layout"),
-        # The fast path (classify_scope) against the plain one.
+    }
+    # The fast path (classify_scope) against the plain one.
+    fast_mutants = {
         "fast-box-half-tested": ("    return _mm_movemask_ps(_mm_cmplt_ps(_mm_castsi128_ps(d1), zero)) == 0;",
                                  "    return _mm_movemask_ps(_mm_cmplt_ps(_mm_castsi128_ps(d1), zero)) >= 0;", "FAIL"),
         "fast-lod-ignored": ("!(type & scope_lod(&batch, &classified, kind)) ||", "", "FAIL"),
@@ -77,7 +95,22 @@ def main():
         "fast-occluded-as-outside": ("++outputs.statistic[0];", "++outputs.statistic[1];", "FAIL"),
         "fast-last-occluder-lost": ("    const unsigned count = batch->occluder_count;\n    if (!count) return 0;",
                                     "    const unsigned count = batch->occluder_count - 1;\n    if (!count) return 0;", "FAIL"),
+        "fast-flush-ends-batch": ("            return classify_plain(ls, i + 1, count,",
+                                  "            return classify_plain(ls, count, count,",
+                                  "FAIL: the fast path continues the batch after a publication"),
+        "fast-flush-stale-counters": ("            scope_store_outputs(ls, stats, &outputs);\n            const uint32_t index",
+                                      "            const uint32_t index",
+                                      "FAIL: the fast path continues the batch after a publication"),
+        "fast-planes-over-eight-lost": ("    occluder->pack_count = groups;", "    occluder->pack_count = groups > 2 ? 2 : groups;",
+                                        " with 8 to 18 planes, "),
+        "fast-partial-group-lost": ("    const unsigned groups = (pc + 3u) >> 2;",
+                                    "    const unsigned groups = pc > 8 ? pc >> 2 : (pc + 3u) >> 2;",
+                                    " with 8 to 18 planes, "),
     }
+    if fast_path:
+        mutants.update(fast_mutants)
+    else:
+        print("this host has no fast path: %d of its broken versions are not tested" % len(fast_mutants))
     for name, (before, after, message) in mutants.items():
         if text.count(before) != 1:
             raise RuntimeError("mutant %s: anchor found %d times" % (name, text.count(before)))
