@@ -637,6 +637,16 @@ each `RSX_RES_SCALE`, and a change in the menu acts at once. Details: [VENDOR.md
 "Smooth edges in the finished picture". Checks: `scripts/check_rsx_post_aa.py` and
 `scripts/check_rsx_res_scale.py`.
 
+### Start without the launcher
+
+A shortcut can start the program without `scripts/run.py`, for example as a non-Steam game
+on a Steam Deck. The program then sets the switches of the runtime whose default is wrong
+for this title (`title_defaults` in `src/main.cpp`). Today that is one: `SCREEN_AS_TEX=0`.
+With the default of the renderer, `1`, each texture of the size of the display is replaced
+by a copy of the last picture. The game plays its intro and the background of its menus as
+such textures, so they showed the copy with wrong colours instead of the video. A value
+that is set stays. Check: `scripts/check_title_defaults.py`.
+
 ### The AI drives your vehicle (test runs)
 
 `python scripts/run.py --ai-drive 1` (`MS_AI_DRIVE=1`) lets the AI of the game
