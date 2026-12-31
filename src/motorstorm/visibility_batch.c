@@ -911,7 +911,7 @@ typedef struct {
     VisibilityScalar cone_sine, cone_opening, cone_back_opening;
     __m128i frustum_planes[5];
     __m128i frustum_x, frustum_y, frustum_z, frustum_w;
-    ScopeOccluder occluders[64];
+    ScopeOccluder occluders[pvs_occluder_limit];
 } ScopeBatch;
 
 static void scope_load_batch(const uint8_t* ls, ScopeBatch* batch) {
