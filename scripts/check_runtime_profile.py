@@ -1560,6 +1560,34 @@ class ExecutionProfileTests(unittest.TestCase):
             record, env = self.launch('--menu-replay', str(self.root / 'profile.json'))
         self.assertEqual(env['MS_BOOT_MENU'], '1')
 
+    def test_replay_ticket_requires_each_ticket_page_hook(self):
+        from native_game_binding import REPLAY_TICKET
+        entries = self.camera_bindings(*REPLAY_TICKET)
+        required = '--replay-ticket requires'
+        for present in (None, [], [None], *(entries[:i] + entries[i + 1:] for i in range(len(entries))),
+                        entries[:-1] + [dict(entries[-1], reference_body_sha256='0' * 64)]):
+            with self.subTest(present=present):
+                self.record.update(native_world_binding={'bindings': present})
+                self.save_record()
+                self.rejected(required, '--replay-ticket', '7')
+        self.record.update(native_world_binding={'bindings': entries})
+        self.save_record()
+        with patch.dict(os.environ, {'MS_REPLAY_TICKET': '3'}):
+            launch, env = self.launch('--replay-ticket', '7')
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_REPLAY_TICKET'], '7')
+
+    def test_replay_ticket_range(self):
+        for ticket in ('0', '22', '-1'):
+            with self.subTest(ticket=ticket):
+                self.rejected('Replay ticket must be 1..21', '--replay-ticket', ticket)
+
+    def test_replay_ticket_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_REPLAY_TICKET': '7'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_REPLAY_TICKET', settings)
+
     def test_menu_boot_uses_selected_capability(self):
         self.record['menu_boot'] = True
         self.save_record()
