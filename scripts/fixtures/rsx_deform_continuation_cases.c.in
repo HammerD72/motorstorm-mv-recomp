@@ -743,6 +743,14 @@ static int box_cases(void)
     state.vertex_attribs[3].stride = 20;
     rsx_deform_capture(&s_d3d.draws[0], 6u, 6u, 0, RSX_PRIMITIVE_TRIANGLES, 6u);
     BOX_CHECK(dr->paint_known == 0u, "a later packet gives the record boxes again");
+    /* The first packet has a triangle that only the GPU paints, the second one has none. */
+    mesh[1].u = (float)NAN;
+    mesh[7] = k_mesh[7];
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 6u);
+    BOX_CHECK(dr->paint_known == 0u, "a triangle that only the GPU paints is not in the boxes");
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 6u, 6u);
+    BOX_CHECK(s_d3d.draw_count == 1u && dr->paint_known == 0u, "a later packet gives the record boxes again");
     printf("PASS: the boxes of a record hold each texel that it changes, or the record tells none\n");
     return 0;
 }
