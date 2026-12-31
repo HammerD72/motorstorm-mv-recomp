@@ -354,7 +354,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--trace-video` | flag | scripts/run.py | `Video/FS/semaphore observations; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--tree` | flag | scripts/check_ppu_jumptables.py | `directory of the lifted PPU units (default: <generated>/ppu)` | `docs/BUILDING.md` |
 | `--trees` | flag | scripts/spu/lift_ms1_debug_dsp.py | `Comma-separated target-specific output trees` | `docs/BUILDING.md` |
-| `--vehicle-batch` | flag | scripts/run.py | `Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build` | `docs/NATIVE_GAME.md` |
+| `--vehicle-batch` | flag | scripts/run.py | `Vehicle batch mode: 0 off (default); verify runs the native vehicle kernel on the host and compares the 0x1E20-byte state after the SPU wait; direct runs an eligible vehicle wave (mask 1 with one substep or mask 7 with 0..12 substeps, 1....` | `docs/NATIVE_GAME.md` |
 | `--vehicle-step-log` | flag | scripts/native_game_binding.py | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
 | `--vehicle-substep-uncap` | flag | scripts/run.py | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
 | `--vehicle-substeps` | flag | scripts/run.py | `all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console...` | `docs/OPERATIONS.md` |
