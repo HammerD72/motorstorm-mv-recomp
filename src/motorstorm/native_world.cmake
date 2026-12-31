@@ -246,6 +246,7 @@ function(motorstorm_configure_world_transforms target)
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_follow.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/text_numbers.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/unpack.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/fragment_prepare.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/disc_shaders.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"

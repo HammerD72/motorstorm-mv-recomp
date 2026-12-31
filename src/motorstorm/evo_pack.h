@@ -40,6 +40,19 @@ public:
         while (width--) value = value << 1 | bit();
         return value;
     }
+    // The next 9 bits, the first one lowest; behind the end they are 0. They stay in the stream.
+    std::uint32_t peek() const {
+        std::uint32_t bits = bits_ & ((1u << left_) - 1u);
+        if (left_ < 9 && at_ < end_) bits |= std::uint32_t(at_[0]) << left_;
+        if (left_ < 1 && at_ + 1 < end_) bits |= std::uint32_t(at_[1]) << 8;
+        return bits & 511u;
+    }
+    // Takes 1 to 9 bits. A byte is taken only when its first bit is needed, because whole bytes follow in the stream.
+    void skip(unsigned count) {
+        while (count > left_) { count -= left_; bits_ = byte(); left_ = 8; }
+        bits_ >>= count;
+        left_ -= count;
+    }
     const std::uint8_t* bytes(std::size_t count) {
         if (count > std::size_t(end_ - at_)) { bad_ = true; return nullptr; }
         const std::uint8_t* const from = at_;
@@ -63,6 +76,7 @@ public:
         const unsigned symbol = in.field(3) + 1, length = in.field(3) + 1;
         std::memset(first_, 0, sizeof first_);
         std::memset(size_, 0, sizeof size_);
+        std::memset(fast_, 0, sizeof fast_);
         std::uint32_t code = 0;
         unsigned last = 0;
         for (std::uint32_t i = 0; i < count_; ++i) {
@@ -72,6 +86,13 @@ public:
             if (last) code >>= last - bits;
             if (!size_[bits]) { first_[bits] = code; at_[bits] = i; }
             ++size_[bits];
+            if (bits <= kFast && code < (1u << bits)) {
+                std::uint32_t slot = 0;
+                for (unsigned k = 0; k < bits; ++k) slot |= (code >> k & 1u) << (bits - 1 - k);
+                // The codes come with the longest first, so a shorter one replaces a longer one, as in next().
+                for (; slot < (1u << kFast); slot += 1u << bits)
+                    fast_[slot] = static_cast<std::uint16_t>(bits << 8 | symbol_[i]);
+            }
             ++code;
             last = bits;
         }
@@ -79,6 +100,11 @@ public:
     }
     // The symbol of the next code; a code that the table does not have ends the block.
     bool next(Reader& in, std::uint32_t& symbol) const {
+        if (const std::uint32_t entry = fast_[in.peek()]) {
+            in.skip(entry >> 8);
+            symbol = entry & 255u;
+            return !in.bad();
+        }
         std::uint32_t code = 0;
         for (unsigned bits = 1; bits <= kLongest; ++bits) {
             code = code << 1 | in.bit();
@@ -88,9 +114,10 @@ public:
     }
 
 private:
-    static constexpr unsigned kLongest = 16;
+    static constexpr unsigned kLongest = 16, kFast = 9;
     std::uint32_t count_ = 0, first_[kLongest + 1], size_[kLongest + 1], at_[kLongest + 1];
     std::uint8_t symbol_[256];
+    std::uint16_t fast_[1u << kFast];   // length of the code and symbol for the next 9 bits, 0 = a longer code
 };
 
 // Unpacks one block. The unpacked bytes, or 0 when the block is damaged or does not fit.
@@ -124,7 +151,13 @@ inline std::size_t unpack(const std::uint8_t* block, std::size_t size, std::uint
             if (!distances.next(in, bits)) return 0;
             const std::size_t back = (bits > 1 ? (bits > 16 ? done : (1u << (bits - 1) | in.field(bits - 1))) : bits) + std::size_t(1);
             if (back > done || length > want - done) return 0;
-            for (std::uint32_t i = 0; i < length; ++i, ++done) out[done] = out[done - back];
+            std::uint8_t* to = out + done;
+            done += length;
+            if (back >= 16 && want - done >= 16) {   // up to 15 bytes too many, which the next copy writes again
+                for (std::uint8_t* const end = out + done; to < end; to += 16) std::memcpy(to, to - back, 16);
+            } else {
+                for (std::uint8_t* const end = out + done; to < end; ++to) *to = *(to - back);
+            }
         }
         if (in.bad()) return 0;
     }

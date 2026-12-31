@@ -283,6 +283,10 @@ TEXT_NUMBERS = (Contract(PRODUCTION.elf_sha256,
     Contract(PRODUCTION.elf_sha256,
     '29b2aefc02ff5d07128ca4624bb308ef4f5703dcef44be50cdabb111a9756d63',
     'func_0062DD68', 'game_original_text_int', 'motorstorm_text_int'))
+# evo::Unpack 0x701D54: the packed blocks of the game's files (src/motorstorm/unpack.cpp).
+UNPACK = Contract(PRODUCTION.elf_sha256,
+    '3edd4aac4666d113276b47d1a814ef2f2776e0c87307e72ddb999a40cebaeda2',
+    'func_00701D54', 'game_original_unpack', 'motorstorm_unpack')
 # The shader loader hands fragment programs to the renderer before their first draw.
 PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
     'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
@@ -745,6 +749,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         + MENU_TRAVEL
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         + TEXT_NUMBERS
+        + (UNPACK,)
         + (PROGRAM_READ,)
         + WRECKREATION
         + PC_OPTIONS
@@ -987,6 +992,7 @@ def main():
         selected.extend((*CONSOLE_FRAMES, *CONSOLE_RATES))
     if args.frame_time:
         selected.extend(TEXT_NUMBERS)
+        selected.append(UNPACK)
     if args.frame_time:
         selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
