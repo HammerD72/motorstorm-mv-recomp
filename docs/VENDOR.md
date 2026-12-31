@@ -7264,6 +7264,10 @@ and frames of four batches: 40 targets are made once. The old rule makes 40 in
 every frame. A pool of 16 MiB tests the limit, and a device with room for a set number
 of targets tests the way back from a full memory. It rejects 32 mutants.
 
+The fork `robbe1912/ps3recomp` carries the file on branch `review/pr584-rt-pool`,
+commit [`aeba8e1bcd53`](https://github.com/robbe1912/ps3recomp/commit/aeba8e1bcd53f651feaf2e514065315258d8aa6c)
+(parent `4bb5be08` of `combined`), blob `a3077f0eb1cdb46b428f7d429a4e78886531cb9a`.
+
 ## New textures and targets in shared graphics heaps (RSX_HEAP_POOL)
 
 A committed D3D12 resource brings its own memory, and `CreateCommittedResource`
@@ -7466,10 +7470,6 @@ sampled with an offset.
 `scripts/check_rsx_post_aa.py` draws frames with the complete backend on the
 software adapter. At the edges the squared distance to the true coverage falls by
 at least 70 %; flat pixels, the HUD and the reads of other passes stay exact.
-
-The fork `robbe1912/ps3recomp` carries the file on branch `review/pr584-rt-pool`,
-commit [`aeba8e1bcd53`](https://github.com/robbe1912/ps3recomp/commit/aeba8e1bcd53f651feaf2e514065315258d8aa6c)
-(parent `4bb5be08` of `combined`), blob `a3077f0eb1cdb46b428f7d429a4e78886531cb9a`.
 
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
