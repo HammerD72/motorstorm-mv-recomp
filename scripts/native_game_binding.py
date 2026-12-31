@@ -1,14 +1,22 @@
 """Prepare a private generated-input copy and bind a verified native game entry."""
 import argparse
 from collections import Counter
+import concurrent.futures
 from dataclasses import dataclass, replace
+import functools
 import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
 
+import ppu_call_effects
+import ppu_call_uses
+import ppu_register_promotion
+
 IGNORED_CACHES = {'.neuronav', '__pycache__', '.cache', '.git'}
+# Worker processes for the register promotion pass. One unit takes about half a minute.
+PROMOTION_WORKERS = 4
 
 
 @dataclass(frozen=True)
@@ -526,6 +534,29 @@ VEHICLE_BATCH_WAIT = Contract(PRODUCTION.elf_sha256,
     'func_008A5F78', 'game_original_vehicle_batch_wait', 'motorstorm_vehicle_batch_wait')
 
 
+def production_contracts():
+    """Each binding that a build can select for the production ELF."""
+    return (
+        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN, *MIXER, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+         VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+        + MENU_TRAVEL
+        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        + TEXT_NUMBERS
+        + (UNPACK,)
+        + (PROGRAM_READ,)
+        + WRECKREATION
+        + PC_OPTIONS
+        + PICTURE_SHAPE
+        + (GRAPHICS_MEMORY,)
+    )
+
+
+def pinned_functions(contracts):
+    """The lifted PPU functions that the register promotion pass leaves alone. A binding replaces each body."""
+    return {entry.symbol for entry in contracts if entry.context == 'ppu_context'}
+
+
 def digest(path):
     hasher = hashlib.sha256()
     with Path(path).open('rb') as source:
@@ -680,8 +711,8 @@ def read_windows(elf, contract):
     return result
 
 
-def known_copy(source, copied, symbols, elf):
-    """Rebuild only the selection in the old copy. Never trust its contents."""
+def rebuilt_copy(source, copied, symbols, elf):
+    """The original with only the selection of the old copy. Never trust its contents."""
     def specificity(recipe):
         # The combined submit starts with the plain submit wrapper.
         # A byte observer uses the same wrapper as its older form.
@@ -712,7 +743,7 @@ def known_copy(source, copied, symbols, elf):
                     continue
             source = candidate
             break
-    return source == copied
+    return source
 
 
 def source_root(roots, relative):
@@ -726,8 +757,12 @@ def source_root(roots, relative):
     return holders[0]
 
 
+def _is_ppu_recomp_unit(relative):
+    return relative.parent == Path('ppu') and relative.name.startswith('ppu_recomp.cpp_') and relative.suffix == '.cpp'
+
+
 def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=None, known_contracts=None,
-            spu_generated=None):
+            spu_generated=None, register_promotion=False, call_effects=False, call_uses=0, poison=False):
     generated, output, elf, manifest = map(lambda p: Path(p).resolve(), (generated, output, elf, manifest))
     spu_root = generated if spu_generated is None else Path(spu_generated).resolve()
     # The lifted SPU images of one build come from one tree: the second, where it is given.
@@ -737,25 +772,17 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
            for root in roots):
         raise ValueError('Binding outputs must be separate from original inputs')
     selected = tuple(contracts) if contracts is not None else (contract,)
-    if not selected or len({c.symbol for c in selected}) != len(selected):
+    if call_effects and not register_promotion:
+        raise ValueError('The call effects need the register promotion')
+    if call_uses not in (0, 1, 2, 3) or (call_uses and not call_effects):
+        raise ValueError('The call uses are 0 to 3 and need the call effects')
+    if (not selected and not register_promotion) or len({c.symbol for c in selected}) != len(selected):
         raise ValueError('Expected nonempty unique native bindings')
     elf_sha = digest(elf)
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN, *MIXER, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
-        + MENU_TRAVEL
-        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
-        + TEXT_NUMBERS
-        + (UNPACK,)
-        + (PROGRAM_READ,)
-        + WRECKREATION
-        + PC_OPTIONS
-        + PICTURE_SHAPE
-        + (GRAPHICS_MEMORY,)
-        if elf_sha == PRODUCTION.elf_sha256 else selected)
+        production_contracts() if elf_sha == PRODUCTION.elf_sha256 else selected)
     known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -892,6 +919,52 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                     {'symbol': symbol, 'body_sha256': body_sha}
                     for symbol, body_sha in entry.companions]
             bindings.append(binding)
+    # Register promotion is the second form of each PPU unit, made from the unit with its bindings. A native
+    # binding replaces the body of a pinned function, so the pass leaves these functions alone.
+    keep_ppu = pinned_functions(known)
+    promoted_units = []
+    effects = uses = None
+    if register_promotion:
+        ppu_units = sorted(entry for entry in files if _is_ppu_recomp_unit(entry))
+        if call_effects:
+            texts = [(source_root(roots, entry)/entry).read_text(encoding='utf-8', errors='surrogateescape')
+                     for entry in ppu_units]
+            effects = ppu_call_effects.call_effects(texts, keep_ppu, abi=call_uses >= 3)
+            if call_uses:
+                uses = ppu_call_uses.Plans(texts, keep_ppu, saves=call_uses >= 2, abi=call_uses >= 3,
+                                            poison=poison)
+        plain = [changes[entry][1] if entry in changes else (source_root(roots, entry)/entry).read_bytes()
+                 for entry in ppu_units]
+        promote = functools.partial(ppu_register_promotion.promote_unit, keep=keep_ppu, effects=effects, uses=uses)
+        # The pass is slow, so worker processes run it.
+        if len(plain) > 1:
+            with concurrent.futures.ProcessPoolExecutor(min(len(plain), PROMOTION_WORKERS)) as workers:
+                forms = list(workers.map(promote, plain, chunksize=1))
+        else:
+            forms = [promote(form) for form in plain]
+        for relative, before, form in zip(ppu_units, plain, forms):
+            if form == before:
+                continue
+            sha = hashlib.sha256(form).hexdigest()
+            changes[relative] = (sha, form)
+            copied_tu = (output/relative).as_posix()
+            promoted_units.append(dict(unit=relative.as_posix(),
+                original_tu=(source_root(roots, relative)/relative).as_posix(),
+                copied_tu=copied_tu, sha256=sha))
+            for binding in bindings:
+                if binding['copied_tu'] == copied_tu:
+                    binding['copied_tu_sha256'] = sha
+
+    def known_form(entry, copied):
+        """The copy of an earlier build: other bindings, with or without the promotion."""
+        recipes = grouped.get(entry, {})
+        before = rebuilt_copy(originals.get(entry) or (source_root(roots, entry)/entry).read_bytes(),
+                              copied, recipes, elf)
+        if before == copied:
+            return bool(recipes)
+        return _is_ppu_recomp_unit(entry) and copied == ppu_register_promotion.promote_unit(
+            before, keep_ppu, effects, uses)
+
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
     if not output.exists():
@@ -914,18 +987,23 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         actual = digest(destination)
         if actual == expected:
             continue
-        if actual != sha and not (entry in grouped and known_copy(
-                originals[entry], destination.read_bytes(), grouped[entry], elf)):
+        if actual != sha and not known_form(entry, destination.read_bytes()):
             raise ValueError(f'Prepared input copy changed or stale: {entry}. '
                              'The generated tree changed, or an edit touched the copy. '
                              f'Move {output} away and configure again.')
-        updates[destination] = changes[entry][1] if entry in changes else originals[entry]
+        updates[destination] = (changes[entry][1] if entry in changes else
+                                originals.get(entry) or (source_root(roots, entry)/entry).read_bytes())
     # Check all copies before replacing any of them.
     for destination, content in updates.items():
         destination.write_bytes(content)
     if any(digest(source_root(roots, entry)/entry) != sha for entry, sha in files.items()):
         raise ValueError('Original inputs changed during preparation')
-    result = dict(bindings[0], elf_sha256=elf_sha, bindings=bindings,
+    base_result = dict(bindings[0]) if bindings else {}
+    result = dict(base_result, elf_sha256=elf_sha, bindings=bindings,
+                  register_promotion=bool(register_promotion),
+                  register_promotion_calls=bool(call_effects),
+                  register_promotion_uses=int(call_uses), register_promotion_junk=bool(poison),
+                  promoted_units=promoted_units,
                   input_files={str(p): sha for p, sha in files.items()})
     encoded = json.dumps(result, indent=2)+'\n'
     manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -972,6 +1050,15 @@ def main():
                         help='Bind the vehicle step rate observers of the [vstep] log')
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
+    parser.add_argument('--register-promotion-calls', action='store_true',
+                        help='After a direct call, read back only the context fields that the callee can change')
+    parser.add_argument('--register-promotion-uses', type=int, choices=(0, 1, 2, 3), default=0,
+                        help='Store only the context fields that someone can still read: 1 at direct calls and returns, '
+                             '2 the slots of saved registers have no reader, 3 indirect calls follow the ABI')
+    parser.add_argument('--register-promotion-junk', action='store_true',
+                        help='Test build: overwrite each context field that the call uses do not store')
+    parser.add_argument('--register-promotion', action='store_true',
+                        help='Promote lifted PPU context fields into a local copy per function')
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + (list(MIXER) if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.pcm_cubic:
@@ -1037,8 +1124,12 @@ def main():
         selected.append(PVS_JOB)
     share_frame_submit(selected)
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
-                     spu_generated=args.spu_generated)
+                     spu_generated=args.spu_generated, register_promotion=args.register_promotion,
+                     call_effects=args.register_promotion_calls, call_uses=args.register_promotion_uses,
+                     poison=args.register_promotion_junk)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))
+    if args.register_promotion:
+        print('Register promotion:', ', '.join(unit['unit'] for unit in result['promoted_units']) or 'no unit changed')
 
 
 if __name__ == '__main__':

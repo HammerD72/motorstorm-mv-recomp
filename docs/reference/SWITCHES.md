@@ -249,6 +249,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-spu-simd` | flag | scripts/project.py | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
 | `--observer-mutants` | flag | scripts/check_spurs_scheduler.py | `Reject specific observer faults (requires --observe)` | `docs/VENDOR.md` |
+| `--old` | flag | scripts/check_ppu_register_promotion.py | `run only the control without write-back at the returns inside a line` |  |
+| `--old-resv` | flag | scripts/check_ppu_register_promotion.py | `run only the control that caches the reservation fields` |  |
 | `--only` | flag | scripts/check_lock_wait.py | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` | `docs/VENDOR.md` |
 | `--optimize` | flag | scripts/project.py | `Enable native O1 optimization with symbols and assertions retained` | `docs/BUILDING.md` |
 | `--optimize-guest` | flag | scripts/project.py | `Use checked O2/automatic inlining for the lifted guest units; requires --optimize` | `docs/BUILDING.md` |
@@ -298,6 +300,10 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--reference` | flag | scripts/native_pad.py |  |  |
 | `--register` | flag | scripts/spu/lift_ms1_jobmods.py |  |  |
 | `--register-fn` | flag | scripts/spu/lift_ms1_jobmods.py |  |  |
+| `--register-promotion` | flag | scripts/native_game_binding.py | `Promote lifted PPU context fields into a local copy per function` | `docs/BUILDING.md` |
+| `--register-promotion-calls` | flag | scripts/native_game_binding.py | `After a direct call, read back only the context fields that the callee can change` |  |
+| `--register-promotion-junk` | flag | scripts/native_game_binding.py | `Test build: overwrite each context field that the call uses do not store` |  |
+| `--register-promotion-uses` | flag | scripts/native_game_binding.py | `Store only the context fields that someone can still read: 1 at direct calls and returns, 2 the slots of saved registers have no reader, 3 indirect calls follow the ABI` | `docs/NATIVE_GAME.md` |
 | `--release-crt` | flag | scripts/project.py | `Link the release CRT in the Debug build (measurement build; default off)` | `docs/BUILDING.md` |
 | `--replay` | flag | scripts/check_native_world_properties.py | `replay a minimized WORLD_FOREST_V1 input; mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--replay-observe-seconds` | flag | scripts/run.py | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
@@ -323,6 +329,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--seeds` | flag | scripts/check_rsx_vp_const_list.py |  |  |
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
+| `--size` | flag | scripts/check_ppu_register_promotion.py | `with --tree: compile unit 003 in both forms and print the code size` | `docs/NATIVE_GAME.md` |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_rsx_draw_merge.py |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
