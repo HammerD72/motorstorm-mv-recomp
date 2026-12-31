@@ -7223,19 +7223,27 @@ growth and the replacements 1, 2, 4, 8 and so on.
 
 The growth has a limit: a pool with `RSX_RT_POOL_MB` MiB of targets (1024 by
 default) replaces its oldest target however young it is. One log line says so. A
-batch that uses the whole pool still gets a larger one. The bytes are those of the
+batch that uses the whole pool still gets a larger one. The limit counts for the
+empty slots of a grown pool too (`off_rt_empty`). The bytes are those of the
 targets at the size of the game, without depth buffers. In our sessions of up to
 twelve races the pool grew from 16 to 128 targets and no further.
 
-A target that gets no memory from the driver has a log line now: `[D3D12] no memory
-for RT ...`, for the failures 1, 2, 4, 8 and so on. Its draws were lost without a
-word before.
+When the driver has no memory for a new target (`E_OUTOFMEMORY`), the oldest target
+that the batch does not use goes, then the next, until the new one fits
+(`off_rt_create`). A `[RTPOOL] no memory` line tells it. A target that still gets none
+has a log line now: `[D3D12] no memory for RT ...`, for the failures 1, 2, 4, 8 and so
+on. Its draws were lost without a word before.
+
+A sampled cube is six targets behind each other in guest memory. With `RSX_RT_CUBE=1`
+the batch marks all six as used (`off_rt_pin_input`). Before, only the first face was
+marked, and the pool could replace another one that the batch samples.
 
 Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
 
 `scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
 and frames of four batches: 40 targets are made once. The old rule makes 40 in
-every frame. A pool of 16 MiB tests the limit. It rejects 18 mutants.
+every frame. A pool of 16 MiB tests the limit, and a device with room for a set number
+of targets tests the way back from a full memory. It rejects 32 mutants.
 
 ## New textures and targets in shared graphics heaps (RSX_HEAP_POOL)
 

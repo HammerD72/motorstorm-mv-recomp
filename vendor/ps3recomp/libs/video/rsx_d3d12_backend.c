@@ -296,6 +296,7 @@ static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_f
 static void post_aa_forget(const ID3D12Resource* target);   /* before a release of it (rsx_post_aa.inc) */
 static void off_rt_drop(int slot);
 static void rt_cube_forget(u32 address, u64 end);
+static u32 rt_cube_stride(const OffRT* r);
 static void wait_for_gpu_required(void);
 #define INITIAL_OFF_RTS 16
 /* Per-draw SRV windows: each VP draw gets 16 consecutive descriptors (t0-t15)
@@ -6777,7 +6778,7 @@ static int off_rt_oldest(void)
 {
     int slot = -1;
     for (int i = 0; i < s_d3d.off_rt_cap; i++) {
-        if (s_d3d.off_rt[i].used) continue;
+        if (!s_d3d.off_rt[i].res || s_d3d.off_rt[i].used) continue;
         if (!off_rt_pool_lru()) return i;
         if (slot < 0 || s_d3d.off_rt[i].last_batch < s_d3d.off_rt[slot].last_batch) slot = i;
     }
@@ -6796,6 +6797,14 @@ static int off_rt_victim(void)
                 s_d3d.off_rt_cap, (unsigned long long)(off_rt_pool_bytes() >> 20));
     full = 1;
     return slot;
+}
+/* A slot without a target, or -1. At the memory limit an old target goes first (`limited`). */
+static int off_rt_empty(int limited)
+{
+    if (limited && off_rt_pool_lru() && off_rt_pool_bytes() >= off_rt_pool_limit()) return -1;
+    for (int i = 0; i < s_d3d.off_rt_cap; i++)
+        if (!s_d3d.off_rt[i].res) return i;
+    return -1;
 }
 /* One line for the replacements 1, 2, 4, 8 ..., and one for each growth. */
 static void off_rt_pool_log(u32 off, int slot)
@@ -6860,6 +6869,61 @@ static int off_rt_fill_color(const u8* guest, u32 rsx_fmt, DXGI_FORMAT host, flo
     for (unsigned i = 0; i < sizeof texel; i++) if (texel[i]) return 0;
     return 1;
 }
+
+/* This batch samples the target of a slot. A cube has its other five faces behind it, each a target of its own. */
+static void off_rt_pin_input(int slot, int cube)
+{
+    const u32 off = s_d3d.off_rt[slot].off, stride = cube ? rt_cube_stride(&s_d3d.off_rt[slot]) : 0;
+    s_d3d.off_rt[slot].used = 1;
+    for (u32 face = 1; stride && face < 6; face++) {
+        const int rt = off_rt_find(off + face * stride);
+        if (rt >= 0) s_d3d.off_rt[rt].used = 1;
+    }
+}
+
+/* A slot for a new target: an empty one, the one of an old target, or the first of a larger pool. */
+static int off_rt_slot(u32 off)
+{
+    int slot = off_rt_empty(1);
+    if (slot >= 0) return slot;
+    slot = off_rt_victim();
+    if (slot < 0) {
+        const int empty = off_rt_empty(0);   /* at the limit, and this batch uses every target */
+        if (empty >= 0) return empty;
+        if (off_rt_grow() < 0) {
+            slot = off_rt_oldest();   /* no larger pool */
+            if (slot < 0) {
+                fprintf(stderr, "[D3D12] Cannot allocate RT 0x%08X (pool=%d)\n", off, s_d3d.off_rt_cap);
+                return -1;
+            }
+        }
+    }
+    off_rt_pool_log(off, slot);
+    if (slot < 0) return off_rt_empty(0);
+    wait_for_gpu_required();
+    off_rt_drop(slot);
+    return slot;
+}
+
+/* The resource of a new target. Without memory for it the oldest target that this batch does not use goes, then the next. */
+static HRESULT off_rt_create(int slot, const D3D12_RESOURCE_DESC* td, const D3D12_CLEAR_VALUE* cv, int* placed)
+{
+    static u64 freed = 0;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    for (;;) {
+        const HRESULT hr = heap_pool_create(&hp, td, D3D12_RESOURCE_STATE_COPY_DEST, cv, &s_d3d.off_rt[slot].res, placed);
+        const int spare = hr == E_OUTOFMEMORY ? off_rt_oldest() : -1;
+        if (spare < 0) return hr;
+        freed++;
+        if (!(freed & (freed - 1u)))
+            fprintf(stderr, "[RTPOOL] no memory: the target 0x%08X goes, unused for %llu batches (%llu so far)\n",
+                    s_d3d.off_rt[spare].off,
+                    (unsigned long long)(s_off_rt_batch - s_d3d.off_rt[spare].last_batch), (unsigned long long)freed);
+        wait_for_gpu_required();
+        off_rt_drop(spare);
+    }
+}
+
 /* Ensure an RT resource and its CPU RTV exist. SRVs live in draw tables.
  * w and h are pixels of the title; the resource has `scale` times as many. */
 static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address, rsx_res_scale scale)
@@ -6894,30 +6958,10 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
         wait_for_gpu_required();
         off_rt_drop(slot);   /* dims/format changed */
     } else {
-        for (int i = 0; i < s_d3d.off_rt_cap; i++)
-            if (!s_d3d.off_rt[i].res) { slot = i; break; }
-        if (slot < 0) {   /* the pool is full: replace a target or grow */
-            slot = off_rt_victim();
-            if (slot < 0 && off_rt_grow() < 0) {
-                slot = off_rt_oldest();   /* no larger pool */
-                if (slot < 0) {
-                    fprintf(stderr, "[D3D12] Cannot allocate RT 0x%08X (pool=%d)\n",
-                            off, s_d3d.off_rt_cap);
-                    return -1;
-                }
-            }
-            off_rt_pool_log(off, slot);
-            if (slot < 0) {
-                for (int i = 0; i < s_d3d.off_rt_cap; i++)
-                    if (!s_d3d.off_rt[i].res) { slot = i; break; }
-            } else {
-                wait_for_gpu_required();
-                off_rt_drop(slot);
-            }
-        }
+        slot = off_rt_slot(off);
+        if (slot < 0) return -1;
     }
     OffRT* r = &s_d3d.off_rt[slot];
-    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC td = {0};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     const u32 host_w = rsx_res_scale_px(scale.x, w), host_h = rsx_res_scale_px(scale.y, h);
@@ -6929,7 +6973,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
     cv.Format = td.Format;
     int placed = 0, filled = 0, cleared = 0;
     float fill[4] = {0};
-    HRESULT created = heap_pool_create(&hp, &td, D3D12_RESOURCE_STATE_COPY_DEST, &cv, &r->res, &placed);
+    HRESULT created = off_rt_create(slot, &td, &cv, &placed);
     off_rt_changed();
     if (FAILED(created)) {
         static u64 failed = 0;
@@ -9044,7 +9088,7 @@ static void render_frame(void)
         if (!dr->is_clear) for (int u = 0; u < 16; u++) {
             if (!dr->tex[u].set) continue;
             rt = off_rt_find(dr->tex[u].raw);
-            if (rt >= 0) s_d3d.off_rt[rt].used = 1;
+            if (rt >= 0) off_rt_pin_input(rt, dr->tex[u].cube && rt_cube_on());
         }
     }
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
