@@ -34,7 +34,7 @@ void vm_write8(std::uint64_t address, std::uint8_t value);
 void vm_write32(std::uint64_t address, std::uint32_t value);
 """
 # The ticket, or ticket/race.
-WRONG = ("0", "22", "-1", "4294967303", "7x", "x", " ", "7 ", "4/0", "4/5", "4/-1", "4/3x", "4/", "1/2", "2/3")
+WRONG = ("0", "22", "-1", "-4294967295", "+7", "4294967303", "7x", "x", " ", "7 ", "4/0", "4/5", "4/-1", "4/+1", "4/3x", "4/", "1/2", "2/3")
 CASES = (  # state of the fixture, value of the switch
     ("off", None),
     *(("new", str(ticket)) for ticket in range(1, 22)),
@@ -55,7 +55,10 @@ PAGE = "const std::uint32_t page = static_cast<std::uint32_t>(context->gpr[3]);\
 MUTANTS = (  # original, replacement, state and value that must fail, start of the CHECK or of the line on stderr
     ("value < 1 || ", "", "new", "0", "wrong value accepted"),
     ('"MS_REPLAY_TICKET", kLast', '"MS_REPLAY_TICKET", kLast + 1', "new", "22", "wrong value accepted"),
-    ("*end || ", "", "new", "7x", "wrong value accepted"),
+    ("std::from_chars(text, end, value).ptr != end || ", "(std::from_chars(text, end, value), false) || ", "new", "7x",
+     "wrong value accepted"),
+    ("std::from_chars(text, end, value).ptr != end || ",
+     "(value = unsigned(int(std::strtoll(text, nullptr, 10))), false) || ", "new", "-4294967295", "wrong value accepted"),
     ("!organiser || ", "", "modes", "5", "page != pages.end()"),
     ("!settings || ", "", "modes", "5", "page != pages.end()"),
     ("vm_read32(organiser + kMode) != kFestival || ", "", "modes", "5", "call(motorstorm_first_ticket"),

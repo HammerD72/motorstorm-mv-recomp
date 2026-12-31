@@ -25,9 +25,11 @@
 //
 // All of this runs on the main thread. Guest addresses are those of the debug ELF.
 #include "ppu_recomp.h"
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -60,10 +62,13 @@ bool race_taken;   // the chosen race was selected
 unsigned from_one(const char* name, unsigned last) {
     const char* const text = std::getenv(name);
     if (!text) return 0;
-    char* end = nullptr;
-    const unsigned long value = std::strtoul(text, &end, 10);
-    if (*end || value < 1 || value > last) throw std::runtime_error(std::string(name) + " must be 1 to " + std::to_string(last));
-    return static_cast<unsigned>(value);
+    // Digits only, up to the end. A number that is too large leaves the 0. strtoul takes a sign, and with the 32 bits
+    // of a long on Windows it reads -4294967295 as 1.
+    unsigned value = 0;
+    const char* const end = text + std::strlen(text);
+    if (std::from_chars(text, end, value).ptr != end || value < 1 || value > last)
+        throw std::runtime_error(std::string(name) + " must be 1 to " + std::to_string(last));
+    return value;
 }
 // The number of the chosen ticket, or 0.
 unsigned number() {
