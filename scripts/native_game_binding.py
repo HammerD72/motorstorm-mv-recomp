@@ -276,6 +276,13 @@ REPLAY_TICKET = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('92e615e752e07b47ae744b0115fff8c32663790a4ce376e8d0cdf782fab81f29', 'func_0035E1B4', 'race_result'),
         ('1e7784114c7ac80146ece83a3ef85f2dda93de4a907b17bf9a01ad6a81631237', 'func_00379450', 'profile_save'),
     ))
+# The numbers of the text files that the game reads at a race start (src/motorstorm/text_numbers.cpp).
+TEXT_NUMBERS = (Contract(PRODUCTION.elf_sha256,
+    '477a52a43beb769ba7926882f55af9e48bf985316f5d9a448f2401a91b6f5ac1',
+    'func_00631284', 'game_original_text_float', 'motorstorm_text_float'),
+    Contract(PRODUCTION.elf_sha256,
+    '29b2aefc02ff5d07128ca4624bb308ef4f5703dcef44be50cdabb111a9756d63',
+    'func_0062DD68', 'game_original_text_int', 'motorstorm_text_int'))
 # The shader loader hands fragment programs to the renderer before their first draw.
 PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
     'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
@@ -737,6 +744,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + MENU_TRAVEL
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        + TEXT_NUMBERS
         + (PROGRAM_READ,)
         + WRECKREATION
         + PC_OPTIONS
@@ -977,6 +985,8 @@ def main():
         selected.append(HAVOK_THREADS)
     if args.frame_time:
         selected.extend((*CONSOLE_FRAMES, *CONSOLE_RATES))
+    if args.frame_time:
+        selected.extend(TEXT_NUMBERS)
     if args.frame_time:
         selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
