@@ -5,24 +5,31 @@
 // game fills a row in setupMenu(), and HandleEvent() gives the event of the chosen word to the state machine.
 //
 // The first page gets the word PICTURE, and the pages AUDIO and CONTROLS get the options of the PC version behind their
-// own words. The game has no states for these. So their rows are made here, by the same functions of the game and in the
-// same group of widgets as the row of the state that is open. The game draws a whole group at once, and it removes a
-// whole group when the menus end.
+// own words. The game has no states for these. So their rows are made here, by the same functions of the game. The game
+// keeps one row for each name of a group and draws the group of a state in ToolboxState::Render. So each row of ours has
+// a group of its own, and it is drawn and removed right after the row of its state.
 #include "guest_call.h"
 #include "options_pages.h"
 #include "../pc_options.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
 void game_original_setup_page(ppu_context*);      // ToolboxMenuState::setupMenu(): the first page
 void game_original_setup_audio(ppu_context*);     // AudioMenuState::setupMenu()
 void game_original_setup_controls(ppu_context*);  // ControllerOptionsMenuState::setupMenu()
+void game_original_setup_render(ppu_context*);    // ToolboxState::Render(RenderCallbackInfo&)
 void game_original_setup_end(ppu_context*);       // ToolboxState::UnInitialise(RenderCallbackInfo&)
 void func_0047C518(ppu_context*);   // GUIAudio::PlaySound(GUISound)
 void func_00543418(ppu_context*);   // ToolboxState::getMenu(): makes the row if there is none
 void func_0054E578(ppu_context*);   // ToolboxState::setMenuLevel(int): the height of its row
+void func_0057D340(ppu_context*);   // GuiWidgetManager::unInitialiseWidgets(const std::string& group)
+void func_0057D50C(ppu_context*);   // GuiWidgetManager::processWidgets(const std::string&)
+void func_00580FEC(ppu_context*);   // GuiWidgetManager::renderWidgets(const std::string&)
+void func_005816DC(ppu_context*);   // GuiWidgetManager::removeWidgetGroup(const std::string&)
 void func_0058F95C(ppu_context*);   // HorizontalSlideMenu::setState(State)
 void func_0058F9DC(ppu_context*);   // HorizontalSlideMenu::setSelection(int)
 void func_00590220(ppu_context*);   // HorizontalSlideMenu::disapear()
@@ -40,6 +47,9 @@ using guest::store;
 
 constexpr std::uint32_t kGuiAudio = 0x10138D10;                                       // g_pGUIAudio
 constexpr std::uint32_t kRow = 0x78, kWaits = 0x84, kNoWait = 0xFFFFFFFF;             // ToolboxState: its row; frames until a choice acts
+constexpr std::uint32_t kStateGroup = 0x24;                                           // ToolboxState: std::string, the group of its row
+constexpr std::uint32_t kManager = 0x8, kGroup = 0x28;                                // a row: the GuiWidgetManager, its group
+constexpr std::uint32_t kStringBytes = 0x1C, kStringText = 0x4, kStringLength = 0x14, kStringRoom = 0x18;
 constexpr std::uint32_t kItems = 0x50, kItemsEnd = 0x54, kItemBytes = 0x4C, kSelection = 0x60;   // the row
 constexpr std::uint32_t kMiddle = 0x74, kBetween = 0x80;                              // its middle on the screen, the room between two words
 enum Event { kRight = 0, kAccept = 4, kBack = 8, kNothing = 0x30, kLeft = 0x3F };
@@ -81,16 +91,32 @@ struct Lent {
     std::uint32_t place, own;
 };
 
+// A short std::string of the game.
+void put_string(std::uint32_t address, const std::string& text) {
+    std::memset(vm_base + address, 0, kStringBytes);
+    std::memcpy(vm_base + address + kStringText, text.data(), text.size());
+    store(address + kStringLength, static_cast<std::uint32_t>(text.size()));
+    store(address + kStringRoom, 15);
+}
+// The state makes a row in the group of its name, so it has another name for a moment.
+std::uint32_t make_row(const ppu_context* context, std::uint32_t state, int level) {
+    char group[16];
+    std::snprintf(group, sizeof group, "PC%08X%d", static_cast<unsigned>(state), level);
+    std::uint8_t name[kStringBytes];
+    std::memcpy(name, vm_base + state + kStateGroup, sizeof name);
+    put_string(state + kStateGroup, group);
+    call(context, func_00543418, {state});
+    std::memcpy(vm_base + state + kStateGroup, name, sizeof name);
+    return load(state + kRow);
+}
+
 std::uint32_t show(const ppu_context* context, std::uint32_t state, int level, const std::vector<std::string>& words, int chosen, bool mark) {
     std::uint32_t row = 0;
     for (const Own& o : made) if (o.state == state && o.level == level) row = o.row;
     const bool fresh = !row;
     {
         const Lent lent(state, row);
-        if (fresh) {
-            call(context, func_00543418, {state});
-            row = load(state + kRow);
-        }
+        if (fresh) row = make_row(context, state, level);
         call(context, func_0054E578, {state, level});
     }
     if (fresh) made.push_back({state, level, row});
@@ -229,10 +255,36 @@ void motorstorm_setup_controls(ppu_context* context) {
         call(context, func_00594000, {row, pc_options::word(pc_options::kControls, i).c_str()});
 }
 
-// The game removes the rows of a state, ours too.
+void motorstorm_setup_render(ppu_context* context) {
+    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]);
+    game_original_setup_render(context);
+    if (made.empty()) return;
+    guest::complete_calls(context);
+    for (const Own& o : made) {
+        if (o.state != state) continue;
+        const std::uint32_t manager = load(o.row + kManager);
+        call(context, func_0057D50C, {manager, o.row + kGroup});
+        call(context, func_00580FEC, {manager, o.row + kGroup});
+    }
+}
+
 void motorstorm_setup_end(ppu_context* context) {
-    made.clear();
-    open = {};
-    for (Page& p : pages) p.state = 0;
+    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]);
     game_original_setup_end(context);
+    guest::complete_calls(context);
+    for (std::size_t i = 0; i < made.size();) {
+        if (made[i].state != state) {
+            ++i;
+            continue;
+        }
+        const std::uint32_t manager = load(made[i].row + kManager), name = guest::room(context);
+        const std::string group = guest::string(made[i].row + kGroup);   // the row goes, and its own string with it
+        for (const auto function : {func_0057D340, func_005816DC}) {
+            put_string(name, group);
+            call(context, function, {manager, name});
+        }
+        made.erase(made.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    for (Page& p : pages) if (p.state == state) p.state = 0;
+    if (open.page && !open.page->state) open = {};
 }
