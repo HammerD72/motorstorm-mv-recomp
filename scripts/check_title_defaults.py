@@ -18,7 +18,7 @@ VIDEO = ROOT / "vendor/ps3recomp/libs/video/rsx_d3d12_backend.c"
 FIXTURE = """#include <cstdio>
 #include <cstdlib>
 #ifndef _WIN32
-static int _putenv(const char* text) { return putenv(const_cast<char*>(text)); }
+[[maybe_unused]] static int _putenv(const char* text) { return putenv(const_cast<char*>(text)); }
 #endif
 @BODY@
 int main() { title_defaults(); const char* value = getenv("SCREEN_AS_TEX"); std::printf("%s\\n", value ? value : "unset"); return 0; }
