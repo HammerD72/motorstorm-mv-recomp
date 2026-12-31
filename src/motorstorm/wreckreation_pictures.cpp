@@ -13,6 +13,7 @@
 // question. In the festival the menu goes away. Here it does too.
 #include "guest_call.h"
 #include "hud_place.h"
+#include "pause_camera.h"
 #include "trial_brushes.h"
 #include "../wreckreation.h"
 
@@ -146,6 +147,7 @@ void motorstorm_trial_pause(ppu_context* context) {
         game_original_trial_pause(context);
         return;
     }
+    const pause_camera::OutOfPicture out(context);
     const std::uint32_t mode = static_cast<std::uint32_t>(context->gpr[3]);
     const Covered covered(mode);
     if (vm_base[mode + kGhostList]) {
@@ -164,7 +166,9 @@ void motorstorm_trial_pause(ppu_context* context) {
 }
 void motorstorm_trial_ghosts(ppu_context* context) {
     const hud_place::FlatAtEdges middle(false);
+    const pause_camera::OutOfPicture out(context);
     with_numbers(context, game_original_trial_ghosts);
+    guest::complete_calls(context);
 }
 
 void motorstorm_draw_bitmap(ppu_context* context) {
