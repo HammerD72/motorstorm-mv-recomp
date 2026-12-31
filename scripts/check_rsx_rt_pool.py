@@ -287,8 +287,8 @@ int main(int argc, char** argv)
 def source(backend):
     start = backend.index('#define OFF_RT_KEEP_BATCHES')
     end = backend.index(function(backend, 'static void off_rt_drop(int slot)\n{'))
-    # The comment of off_rt_drop belongs to the part that is cut off.
-    end = backend.rindex('/* The target of a slot goes.', start, end)
+    # The comment of off_rt_drop and the fill on several threads before it belong to the part that is cut off.
+    end = backend.index('#include "rsx_rt_fill.h"', start, end)
     parts = [backend[start:end], function(backend, 'static u32 rt_cube_stride(const OffRT* r)\n{')]
     parts += [function(backend, head) for head in (
         'static void off_rt_pin_input(int slot, int cube)', 'static int off_rt_slot(u32 off)',
