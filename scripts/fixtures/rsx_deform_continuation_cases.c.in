@@ -93,6 +93,9 @@ static u32 upload_vertices_from_rsx(u32 f, u32 c) { (void)f; (void)c; return 0; 
 static u32 upload_quads_vp_indexed(const rsx_state* s, u32 f, u32 c) { (void)s; (void)f; (void)c; return 0; }
 static void upload_strip_vp_raw(const rsx_state* s, u32 f, u32 c, u32 p, u32 d) { (void)s; (void)f; (void)c; (void)p; (void)d; }
 static const rsx_vp_index_upload* upload_strip_vp_idxbuf(const rsx_state* s, u32 f, u32 c, int fan) { (void)s; (void)f; (void)c; (void)fan; return NULL; }
+/* RSX_DRAW_REPEAT is off here: each record is prepared in full. */
+static int draw_repeat_take(D3D12DrawRecord* dr, int vs_idx) { (void)vs_idx; dr->state_id = 0; return 0; }
+static void draw_repeat_keep(D3D12DrawRecord* dr) { (void)dr; }
 static u32 current_rt_off(u32* w, u32* h, u32* mrt)
 {
     *w = s_test_rt_w;

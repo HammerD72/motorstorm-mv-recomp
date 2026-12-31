@@ -586,6 +586,7 @@ int cellGcmOffsetIsDisplay(u32 offset) { (void)offset; return 0; }
 u32 cellGcmResolveOffset(u32 offset) { return offset; }
 u32 cellGcmResolveIO(u32 offset) { return offset; }
 u32 cellGcmResolveLocated(u32 offset, u32 loc) { (void)loc; return offset; }
+u32 g_rsx_state_generation = 1, g_rsx_transfer_generation;
 void* cellGcm_fifo_kick_event(void) { return NULL; }
 int cellGcm_fifo_ready(void) { return 0; }
 void cellGcm_put_kick_stats(int woke, unsigned long long now, unsigned long long frequency)

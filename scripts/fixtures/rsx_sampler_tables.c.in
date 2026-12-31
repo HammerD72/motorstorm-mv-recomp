@@ -25,7 +25,7 @@ static int wait_for_gpu(void) { ++waits; return 1; }   /* main: returns whether 
 @VP_UPLOAD_RETIRE@
 #include "rsx_d3d12_guest_sampler.h"
 /* The fields of the production D3D12DrawRecord the sampler owner reads. */
-typedef struct { struct { int set; } tex[16]; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 fp_snap; u32 sampler_id; } D3D12DrawRecord;
+typedef struct { struct { int set; } tex[16]; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 fp_snap; u32 sampler_id, state_id; } D3D12DrawRecord;
 /* The memory of the table owners: a freed block keeps its bytes, so a bind that
  * uses an owner after its shutdown fails a check instead of crashing. */
 #define MAX_OWNERS 64

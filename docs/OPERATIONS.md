@@ -2618,6 +2618,13 @@ data are never dropped. The file empties at a flip and at a change of the IO map
 [check_rsx_program_packets.py](../scripts/check_rsx_program_packets.py) and
 [check_rsx_fifo_run.py](../scripts/check_rsx_fifo_run.py).
 
+`RSX_DRAW_REPEAT=1` (default off, needs `RSX_FIFO_RUN=1`): a draw whose state equals that of
+the draw before takes the prepared fields of its record from it, and with them the answers of
+the merge test, the pins, the descriptor table and the pipeline. In MotorStorm about 80 % of
+the draws change nothing but vertex constants and vertices. `RSX_DRAW_REPEAT=2` prepares each
+draw in full and compares: `[drawrepeat] batches=<n> records=<n> hits=<n> wrong=<n>
+pso_hits=<n> pso_wrong=<n>`, every 600 batches. Details: `rsx_draw_repeat.inc`.
+
 The draw merge of 535 group F is on by default. A draw whose state is equal
 to that of the previous record (11 rules in order: record kind, triangle
 multiples, layout, contiguous range, program, raster, targets, resources,

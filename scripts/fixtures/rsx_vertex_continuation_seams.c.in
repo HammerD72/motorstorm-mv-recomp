@@ -57,6 +57,9 @@ static int guest_sampler_matches(const D3D12DrawRecord* dr) {
 static u32 rsx_blend_key(const rsx_state* s,int enabled) { (void)s; return (u32)enabled; }
 static u64 rsx_depth_stencil_key(const rsx_state* s) { return s ? (u64)s->depth_test_enable : 0; }
 static u32 vp_fp_snap_for(u32 addr) { return addr; }
+/* RSX_DRAW_REPEAT is off here: each record is prepared in full. */
+static int draw_repeat_take(D3D12DrawRecord* dr, int vs_idx) { (void)vs_idx; dr->state_id = 0; return 0; }
+static void draw_repeat_keep(D3D12DrawRecord* dr) { (void)dr; }
 static u32 current_rt_off(u32* width,u32* height,u32* mrt) {
     *width=64;*height=64;memset(mrt,0,3*sizeof *mrt);return state.surface_color_offset[0];
 }
