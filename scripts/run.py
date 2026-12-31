@@ -70,6 +70,7 @@ def main():
     ap.add_argument('--capture-burst-frames',type=int,default=0,help='Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm')
     ap.add_argument('--capture-on-pad',type=lambda value:int(value,0),default=0,help='Arm capture burst in native code when PAD_FILE consumes a matching button mask')
     ap.add_argument('--menu-replay',type=Path,help='Private observed-screen profile; normal PAD_FILE input, not a scene jump')
+    ap.add_argument('--replay-ticket',type=int,metavar='N',help='MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)')
     ap.add_argument('--original-intro',action='store_true',help='Use original language/video startup for reference diagnostics')
     ap.add_argument('--capture-jobs',action='store_true',help='Arm bounded job capture in an owned run-local directory; requires matching build')
     ap.add_argument('--job-capture-seconds',type=float,help='Open capture for 0.05..5 seconds after the independently observed replay target')
@@ -228,6 +229,7 @@ def main():
     if not 1<=args.seconds<=600: raise SystemExit('Bounded run must be 1..600 seconds')
     if not 1<=args.replay_observe_seconds<=600: raise SystemExit('Replay observation must be 1..600 seconds')
     if args.replay_observe_seconds!=5 and not args.menu_replay: raise SystemExit('Replay observation requires --menu-replay')
+    if args.replay_ticket is not None and not 1<=args.replay_ticket<=21: raise SystemExit('Replay ticket must be 1..21; no process launched')
     if not 1<=args.replay_screen_stride<=120 or (args.replay_screen_stride!=120 and not args.menu_replay):
         raise SystemExit('Replay screen stride must be 1..120 and requires --menu-replay when changed')
     if not 0<=args.trace_task_lifecycle<=4096: raise SystemExit('Task lifecycle trace must be 0..4096 events')
@@ -313,6 +315,13 @@ def main():
             raise SystemExit('--camera-shake-time 1 requires a matching --frame-time build with the camera shake binding; no process launched')
         if args.ai_steer_time=='1' and not (bound(AI_ACTION) and bound(AI_AVOIDANCE) and bound(AI_DRIVER_UPDATE)):
             raise SystemExit('--ai-steer-time 1 requires a matching --frame-time build with all three AI steering bindings; no process launched')
+    if args.replay_ticket is not None:
+        from native_game_binding import REPLAY_TICKET
+        manifest=admitted['build_identity'].get('native_world_binding')
+        entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+        hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+        if not all((contract.symbol,contract.body_sha256) in hooks for contract in REPLAY_TICKET):
+            raise SystemExit('--replay-ticket requires a menu boot build with all ticket page bindings; no process launched')
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
@@ -490,6 +499,8 @@ def main():
     if args.camera_shake_time=='1':env['MS_CAMERA_SHAKE_TIME']=args.camera_shake_time
     env.pop('MS_AI_DRIVE',None)
     if args.ai_drive=='1':env['MS_AI_DRIVE']='1'
+    env.pop('MS_REPLAY_TICKET',None)
+    if args.replay_ticket is not None:env['MS_REPLAY_TICKET']=str(args.replay_ticket)
     env.pop('MS_SCREEN_MUD',None)
     if args.screen_mud=='0':env['MS_SCREEN_MUD']='0'
     env.pop('MS_CONSOLE_FRAMES',None)
@@ -580,6 +591,7 @@ def main():
     for name in ('MS_SHORT_STEPS','MS_STEP_SMOOTH','MS_RIDER_NEXT_STEP','MS_RIDER_FALL_TIME','MS_RIDER_FALL_LOG','MS_BIKE_FILTER_TIME','MS_RIDER_LEAN_TIME','MS_CAMERA_SHAKE_TIME','MS_VEHICLE_GRAVITY_TIME','MS_AI_TICK','MS_CAMERA_FOLLOW_TIME','MS_CAMERA_PATH_TIME'):
         if name in env:record['environment'][name]=env[name]
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
+    if 'MS_REPLAY_TICKET' in env:record['environment']['MS_REPLAY_TICKET']=env['MS_REPLAY_TICKET']
     if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
     if 'MS_CONSOLE_FRAMES' in env:record['environment']['MS_CONSOLE_FRAMES']=env['MS_CONSOLE_FRAMES']
     if 'MS_AI_STEER_TIME' in env:record['environment']['MS_AI_STEER_TIME']=env['MS_AI_STEER_TIME']

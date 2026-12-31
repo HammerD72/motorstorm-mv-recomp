@@ -454,6 +454,77 @@ wall gives a much lower load than one that drives in the pack.
   develops in its own way. Compare several runs of each arm.
 - The build needs the native frame time, which is on by default.
 
+### Start on a chosen ticket (test runs)
+
+`python scripts/run.py --replay-ticket N` (`MS_REPLAY_TICKET=N`) lets the ticket page of the
+festival start on ticket N and opens this ticket with all its races for this run. It is off by
+default. Use it for a track that the save does not offer yet: a new save has the tickets 1 to 3 with
+the first race of each, and none of these three is on The Mudpool. N is the number that is printed
+on the ticket, `#01/21` to `#21/21`:
+
+| N | Ticket | Tracks of its races |
+| --- | --- | --- |
+| 1 | In At The Deep End | The Grizzly |
+| 2 | Plain Dirty | Coyote Rage, Rain God Mesa, The Mudpool |
+| 3 | Speed Kills | Coyote Rage, Rockhopper, Coyote Rage, Rain God Mesa |
+| 4 | Deliverance | Rain God Mesa, Dust Devil, Rockhopper, The Tenderizer |
+| 5 | Juggernaut | Coyote Rage, The Tenderizer |
+| 6 | GrindStorm | The Grizzly |
+| 7 | Rolling Thunder | Dust Devil, Rockhopper, The Mudpool, The Tenderizer |
+| 8 | Down 'n' Dirty | The Mudpool, Sidewinder Gulch |
+| 9 | The Blender | Dust Devil, Coyote Rage, Rockhopper |
+| 10 | Colossus | Rain God Mesa, The Tenderizer, Sidewinder Gulch, The Grizzly |
+| 11 | Tenderloin | Dust Devil, The Mudpool, Rain God Mesa |
+| 12 | Four-by-Force | Sidewinder Gulch, Rain God Mesa, The Grizzly, The Mudpool |
+| 13 | Rushin' Roulette | Sidewinder Gulch, Rockhopper, Sidewinder Gulch, Dust Devil |
+| 14 | Deep In The Hole | The Mudpool, Dust Devil, The Tenderizer, The Grizzly |
+| 15 | Rattler | Sidewinder Gulch, The Tenderizer, Coyote Rage, Rockhopper |
+| 16 | Cattle Drive | Sidewinder Gulch, Rockhopper, Dust Devil, The Tenderizer |
+| 17 | Breakback Mountain | Rain God Mesa, Rockhopper |
+| 18 | Stampede | The Grizzly, Sidewinder Gulch, Rain God Mesa, Coyote Rage |
+| 19 | Guided Muscle | The Mudpool, The Grizzly |
+| 20 | Mud 'n' Mayhem | The Mudpool, Coyote Rage, Sidewinder Gulch |
+| 21 | Apocalypse | Dust Devil, The Mudpool, The Tenderizer, The Grizzly |
+
+The open ticket shows its races in this order: upper left, upper right, lower left, lower right.
+CROSS opens the ticket with the first race selected. LEFT and RIGHT change the column, UP and DOWN
+the row. `Mucked Up` on The Mudpool is `--replay-ticket 2`, then CROSS, DOWN, CROSS on the ticket
+page. A ride there without a driver:
+
+```powershell
+python scripts/run.py --replay-ticket 2 --ai-drive 1 --menu-replay PRIVATE_PROFILE.json
+```
+
+- When the page stands on the ticket, the log names it:
+  `[replay-ticket] ticket 7 "Rolling Thunder" chosen, open for this run only`. `launch.json` holds
+  `MS_REPLAY_TICKET`. Neither of them names the race that was started: keep a frame for that.
+- Only the first visit of the page in a process starts there. After it the player or the replay
+  moves as always, and the ticket stays open. With a new save the help card is there again after a
+  race, and it leads to ticket 1.
+- Nothing else opens. The other tickets and the vehicles are as the save has them. A new save has
+  two vehicles of each class, so there is one for each race.
+- The save stays as it is. While the festival runs, the game keeps no race result, also not on
+  another ticket, and writes no save file. A finished race writes
+  `[replay-ticket] the result of this race is not kept`. Settings that are changed after PLAY are not
+  saved either. The save at the start of the game, before PLAY, is there as in each run.
+- In the other modes and in the public demo the option does nothing. The save works there as always.
+
+A `--menu-replay` profile for ticket 1 needs few changes. A save without a finished race shows the
+help card first, as always, and the page then goes from the card to ticket N in place of ticket 1.
+
+- The step on the ticket page: the page shows the art and the points of ticket N. Take a reference
+  frame of this ticket, or set the `roi` to the line `TOTAL POINTS`, which is the same on each
+  ticket. With that line, give the step a `min_delay_s`: it is there before the ticket has stopped,
+  and the page takes no press while the ticket moves.
+- One more step for each move to another race on the open ticket.
+- After the ticket, only a race on The Grizzly asks for the class of the vehicle. All others go
+  to the vehicles of their class at once.
+
+The build needs the menu boot, which is the default. The launcher checks its seven bindings of this
+option. `src/motorstorm/replay_ticket.cpp` says what the game does at each of them.
+`scripts/check_replay_ticket.py` plays each ticket in an authored festival, with a new save and with
+some progress, and compares the tickets and the save file with those before PLAY.
+
 ### Steering of the AI by the time of the race
 
 `python scripts/run.py --ai-steer-time 1` (`MS_AI_STEER_TIME=1`, off by default)
