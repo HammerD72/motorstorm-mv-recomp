@@ -9,12 +9,14 @@ No game file is read.
 
 Run: python scripts/check_audio_ring_address.py
 """
+import functools
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PS3 = ROOT / "vendor/ps3recomp"
@@ -36,6 +38,14 @@ BROKEN = (  # name, file, original, replacement
 )
 
 
+@functools.cache
+def compiler_environment():
+    """The environment of the build: on Windows it names the compiler (MV_CLANG)."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from project import build_environment
+    return build_environment()
+
+
 def piece(text, start, end):
     """The part of a source file from one text to the end of the next `end`."""
     first = text.index(start)
@@ -52,14 +62,15 @@ def build(folder, alias, audio):
     target = folder / "ring.exe"
     inputs = ["fixture.c", "alias.c", str(MEMORY), str(FIXTURES / "ppu_fm_window_off.c")]
     include = [MEMORY.parent, AUDIO.parent, PS3 / "include"]
-    name = os.environ.get("MV_CLANG") if os.name == "nt" else shutil.which(os.environ.get("CC", "cc"))
+    environment = compiler_environment()
+    name = environment.get("MV_CLANG") if os.name == "nt" else shutil.which(environment.get("CC", "cc"))
     if not name:
         raise SystemExit("no C compiler: set MV_CLANG or CC")
     if os.name == "nt":
         command = [name, "/nologo", "/TC", "/W3", "/O1", "/D_CRT_SECURE_NO_WARNINGS", *(f"/I{path}" for path in include), *inputs, f"/Fe{target}"]
     else:
         command = [name, "-std=gnu17", "-O1", "-pthread", *(f"-I{path}" for path in include), "-o", str(target), *inputs]
-    built = subprocess.run(command, cwd=folder, capture_output=True, text=True, errors="replace")
+    built = subprocess.run(command, cwd=folder, env=environment, capture_output=True, text=True, errors="replace")
     if built.returncode:
         raise SystemExit(f"build failed\n{built.stdout}{built.stderr}")
     return target
