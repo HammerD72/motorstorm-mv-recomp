@@ -36,6 +36,7 @@ void game_original_create_player(ppu_context*);        // GameManager::CreatePla
 void game_original_trial_execute(ppu_context*);        // TimeAttack::execute()
 void game_original_render_world(ppu_context*);         // MotorStormRender::viewRenderWorld()
 void game_original_shadow_list(ppu_context*);          // ShadowScene::RenderListBuild(RenderList*, View, int)
+void game_original_world_transforms(ppu_context*);     // MotorStormRender::EvaluateWorldTransforms()
 void game_original_view_execute(ppu_context*);         // evo::renderer::View::Execute(const Renderable&)
 void func_00031BA8(ppu_context*);   // std::string::assign(const std::string&, unsigned, unsigned)
 void func_00151C60(ppu_context*);   // AIDriverState::SetCatchup(bool)
@@ -74,6 +75,7 @@ constexpr std::uint32_t kTrialTrack = 0xAC8;                                    
 constexpr std::uint32_t kVehicles = 0x10138EF0, kVisibility = 0x51C;                         // the system; a float of a vehicle
 constexpr std::uint32_t kDrawnVehicles = 0x32C, kDrawnLists = 0x180;                         // MotorStormRender: numbers of vehicles, or -1; object lists
 constexpr std::uint32_t kFirstList = 2, kDrawnCount = 16;                                    // the lists of the vehicles come after two others
+constexpr std::uint32_t kEffectVehicles = 0x15C, kBoosts = 0x438;                             // MotorStormRender: vector of numbers; a byte of a vehicle
 constexpr std::uint32_t kShadowRender = 0x4;                                                  // ShadowScene: its MotorStormRender
 constexpr std::uint32_t kListViews = 0x80, kViewNumber = 0x410;                              // SceneObjectList: one view of it for each View
 constexpr std::uint32_t kSolidParts = 0x30, kClearParts = 0xA0;                              // the Renderables of a view of a list
@@ -212,6 +214,49 @@ public:
 private:
     struct Taken { std::uint32_t place, number; };
     std::vector<Taken> taken_;
+};
+// The game goes through a vector of vehicles for the flames of the boost, the dust and the spray. While this lives, the
+// ghosts that are switched off are not in it. Before that, each of them comes once with its boost off: that puts its
+// flames out.
+class NoEffects {
+public:
+    NoEffects(const ppu_context* context, std::uint32_t render) : render_(render), begin_(load(render + kEffectVehicles)), end_(load(render + kEffectVehicles + 4)) {
+        const std::uint32_t system = load(kVehicles);
+        if (!system || !begin_) return;
+        const std::uint32_t vehicles = call(context, func_006266C8, {system});
+        static std::vector<std::uint32_t> dark;   // their flames are out
+        std::vector<std::uint32_t> now, stay;
+        for (std::uint32_t at = begin_; at < end_; at += 4) {
+            const std::uint32_t number = load(at);
+            all_.push_back(number);
+            if (!is_switched_off(context, vehicles, number)) {
+                stay.push_back(number);
+                continue;
+            }
+            now.push_back(number);
+            if (std::find(dark.begin(), dark.end(), number) != dark.end()) continue;
+            stay.push_back(number);
+            const std::uint32_t boosts = call(context, func_00629048, {vehicles, number}) + kBoosts;
+            boosts_.push_back({boosts, vm_base[boosts]});
+            vm_base[boosts] = 0;
+        }
+        dark = now;
+        for (std::size_t i = 0; i < stay.size(); ++i) store(begin_ + 4 * static_cast<std::uint32_t>(i), stay[i]);
+        store(render_ + kEffectVehicles + 4, begin_ + 4 * static_cast<std::uint32_t>(stay.size()));
+    }
+    ~NoEffects() {
+        for (std::size_t i = 0; i < all_.size(); ++i) store(begin_ + 4 * static_cast<std::uint32_t>(i), all_[i]);
+        store(render_ + kEffectVehicles + 4, end_);
+        for (const Boost& one : boosts_) vm_base[one.place] = one.value;
+    }
+    NoEffects(const NoEffects&) = delete;
+    NoEffects& operator=(const NoEffects&) = delete;
+
+private:
+    struct Boost { std::uint32_t place; std::uint8_t value; };
+    std::uint32_t render_, begin_, end_;
+    std::vector<std::uint32_t> all_;
+    std::vector<Boost> boosts_;
 };
 bool of_hidden_ghost(std::uint32_t view, std::uint32_t parts) {
     for (int i = 0; i < hidden_count; ++i) {
@@ -406,6 +451,16 @@ void motorstorm_shadow_list(ppu_context* context) {
     }
     const NoShadows none(context, load(static_cast<std::uint32_t>(context->gpr[3]) + kShadowRender));
     game_original_shadow_list(context);
+    guest::complete_calls(context);
+}
+
+void motorstorm_world_transforms(ppu_context* context) {
+    if (!wreckreation::enabled() || !trial) {
+        game_original_world_transforms(context);
+        return;
+    }
+    const NoEffects effects(context, static_cast<std::uint32_t>(context->gpr[3]));
+    game_original_world_transforms(context);
     guest::complete_calls(context);
 }
 void motorstorm_view_execute(ppu_context* context) {
