@@ -1251,7 +1251,7 @@ switches of the game.
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `CC` | env host | scripts/check_audio_ring_address.py |  | `docs/BUILDING.md` |
+| `CC` | env host | scripts/check_compressor_block.py |  | `docs/BUILDING.md` |
 | `CXX` | env host | scripts/check_ai_drive.py |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_fp_console.py |  |  |
 | `LIB` | env host | scripts/check_ppu_fp_console.py |  |  |
