@@ -28,6 +28,8 @@
 void game_original_main_menu_entry(ppu_context*);      // MainMenuState::EntryAction
 void game_original_main_menu_exit(ppu_context*);       // MainMenuState::ExitAction
 void game_original_main_menu_update(ppu_context*);     // MainMenuState::Update
+void game_original_race_made(ppu_context*);            // GAMEFLOWMANAGER::GAMEFLOWMANAGER(), at the end of the load of a race
+void game_original_race_gone(ppu_context*);            // its destructor
 void game_original_menu_handle_event(ppu_context*);    // MenuState::HandleEvent, all menus
 void func_0047C518(ppu_context*);   // GUIAudio::PlaySound(GUISound)
 void func_005354CC(ppu_context*);   // MenuState::Update
@@ -226,4 +228,13 @@ void motorstorm_menu_handle_event(ppu_context* context) {
         close(context, menu);
     }
     context->gpr[3] = kNothing;   // the clock that starts the demo waits while a page of ours is open
+}
+
+void motorstorm_race_made(ppu_context* context) {
+    pc_options::set_race(true);
+    game_original_race_made(context);
+}
+void motorstorm_race_gone(ppu_context* context) {
+    pc_options::set_race(false);
+    game_original_race_gone(context);
 }

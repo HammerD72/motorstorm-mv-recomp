@@ -71,6 +71,8 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
         ('4633c195df5ee7fa886178e43d45e0a3c05383df268d810aa531bcf8d66dd741', 'func_00559014', 'setup_controls'),
         ('d963f0aa25a1f7c69806ebe55a4f5f86b5b1bca1aaa0ecb8f333c5a1ca00d948', 'func_005433A0', 'setup_end'),
         ('426e16bc67779af8225a4b939a1e51f2599d83c8d87c325c92101df8e9cfb682', 'func_0054E900', 'setup_render'),
+        ('bce19a93f0e46852817649c3188018a8e0d904ee9ff0a1d6e5abe7ae2f2561e1', 'func_00390800', 'race_made'),
+        ('5b3e9e135f041a5e772dd1a739017d65880470b53a65fad2192fdb5ee9195b22', 'func_0038E9E4', 'race_gone'),
     ))
 # WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
 WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)

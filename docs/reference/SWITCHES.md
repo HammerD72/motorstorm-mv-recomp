@@ -493,7 +493,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIP_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
-| `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
+| `GCM_FLIP_LIMIT_FPS` | env | src/pc_options.cpp |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_GRID` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_RESERVE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |

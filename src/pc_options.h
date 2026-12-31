@@ -38,6 +38,9 @@ std::vector<std::string> values(Page page, int option);
 int current(Page page, int option);
 // The game changes at once and the file is written.
 void choose(Page page, int option, int value);
+// A race is there, from the end of its load to its end. Without one, FPS LIMIT holds the game at 60 or more: the rows of
+// the menus go on by 1/60 s in each frame, so they are half as quick at 30.
+void set_race(bool there);
 // QUIT GAME: closes the window as its cross does, so the process ends the same way.
 void quit();
 

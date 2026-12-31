@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,13 @@ static void cellAudio_choose_output(const char*) {}
 namespace pc_options {
 namespace {
 
+unsigned limit = 0;                 // FPS LIMIT
+std::atomic<bool> racing{false};
+void hold_limit() {
+    constexpr unsigned kMenus = 60;
+    cellGcm_set_flip_limit_fps(limit && !racing ? std::max(limit, kMenus) : limit);
+}
+
 const char* const kSwitchNames[] = {"OFF", "ON"};
 const char* const kSwitchValues[] = {"0", "1"};
 const char* const kLimitNames[] = {"OFF", "30", "60", "90", "120", "144", "165"};
@@ -69,7 +77,10 @@ const Option kOptions[] = {
     {kPicture, "VSYNC", "vsync", "RSX_VSYNC", kSwitchNames, kSwitchValues, 2, 1,
      [](const char* value) { rsx_d3d12_set_vsync(*value == '1'); }},
     {kPicture, "FPS LIMIT", "fps_limit", "GCM_FLIP_LIMIT_FPS", kLimitNames, kLimitValues, 7, 0,
-     [](const char* value) { cellGcm_set_flip_limit_fps(static_cast<unsigned>(std::atoi(value))); }},
+     [](const char* value) {
+         limit = static_cast<unsigned>(std::atoi(value));
+         hold_limit();
+     }},
     {kPicture, "RESOLUTION", "resolution", "RSX_RES_SCALE", kLinesNames, kLinesValues, 5, 0,
      [](const char* value) { rsx_d3d12_set_res_scale(value); }},
     {kPicture, "SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
@@ -219,6 +230,8 @@ void load() {
         else set_variable(kOptions[i].variable, kOptions[i].values[chosen[i]]);
         std::fprintf(stderr, "[pc-options] %s%s\n", text(i).c_str(), given && *given ? " (from the launcher)" : "");
     }
+    limit = static_cast<unsigned>(std::max(0, std::atoi(std::getenv("GCM_FLIP_LIMIT_FPS"))));
+    hold_limit();
 }
 
 std::string word(Page page, int option) {
@@ -257,6 +270,12 @@ void choose(Page page, int option, int value) {
         kOptions[i].apply(kOptions[i].values[value]);
     }
     write_file();
+}
+
+void set_race(bool there) {
+    if (!enabled()) return;
+    racing = there;
+    hold_limit();
 }
 
 void quit() {
