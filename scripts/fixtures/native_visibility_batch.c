@@ -310,6 +310,97 @@ static void differential(void) {
     puts("PASS 400 random batches: the scoped fast forms give the bits of the scalar path");
 }
 
+/* One of n. The low bits of the generator repeat after a few numbers. */
+static unsigned pick(unsigned n) { return (next_random() >> 12) % n; }
+static float between(float low, float high) { return low + (high - low) * (float)(next_random() >> 8) / 16777215.0f; }
+static void write_float(unsigned address, float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    write_word(address, bits);
+}
+static void write_plane(unsigned address, float low, float high) {
+    const float x = between(-1, 1), y = between(-1, 1), z = between(-1, 1);
+    write_float(address, x); write_float(address + 4, y); write_float(address + 8, z);
+    write_float(address + 12, between(low, high));
+}
+
+/* Objects, a camera and occluders of the size that a race has, so that each
+   test keeps some objects and drops others. The values of randomize() end
+   nearly every object at its first test. */
+static void scene(unsigned seed) {
+    configure();
+    random_state = seed * 2654435761u | 1u;
+    ls[0x16910] = pick(2);       // size test
+    ls[0x16920] = pick(4) != 0;  // frustum
+    ls[0x16930] = 1;                       // occluders
+    ls[0x16a20] = pick(2);       // size by depth
+    write_word(0x168c0, pick(2));   // 0: LOD by the size on the screen
+    for (unsigned kind = 0; kind < 12; ++kind) {
+        write_float(0x165f0 + 4 * kind, between(200, 2000));
+        write_float(0x165c0 + 4 * kind, between(20, 200));
+        write_float(0x16500 + 4 * kind, between(1, 200));
+    }
+    write_float(0x16950, between(.5f, 2)); write_float(0x16900, between(.01f, .5f));
+    write_float(0x16a00, between(.01f, .3f)); write_float(0x16a10, between(.01f, .3f));
+    static const unsigned towards[] = { 0x16940, 0x169f0 };   // the planes of the LOD and of the depth
+    for (unsigned i = 0; i < 2; ++i) {
+        write_float(towards[i] + 8, 1); write_float(towards[i] + 12, between(0, 20));
+    }
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        write_float(0x16ab0 + 20 * lane, 1); write_float(0x16a70 + 20 * lane, 1);
+    }
+    write_float(0x164a0, 1); write_float(0x16494, 1);
+    write_float(0x16968, between(-30, -10)); write_float(0x16978, 1);   // the cone of the camera
+    write_float(0x16988, between(.3f, .9f)); write_float(0x1698c, between(.3f, .9f));
+    write_float(0x16990, between(.3f, .9f));
+    for (unsigned i = 0; i < 5; ++i) write_plane(0x169a0 + 16 * i, -30, -4);
+    const unsigned occluders = 1 + pick(6);
+    write_word(0x266e0, occluders);
+    for (unsigned i = 0; i < occluders; ++i) {
+        const unsigned planes = 1 + pick(7);
+        write_word(0x266f0 + 4 * i, i);
+        write_word(0x1bbe0 + 304 * i + 288, planes);
+        for (unsigned j = 0; j < planes; ++j) write_plane(0x1bbe0 + 304 * i + 16 * j, -2, 14);
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        write_float(records + 20 * i, between(.1f, 5)); write_float(records + 20 * i + 4, between(0, 1));
+        write_word(records + 20 * i + 8, (1 + pick(7)) << 16 | pick(12));
+        write_word(records + 20 * i + 12, 1 | (pick(3)) << 1);
+        for (unsigned column = 0; column < 4; ++column)
+            for (unsigned lane = 0; lane < 3; ++lane)
+                write_float(matrices + 64 * i + 16 * column + 4 * lane,
+                            column == 3 ? between(-8, 8) : (column == lane) + between(-.4f, .4f));
+        for (unsigned lane = 0; lane < 3; ++lane) write_float(spheres + 16 * i + 4 * lane, between(-1, 1));
+        write_float(spheres + 16 * i + 12, between(.1f, 4));
+        for (unsigned lane = 0; lane < 3; ++lane) write_float(boxes + 64 * i + 4 * lane, between(-1, 1));
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            write_float(boxes + 64 * i + 16 * (axis + 1) + 4 * axis, 1);
+            write_float(boxes + 64 * i + 16 * (axis + 1) + 12, between(.05f, 3));
+        }
+    }
+}
+
+static void scenes(void) {
+    enum { rounds = 20000 };
+    unsigned total[5] = {0};
+    for (unsigned seed = 1; seed <= rounds; ++seed) {
+        scene(seed);
+        const int plain = classify(0);
+        memcpy(original, ls, sizeof(ls));
+        for (unsigned i = 0; i < 5; ++i) total[i] += read_word(ls, stats + 4 * i);
+        scene(seed);
+        const int fast = classify(1);
+        if (plain != 1 || fast != 1 || memcmp(ls, original, sizeof(ls))) {
+            fprintf(stderr, "FAIL: scene %u, result %d against %d\n", seed, fast, plain);
+            exit(1);
+        }
+    }
+    // Occluded, outside of the view, too small, visible: each of them often.
+    for (unsigned i = 0; i < 4; ++i) require(total[i] > rounds / 20, "each result of the job comes up");
+    printf("PASS %u scenes: the fast path equals the plain one (%u occluded, %u outside, %u too small, %u visible)\n",
+           (unsigned)rounds, total[0], total[1], total[2], total[3]);
+}
+
 static void refused(unsigned count, const char* reason) {
     const char* actual = motorstorm_us_visibility_refusal(ls, count);
     require(actual && !strcmp(actual, reason), reason);
@@ -360,6 +451,7 @@ int main(void) {
     occluder_counts();
     op_differential();
     differential();
+    scenes();
     buffer_position();
 
     configure();
