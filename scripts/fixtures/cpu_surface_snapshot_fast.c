@@ -454,7 +454,7 @@ static void stress_renderer(void) {
       vm_base[0x1000 + b] = (unsigned char)(0x90 + (i & 1));
     r->cpu_generation = r->gpu_generation;
     cpu_surface_view_update(r);
-    for (u32 spin = 0; spin < 256; spin++)
+    for (u32 spin = 0; spin < 4096; spin++) /* longer than one scan, also on a slow host */
       (void)cpu_surface_view_load(&v->sequence);
     record_draw(0x1000, 0x40, 1);
     submit_batch();
