@@ -4,7 +4,7 @@
 // a state, ToolboxState, and the row of the page before it stays below, with all its words dark but the chosen one. The
 // game fills a row in setupMenu(), and HandleEvent() gives the event of the chosen word to the state machine.
 //
-// The first page gets the word PICTURE, and the pages AUDIO and CONTROLS get the options of the PC version behind their
+// The first page gets the word PICTURE, and the pages AUDIO and CONTROLS get the options of the PC version next to their
 // own words. The game has no states for these. So their rows are made here, by the same functions of the game. The game
 // keeps one row for each name of a group and draws the group of a state in ToolboxState::Render. So each row of ours has
 // a group of its own, and it is drawn and removed right after the row of its state.
@@ -50,7 +50,7 @@ constexpr std::uint32_t kRow = 0x78, kWaits = 0x84, kNoWait = 0xFFFFFFFF;       
 constexpr std::uint32_t kStateGroup = 0x24;                                           // ToolboxState: std::string, the group of its row
 constexpr std::uint32_t kManager = 0x8, kGroup = 0x28;                                // a row: the GuiWidgetManager, its group
 constexpr std::uint32_t kStringBytes = 0x1C, kStringText = 0x4, kStringLength = 0x14, kStringRoom = 0x18;
-constexpr std::uint32_t kItems = 0x50, kItemsEnd = 0x54, kItemBytes = 0x4C, kSelection = 0x60;   // the row
+constexpr std::uint32_t kSelection = 0x60;                                            // the row
 constexpr std::uint32_t kMiddle = 0x74, kBetween = 0x80;                              // its middle on the screen, the room between two words
 enum Event { kRight = 0, kAccept = 4, kBack = 8, kNothing = 0x30, kLeft = 0x3F };
 enum Sound { kSoundAccept = 1, kSoundBack = 2 };
@@ -59,9 +59,9 @@ enum RowState { kActive = 0, kBelow = 2 };                                      
 struct Page {
     std::uint32_t state;        // the state of the game that shows it, or 0
     pc_options::Page options;
-    int first, level;           // the place of the first word of ours, and the row above the page
+    int first, count, level;    // the place of our first word, how many are ours, and the row above the page
 };
-Page pages[] = {{0, pc_options::kPicture, 0, 1}, {0, pc_options::kAudio, 3, 2}, {0, pc_options::kControls, 3, 2}};
+Page pages[] = {{0, pc_options::kPicture, 0, 1, 1}, {0, pc_options::kAudio, 3, 1, 2}, {0, pc_options::kControls, 0, 2, 2}};
 Page& root = pages[0];
 
 struct Own { std::uint32_t state; int level; std::uint32_t row; };
@@ -72,7 +72,6 @@ struct {
     int option;
 } open;
 
-int items(std::uint32_t row) { return static_cast<int>((load(row + kItemsEnd) - load(row + kItems)) / kItemBytes); }
 int selection(std::uint32_t row) { return static_cast<int>(load(row + kSelection)); }
 void play(const ppu_context* context, Sound sound) {
     if (const std::uint32_t audio = load(kGuiAudio)) call(context, func_0047C518, {audio, sound});
@@ -211,14 +210,14 @@ bool options_pages_event(ppu_context* context, void (*original)(ppu_context*)) {
     const std::uint32_t row = load(state + kRow);
     if (event != kAccept || !row) return false;
     const int chosen = selection(row);
-    if (page == &root && chosen > 0) {   // the game counts its words without PICTURE
-        store(row + kSelection, static_cast<std::uint32_t>(chosen - 1));
+    if (chosen < page->first) return false;
+    if (chosen >= page->first + page->count) {   // the game counts its words without ours
+        store(row + kSelection, static_cast<std::uint32_t>(chosen - page->count));
         original(context);
         guest::complete_calls(context);
         store(row + kSelection, static_cast<std::uint32_t>(chosen));
         return true;
     }
-    if (page != &root && chosen < page->first) return false;
     play(context, kSoundAccept);
     if (page == &root) {
         show_list(context);
@@ -249,10 +248,8 @@ void motorstorm_setup_controls(ppu_context* context) {
     game_original_setup_controls(context);
     if (!pc_options::enabled()) return;
     page_filled(context, pages[2], state);
-    const std::uint32_t row = load(state + kRow);
-    if (items(row) != pages[2].first) return;   // on the way back into the page our words are there
-    for (int i = 0; i < pc_options::count(pc_options::kControls); ++i)
-        call(context, func_00594000, {row, pc_options::word(pc_options::kControls, i).c_str()});
+    fill(context, load(state + kRow), {pc_options::word(pc_options::kControls, 0), pc_options::word(pc_options::kControls, 1), "MAPPING",
+                                       "INVERT CAMERA CONTROL", "MOTION SENSOR"});
 }
 
 void motorstorm_setup_render(ppu_context* context) {
