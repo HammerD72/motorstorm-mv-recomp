@@ -6066,6 +6066,10 @@ that far: the addresses of freed blocks are not used again, about 8 MB for each 
 The check is `check_audio_ring_address.py`: the production allocator, the translation
 and `cellAudioPortOpen` with the layout of the silent session; 12 broken versions fail.
 
+The fork `robbe1912/ps3recomp` carries the two hunks on branch `review/pr662-audio-ring`,
+commit [`2a5f079da323`](https://github.com/robbe1912/ps3recomp/commit/2a5f079da323b1eabceffd91844b1a2ff9510398)
+(parent `4bb5be08` of `combined`). Its two files differ from the copies here in older lines.
+
 ## XInput poll: back off disconnected ports
 
 Fork branch `perf/pad-xinput-disconnect-backoff` (`6568cc129a4a`, fork PR 40
