@@ -68,6 +68,7 @@ private:
 // draws no menu and reads no button of it while its byte "there is a pause menu" is 0. The game sets that
 // byte once, when the mode starts.
 constexpr std::uint32_t kRaceScreen = 0x10138D98, kDisplayMode = 0x688, kOpens = 3, kQuestion = 4, kHasMenu = 0xB0D;
+constexpr std::uint32_t kGhostList = 0xB0C;   // the byte "the list of the ghosts is open": the mode draws it in place of its menu
 
 // While it lives, the pause menu is away if the game asks whether to quit.
 class Covered {
@@ -122,7 +123,12 @@ void motorstorm_trial_pause(ppu_context* context) {
         game_original_trial_pause(context);
         return;
     }
-    const Covered covered(static_cast<std::uint32_t>(context->gpr[3]));
+    const std::uint32_t mode = static_cast<std::uint32_t>(context->gpr[3]);
+    const Covered covered(mode);
+    if (vm_base[mode + kGhostList]) {
+        with_numbers(context, game_original_trial_pause);
+        return;
+    }
     struct Menu {
         Menu() { in_menu = true; trial_brushes::begin(); }
         ~Menu() { in_menu = false; trial_brushes::end(); }

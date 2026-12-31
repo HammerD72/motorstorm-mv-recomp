@@ -35,6 +35,7 @@ void game_original_flocking_response(ppu_context*);    // DRIVER::GetFlockingRes
 void game_original_create_player(ppu_context*);        // GameManager::CreatePlayer(bool, const char* name, const char*, const char* vehicle, const char*)
 void game_original_trial_execute(ppu_context*);        // TimeAttack::execute()
 void game_original_render_world(ppu_context*);         // MotorStormRender::viewRenderWorld()
+void game_original_shadow_list(ppu_context*);          // ShadowScene::RenderListBuild(RenderList*, View, int)
 void game_original_view_execute(ppu_context*);         // evo::renderer::View::Execute(const Renderable&)
 void func_00031BA8(ppu_context*);   // std::string::assign(const std::string&, unsigned, unsigned)
 void func_00151C60(ppu_context*);   // AIDriverState::SetCatchup(bool)
@@ -69,10 +70,11 @@ constexpr std::uint32_t kBestLaps = 0x1013A12C, kTrackBytes = 0x7B0, kLapBytes =
 constexpr std::uint32_t kLapWay = 0x74, kLapShown = 0x7C;                                    // where its way is, or 0; and whether its ghost is switched on
 constexpr std::uint32_t kTrialTrack = 0xAC8;                                                 // TimeAttack: the number of the track in that table
 // TimeAttack::turnGhostOff only sets the visibility of the ghost to 0, but the ghost material of the disc draws each ghost
-// with 0.15, whatever its visibility is. So a ghost with 0 is left out of the drawing here.
+// with 0.15, whatever its visibility is. So a ghost with 0 is left out of the drawing here, and out of the shadows.
 constexpr std::uint32_t kVehicles = 0x10138EF0, kVisibility = 0x51C;                         // the system; a float of a vehicle
 constexpr std::uint32_t kDrawnVehicles = 0x32C, kDrawnLists = 0x180;                         // MotorStormRender: numbers of vehicles, or -1; object lists
 constexpr std::uint32_t kFirstList = 2, kDrawnCount = 16;                                    // the lists of the vehicles come after two others
+constexpr std::uint32_t kShadowRender = 0x4;                                                  // ShadowScene: its MotorStormRender
 constexpr std::uint32_t kListViews = 0x80, kViewNumber = 0x410;                              // SceneObjectList: one view of it for each View
 constexpr std::uint32_t kSolidParts = 0x30, kClearParts = 0xA0;                              // the Renderables of a view of a list
 constexpr std::uint32_t kTrialPages = 0x58, kTrialWorld = 0x6C, kTrialSky = 0x70;           // DLC_TimeTrial
@@ -166,6 +168,15 @@ void hide_ghosts(const ppu_context* context, std::uint32_t mode) {
 // The object lists of the ghosts that are switched off, while the game draws the world.
 std::uint32_t hidden[kGhostCount];
 int hidden_count = 0;
+bool is_ghost(std::uint32_t number) {
+    for (int i = 0; i < kGhostCount; ++i) if (ghost_of(i) == number) return true;
+    return false;
+}
+bool is_switched_off(const ppu_context* context, std::uint32_t vehicles, std::uint32_t number) {
+    if (number == kNoGhost || !is_ghost(number)) return false;
+    const std::uint32_t vehicle = call(context, func_00629048, {vehicles, number});
+    return vehicle && !(load(vehicle + kVisibility) << 1);   // 0.0 or -0.0
+}
 class HiddenGhosts {
 public:
     HiddenGhosts(const ppu_context* context, std::uint32_t render) {
@@ -173,22 +184,34 @@ public:
         if (!system || !lists) return;
         const std::uint32_t vehicles = call(context, func_006266C8, {system});
         for (std::uint32_t i = 0; i < kDrawnCount && hidden_count < kGhostCount; ++i) {
-            const std::uint32_t number = load(render + kDrawnVehicles + 4 * i);
-            if (number == kNoGhost || !is_ghost(number)) continue;
-            const std::uint32_t vehicle = call(context, func_00629048, {vehicles, number});
-            // 0.0 or -0.0
-            if (vehicle && !(load(vehicle + kVisibility) << 1)) hidden[hidden_count++] = load(load(lists) + 4 * (kFirstList + i));
+            if (is_switched_off(context, vehicles, load(render + kDrawnVehicles + 4 * i))) hidden[hidden_count++] = load(load(lists) + 4 * (kFirstList + i));
         }
     }
     ~HiddenGhosts() { hidden_count = 0; }
     HiddenGhosts(const HiddenGhosts&) = delete;
     HiddenGhosts& operator=(const HiddenGhosts&) = delete;
+};
+// While it lives, the places of these ghosts are empty: the game makes no shadow for an empty place.
+class NoShadows {
+public:
+    NoShadows(const ppu_context* context, std::uint32_t render) {
+        const std::uint32_t system = load(kVehicles);
+        if (!system || !render) return;
+        const std::uint32_t vehicles = call(context, func_006266C8, {system});
+        for (std::uint32_t i = 0; i < kDrawnCount; ++i) {
+            const std::uint32_t place = render + kDrawnVehicles + 4 * i, number = load(place);
+            if (!is_switched_off(context, vehicles, number)) continue;
+            store(place, kNoGhost);
+            taken_.push_back({place, number});
+        }
+    }
+    ~NoShadows() { for (const Taken& one : taken_) store(one.place, one.number); }
+    NoShadows(const NoShadows&) = delete;
+    NoShadows& operator=(const NoShadows&) = delete;
 
 private:
-    static bool is_ghost(std::uint32_t number) {
-        for (int i = 0; i < kGhostCount; ++i) if (ghost_of(i) == number) return true;
-        return false;
-    }
+    struct Taken { std::uint32_t place, number; };
+    std::vector<Taken> taken_;
 };
 bool of_hidden_ghost(std::uint32_t view, std::uint32_t parts) {
     for (int i = 0; i < hidden_count; ++i) {
@@ -374,6 +397,15 @@ void motorstorm_render_world(ppu_context* context) {
     }
     const HiddenGhosts ghosts(context, static_cast<std::uint32_t>(context->gpr[3]));
     game_original_render_world(context);
+    guest::complete_calls(context);
+}
+void motorstorm_shadow_list(ppu_context* context) {
+    if (!wreckreation::enabled() || !trial) {
+        game_original_shadow_list(context);
+        return;
+    }
+    const NoShadows none(context, load(static_cast<std::uint32_t>(context->gpr[3]) + kShadowRender));
+    game_original_shadow_list(context);
     guest::complete_calls(context);
 }
 void motorstorm_view_execute(ppu_context* context) {
