@@ -83,6 +83,11 @@ WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origi
         ('3c4bb0baab88bb9a1760508fdc0f06b3dd97620b203a22620758f0abf672528b', 'func_008B0C7C', 'engine_sound'),
         ('1dab79fb538b7c73c2e22dd9e3598a3e505893b53858f8ca7ac924d2bad41e2f', 'func_0088E5F8', 'tyre_sound'),
         ('ee7ced8d2ad53a8ea5ef3fd1c81261dbbfaa9e7d93a54e73d3a2f7224dc2d4fa', 'func_00793604', 'view_execute'),
+        ('d1d61df701f44cbdbc77b1a979c535e1ebe7bc69639807f5c67249a76bb2d0a9', 'func_003F6A74', 'wheel_effect'),
+        ('04251a21a407cad82b79f752d0f82a894432aaf20af1623bb1d76d229b69800e', 'func_003F6D8C', 'effect'),
+        ('c40d398f33da3e196ea17904b6fd948e9d8522dc207be3f3b0b29e54ccb429a6', 'func_004E551C', 'hit_event'),
+        ('ce432447b36aeeed5316f59e85202a5e5937e5eb60f219e82a3d7bd3c82b649d', 'func_00322720', 'box_debris'),
+        ('e33f218cf859ea0f2b3b7cef9c57232c8683083cc9073d186f74524812b745ca', 'func_00454918', 'hit_sound'),
         ('5e120c6352db90f23f0abcb151d4cd47cb20269a25812246355d489b7275d115', 'func_008DFA20', 'draw_bitmap'),
     ))
 # A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
