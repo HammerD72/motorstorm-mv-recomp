@@ -65,7 +65,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py |  |  |
-| `--against` | flag | scripts/bench_spu_call_path.py | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
+| `--against` | flag | scripts/bench_rsx_decode.py | `measure the worktree decoder against this Git revision` | `docs/VENDOR.md` |
 | `--ai-drive` | flag | scripts/run.py | `1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)` | `docs/OPERATIONS.md` |
 | `--ai-steer-time` | flag | scripts/run.py | `1: MS_AI_STEER_TIME=1 scales AI steering by the last race step, up to one console frame per call. Longer steps do not catch up. 0: one step per call (default)` | `docs/OPERATIONS.md` |
 | `--all` | flag | scripts/gen_hle_nids.py | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` | `docs/VENDOR.md` |
@@ -249,6 +249,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-spu-simd` | flag | scripts/project.py | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
 | `--observer-mutants` | flag | scripts/check_spurs_scheduler.py | `Reject specific observer faults (requires --observe)` | `docs/VENDOR.md` |
+| `--old` | flag | scripts/check_ppu_register_promotion.py | `run only the control without write-back at the returns inside a line` |  |
+| `--old-resv` | flag | scripts/check_ppu_register_promotion.py | `run only the control that caches the reservation fields` |  |
 | `--only` | flag | scripts/check_lock_wait.py | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` | `docs/VENDOR.md` |
 | `--optimize` | flag | scripts/project.py | `Enable native O1 optimization with symbols and assertions retained` | `docs/BUILDING.md` |
 | `--optimize-guest` | flag | scripts/project.py | `Use checked O2/automatic inlining for the lifted guest units; requires --optimize` | `docs/BUILDING.md` |
@@ -298,6 +300,10 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--reference` | flag | scripts/native_pad.py |  |  |
 | `--register` | flag | scripts/spu/lift_ms1_jobmods.py |  |  |
 | `--register-fn` | flag | scripts/spu/lift_ms1_jobmods.py |  |  |
+| `--register-promotion` | flag | scripts/native_game_binding.py | `Promote lifted PPU context fields into a local copy per function` | `docs/BUILDING.md` |
+| `--register-promotion-calls` | flag | scripts/native_game_binding.py | `After a direct call, read back only the context fields that the callee can change` |  |
+| `--register-promotion-junk` | flag | scripts/native_game_binding.py | `Test build: overwrite each context field that the call uses do not store` |  |
+| `--register-promotion-uses` | flag | scripts/native_game_binding.py | `Store only the context fields that someone can still read: 1 at direct calls and returns, 2 the slots of saved registers have no reader, 3 indirect calls follow the ABI` | `docs/NATIVE_GAME.md` |
 | `--release-crt` | flag | scripts/project.py | `Link the release CRT in the Debug build (measurement build; default off)` | `docs/BUILDING.md` |
 | `--replay` | flag | scripts/check_native_world_properties.py | `replay a minimized WORLD_FOREST_V1 input; mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--replay-observe-seconds` | flag | scripts/run.py | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
@@ -305,7 +311,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-screen-stride` | flag | scripts/run.py | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--replay-ticket` | flag | scripts/run.py | `MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
-| `--reps` | flag | scripts/bench_spu_call_path.py | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
+| `--reps` | flag | scripts/bench_rsx_decode.py | `runs of each build and case (default 3)` |  |
 | `--require-lift-manifest` | flag | scripts/project.py | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--rider-lean-time` | flag | scripts/run.py | `1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
@@ -323,6 +329,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--seeds` | flag | scripts/check_rsx_vp_const_list.py |  |  |
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
+| `--size` | flag | scripts/check_ppu_register_promotion.py | `with --tree: compile unit 003 in both forms and print the code size` | `docs/NATIVE_GAME.md` |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_rsx_draw_merge.py |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
@@ -369,7 +376,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--trace-video` | flag | scripts/run.py | `Video/FS/semaphore observations; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--tree` | flag | scripts/check_ppu_jumptables.py | `directory of the lifted PPU units (default: <generated>/ppu)` | `docs/BUILDING.md` |
 | `--trees` | flag | scripts/spu/lift_ms1_debug_dsp.py | `Comma-separated target-specific output trees` | `docs/BUILDING.md` |
-| `--vehicle-batch` | flag | scripts/run.py | `Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build` | `docs/NATIVE_GAME.md` |
+| `--vehicle-batch` | flag | scripts/run.py | `Vehicle batch mode: 0 off (default); verify runs the native vehicle kernel on the host and compares the 0x1E20-byte state after the SPU wait; direct runs an eligible vehicle wave (mask 1 with one substep or mask 7 with 0..12 substeps, 1....` | `docs/NATIVE_GAME.md` |
 | `--vehicle-step-log` | flag | scripts/native_game_binding.py | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
 | `--vehicle-substep-uncap` | flag | scripts/run.py | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
 | `--vehicle-substeps` | flag | scripts/run.py | `all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console...` | `docs/OPERATIONS.md` |
@@ -478,6 +485,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `GCM_FIFO_COUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
@@ -642,6 +650,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_WORKERS` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_VIDEO_PACE` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VIDEO_PACE_LOG` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
 | `MS_WRECKREATION` | env | src/wreckreation.cpp |  | `docs/OPERATIONS.md` |
@@ -871,6 +880,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
+| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_BRUSHES` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/VENDOR.md` |
 | `RSX_DEFORM_BUFFER` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
@@ -898,6 +908,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/VENDOR.md` |
+| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
+| `RSX_FIFO_RUN` | env | vendor/ps3recomp/libs/video/rsx_fifo_run.inc |  | `docs/OPERATIONS.md` |
 | `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
@@ -912,6 +924,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_HEAP_POOL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_heap_pool.inc |  | `docs/OPERATIONS.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  | `docs/VENDOR.md` |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |

@@ -68,6 +68,15 @@ def main():
         "one-track-layout": ("pvs_fixed_end = 0x27010", "pvs_fixed_end = 0x28930",
                              "FAIL: batch at the lowest position is supported"),
         "over-fixed-data": ("pvs_fixed_end = 0x27010", "pvs_fixed_end = 0x27000", "FAIL: batch layout"),
+        # The fast path (classify_scope) against the plain one.
+        "fast-box-half-tested": ("    return _mm_movemask_ps(_mm_cmplt_ps(_mm_castsi128_ps(d1), zero)) == 0;",
+                                 "    return _mm_movemask_ps(_mm_cmplt_ps(_mm_castsi128_ps(d1), zero)) >= 0;", "FAIL"),
+        "fast-lod-ignored": ("!(type & scope_lod(&batch, &classified, kind)) ||", "", "FAIL"),
+        "fast-secondary-always": ("if (secondary && !omit_secondary) {\n            const unsigned index = scope_take(&outputs.secondary);",
+                                  "if (secondary) {\n            const unsigned index = scope_take(&outputs.secondary);", "FAIL"),
+        "fast-occluded-as-outside": ("++outputs.statistic[0];", "++outputs.statistic[1];", "FAIL"),
+        "fast-last-occluder-lost": ("    const unsigned count = batch->occluder_count;\n    if (!count) return 0;",
+                                    "    const unsigned count = batch->occluder_count - 1;\n    if (!count) return 0;", "FAIL"),
     }
     for name, (before, after, message) in mutants.items():
         if text.count(before) != 1:
@@ -95,7 +104,7 @@ def main():
         subprocess.run([cxx, *init_options, str(initializer_source)], cwd=initializer.parent,
                        stdout=log, stderr=subprocess.STDOUT, check=True)
     subprocess.run([str(initializer)], cwd=initializer.parent, check=True)
-    print("PASS visibility batch: authored data, random operands and random batches equal to the scalar path, "
+    print("PASS visibility batch: authored data, random operands and random batches and scenes equal to the scalar path, "
           "%d mutants rejected" % len(mutants))
 
 

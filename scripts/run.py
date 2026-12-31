@@ -116,7 +116,7 @@ def main():
     ap.add_argument('--vehicle-substeps',choices=('0','8','all'),default=None,help='all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
     ap.add_argument('--menu-travel',choices=('0','1'),default='0',help='1: MS_MENU_TRAVEL=1: a direction that stays pressed goes on through the menus, and a new press at the end of a row goes on at its other end; needs a build with the native menu boot; 0: one step per press, and the rows end (default 0)')
     ap.add_argument('--camera-path-time',choices=('0','1'),default='0',help='1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)')
-    ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
+    ap.add_argument('--vehicle-batch',choices=('0','verify','direct'),default='0',help='Vehicle batch mode: 0 off (default); verify runs the native vehicle kernel on the host and compares the 0x1E20-byte state after the SPU wait; direct runs an eligible vehicle wave (mask 1 with one substep or mask 7 with 0..12 substeps, 1..16 vehicles) on the host without the SPU batch and uses the original batch for each other wave; verify requires a matching --native-vehicle-batch build, direct a matching build that records vehicle_batch_direct')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
     ap.add_argument('--camera-log',choices=('0','1'),default='0',help='1: MS_CAMERA_LOG=1 writes a line [camera] to native.err for each picture of a race: number, clock, step of the race, place of the vehicle and of the camera. scripts/analysis/camera_report.py measures the jumps of the view. Not for speed tests (default 0)')
@@ -369,7 +369,9 @@ def main():
     if args.vehicle_batch != '0':
         identity=admitted['build_identity']
         if not identity.get('vehicle_batch') or identity.get('sha256') != admitted['exe_sha256']:
-            raise SystemExit('Vehicle batch verify requires a matching --native-vehicle-batch build; no process launched')
+            raise SystemExit(f'Vehicle batch {args.vehicle_batch} requires a matching --native-vehicle-batch build; no process launched')
+        if args.vehicle_batch == 'direct' and not identity.get('vehicle_batch_direct'):
+            raise SystemExit('Vehicle batch direct requires a matching --native-vehicle-batch build with vehicle_batch_direct; no process launched')
     if args.native_memory_copy_profile and args.native_memory_copy != '1':
         raise SystemExit('--native-memory-copy-profile requires --native-memory-copy 1; no process launched')
     if args.native_bind_auto != 'off':

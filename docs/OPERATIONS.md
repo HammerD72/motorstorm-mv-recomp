@@ -1615,8 +1615,8 @@ writes the numbers for a script. `scripts/check_camera_log.py` checks the lines 
 
 ### Native vehicle batch verify
 
-`--vehicle-batch {0,verify}` enables shadow verification of standalone host
-vehicle physics execution against the live SPU path. The default is `0` (off).
+`--vehicle-batch {0,verify,direct}` selects how to run vehicle physics.
+The default is `0` (original batch submission).
 
 Build with `python scripts/project.py build --native-vehicle-batch`. This binds
 `func_008A5F38` (`ProcessAllVehiclesSPU`) and `func_008A5F78`
@@ -1638,8 +1638,40 @@ lines (`batches`, `jobs`, `mask1`, `mask7`, `other`, `ok`, `mismatch`, `bails`,
 write `mismatch_<count>.bin` under `temp/vehicle-batch-shadow/`. See
 [Native vehicle batch shadow verification](NATIVE_GAME.md#native-vehicle-batch-shadow-verification).
 
+Use `--vehicle-batch direct` only with a build that records
+`vehicle_batch_direct=true`. An older verification build cannot run this mode.
+The first batch supplies the vehicle template. For supported batches, the host
+runs the vehicle jobs instead of SPURS. Check `direct_batches` and `direct_jobs`
+in `native.err`. Both must increase during driving. Check `fallbacks` and
+`bails` before comparing frame times. Do not time `verify` as a replacement:
+it runs both paths.
+
 `python scripts/check_native_vehicle_batch.py` checks the launcher lines,
 registration, adapter fixture, and mutants.
+
+### Register promotion
+
+The build option is off by default: `python scripts/project.py
+build --register-promotion`. The binding step promotes each lifted PPU unit
+into the prepared copy below the build directory. The generated tree does not
+change. Build identity records `register_promotion` and the binding manifest.
+The launcher has no option for the pass. `launch.json` records the SHA-256
+of the executable in `exe_sha256`. The `build_identity.json` next to that
+executable holds `register_promotion`.
+
+One build directory serves both forms of the option. After a change of the
+option, the binding step restores each lifted PPU unit of the copy to the
+form of the build. The restore runs the pass on each unit of the copy that
+does not match. The first configure after the change takes longer.
+
+Compare arms only with the menu replay. Leave the death cam seconds out of
+the ride window. See
+[Compare arms over the same race frames](#compare-arms-over-the-same-race-frames).
+
+`python scripts/check_ppu_register_promotion.py` checks the pass with unit
+tests and a differential fuzz. With `--tree DIR`, it also checks each unit of
+a lifted tree. The rule and the limits are in
+[Register promotion](NATIVE_GAME.md#register-promotion).
 
 ### Native BindAutoParams
 
@@ -2563,6 +2595,28 @@ CPU time to each admitted draw, so do not use it for a frame-time result.
 The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
+
+`RSX_DECODE_TABLE=0` turns off the method table of the RSX decoder (default on).
+`rsx_process_method` reads one kind per method slot: a method of the hot list jumps to
+its handler, a method without a handler returns at once, and every other method goes
+through the ladder of method tests as before. The two paths give the same state.
+`RSX_FIFO_BLOCK=0` turns off the block decode (default on): the drain reads the words of
+one packet with one read and skips the words without a handler. With `GCM_FIFO_COUNT=1`
+the drain prints one line per flip:
+`[fifocnt] words=<n> passed=<n> unknown=<n> calls=<n>`.
+
+`RSX_FIFO_RUN=1` (default off) passes the packets of one 4 KiB guest page in one call,
+with one address translation. A register file holds the last word of each register whose
+handler only stores it, and a packet that writes the same words again is dropped. Draws,
+begin/end, clears, semaphores, reports, the cursor of the vertex program and inline vertex
+data are never dropped. The file empties at a flip and at a change of the IO map.
+`RSX_FIFO_RUN=2` runs each packet that 1 drops and compares the state:
+`[fiforun] flips=<n> packets=<n> dropped=<n> wrong=<n>`, every 600 flips. See
+[RSX command decoder](VENDOR.md#rsx-command-decoder-table-blocks-and-pages). Checks:
+[check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py),
+[check_rsx_const_packets.py](../scripts/check_rsx_const_packets.py),
+[check_rsx_program_packets.py](../scripts/check_rsx_program_packets.py) and
+[check_rsx_fifo_run.py](../scripts/check_rsx_fifo_run.py).
 
 The draw merge of 535 group F is on by default. A draw whose state is equal
 to that of the previous record (11 rules in order: record kind, triangle
