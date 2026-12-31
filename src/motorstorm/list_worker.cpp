@@ -42,6 +42,7 @@
  * A copy that needs a function outside of its set stops. The main thread then
  * runs the game's list into the same buffer (run_original), with the memory of
  * that time. */
+#include "motorstorm/ghost_volumes.h"
 #include "motorstorm/list_worker_memory.h"
 #include "ps3emu/guest_read_sync.h"
 #include <atomic>
@@ -372,9 +373,22 @@ std::vector<uint8_t> gather(const uint8_t* entries, uint32_t have, uint32_t firs
     if (all.size() > kOcclusionMax * kOcclusionEntry) all.resize(kOcclusionMax * kOcclusionEntry);
     return all;
 }
+/* The first word of an entry is the instance. */
+void leave_out_ghosts(uint8_t* table) {
+    const uint32_t count = load(table, kOcclusionCount);
+    uint32_t kept = 0;
+    for (uint32_t n = 0; n < count; n++) {
+        const uint32_t from = 4u + n * kOcclusionEntry, to = 4u + kept * kOcclusionEntry;
+        if (ghost_volumes::left_out(load(table, from))) continue;
+        if (to != from) memcpy(table + to, table + from, kOcclusionEntry);
+        kept++;
+    }
+    if (kept != count) store(table, kOcclusionCount, kept);
+}
 void put_table(uint8_t* table, const std::vector<uint8_t>& all) {
     memcpy(table + 4u, all.data(), all.size());
     store(table, kOcclusionCount, static_cast<uint32_t>(all.size() / kOcclusionEntry));
+    leave_out_ghosts(table);
 }
 /* Before the copy of the render call: the lists before it must be ready, or finished by the main thread. */
 bool take_volumes(Job& job) {
@@ -841,6 +855,7 @@ void motorstorm_occlusion_render(ppu_context* ctx) {
         finish_all();
         s.merge_time += micros(t0, Clock::now());
     }
+    leave_out_ghosts(vm_base + kOcclusion);
     game_original_occlusion_render(ctx);
 }
 

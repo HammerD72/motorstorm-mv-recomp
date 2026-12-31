@@ -18,6 +18,7 @@
 // player's class. So the other ghosts without a lap do not come at all (their places show the
 // ghost of the player's class, because the game looks at all seven), and that one stays hidden
 // until it has a lap.
+#include "ghost_volumes.h"
 #include "guest_call.h"
 #include "wreckreation_menu.h"
 #include "../wreckreation.h"
@@ -80,7 +81,8 @@ constexpr std::uint32_t kVehicles = 0x10138EF0, kVisibility = 0x51C;            
 constexpr std::uint32_t kDrawnVehicles = 0x32C, kDrawnLists = 0x180;                         // MotorStormRender: numbers of vehicles, or -1; object lists
 constexpr std::uint32_t kFirstList = 2, kDrawnCount = 16;                                    // the lists of the vehicles come after two others
 constexpr std::uint32_t kBoostsAtOnce = 0xE6;                                                 // a byte of a vehicle: no wait for the boost at the start
-constexpr std::uint32_t kFirstVehicle = 0xF0C0FF;                                            // the sound systems count the vehicles from this number
+constexpr std::uint32_t kFirstVehicle = 0xF0C0FF;                                            // the sound systems count the vehicles of GameVehicleSystem from this number
+constexpr std::uint32_t kDrivenNumber = 0xEC, kShape = 0x130, kInstance = 0x314;             // a vehicle: its number there; its evo::motorstorm::Vehicle, and the SceneObjectInstance in that
 constexpr std::uint32_t kEffectVehicles = 0x15C, kBoosts = 0x438;                             // MotorStormRender: vector of numbers; a byte of a vehicle
 constexpr std::uint32_t kShadowRender = 0x4;                                                  // ShadowScene: its MotorStormRender
 constexpr std::uint32_t kListViews = 0x80, kViewNumber = 0x410;                              // SceneObjectList: one view of it for each View
@@ -181,22 +183,38 @@ bool is_ghost(std::uint32_t number) {
     return false;
 }
 bool is_ghost_of_trial(std::uint32_t number) { return wreckreation::enabled() && trial && number != kNoGhost && is_ghost(number); }
-// Each vehicle shows or takes away the seconds to the boost, and TimeAttack::init lets only the player boost at once.
-void ghosts_boost_at_once(const ppu_context* context) {
-    const std::uint32_t system = load(kVehicles);
-    if (!system) return;
-    const std::uint32_t vehicles = call(context, func_006266C8, {system});
-    for (int i = 0; i < kGhostCount; ++i) {
-        const std::uint32_t vehicle = ghost_of(i) == kNoGhost ? 0 : call(context, func_00629048, {vehicles, ghost_of(i)});
-        if (vehicle) vm_base[vehicle + kBoostsAtOnce] = 1;
-    }
-}
-// A ghost makes no sound: its engine and its tyres are put to rest once, and then they get no news of it.
-std::vector<std::uint32_t> quiet_engines, quiet_tyres;
-bool first_of(std::vector<std::uint32_t>& quiet, std::uint32_t number) {
-    if (std::find(quiet.begin(), quiet.end(), number) != quiet.end()) return false;
-    quiet.push_back(number);
+
+// A ghost makes no sound: its engine and its tyres are put to rest once, and then they get no news of it. The sound
+// systems know a vehicle by its number in GameVehicleSystem, not by the one in the table of the ghosts.
+std::vector<std::uint32_t> quiet, quiet_engines, quiet_tyres;
+bool is_quiet(std::uint32_t number) { return trial && std::find(quiet.begin(), quiet.end(), number) != quiet.end(); }
+bool first_of(std::vector<std::uint32_t>& numbers, std::uint32_t number) {
+    if (std::find(numbers.begin(), numbers.end(), number) != numbers.end()) return false;
+    numbers.push_back(number);
     return true;
+}
+// Before each picture. Each vehicle also shows or takes away the seconds to the boost, and TimeAttack::init lets only the
+// player boost at once: so the ghosts may do that too.
+void know_ghosts(const ppu_context* context) {
+    const std::uint32_t system = load(kVehicles), vehicles = system ? call(context, func_006266C8, {system}) : 0;
+    static std::vector<std::uint32_t> known;
+    std::vector<std::uint32_t> now, sounds;
+    for (int i = 0; i < kGhostCount; ++i) {
+        const std::uint32_t number = ghost_of(i);
+        const std::uint32_t vehicle = trial && vehicles && number != kNoGhost ? call(context, func_00629048, {vehicles, number}) : 0;
+        const std::uint32_t shape = vehicle ? load(vehicle + kShape) : 0;
+        ghost_volumes::instances[static_cast<std::size_t>(i)] = shape ? load(shape + kInstance) : 0;
+        if (!vehicle) continue;
+        vm_base[vehicle + kBoostsAtOnce] = 1;
+        now.push_back(number);
+        sounds.push_back(load(vehicle + kDrivenNumber));
+    }
+    if (now != known) {   // new vehicles have the old numbers of the sound systems
+        quiet_engines.clear();
+        quiet_tyres.clear();
+    }
+    known = now;
+    quiet = sounds;
 }
 bool is_switched_off(const ppu_context* context, std::uint32_t vehicles, std::uint32_t number) {
     if (number == kNoGhost || !is_ghost(number)) return false;
@@ -338,8 +356,6 @@ bool wreckreation_time_trial(const ppu_context* context) {
     // the vehicle, which comes first there. With the zeros of a new process no ghost comes, and the player becomes one.
     for (int i = 0; i < kGhostCount; ++i) store(kGhosts + 4 * static_cast<std::uint32_t>(i), kNoGhost);
     ghost = kNoGhost;
-    quiet_engines.clear();
-    quiet_tyres.clear();
     call(context, func_002E17AC, {page, kNothing});
     store(load(pages + kNextParams) + 8, kOptionsPage);   // the page after the race
     std::fprintf(stderr, "[wreck] time trial on track %d, %s, %s\n", w.track, w.sky, w.vehicle.c_str());
@@ -457,21 +473,21 @@ void motorstorm_trial_execute(ppu_context* context) {
     if (!wreckreation::enabled() || !trial) return;
     guest::complete_calls(context);
     hide_ghosts(context, mode);
-    ghosts_boost_at_once(context);
 }
 
 void motorstorm_engine_sound(ppu_context* context) {
     const std::uint32_t system = static_cast<std::uint32_t>(context->gpr[3]), number = load(static_cast<std::uint32_t>(context->gpr[4])) + kFirstVehicle;
-    if (!is_ghost_of_trial(number)) game_original_engine_sound(context);
+    if (!is_quiet(number)) game_original_engine_sound(context);
     else if (first_of(quiet_engines, number)) call(context, func_008B0D44, {system, number});
 }
 void motorstorm_tyre_sound(ppu_context* context) {
     const std::uint32_t system = static_cast<std::uint32_t>(context->gpr[3]), number = static_cast<std::uint32_t>(context->gpr[4]);
-    if (!is_ghost_of_trial(number)) game_original_tyre_sound(context);
+    if (!is_quiet(number)) game_original_tyre_sound(context);
     else if (first_of(quiet_tyres, number)) call(context, func_0088E658, {system, number});
 }
 
 void motorstorm_render_world(ppu_context* context) {
+    if (wreckreation::enabled()) know_ghosts(context);
     if (!wreckreation::enabled() || !trial) {
         game_original_render_world(context);
         return;
