@@ -1213,14 +1213,21 @@ Measured result: none. No run yet.
 vehicle physics jobs to SPURS image 219, and
 `VehicleSystemBase::WaitForCompletionSPU` (`func_008A5F78`) waits for them and
 restores PPU vtables. The opt-in binding
-`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for shadow
-verification before any live SPURS bypass is enabled.
+`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for verification
+and direct execution.
 
 Mode switch. `MS_VEHICLE_BATCH` is `0` (or unset/empty) by default, which
 passes directly through to `game_original_vehicle_batch_process` and
 `game_original_vehicle_batch_wait`. `MS_VEHICLE_BATCH=verify` enables shadow
-verification. Any other value throws
-`MS_VEHICLE_BATCH must be 0 or verify`.
+verification. `MS_VEHICLE_BATCH=direct` runs eligible batches on the host
+instead of SPURS. The launcher rejects other values.
+
+Direct mode keeps the original order of the vehicle stages. Only independent
+vehicles in the same stage can run in parallel. Each job uses the original
+time step and iteration count. The host keeps results private until the
+matching wait. It restores the vehicle pointers and clears the job count
+after it writes all results. Unsupported batches use the original path.
+`direct_jobs` counts published jobs, not attempts or shadow comparisons.
 
 `MS_VEHICLE_WORKERS=<0..11>` sets how many helper threads share the vehicles
 of a batch with the game thread. The default is 3, and there is never more
