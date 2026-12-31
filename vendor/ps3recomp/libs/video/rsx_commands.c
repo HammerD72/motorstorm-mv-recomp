@@ -410,15 +410,8 @@ static void rsx_method_stats_word(u32 method)
     if (last_s && now != last_s) rsx_method_stats_line();
     last_s = now;
 }
-/* Vertex program packet: the words of one inline array packet of the FIFO
- * with increasing methods, all inside NV4097_SET_TRANSFORM_PROGRAM, in one
- * copy. This title uploads its vertex programs again for most draws. The
- * state after the packet equals the state after rsx_process_method per word:
- * the bytes, the write cursor, the highest byte, the epoch and the dirty
- * flag. check_rsx_program_packets.py holds the two equal. Returns 1 when it
- * applied the packet. Returns 0 when a debug switch prints per word, or when
- * the words do not all fit: the caller runs the per-word loop. */
-static u64 s_vp_ucode_epoch;   /* 1 when the count host words at from equal the words at words. */
+static u64 s_vp_ucode_epoch;   /* one value per microcode word, for all states */
+/* 1 when the count host words at from equal the words at words. */
 static inline int rsx_words_stored(const void* from, const u32* words, u32 count)
 {
     const unsigned char* p = (const unsigned char*)from;
@@ -431,7 +424,14 @@ static inline int rsx_words_stored(const void* from, const u32* words, u32 count
     return diff == 0;
 }
 
-/* one value per microcode word, for all states */
+/* Vertex program packet: the words of one inline array packet of the FIFO
+ * with increasing methods, all inside NV4097_SET_TRANSFORM_PROGRAM, in one
+ * copy. This title uploads its vertex programs again for most draws. The
+ * state after the packet equals the state after rsx_process_method per word:
+ * the bytes, the write cursor, the highest byte, the epoch and the dirty
+ * flag. check_rsx_program_packets.py holds the two equal. Returns 1 when it
+ * applied the packet. Returns 0 when a debug switch prints per word, or when
+ * the words do not all fit: the caller runs the per-word loop. */
 int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words, u32 count)
 {
     static int s_program_packet_off = -1;

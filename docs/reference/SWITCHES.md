@@ -461,7 +461,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
-| `GCM_FIFO_COUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `GCM_FIFO_COUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
@@ -830,7 +830,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
-| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  |  |
+| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_BUFFER` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CHAIN` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/VENDOR.md` |
@@ -856,8 +856,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/VENDOR.md` |
-| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
-| `RSX_FIFO_RUN` | env | vendor/ps3recomp/libs/video/rsx_fifo_run.inc |  |  |
+| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
+| `RSX_FIFO_RUN` | env | vendor/ps3recomp/libs/video/rsx_fifo_run.inc |  | `docs/OPERATIONS.md` |
 | `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
@@ -870,7 +870,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
-| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  |  |
+| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  | `docs/VENDOR.md` |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |

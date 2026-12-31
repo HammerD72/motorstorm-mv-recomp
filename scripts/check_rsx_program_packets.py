@@ -22,10 +22,10 @@ CALL = ('if (rsx_transform_program_packet(&s_state, method, words, count)) {\n'
         '                                    continue;')
 
 MUTANTS = [
-    ('last word lost', 'for (u32 i = 0; i < count; i++) {', 'for (u32 i = 0; i + 1u < count; i++) {'),
+    ('last word lost', 'for (u32 i = 0; i < count; i++) {   /* little', 'for (u32 i = 0; i + 1u < count; i++) {   /* little'),
     ('big-endian bytes', '{ (u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24) }',
      '{ (u8)(v >> 24), (u8)(v >> 16), (u8)(v >> 8), (u8)v }'),
-    ('write cursor kept', 'state->vp_ucode_write = w + bytes;', ''),
+    ('write cursor kept', 'state->vp_ucode_write = w + bytes;\n    if', 'if'),
     ('highest byte always moved', 'if (w + bytes > state->vp_ucode_bytes) state', 'state'),
     ('highest byte never moved', 'if (w + bytes > state->vp_ucode_bytes)', 'if (0)'),
     ('epoch kept', 'state->vp_ucode_epoch = s_vp_ucode_epoch;', ''),

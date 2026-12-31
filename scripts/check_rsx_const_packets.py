@@ -27,9 +27,10 @@ NAME = 'rsx_transform_constant_packet'
 TEST_NAME = 'rsx_packet_under_test'
 BEGIN = '/* Transform constant packet (issue 333)'
 END = '/* The kind table of the methods for the counter line of the FIFO (issue 333).'
-PREFIX = '#include "rsx_commands.h"\n#include <stdlib.h>\n#include <string.h>\n\n'
+PREFIX = '#include "rsx_commands.h"\n#include <stdlib.h>\n#include <string.h>\n\nstatic int s_run_mode;\n'
+STORED = 'static inline int rsx_words_stored('   # RSX_FIFO_RUN uses it in this function too
 CALL = 'if (rsx_transform_constant_packet(&s_state, method, words, count)) {'
-GATE = ('if (!compare && method >= NV4097_SET_TRANSFORM_CONSTANT && '
+GATE = ('if (method >= NV4097_SET_TRANSFORM_CONSTANT && '
         'count <= NV4097_SET_TRANSFORM_CONSTANT_DWORDS) {')
 REFILL = ('gcm_read_packet_words(words, base_ea, count);\n'
           '                                if (rsx_transform_constant_packet(')
@@ -59,7 +60,6 @@ MUTANTS = [
 # name, part, (old, new) on a tracked text: each must make the audit raise.
 AUDIT_MUTANTS = [
     ('caller-without-the-packet', 'gcm', GATE, 'if (0) {'),
-    ('caller-skips-the-compare-producer', 'gcm', 'const int compare = s_gnp.active;', 'const int compare = 0;'),
     ('caller-without-the-refill', 'gcm', REFILL, 'words[i] = 0u;'),
     ('caller-buffer-too-small', 'gcm', 'u32 words[NV4097_SET_TRANSFORM_CONSTANT_DWORDS];', 'u32 words[16];'),
     ('caller-drops-the-fifo-offset', 'gcm',
@@ -101,10 +101,9 @@ def audit(source, header, gcm):
     assert 'static int s_packet_off' in section
     for name in ('RSX_TRACE', 'RSX_METHOD_STATS', 'TCONST_DBG', 'SEQ_DBG'):
         assert 'getenv("%s")' % name in section, name
-    # The caller: the increasing inline array packet only, without the compare producer.
+    # The caller: the increasing inline array packet only.
     assert gcm.count(CALL) == 1, 'one call site'
     assert gcm.count(GATE) == 1
-    assert gcm.count('const int compare = s_gnp.active;') == 1 and gcm.count('const int compare = 0;') == 1
     assert gcm.count('u32 words[NV4097_SET_TRANSFORM_CONSTANT_DWORDS];') == 1
     assert gcm.count(REFILL) == 1
     # An applied packet consumes its header and its words.
@@ -113,8 +112,8 @@ def audit(source, header, gcm):
                      '                                    continue;') == 1, \
         'the applied packet advances the FIFO offset by its header and its words'
     at = gcm.index(CALL)
-    assert gcm.index('const int compare = s_gnp.active;') < gcm.index(REFILL) < at < gcm.index('u32 m = method;\n', at), \
-        'the compare switch, the refill, the call, then the per-word loop'
+    assert gcm.index(REFILL) < at < gcm.index('u32 m = method;\n', at), \
+        'the refill, the call, then the per-word loop'
     assert header.count(DECLARATION) == 1
 
 
@@ -144,7 +143,10 @@ def run(env, exe, debug=False):
 
 def build_packet(out, section):
     path = out / 'rsx_packet_section.c'
-    path.write_text(PREFIX + section.replace(NAME, TEST_NAME), encoding='utf-8', newline='\n')
+    source = (VIDEO / 'rsx_commands.c').read_text(encoding='utf-8')
+    stored = source[source.index(STORED):]
+    stored = stored[:stored.index('\n}\n') + 3]
+    path.write_text(PREFIX + stored + section.replace(NAME, TEST_NAME), encoding='utf-8', newline='\n')
     return path
 
 

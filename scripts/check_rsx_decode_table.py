@@ -29,8 +29,6 @@ INCLUDE = ROOT / 'vendor/ps3recomp/include'
 RUNTIME = ROOT / 'vendor/ps3recomp/runtime'
 FIXTURE = ROOT / 'scripts/fixtures/rsx_decode_table.c'
 GCM = VIDEO / 'cellGcmSys.c'
-BACKEND = VIDEO / 'rsx_d3d12_backend.c'
-DRAW_LIST = ROOT / 'src/motorstorm/native_draw_list.h'
 HEADER = VIDEO / 'rsx_fifo_block.h'
 
 SLOTS = '#define RSX_METHOD_SLOTS 8192'
@@ -50,8 +48,6 @@ INIT_CALL = '    rsx_dispatch_init();\n    memset(state, 0, sizeof(rsx_state));'
 # holds an NV4097 method address: below 0x2000, so the index is inside the table.
 CALLER_FIFO = 'u32 method = w & 0x1FFCu;'
 CALLER_BUFFER = 'u32 method = (header >> 2) & 0x7FF;'
-CALLER_REPLAY = 'rsx_process_method((rsx_state*)userdata, method, data);'
-REPLAY_RECORD = 'uint32_t method;      /* NV4097 method address (subch 0) */'
 # FIFO block decode (issue 333). rsx_process_block passes the words of one
 # packet to rsx_process_method and skips the words with the slot K_NONE. The
 # caller of the FIFO reads the words of a packet of one IO page with one read.
@@ -60,7 +56,7 @@ BLOCK_SKIP = 'if (kind[method >> 2] != K_NONE) {'
 BLOCK_TRACE = ('if (s_trace || s_method_stats) rsx_process_method(state, method, rsx_fifo_block_word(words));')
 BLOCK_COUNT = '    *none = skipped;'
 BLOCK_STEP = 'for (u32 i = 0; i < count; i++, method += step, words += 4u) {'
-BLOCK_INC = ('if (!compare && s_fifo_block) {\n'
+BLOCK_INC = ('if (s_fifo_block) {\n'
              '                                gcm_fifo_block(&s_state, base_ea, count, method, 4u);')
 BLOCK_SAME = 'gcm_fifo_block(&s_state, base_ea, count, method, 0u);'
 BLOCK_OFF = 's_fifo_block = !(e && !strcmp(e, "0"));'
@@ -113,7 +109,6 @@ AUDIT_MUTANTS = [
      '    memset(s_kind, 0, sizeof s_kind);\n    if (!s_decode_table) s_decode_table = 1;'),
     ('init-call-missing', 'commands', INIT_CALL, '    memset(state, 0, sizeof(rsx_state));'),
     ('table-of-2048', 'commands', SLOTS, '#define RSX_METHOD_SLOTS 2048'),
-    ('replay-record-comment-changed', 'draw_list', REPLAY_RECORD, 'uint32_t method;'),
     ('surface-call-without-the-training', 'commands', HELPER_CALL,
      'return process_surface_method(state, method, data);'),
     ('helper-training-text-changed', 'commands', HELPER_TRAIN, ''),
@@ -121,7 +116,7 @@ AUDIT_MUTANTS = [
      'static int rsx_process_method_cold(rsx_state* state, u32 method, u32 data)\n{'),
     ('hot-function-without-the-cold-ladder', 'commands', COLD_CALL, '    return -1;\n}'),
     ('fifo-block-step-lost', 'gcm', BLOCK_INC,
-     'if (!compare && s_fifo_block) {\n                                gcm_fifo_block(&s_state, base_ea, count, method, 0u);'),
+     'if (s_fifo_block) {\n                                gcm_fifo_block(&s_state, base_ea, count, method, 0u);'),
     ('fifo-block-same-method-steps', 'gcm', BLOCK_SAME, 'gcm_fifo_block(&s_state, base_ea, count, method, 4u);'),
     ('fifo-block-switch-lost', 'gcm', BLOCK_OFF, 's_fifo_block = 1;'),
     ('fifo-block-read-lost', 'gcm', BLOCK_READ,
@@ -189,6 +184,9 @@ def ladder_returns(body):
                 else:
                     end = text.index(';', j)
                     branch = text[j:end + 1]
+                if branch.strip() == 'g_rsx_state_generation++;':
+                    i = end + 1   # a counter for the draws: the word goes on
+                    break
                 assert ends_with_return(branch), 'branch without return at the end: %s' % ' '.join(branch.split())[:90]
                 branches += 1
                 k = end + 1
@@ -211,20 +209,18 @@ def ladder_returns(body):
     return checked
 
 
-def audit(source, gcm, backend, draw_list, header):
+def audit(source, gcm, header):
     for name, pins in (('commands', (SLOTS, OFF, TRAIN, HELPER_CALL, HELPER_TRAIN, NONE, INIT_CALL, CALLER_BUFFER,
                                     COLD, COLD_CALL, BLOCK_INCLUDE, BLOCK_SKIP, BLOCK_TRACE, BLOCK_STEP, BLOCK_COUNT)),
                        ('gcm', (CALLER_FIFO, READER_INCLUDE, BLOCK_INC, BLOCK_SAME, BLOCK_OFF, BLOCK_READ,
                                 COUNTER_LINE, PER_WORD_COUNT, FALLBACK_COUNT)),
-                       ('backend', (CALLER_REPLAY,)), ('draw_list', (REPLAY_RECORD,)),
                        ('header', (LOADER,))):
-        text = {'commands': source, 'gcm': gcm, 'backend': backend, 'draw_list': draw_list, 'header': header}[name]
+        text = {'commands': source, 'gcm': gcm, 'header': header}[name]
         for pin in pins:
             assert pin in text, '%s lacks: %s' % (name, pin[:70])
     # The callers of rsx_process_method: three in the FIFO loop, the command
-    # buffer, rsx_process_block, and the replay of the native pass. No other
-    # unit calls it, so every method value comes from a caller that the pins
-    # above hold.
+    # buffer and rsx_process_block. No other unit calls it, so every method
+    # value comes from a caller that the pins above hold.
     callers = {}
     for base, pattern in ((ROOT / 'vendor/ps3recomp', '*.c'), (ROOT / 'src/motorstorm', '*.cpp')):
         for path in base.rglob(pattern):
@@ -232,8 +228,7 @@ def audit(source, gcm, backend, draw_list, header):
             if count:
                 callers[path.relative_to(ROOT).as_posix()] = count
     assert callers == {'vendor/ps3recomp/libs/video/cellGcmSys.c': 3,
-                       'vendor/ps3recomp/libs/video/rsx_commands.c': 4,
-                       'vendor/ps3recomp/libs/video/rsx_d3d12_backend.c': 1}, callers
+                       'vendor/ps3recomp/libs/video/rsx_commands.c': 4}, callers
     assert source.count(COLD_CALL) == 1, 'the hot function must end with one call of the cold function'
     blocks = 0
     for head in (LADDER, COLD):
@@ -282,15 +277,13 @@ def main():
 
     source = (VIDEO / 'rsx_commands.c').read_text(encoding='utf-8')
     gcm = GCM.read_text(encoding='utf-8')
-    backend = BACKEND.read_text(encoding='utf-8')
-    draw_list = DRAW_LIST.read_text(encoding='utf-8')
     header = HEADER.read_text(encoding='utf-8')
-    blocks = audit(source, gcm, backend, draw_list, header)
+    blocks = audit(source, gcm, header)
     for name, part, old, new in AUDIT_MUTANTS:
-        parts = {'commands': source, 'gcm': gcm, 'backend': backend, 'draw_list': draw_list, 'header': header}
+        parts = {'commands': source, 'gcm': gcm, 'header': header}
         parts[part] = without(parts[part], old, new)
         try:
-            audit(parts['commands'], parts['gcm'], parts['backend'], parts['draw_list'], parts['header'])
+            audit(parts['commands'], parts['gcm'], parts['header'])
         except AssertionError:
             continue
         raise AssertionError('audit mutant accepted: %s' % name)
