@@ -112,7 +112,7 @@ def main():
     b.add_argument('--havok-threads',action='store_true',help='Bind the opt-in Havok PPU worker count switch (default off: game count)')
     b.add_argument('--vehicle-step-log',action='store_true',help='Bind the vehicle step rate observers of the [vstep] log (default off)')
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
-    b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch shadow verification hooks (default off)')
+    b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch execution and verification hooks (default off)')
     b.add_argument('--register-promotion',action='store_true',help='Promote lifted PPU context fields into a local copy per function (default off)')
     b.add_argument('--register-promotion-uses',type=int,choices=(0,1,2,3),default=0,help='Drop the write-backs and read-backs of the register promotion that nobody reads: 1 direct calls, 2 also saved registers, 3 also the ABI at indirect calls (default 0)')
     b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
@@ -321,6 +321,7 @@ def main():
         identity['vehicle_step_log']=vehicle_step_log
         identity['memory_copy']=memory_copy
         identity['vehicle_batch']=vehicle_batch
+        identity['vehicle_batch_direct']=vehicle_batch
         identity['register_promotion']=args.register_promotion
         identity['register_promotion_uses']=args.register_promotion_uses
         identity['native_bind_auto']=bind_auto
