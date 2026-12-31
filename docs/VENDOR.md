@@ -894,12 +894,15 @@ at the race start, where the others take 6 to 7 ms. There were four causes.
   counter steps when a surface or a CPU deformation buffer gets, changes or
   leaves its guest range, so a surface that comes to the range is seen too. A
   draw to the range itself changes the sequence number of its surface when it is
-  submitted.
+  submitted. A scan reads the sequence number of the recorded draws before the
+  views and again after the list, so a batch that is submitted between the two
+  gives no answer, and the client starts again.
 - `s_cpu_surface_pending` holds 64 ranges. At a race start the title clears the
   dirt maps of all vehicles, six faces of 4 KiB each, side by side: the list
   overflowed and refused every read until the submit. A range that touches an
   entry now extends it. A draw to a range that the list holds already changes
-  nothing, so it does not disturb the clients. An entry that grows holds more
+  nothing, so it does not disturb the clients. This also holds with the switches off,
+  because the prompt service and the store handler ask the same list. An entry that grows holds more
   bytes, so it also ends the ranges that the client threads remember (#576);
   `check_cpu_surface_near.py` has a broken version without that step.
 

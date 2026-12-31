@@ -121,7 +121,17 @@ static void cpu_surface_write(u32 address, u32 bytes) {
 /* PRODUCTION_VIEWS */
 /* PRODUCTION_HOOKS */
 /* PRODUCTION_SNAPSHOT_FAST */
+/* The renderer acts before one chosen load of the scan. */
+static unsigned fixture_loads_left;
+static void hook_submit_draw(void);
+static u64 fixture_scan_load(const _Atomic u64 *value) {
+  if (fixture_thread == CLIENT && fixture_loads_left && !--fixture_loads_left)
+    hook_submit_draw();
+  return cpu_surface_view_load(value);
+}
+#define cpu_surface_view_load fixture_scan_load
 /* PRODUCTION_PROMPT */
+#undef cpu_surface_view_load
 #undef s_cpu_surface_recording
 #undef WaitForSingleObject
 /* The GPU command state and the device tables of the model are not used here.
@@ -329,6 +339,17 @@ static void hook_new_generation(void) {
 }
 /* The renderer records a draw that targets the ranges. */
 static void hook_targeting_draw(void) { record_draw(0x1000, 0x40, 1); }
+/* The renderer submits the recorded draw: surface a is not current until its next pack, and the list is empty. */
+static void hook_submit_draw(void) {
+  write_surface(surface_a);
+  submit_batch();
+}
+/* The renderer records the draw after the read and submits it during the second check. */
+static unsigned submit_at;
+static void hook_draw_then_submit(void) {
+  hook_targeting_draw();
+  fixture_loads_left = submit_at;
+}
 /* The renderer records a draw elsewhere. */
 static void hook_other_draw(void) { record_draw(0x6000, 0x40, 1); }
 /* The renderer writes and packs another surface. */
@@ -655,6 +676,19 @@ int main(void) {
   queued(four, BYTES(4, 4), UNAVAILABLE, "the renderer recorded a draw that targets the ranges during the read");
   REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 1, "a queued read does not count as a successful retry");
   submit_batch();
+  /* The draw is recorded before the second check, and the batch is submitted at any load of it. */
+  int during = 1;
+  for (submit_at = 1; during; submit_at++) {
+    fixture_hook = hook_draw_then_submit;
+    queued(four, BYTES(4, 4), UNAVAILABLE, "a draw recorded after the read and submitted during the second check");
+    during = !fixture_loads_left;
+    if (!during) {
+      fixture_loads_left = 0;
+      hook_submit_draw();
+    }
+    pack_surface(surface_a, 0x66);
+  }
+  REQUIRE(submit_at > 8, "the draw was submitted at each load of the second check");
   reads = fixture_reads;
   fixture_hook = hook_other_draw;
   served(four, BYTES(4, 4), "the renderer recorded another draw during the read");
