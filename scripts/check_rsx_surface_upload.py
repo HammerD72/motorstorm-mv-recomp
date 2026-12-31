@@ -310,7 +310,8 @@ def main():
             places = 2 if name == 'the caller works alone' else 1
             assert fill.count(old) == places, f'{name}: {fill.count(old)} places'
             r = run_threads(f'threads{i}', fill.replace(old, new))
-            if r.returncode == 0 or f'FAIL {state}:' not in r.stderr:
+            crashed = r.returncode not in (0, 1)   # a caller that does not wait frees the bytes under its helpers
+            if r.returncode == 0 or not (crashed or f'FAIL {state}:' in r.stderr):
                 raise RuntimeError(f'{name} mutant not exposed by "{state}": {r.returncode} {r.stderr}')
     print(f'PASS: guest-format surface fill, 8 formats x 60 layouts, {len(MUTANTS)} mutants exposed; '
           f'the same bytes on several threads, {len(THREAD_MUTANTS)} mutants exposed')
