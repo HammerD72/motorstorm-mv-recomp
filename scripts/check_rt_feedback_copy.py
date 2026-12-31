@@ -14,7 +14,7 @@ RECORD_END = '} D3D12DrawRecord;'
 TEX_FIELDS = ('u32 raw;', 'int set;')
 FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];', 'u32 rt_w, rt_h;', 'u32 aa_mask;', 'u32 paint_known;',
           'rsx_paint_box paint[RSX_PAINT_DRAW_BOXES];')
-TRANSITION = 'static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)'
+TRANSITION = 'static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)\n{'
 DETECT = 'int _fb = 0;\n        unsigned _fb_units = 0;'
 DETECT_IF = 'if (rt_feedback_copy_on() && (dr->rt_off'
 USE = 'ID3D12Resource* _src = s_d3d.off_rt[rt].res;'
@@ -22,7 +22,9 @@ USE_END = 'D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);'
 MISS_IF = 'if (rt_feedback_copy_on()) {'
 CLEAR_IF = 'if (dr->is_clear) {'
 FB_NOW = 'const u32 _fb_now = '
-COUNTS = ('cpu_surface_written(', 'off_rt_painted(')   # the calls of the replay loop that count a write and tell its boxes
+# The calls of the replay loop that count a write and tell its boxes. The helper thread counts the writes of the CPU
+# side when a batch starts, so the snapshots have a count of their own that goes up with each draw.
+COUNTS = ('cpu_surface_replayed(', 'off_rt_painted(')
 PARTS = ('OFFRT', 'TEX', 'RECORD', 'TRANSITION', 'HELPERS', 'DETECT', 'USE', 'MISS', 'CLEAR', 'DRAW')
 # The states that run with a switch of their own.
 SWITCHED = {'box: with the switch off': {'RSX_RT_FEEDBACK_BOXES': '0'}, 'box: with a debug switch': {'VP_PROBE': '1234'}}
@@ -201,9 +203,9 @@ static int off_rt_find(u32 off) {
     return -1;
 }
 static unsigned guest_sampler_record_mask(const D3D12DrawRecord* dr) { (void)dr; return s_mask; }
-static void cpu_surface_written(int primary, const int secondary[3]) {
-    if (primary >= 0) s_d3d.off_rt[primary].gpu_generation++;
-    for (int i = 0; i < 3; i++) if (secondary[i] >= 0) s_d3d.off_rt[secondary[i]].gpu_generation++;
+static void cpu_surface_replayed(int primary, const int secondary[3]) {
+    if (primary >= 0) s_d3d.off_rt[primary].replay_writes++;
+    for (int i = 0; i < 3; i++) if (secondary[i] >= 0) s_d3d.off_rt[secondary[i]].replay_writes++;
 }
 static void srv_write(u32 heap_slot, ID3D12Resource* res, DXGI_FORMAT fmt, UINT mapping) {
     (void)heap_slot; (void)fmt; (void)mapping;
@@ -934,8 +936,8 @@ STATES = {
     'miss silent for another target': (None, log()),
     'miss silent with the switch off': ('0', log()),
 }
-CLEAR_COUNT = '                    cpu_surface_written(cur_rt,cur_m);\n'
-DRAW_COUNT = '                cpu_surface_written(cur_rt,cur_m);\n'
+CLEAR_COUNT = '                    cpu_surface_replayed(cur_rt,cur_m);\n'
+DRAW_COUNT = '                cpu_surface_replayed(cur_rt,cur_m);\n'
 DRAW_TELL = '                if (cur_rt >= 0 && next_pso == dpso) off_rt_painted(&s_d3d.off_rt[cur_rt], dr);\n'
 BACK_TO_SHADER = ('    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);\n'
                   '    r->snap_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;\n')
@@ -1018,7 +1020,8 @@ def decl(text, needle):
 
 def counts(text):
     """The statements of the replay loop that count a write or tell its boxes, with their places."""
-    return [(match.start(), match.group()) for match in re.finditer(r'^ *(?:if \([^\n]*\) )?(?:%s)[^\n]*;\n' % '|'.join(map(re.escape, COUNTS)), text, re.M)]
+    only = lambda line: re.sub(r'(cpu_surface_replayed\(cur_rt,cur_m\);) if\(!B->helper\)\{cpu_surface_written\(cur_rt,cur_m\);[^\n]*\}', r'\1', line)
+    return [(match.start(), only(match.group())) for match in re.finditer(r'^ *(?:if \([^\n]*\) )?(?:%s)[^\n]*[;}]\n' % '|'.join(map(re.escape, COUNTS)), text, re.M)]
 
 
 def loop_parts(source, frame):

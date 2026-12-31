@@ -206,8 +206,8 @@ def check_selection(folder):
         chosen.append(contracts)
         return {"bindings": []}
 
-    for option, module, wanted in ((True, False, (binding.PCM_CUBIC, *binding.MIXER_LOOPS, binding.MIXER_ENVELOPE)),
-                                   (True, True, (binding.PCM_CUBIC, *binding.MIXER_LOOPS, binding.MIXER_ENVELOPE, *binding.RACE_FILTER)),
+    for option, module, wanted in ((True, False, (*binding.MIXER, *binding.MIXER_LOOPS, binding.MIXER_ENVELOPE)),
+                                   (True, True, (*binding.MIXER, *binding.MIXER_LOOPS, binding.MIXER_ENVELOPE, *binding.RACE_FILTER)),
                                    (False, True, ())):
         for second in (False, True):
             ppu, spu = folder / f"ppu-{option}-{module}-{second}", folder / f"spu-{option}-{module}-{second}"

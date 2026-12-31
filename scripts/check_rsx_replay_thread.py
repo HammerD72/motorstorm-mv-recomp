@@ -217,7 +217,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #define MAX_DRAWS 256u
 typedef struct { size_t ptr; } D3D12_CPU_DESCRIPTOR_HANDLE;
-typedef struct { int is_vp, is_clear; u32 rt_off, rt_mrt[3]; } D3D12DrawRecord;
+typedef struct { int is_vp, is_clear, cpu_painted; u32 rt_off, rt_mrt[3]; } D3D12DrawRecord;
 static struct { D3D12DrawRecord draws[MAX_DRAWS]; u32 draw_count; int vp_ready, dump_frames_left; } s_d3d;
 static struct { int resolved; u64 evict_gen; void* pso; } s_draw_pso[MAX_DRAWS];
 static u64 s_vp_fp_evictions;
@@ -231,6 +231,7 @@ static int phase_draw_csv_on(void) { return 0; }
 static int off_rt_find(u32 off) { return (int)off; }
 static int s_written;
 static void cpu_surface_written(int primary, const int secondary[3]) { (void)primary; (void)secondary; s_written++; }
+static void cpu_surface_painted(int primary) { (void)primary; }
 void* cellGcm_fifo_kick_event(void) { return NULL; }
 
 /* The calls of the system, counted. The end of the helper may take 3 s, and a batch the 2 s of replay_join. */

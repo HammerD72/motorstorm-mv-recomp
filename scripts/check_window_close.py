@@ -65,6 +65,8 @@ def main():
     text = MAIN.read_text(encoding='utf-8')
     start = text.index('#define CLOSE_EXIT_GRACE_MS')
     source = text[start:text.index('\n}\n', start) + 3]
+    assert source.count('motorstorm::log_thread_stop();') == 1, 'the lines of the log thread are written before the end'
+    source = source.replace('motorstorm::log_thread_stop();', '')   # a C program here
     assert text.count(CALL) == 2, 'both frame loops end the run'
     assert 'const int window_opened = rsx_ok;' in text
     for name in ('rsx_d3d12_backend.c', 'rsx_null_backend.c'):

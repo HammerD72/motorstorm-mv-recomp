@@ -132,8 +132,8 @@ def wiring(backend):
     clean = re.sub(r'/\*[\s\S]*?\*/', '', backend)
     if clean.count('heap_pool_create(') != 6:
         return f"heap_pool_create is used {clean.count('heap_pool_create(')} times, not 6"
-    for resource in ('t->res', 'r->res', 'r->snap', 'e->res'):
-        create = clean.find(f'&{resource}, &placed)')
+    for resource, made in (('t->res', None), ('r->res', 'off_rt_create(slot, &td, &cv, &placed)'), ('r->snap', None), ('e->res', None)):
+        create = clean.find(made or f'&{resource}, &placed)')
         use = clean.find(f'heap_pool_first_use({resource});', create)
         if 'if (placed)' not in clean[create:use]:
             return f'{resource}: no change of the owner of a placed resource'
