@@ -26,7 +26,7 @@ int main() { title_defaults(); const char* value = getenv("SCREEN_AS_TEX"); std:
 BROKEN = (
     ('if (!getenv("SCREEN_AS_TEX")) ', ""),
     ('_putenv("SCREEN_AS_TEX=0");', '_putenv("SCREEN_AS_TEX=1");'),
-    ('_putenv("SCREEN_AS_TEX=0");', ";"),
+    ('_putenv("SCREEN_AS_TEX=0");', "(void)0;"),
 )
 WIRING = (("    title_defaults();\n", ""), ("    title_defaults();\n", "", "    int rc = ppu_run(entry, STACK_TOP);\n    title_defaults();\n"))
 
