@@ -22,6 +22,7 @@
 // left or the right is moved sideways for the time of its drawing. The Time Trial has two lists besides, which are flat:
 // the split times in the left half and the best times in the right one.
 #include "motorstorm/hud_place.h"
+#include "motorstorm/trial_brushes.h"
 #include "ppu_recomp.h"
 
 #include <cmath>
@@ -242,6 +243,28 @@ private:
     AtEdge moved_;
 };
 
+// The same for a picture that goes down by some lines of the page: a brush of the Time Trial.
+class PictureAtLine {
+public:
+    PictureAtLine(std::uint32_t system, int down) : system_(system), place_(system + kSystemWorld + 0x34), before_(load(place_)) {
+        store_float(place_, load_float(place_) + trial_brushes::up(system + kSystemWorld, down));
+        changed();
+    }
+    ~PictureAtLine() {
+        store(place_, before_);
+        changed();
+    }
+    PictureAtLine(const PictureAtLine&) = delete;
+    PictureAtLine& operator=(const PictureAtLine&) = delete;
+
+private:
+    void changed() const {   // the products with the matrix before are old
+        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;
+        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;
+    }
+    std::uint32_t system_, place_, before_;
+};
+
 // The view of the scenes shows a part of the page in some of its columns, until this ends.
 class PartOfPage {
 public:
@@ -359,6 +382,19 @@ void motorstorm_prim2d_corners(ppu_context* context) {
 
 void motorstorm_scene_object(ppu_context* context) {
     const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]), executor = static_cast<std::uint32_t>(context->gpr[4]);
+    bool brush = false;
+    for (std::size_t i = 0; i < trial_brushes::brushes.size(); ++i) {
+        const trial_brushes::Brush one = trial_brushes::brushes[i];
+        if (one.object != object) continue;
+        brush = true;
+        const PictureAtLine moved(load(executor + kExecutorSystem), one.down);
+        ppu_context c = *context;
+        ppu_context* const active = g_active_ctx;
+        game_original_scene_object(&c);
+        complete_calls(&c);
+        g_active_ctx = active;
+    }
+    if (brush) return;
     const float part = middle();
     Reach reach;
     if (part == 1.0f || !object_on_page(object, reach)) {
@@ -429,6 +465,7 @@ void motorstorm_hud_parts(ppu_context* context) {
     struct Texts {
         ~Texts() { hud.end_of_texts(); }
     } const drawn_until_here;
+    const trial_brushes::Shown brushes;
     game_original_hud_parts(context);
     complete_calls(context);
 }

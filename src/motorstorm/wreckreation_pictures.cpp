@@ -6,12 +6,14 @@
 //
 // While the mode draws its pause menu or its list of ghosts, each missing picture has a number of its
 // own here, and DrawBitmap draws something simple for it, in the place that the game gives. Afterwards
-// the mode has its -1 again.
+// the mode has its -1 again. The words of the pause menu get the brushes of the regular pause menu
+// (trial_brushes.h).
 //
 // The pause menu of the mode also stays while the game asks whether to quit, so its words lie over the
 // question. In the festival the menu goes away. Here it does too.
 #include "guest_call.h"
 #include "hud_place.h"
+#include "trial_brushes.h"
 #include "../wreckreation.h"
 
 #include <initializer_list>
@@ -27,9 +29,11 @@ using guest::load;
 using guest::store;
 
 constexpr std::uint32_t kMissing = 0xFFFFFFFF, kNumbers = 0x7E570000;
-enum Kind { kBrush, kBox, kTick, kSquare, kCross };
+enum Kind { kBrush, kDarkBrush, kBox, kTick, kSquare, kCross };
 // Where the mode keeps the number of a picture. The name is the one that it asks for.
 const struct { std::uint32_t at; Kind kind; } kPictures[] = {
+    {0x53C, kDarkBrush},   // osd2_mudsplash_01_off
+    {0x540, kDarkBrush},   // osd2_mudsplash_02_off
     {0x548, kBrush},    // osd2_mudsplash_01_on
     {0x54C, kBrush},    // osd2_mudsplash_02_on
     {0xAD4, kTick},     // osd2_tick
@@ -86,6 +90,8 @@ private:
     const std::uint8_t was_;
 };
 
+bool in_menu;   // the mode draws its pause menu
+
 void with_numbers(ppu_context* context, void (*original)(ppu_context*)) {
     if (!wreckreation::enabled()) {
         original(context);
@@ -117,6 +123,10 @@ void motorstorm_trial_pause(ppu_context* context) {
         return;
     }
     const Covered covered(static_cast<std::uint32_t>(context->gpr[3]));
+    struct Menu {
+        Menu() { in_menu = true; trial_brushes::begin(); }
+        ~Menu() { in_menu = false; trial_brushes::end(); }
+    } const menu;
     with_numbers(context, game_original_trial_pause);
 }
 void motorstorm_trial_ghosts(ppu_context* context) {
@@ -135,7 +145,14 @@ void motorstorm_draw_bitmap(ppu_context* context) {
     const int width = static_cast<int>(load(place + 8)), height = static_cast<int>(load(place + 12));
     const Painter paint{context, static_cast<std::uint32_t>(context->gpr[3])};
     const int size = std::min(width, height) * 3 / 5, left = x + (width - size) / 2, top = y + (height - size) / 2, line = std::max(size / 8, 2);
-    switch (kPictures[picture].kind) {
+    const Kind kind = kPictures[picture].kind;
+    if (in_menu && (kind == kBrush || kind == kDarkBrush)) {
+        trial_brushes::add(y + height / 2, kind == kBrush);
+        return;
+    }
+    switch (kind) {
+    case kDarkBrush:   // only in the menu
+        break;
     case kBrush:   // the pictures of the disc have much air around the brush
         paint.fill(x + width / 12, y + height * 5 / 16, width * 5 / 6, height * 3 / 8, 0xE0A818B8);
         break;
