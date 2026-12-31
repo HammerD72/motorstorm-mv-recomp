@@ -22,6 +22,7 @@
 // left or the right is moved sideways for the time of its drawing. The Time Trial has two lists besides, which are flat:
 // the split times in the left half and the best times in the right one.
 #include "motorstorm/hud_place.h"
+#include "motorstorm/pause_camera.h"
 #include "motorstorm/trial_brushes.h"
 #include "ppu_recomp.h"
 
@@ -481,6 +482,7 @@ void motorstorm_hud_text(ppu_context* context) {
 
 void motorstorm_trial_lists(ppu_context* context) {
     const hud_place::FlatAtEdges lists(hud_place::edges());
+    const pause_camera::OutOfPicture out(context);
     game_original_trial_lists(context);
     complete_calls(context);
 }
