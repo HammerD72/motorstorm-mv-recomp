@@ -118,6 +118,16 @@ static inline int rsx_res_scale_picture(uint32_t w, uint32_t h, uint32_t dw, uin
     return 0;
 }
 
+/* The scale s of a target of the picture without the samples of the title: it draws two samples a pixel as two pixels
+ * side by side, w for each `side` of the display. With half the host pixels each pair is one pixel. The pass of the
+ * title that merges the pairs then reads this pixel twice, so the picture that follows is the same but for its edges. */
+static inline rsx_res_scale rsx_res_scale_single(rsx_res_scale s, uint32_t w, uint32_t h, uint32_t side_w, uint32_t side_h)
+{
+    if (w == side_w * 2u) s.x = rsx_res_ratio_of(s.x.num, (uint64_t)s.x.den * 2u);
+    if (h == side_h * 2u) s.y = rsx_res_ratio_of(s.y.num, (uint64_t)s.y.den * 2u);
+    return s;
+}
+
 /* 1 for a shadow map. Its passes draw depth only and name the depth buffer as
  * their colour target too. So do a depth pass ahead of the scene and passes
  * that use no depth buffer at all (blur chains, height maps, the resolve of the

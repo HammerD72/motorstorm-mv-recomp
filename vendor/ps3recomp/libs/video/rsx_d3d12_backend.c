@@ -611,6 +611,7 @@ typedef struct {
     rsx_res_ratio res_scale, shadow_scale;
     rsx_res_scale picture_scale;   /* of a target of the picture that stands upright */
     rsx_res_scale display_scale;   /* of the display buffer */
+    int single_sample;             /* RSX_POST_AA=none, fxaa-only: the two samples a pixel of the title are one pixel */
     u32 host_w, host_h;
 } D3D12State;
 
@@ -628,12 +629,15 @@ static int dr_shadow_map(const D3D12DrawRecord* dr)
 static rsx_res_scale dr_scale(const D3D12DrawRecord* dr)
 {
     if (!dr->rt_off) return s_d3d.display_scale;
-    if (rsx_res_scale_on(s_d3d.picture_scale))
-        switch (rsx_res_scale_picture(dr->rt_w ? dr->rt_w : s_d3d.width, dr->rt_h ? dr->rt_h : s_d3d.height,
-                                      s_d3d.width, s_d3d.height)) {
-        case 1: return s_d3d.picture_scale;
-        case 2: return rsx_res_scale_turned(s_d3d.picture_scale);
+    if (rsx_res_scale_on(s_d3d.picture_scale) || s_d3d.single_sample) {
+        const u32 w = dr->rt_w ? dr->rt_w : s_d3d.width, h = dr->rt_h ? dr->rt_h : s_d3d.height;
+        const int side = rsx_res_scale_picture(w, h, s_d3d.width, s_d3d.height);
+        if (side) {
+            const rsx_res_scale scale = side == 1 ? s_d3d.picture_scale : rsx_res_scale_turned(s_d3d.picture_scale);
+            if (!s_d3d.single_sample) return scale;
+            return rsx_res_scale_single(scale, w, h, side == 1 ? s_d3d.width : s_d3d.height, side == 1 ? s_d3d.height : s_d3d.width);
         }
+    }
     if (dr_shadow_map(dr)) return rsx_res_scale_even(s_d3d.shadow_scale);
     return rsx_res_scale_one();
 }
@@ -8619,9 +8623,9 @@ static u32 picture_w(void) { return rsx_res_scale_px(s_d3d.picture_scale.x, s_d3
 static u32 picture_h(void) { return rsx_res_scale_px(s_d3d.picture_scale.y, s_d3d.height); }
 static void scale_log(void)
 {
-    fprintf(stderr, "[RESSCALE] picture %u/%u: %ux%u drawn as %ux%u; shadow maps %u/%u\n",
+    fprintf(stderr, "[RESSCALE] picture %u/%u: %ux%u drawn as %ux%u; shadow maps %u/%u; %s\n",
             s_d3d.res_scale.num, s_d3d.res_scale.den, s_d3d.width, s_d3d.height, picture_w(), picture_h(),
-            s_d3d.shadow_scale.num, s_d3d.shadow_scale.den);
+            s_d3d.shadow_scale.num, s_d3d.shadow_scale.den, s_d3d.single_sample ? "one sample a pixel" : "the samples of the title");
     if (s_window.picture.w)
         fprintf(stderr, "[WINDOW] client %ux%u: picture %ux%u at %u,%u\n", s_window.fitted_w, s_window.fitted_h,
                 s_window.picture.w, s_window.picture.h, s_window.picture.x, s_window.picture.y);
@@ -8635,6 +8639,7 @@ static void scale_apply(void)
     const u32 had_client[2] = {s_window.fitted_w, s_window.fitted_h};
     if (shadow) s_d3d.shadow_scale = scale_requested(shadow);
     if (picture) s_d3d.res_scale = scale_requested(picture);
+    s_d3d.single_sample = post_aa_single();
     display_layout();
     if (had[0] != s_d3d.host_w || had[1] != s_d3d.host_h || had_client[0] != s_window.fitted_w || had_client[1] != s_window.fitted_h ||
         memcmp(&had_picture, &s_window.picture, sizeof had_picture) || s_window.stale || window_wants_monitor()) display_resize();
@@ -8646,7 +8651,7 @@ static void render_frame(void)
     replay_join();
     double _rf0 = perf_on() ? perf_now() : 0.0;
     vertex_worker_drain(0);
-    if (s_res_scale_next | s_shadow_scale_next || window_moved()) scale_apply();
+    if (s_res_scale_next | s_shadow_scale_next || s_d3d.single_sample != post_aa_single() || window_moved()) scale_apply();
     rsx_vertex_profile_finish();
     u32 fi = s_d3d.back_buffer;
     double ph0 = phase_on() ? perf_now() : 0.0;
@@ -13304,7 +13309,8 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
         s_window.fit = 0;
     }
     display_layout();
-    if (s_d3d.res_scale.num != s_d3d.res_scale.den || s_d3d.shadow_scale.num != s_d3d.shadow_scale.den) scale_log();
+    s_d3d.single_sample = post_aa_single();
+    if (s_d3d.res_scale.num != s_d3d.res_scale.den || s_d3d.shadow_scale.num != s_d3d.shadow_scale.den || s_d3d.single_sample) scale_log();
 
     /* Debug: dump the first N presented frames to BMP if CELLMARK_DUMP is set
      * (its numeric value when > 1, else 24). */

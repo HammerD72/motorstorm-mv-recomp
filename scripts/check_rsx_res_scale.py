@@ -43,6 +43,9 @@ WINDOWS = (
     (('10/9', '1', '320x200', '16:10', '320x200', '320x200+0+0'), ('10/9', '1.5', '400x225', '16:9', '356x200', '400x225+0+0')),
 )
 
+# RSX_POST_AA at the start, with the second scale, and alone after it.
+AA = tuple({'RSX_POST_AA': start, 'BENCH_AA': later} for start, later in (('none', '0,none'), ('0', 'none,0'), ('none', 'none,none')))
+
 UNIT = r'''
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +156,14 @@ int main(void)
             fprintf(stderr, "FAIL picture %ux%u\n", picture[i].w, picture[i].h);
             return 1;
         }
+
+    /* Two samples a pixel as one: half the pixels of the doubled side, and nothing else. */
+    static const struct { uint32_t w, h, sw, sh; rsx_res_scale from, want; } single[] = {
+        {1440, 1280, 720, 1280, {{1, 1}, {1, 1}}, {{1, 2}, {1, 1}}}, {1440, 1280, 720, 1280, {{10, 9}, {10, 9}}, {{5, 9}, {10, 9}}},
+        {1440, 1280, 720, 1280, {{2, 1}, {3, 2}}, {{1, 1}, {3, 2}}}, {2560, 1440, 1280, 720, {{3, 1}, {3, 1}}, {{3, 2}, {3, 2}}},
+        {720, 1280, 720, 1280, {{3, 2}, {2, 1}}, {{3, 2}, {2, 1}}}, {1280, 1440, 1280, 720, {{1, 1}, {1, 1}}, {{1, 1}, {1, 2}}} };
+    for (size_t i = 0; i < sizeof single / sizeof single[0]; i++)
+        CHECK(rsx_res_scale_same(rsx_res_scale_single(single[i].from, single[i].w, single[i].h, single[i].sw, single[i].sh), single[i].want));
 
     /* Targets of the title whose colour and depth have one address, and a shadow map with a depth buffer of its own. */
     static const struct { uint32_t w, h, format, depth; int yes; } shadow[] = {
@@ -277,6 +288,8 @@ UNIT_MUTANTS = {
     'a fill by the first pixel': ('rsx_res_scale.h', '(((uint64_t)p * 2u + 1u) * size', '(((uint64_t)p * 2u) * size'),
     'the scale of the short row': ('rsx_res_scale.h', 'rsx_res_scale_pick_at(w, pw, x)', 'rsx_res_scale_pick_at(copy_w, pw, x)'),
     'one side is enough': ('rsx_res_scale.h', '(w == dw || w == dw * 2u) && (h == dh || h == dh * 2u)', '(w == dw || w == dw * 2u || h == dh || h == dh * 2u)'),
+    'one sample a pixel for every target': ('rsx_res_scale.h', 'if (w == side_w * 2u) s.x', 's.x'),
+    'one sample a pixel only along a row': ('rsx_res_scale.h', '    if (h == side_h * 2u) s.y = rsx_res_ratio_of(s.y.num, (uint64_t)s.y.den * 2u);\n', ''),
     'a shadow map of any shape': ('rsx_res_scale.h', 'colour == depth && w == h &&', 'colour == depth &&'),
     'a shadow map of any size': ('rsx_res_scale.h', ' && w >= 512u', ''),
     'a shadow map of any format': ('rsx_res_scale.h', ' && (format & 31u) == 8u;', ';'),
@@ -310,7 +323,7 @@ FRAME_MUTANTS = {
     'packed depth without the sizes': ('rsx_d3d12_native_depth.inc', 'rsx_res_scale_px(from->scale.x, from->width), rsx_res_scale_px(from->scale.y, from->height)}',
                                        'rsx_res_scale_px(from->scale.y, from->width), rsx_res_scale_px(from->scale.x, from->height)}', FITTED),
     'a shadow map wherever colour and depth have one address': ('rsx_res_scale.h', 'return colour == depth && w == h && w >= 512u && (format & 31u) == 8u;', 'return colour == depth;', SCALED),
-    'the address decides before the size': ('rsx_d3d12_backend.c', '    if (rsx_res_scale_on(s_d3d.picture_scale))\n        switch', '    if (dr->rt_off != dr->zeta_off && rsx_res_scale_on(s_d3d.picture_scale))\n        switch', SCALED),
+    'the address decides before the size': ('rsx_d3d12_backend.c', '    if (rsx_res_scale_on(s_d3d.picture_scale) || s_d3d.single_sample) {', '    if (dr->rt_off != dr->zeta_off && rsx_res_scale_on(s_d3d.picture_scale)) {', SCALED),
     'another program for each scale of the shadow map': ('rsx_d3d12_backend.c', 'if (!rsx_res_scale_on(scale) || dr_shadow_map(dr)) {', 'if (!rsx_res_scale_on(scale)) {', SCALED),
     'first fill without the scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, scale))',
                                      'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, rsx_res_scale_one()))', SCALED),
@@ -319,7 +332,13 @@ FRAME_MUTANTS = {
                                       'rsx_res_scale_pick_rows(one,row,mapped,pitch,r->w,width,r->h,bpp,rsx_res_scale_one())', SCALED),
     'a new scale without new display buffers': ('rsx_d3d12_backend.c', ')) display_resize();\n', ')) (void)0;\n', SCALED),
     'every target in the scale of the picture': ('rsx_d3d12_backend.c', '    return rsx_res_scale_one();\n}\n', '    return s_d3d.picture_scale;\n}\n', SCALED),
-    'a target on its side in the scale of an upright one': ('rsx_d3d12_backend.c', 'return rsx_res_scale_turned(s_d3d.picture_scale);', 'return s_d3d.picture_scale;', FITTED),
+    'a target on its side in the scale of an upright one': ('rsx_d3d12_backend.c', 'side == 1 ? s_d3d.picture_scale : rsx_res_scale_turned(s_d3d.picture_scale);', 's_d3d.picture_scale;', FITTED),
+    'one sample a pixel only with another scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_on(s_d3d.picture_scale) || s_d3d.single_sample) {', 'if (rsx_res_scale_on(s_d3d.picture_scale)) {', SCALES[1], AA[0]),
+    'the samples of the title all the same': ('rsx_d3d12_backend.c', 'if (!s_d3d.single_sample) return scale;', 'return scale;', SCALED, AA[0]),
+    'one sample a pixel from the wrong side': ('rsx_d3d12_backend.c', 'side == 1 ? s_d3d.width : s_d3d.height, side == 1 ? s_d3d.height : s_d3d.width);', 's_d3d.width, s_d3d.height);', SCALED, AA[0]),
+    'another smoothing not seen': ('rsx_d3d12_backend.c', ' || s_d3d.single_sample != post_aa_single()', '', SCALED, AA[1]),
+    'another smoothing at the start only': ('rsx_d3d12_backend.c', '    s_d3d.single_sample = post_aa_single();\n    display_layout();', '    display_layout();', SCALED, AA[1]),
+    'one sample a pixel after the start only': ('rsx_d3d12_backend.c', '    s_d3d.single_sample = post_aa_single();\n    if (s_d3d.res_scale.num', '    if (s_d3d.res_scale.num', SCALED, AA[0]),
     'a depth buffer that keeps its old size': ('rsx_d3d12_depth.h', '        surface->width = surface->height = 0;', '        ;', SCALES[0]),
     'the window in the scale of the picture': ('rsx_d3d12_backend.c', 'if (!dr->rt_off) return s_d3d.display_scale;', 'if (!dr->rt_off) return s_d3d.picture_scale;', WINDOWS[0]),
     'draws of the display in the scale of the picture': ('rsx_d3d12_backend.c', 's_d3d.off_rt[cur_rt].scale : s_d3d.display_scale;', 's_d3d.off_rt[cur_rt].scale : s_d3d.picture_scale;', FITTED),
@@ -439,6 +458,10 @@ def main():
             for scale in SCALES + WINDOWS:
                 failure = run_frames(environment, exe, root / 'frames', scale, args.hardware)
                 assert not failure, f'{scale}:\n{failure}'
+            for choice in AA:
+                for scale in (*SCALES, FITTED, WIDE):
+                    failure = run_frames(environment, exe, root / 'frames', scale, args.hardware, switches=choice)
+                    assert not failure, f'{choice}, {scale}:\n{failure}'
             for bad, why in (({'RSX_RES_SCALE': '1.3'}, 'take a multiple of 0.25 from 0.5 to 4'), ({'RSX_SHADOW_SCALE': '8'}, 'take a multiple of 0.25 from 0.5 to 4'),
                              ({'RSX_ASPECT': '1:1'}, 'takes a shape from 5:4 to 4:1'), ({'RSX_DISPLAY_MODE': 'fullscreen'}, 'takes windowed, borderless or exclusive')):   # the backend refuses to start
                 failure = run_frames(environment, exe, root / 'frames', SCALES[0], switches=bad)
@@ -457,7 +480,7 @@ def main():
                     work = root / f'mutant{index}'
                     mutant = build_frames(environment, work, overlay(work, edit))
                     scale, window = (edit[3][0], True) if isinstance(edit[3], list) else (edit[3], False)
-                    return name, run_frames(environment, mutant, work, scale, window=window)
+                    return name, run_frames(environment, mutant, work, scale, switches=edit[4] if len(edit) > 4 else None, window=window)
                 chosen = [(index, item) for index, item in enumerate(FRAME_MUTANTS.items()) if not isinstance(item[1][3], list) or real == 'real windows']
                 with ThreadPoolExecutor(4) as pool:
                     for name, caught in pool.map(one, chosen):

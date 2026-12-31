@@ -11,6 +11,7 @@
  *   shape             <w>:<h>, the text of RSX_ASPECT; "-": not chosen yet
  *   drawn             <w>x<h>, wanted: the pixels of a target with the size of the display
  *   shown             <w>x<h>+<x>+<y>, wanted: the picture in the window
+ * BENCH_AA=<a>,<b>: RSX_POST_AA for the second group, and then alone for a third round.
  * Without RSX_HEADLESS the program makes a window, but never shows it.
  *
  * The passes stand in the order of a frame of the title. As there, a pass that
@@ -54,6 +55,7 @@ static Size P;                  /* the pixels of a target with the size of the d
 static Size B = {DW, DH};       /* the same before the host chose P */
 static Size W, R;               /* the window, and the picture in it */
 static u32 H;                   /* the side of the shadow map */
+static u32 g_samples = 2;       /* the pixels of the scene for a pixel of the picture: 1 with RSX_POST_AA=none */
 static int g_failed;
 #define FAIL(...) do { if (g_failed++ < 12) { fprintf(stderr, "FAIL "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
 #define NEAR(a, b, d) (fabs((double)(a) - (double)(b)) <= (d))
@@ -183,7 +185,7 @@ static double depth_at(double x, double y)
 }
 static void check_scene(const Pic* p)
 {
-    if (!size("scene", p, 2 * P.h, P.w)) return;
+    if (!size("scene", p, g_samples * P.h, P.w)) return;
     u32 spokes = 0, unknown = 0, hidden = 0;
     for (u32 y = 0; y < p->h; y++) for (u32 x = 0; x < p->w; x++) {
         const double u = (x + .5) / p->w, w = 1 - (y + .5) / p->h; int g = 0;
@@ -264,7 +266,7 @@ static void check_picture(const Pic* resolve, const Pic* back, const Pic* scene)
     if (size("resolve", resolve, P.h, P.w))
         for (u32 y = 0; y < resolve->h; y++) for (u32 x = 0; x < resolve->w; x++)
             for (u32 c = 0; c < 3; c++)
-                if (!NEAR(at(resolve, x, y)[c], (at(scene, 2 * x, y)[c] + at(scene, 2 * x + 1, y)[c]) / 2.0, 1.01)) FAIL("resolve (%u,%u)", x, y);
+                if (!NEAR(at(resolve, x, y)[c], (at(scene, g_samples * x, y)[c] + at(scene, g_samples * x + g_samples - 1, y)[c]) / 2.0, 1.01)) FAIL("resolve (%u,%u)", x, y);
     if (size("back", back, R.w, R.h))   /* the last draw reads the picture with a linear filter */
         for (u32 y = 0; y < back->h; y++) for (u32 x = 0; x < back->w; x++) {
             const double gx = (x + .5) * DW / back->w, gy = (y + .5) * DH / back->h; const u8* const p = at(back, x, y);
@@ -314,7 +316,7 @@ static void check_guest(const Pic* scene, const char* how)
 static void check_targets(void)
 {
     const struct { const char* name; u32 off, w, h; } want[] = {
-        {"scene", T_SCENE, 2 * P.h, P.w}, {"depth pass", Z_SCENE, 2 * P.h, P.w}, {"resolve", T_RESOLVE, P.h, P.w}, {"shadow map", T_SHADOW, H, H},
+        {"scene", T_SCENE, g_samples * P.h, P.w}, {"depth pass", Z_SCENE, g_samples * P.h, P.w}, {"resolve", T_RESOLVE, P.h, P.w}, {"shadow map", T_SHADOW, H, H},
         {"small", T_SMALL, 80, 45}, {"height map", T_HEIGHT, 1024, 1024}, {"lit", T_LIT, 200, 120} };
     for (u32 i = 0; i < sizeof want / sizeof want[0]; i++) {
         const int slot = off_rt_find(want[i].off);
@@ -336,7 +338,7 @@ static void check_depth_size(void)
 {
     const rsx_d3d12_depth_surface* const z = depth_buffer(Z_SCENE), *const s = depth_buffer(T_SHADOW), *const d = depth_buffer(Z_DISPLAY);
     D3D12_RESOURCE_DESC a; z->resource->lpVtbl->GetDesc(z->resource, &a);
-    if (rsx_res_scale_on(z->scale) ? a.Width != 2 * P.h || a.Height != P.w : a.Width != 2048 || a.Height != 2048 || P.w != DW || P.h != DH)
+    if (rsx_res_scale_on(z->scale) ? a.Width != g_samples * P.h || a.Height != P.w : a.Width != 2048 || a.Height != 2048 || P.w != DW || P.h != DH)
         FAIL("the depth buffer of the scene: %ux%u", (u32)a.Width, a.Height);
     d->resource->lpVtbl->GetDesc(d->resource, &a);
     if (rsx_res_scale_on(d->scale) && (a.Width != R.w || a.Height != R.h)) FAIL("the depth buffer of the display: %ux%u, want %ux%u", (u32)a.Width, a.Height, R.w, R.h);
@@ -374,7 +376,7 @@ static void round_of(const char* name)
     if (depth_buffer(Z_SCENE)->resource != z || depth_buffer(T_SHADOW)->resource != s) FAIL("a frame makes a depth buffer again");
     const Pic scene = grab_rt(T_SCENE), wpos = grab_rt(T_WPOS), wpos1 = grab_rt(T_WPOS1), little = grab_rt(T_SMALL), dep = grab_rt(T_DEPTH), alias = grab_rt(T_ALIAS),
               lit = grab_rt(T_LIT), resolve = grab_rt(T_RESOLVE), fill = grab_rt(T_FILL), back = grab_back(), window = grab_window();
-    check_scene(&scene); check_wpos(&wpos, 360, 320, 2 * P.h, P.w); check_wpos(&wpos1, 200, 120, 200, 120); check_window(&window, &back); check_targets(); check_depth_size(); check_reads(&little, &dep, &alias, &lit, &scene); check_picture(&resolve, &back, &scene); check_fill(&fill);
+    check_scene(&scene); check_wpos(&wpos, 360, 320, g_samples * P.h, P.w); check_wpos(&wpos1, 200, 120, 200, 120); check_window(&window, &back); check_targets(); check_depth_size(); check_reads(&little, &dep, &alias, &lit, &scene); check_picture(&resolve, &back, &scene); check_fill(&fill);
     /* The CPU reads the scene. That read asks for a copy ahead of the next one
      * (RSX_CPU_SURFACE_PREFETCH). */
     memset(vm_base + LOCAL + T_SCENE, 0, 1440u * 320u);
@@ -457,7 +459,7 @@ static void shows(const char* what, unsigned shown, unsigned lost, int monitor)
     if (g_shown - s != shown || g_lost - l != lost || g_monitor != monitor || s_window.exclusive != monitor)
         FAIL("%s: %u shown, %u lost, monitor %d (known %d)", what, g_shown - s, g_lost - l, g_monitor, s_window.exclusive);
     const Pic back = grab_back(), scene = grab_rt(T_SCENE);
-    size(what, &back, R.w, R.h); size(what, &scene, 2 * P.h, P.w); check_depth_size();
+    size(what, &back, R.w, R.h); size(what, &scene, g_samples * P.h, P.w); check_depth_size();
 }
 /* A frame in a fullscreen window of w x h. */
 static void expect(u32 w, u32 h)
@@ -556,8 +558,12 @@ static void real_window(void)
     printf("real window on a monitor of %ux%u: %d failures\n", W.w, W.h, g_failed);
 }
 
+static void samples(const char* text) { g_samples = text && !strncmp(text, "none", 4) ? 1 : 2; }
 int main(int argc, char** argv)
 {
+    char aa[2][8] = {{0}}; const char* const choices = getenv("BENCH_AA");
+    if (choices && sscanf(choices, "%7[^,],%7s", aa[0], aa[1]) != 2) return 2;
+    samples(getenv("RSX_POST_AA"));
     char** const now = argv + 1, **const later = argv + 7;
     if (argc != 13 || !wanted(now)) return 2;
     if (strcmp(now[2], "-") && !strcmp(now[3], "-")) rsx_d3d12_allow_window_change();   /* else RSX_ASPECT is set */
@@ -570,7 +576,9 @@ int main(int argc, char** argv)
     if (strcmp(later[3], "-") && rsx_d3d12_set_aspect(later[3])) return 2;
     window_service();
     if (strcmp(later[2], "-")) client(W.w, W.h);
+    if (choices) { if (rsx_d3d12_set_post_aa(aa[0])) return 2; samples(aa[0]); }
     round_of("changed");
+    if (choices) { if (rsx_d3d12_set_post_aa(aa[1])) return 2; samples(aa[1]); round_of("another smoothing"); }
     /* the shape of the title: the picture, or what the window shows of it when a ratio makes odd columns */
     const int same = P.w * DH == P.h * DW || R.w * DH == R.h * DW;
     const float aspect = rsx_d3d12_picture_aspect(), want = same ? 0.0f : (float)R.w / (float)R.h;
