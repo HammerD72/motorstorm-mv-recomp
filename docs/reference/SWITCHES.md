@@ -65,7 +65,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py |  |  |
-| `--against` | flag | scripts/bench_spu_call_path.py | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
+| `--against` | flag | scripts/bench_rsx_decode.py | `measure the worktree decoder against this Git revision` | `docs/VENDOR.md` |
 | `--ai-drive` | flag | scripts/run.py | `1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)` | `docs/OPERATIONS.md` |
 | `--ai-steer-time` | flag | scripts/run.py | `1: MS_AI_STEER_TIME=1 scales AI steering by the last race step, up to one console frame per call. Longer steps do not catch up. 0: one step per call (default)` | `docs/OPERATIONS.md` |
 | `--all` | flag | scripts/gen_hle_nids.py | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` | `docs/VENDOR.md` |
@@ -311,7 +311,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-screen-stride` | flag | scripts/run.py | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--replay-ticket` | flag | scripts/run.py | `MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
-| `--reps` | flag | scripts/bench_spu_call_path.py | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
+| `--reps` | flag | scripts/bench_rsx_decode.py | `runs of each build and case (default 3)` |  |
 | `--require-lift-manifest` | flag | scripts/project.py | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--rider-lean-time` | flag | scripts/run.py | `1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)` | `docs/OPERATIONS.md` |
@@ -485,6 +485,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `GCM_FIFO_COUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
@@ -879,6 +880,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
+| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_BRUSHES` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/VENDOR.md` |
 | `RSX_DEFORM_BUFFER` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
@@ -906,6 +908,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc |  | `docs/VENDOR.md` |
+| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
+| `RSX_FIFO_RUN` | env | vendor/ps3recomp/libs/video/rsx_fifo_run.inc |  | `docs/OPERATIONS.md` |
 | `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
@@ -920,6 +924,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_HEAP_POOL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_heap_pool.inc |  | `docs/OPERATIONS.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  | `docs/VENDOR.md` |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |

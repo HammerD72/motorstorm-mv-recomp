@@ -2588,6 +2588,28 @@ The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
+`RSX_DECODE_TABLE=0` turns off the method table of the RSX decoder (default on).
+`rsx_process_method` reads one kind per method slot: a method of the hot list jumps to
+its handler, a method without a handler returns at once, and every other method goes
+through the ladder of method tests as before. The two paths give the same state.
+`RSX_FIFO_BLOCK=0` turns off the block decode (default on): the drain reads the words of
+one packet with one read and skips the words without a handler. With `GCM_FIFO_COUNT=1`
+the drain prints one line per flip:
+`[fifocnt] words=<n> passed=<n> unknown=<n> calls=<n>`.
+
+`RSX_FIFO_RUN=1` (default off) passes the packets of one 4 KiB guest page in one call,
+with one address translation. A register file holds the last word of each register whose
+handler only stores it, and a packet that writes the same words again is dropped. Draws,
+begin/end, clears, semaphores, reports, the cursor of the vertex program and inline vertex
+data are never dropped. The file empties at a flip and at a change of the IO map.
+`RSX_FIFO_RUN=2` runs each packet that 1 drops and compares the state:
+`[fiforun] flips=<n> packets=<n> dropped=<n> wrong=<n>`, every 600 flips. See
+[RSX command decoder](VENDOR.md#rsx-command-decoder-table-blocks-and-pages). Checks:
+[check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py),
+[check_rsx_const_packets.py](../scripts/check_rsx_const_packets.py),
+[check_rsx_program_packets.py](../scripts/check_rsx_program_packets.py) and
+[check_rsx_fifo_run.py](../scripts/check_rsx_fifo_run.py).
+
 The draw merge of 535 group F is on by default. A draw whose state is equal
 to that of the previous record (11 rules in order: record kind, triangle
 multiples, layout, contiguous range, program, raster, targets, resources,

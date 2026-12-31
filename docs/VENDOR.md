@@ -7471,6 +7471,26 @@ sampled with an offset.
 software adapter. At the edges the squared distance to the true coverage falls by
 at least 70 %; flat pixels, the HUD and the reads of other passes stay exact.
 
+## RSX command decoder: table, blocks and pages
+
+Game source commit: this branch. Parts of #535 on `main`: `23a7285f` (decode table),
+`18619996` (packets in blocks), the packet functions for vertex constants and vertex
+programs, and `3034e5ab` of #614 (`RSX_FIFO_RUN`). The files are
+`libs/video/rsx_commands.c`, `rsx_commands.h`, `cellGcmSys.c`, and the new
+`rsx_fifo_block.h` and `rsx_fifo_run.inc`.
+
+- The game sends about 300,000 words for each fresh frame. Each went through one address
+  translation, one read and the tests of the ladder. One table gives the kind of a method
+  now, and the cold half of the ladder is a function of its own.
+- A packet inside one IO page is read once. Packets of vertex constants and of vertex
+  programs go into the state in one step.
+- With `RSX_FIFO_RUN=1` the packets of a page run in one loop, and a packet that writes
+  what the registers hold is dropped. The write counters and dirty flags do not move then,
+  so the readers of the state skip their compares too.
+- `RSX_METHOD_STATS=1` prints the methods with the most words once a second.
+
+The native shadow pass of #535 is not part of this, so its compare producer is left out.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
