@@ -95,6 +95,8 @@ WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origi
         ('1f1bc32af66df94084174e88bc5be4326b7405bf8bd72a447894943afb54853e', 'func_00281B2C', 'render_world'),
         ('3f4de4e54fcd11094b58e3cebeacc3cd22c3f875a5f46d82c73eee7a143b839c', 'func_0028DAEC', 'shadow_list'),
         ('eb4e21cf055124af887f749246039807db9bbc5b03b6a7a4625ddccb147e092d', 'func_0026D0A8', 'world_transforms'),
+        ('3c4bb0baab88bb9a1760508fdc0f06b3dd97620b203a22620758f0abf672528b', 'func_008B0C7C', 'engine_sound'),
+        ('1dab79fb538b7c73c2e22dd9e3598a3e505893b53858f8ca7ac924d2bad41e2f', 'func_0088E5F8', 'tyre_sound'),
         ('ee7ced8d2ad53a8ea5ef3fd1c81261dbbfaa9e7d93a54e73d3a2f7224dc2d4fa', 'func_00793604', 'view_execute'),
         ('5e120c6352db90f23f0abcb151d4cd47cb20269a25812246355d489b7275d115', 'func_008DFA20', 'draw_bitmap'),
     ))
