@@ -1,10 +1,10 @@
-// PC OPTIONS and QUIT TO DESKTOP in the main menu, behind SETUP (MS_PC_OPTIONS, src/pc_options.h).
+// OPTIONS and QUIT GAME in the main menu (MS_PC_OPTIONS, src/pc_options.h).
 //
 // The main menu of the game is one row of words, evo::HorizontalSlideMenu. The
 // game fills it from text each time it enters the state MainMenuState. This
-// file adds two words. The accept button on the first one fills the row with
-// the options instead, and the accept button on an option takes its next value.
-// The second one fills the row with a question, NO and YES. The row starts on NO,
+// file puts the words into another order: SETUP is called OPTIONS (options_pages.cpp)
+// and stands in front of EXTRAS, and QUIT GAME is the last word. The accept button
+// on it fills the row with a question, NO and YES. The row starts on NO,
 // and nobody can choose the question itself. YES closes the window. The back button brings the words
 // of the game back. The state of the game stays
 // MainMenuState all the time: MenuState::HandleEvent gives its answer to the
@@ -36,7 +36,6 @@ void func_00591D0C(ppu_context*);   // HorizontalSlideMenu::addMenuItemTooltip(i
 void func_00593D98(ppu_context*);   // HorizontalSlideMenu::resetMenuItems()
 void func_00594000(ppu_context*);   // HorizontalSlideMenu::addMenuItem(const char*)
 void func_00596958(ppu_context*);   // HorizontalSlideMenu::appear()
-void func_005978B0(ppu_context*);   // HorizontalSlideMenu::setMenuItemText(int, const char*)
 
 namespace {
 
@@ -52,8 +51,9 @@ constexpr std::uint32_t kItemUsable = 0x42;                          // the last
 constexpr int kWreckreation = 1, kOnline = 1;                        // the place of our word; that of ONLINE in the row of the game
 enum Event { kRight = 0, kAccept = 4, kBack = 8, kWreckreationMode = 0x22, kNothing = 0x30, kLeft = 0x3F };
 enum Sound { kSoundAccept = 1, kSoundBack = 2 };
-enum Page { kGame, kOptions, kQuestion };                            // what the row shows
-const char* const kQuestionWords[] = {"QUIT TO DESKTOP?", "NO", "YES"};
+constexpr int kExtras = 2, kSetup = 3, kGameWords = 4;               // the row of the game: PLAY, ONLINE, EXTRAS, SETUP
+enum Page { kGame, kQuestion };                                      // what the row shows
+const char* const kQuestionWords[] = {"QUIT GAME?", "NO", "YES"};
 constexpr int kNo = 1, kYes = 2;
 
 struct Word {
@@ -62,8 +62,8 @@ struct Word {
 };
 struct {
     std::uint32_t state;        // the MainMenuState while the game is in it
-    int game;                   // words that the game puts into its row
-    int options, quit;          // our words behind them
+    std::vector<int> game;      // for each word of the row its number in the row of the game
+    int quit;                   // our last word, or -1
     std::vector<Word> words;    // its row while a page of ours is open
     Page open;
 } page;
@@ -73,11 +73,6 @@ std::uint32_t item(std::uint32_t menu, int index) { return load(menu + kItems) +
 
 void play(const ppu_context* context, Sound sound) {
     if (const std::uint32_t audio = load(kGuiAudio)) call(context, func_0047C518, {audio, sound});
-}
-std::string option_text(int option) {
-    char out[64];
-    pc_options::text(option, out, sizeof out);
-    return out;
 }
 
 Word word(std::uint32_t item) {
@@ -103,26 +98,42 @@ void fill(const ppu_context* context, std::uint32_t menu, const std::vector<Word
     }
     show(context, menu, selection);
 }
-void open(const ppu_context* context, std::uint32_t menu, Page which) {
+void ask(const ppu_context* context, std::uint32_t menu) {
     page.words = words(menu);
     call(context, func_00593D98, {menu});
-    if (which == kOptions) {
-        for (int i = 0; i < pc_options::count(); ++i) call(context, func_00594000, {menu, option_text(i).c_str()});
-    } else {
-        for (const char* text : kQuestionWords) call(context, func_00594000, {menu, text});
-    }
-    show(context, menu, which == kOptions ? 0 : kNo);
-    page.open = which;
+    for (const char* text : kQuestionWords) call(context, func_00594000, {menu, text});
+    show(context, menu, kNo);
+    page.open = kQuestion;
 }
 void close(const ppu_context* context, std::uint32_t menu) {
-    fill(context, menu, page.words, page.open == kOptions ? page.options : page.quit);
+    fill(context, menu, page.words, page.quit);
     page.open = kGame;
 }
 
 // The number of a word in the row that the game knows: there, our words are missing.
 int in_game(int selection) {
-    if (wreckreation::enabled() && selection > kWreckreation) --selection;
-    return page.game ? std::min(selection, page.game - 1) : selection;
+    return selection >= 0 && selection < static_cast<int>(page.game.size()) ? page.game[selection] : selection;
+}
+// The row with our words, out of the one that the game made.
+std::vector<Word> arranged(const std::vector<Word>& game) {
+    std::vector<Word> row = game;
+    page.game.clear();
+    for (int i = 0; i < static_cast<int>(game.size()); ++i) page.game.push_back(i);
+    if (pc_options::enabled() && game.size() == kGameWords) {
+        std::swap(row[kExtras], row[kSetup]);
+        std::swap(page.game[kExtras], page.game[kSetup]);
+        row[kExtras].text = "OPTIONS";
+    }
+    if (wreckreation::enabled()) {   // for the game it is ONLINE, until its choice acts
+        row.insert(row.begin() + kWreckreation, {"WRECKREATION", "", {0, 0, 1}});
+        page.game.insert(page.game.begin() + kWreckreation, kOnline);
+    }
+    page.quit = pc_options::enabled() ? static_cast<int>(row.size()) : -1;
+    if (pc_options::enabled()) {
+        row.push_back({"QUIT GAME", "", {0, 0, 1}});
+        page.game.push_back(static_cast<int>(game.size()) - 1);
+    }
+    return row;
 }
 // The row counts with our words, and the game looks for the event of a choice in its own list.
 struct Counted {
@@ -146,22 +157,10 @@ void motorstorm_main_menu_entry(ppu_context* context) {
     guest::complete_calls(context);
     const std::uint32_t menu = load(state + kMenu);
     page.state = state;
-    page.game = items(menu);
     page.open = kGame;
     std::fprintf(stderr, "[menu] the main menu opens\n");   // a test run that sees no picture waits for this
-    if (wreckreation::enabled()) {
-        wreckreation_back_in_menu(context);
-        std::vector<Word> row = words(menu);
-        row.insert(row.begin() + kWreckreation, {"WRECKREATION", "", {0, 0, 1}});
-        fill(context, menu, row, selection);
-    }
-    page.options = page.quit = -1;
-    if (!pc_options::enabled()) return;
-    page.options = items(menu);
-    page.quit = page.options + 1;
-    call(context, func_00594000, {menu, "PC OPTIONS"});
-    call(context, func_00594000, {menu, "QUIT TO DESKTOP"});
-    if (old) show(context, menu, selection);
+    if (wreckreation::enabled()) wreckreation_back_in_menu(context);
+    fill(context, menu, arranged(words(menu)), selection);
 }
 
 void motorstorm_main_menu_exit(ppu_context* context) {
@@ -205,30 +204,26 @@ void motorstorm_menu_handle_event(ppu_context* context) {
         return;
     }
     if (!page.open) {
-        if (event != kAccept || (selected != page.options && selected != page.quit)) {
+        if (event != kAccept || selected != page.quit) {
             game_original_menu_handle_event(context);
             return;
         }
         play(context, kSoundAccept);
-        open(context, menu, selected == page.options ? kOptions : kQuestion);
+        ask(context, menu);
     } else if (event == kRight || event == kLeft) {
         // The question is only read, so its row ends at NO: the game draws a word that is switched off too dark.
-        const bool at_end = page.open == kQuestion && selected == (event == kLeft ? kNo : kYes);
+        const bool at_end = selected == (event == kLeft ? kNo : kYes);
         if (!at_end || menu_travel::turns()) {
             if (at_end) context->gpr[4] = event == kLeft ? kRight : kLeft;
             game_original_menu_handle_event(context);
             return;
         }
-    } else if (event == kAccept && page.open == kQuestion && selected == kYes) {
+    } else if (event == kAccept && selected == kYes) {
         play(context, kSoundAccept);
         pc_options::quit();
-    } else if (event == kBack || (event == kAccept && page.open == kQuestion)) {
+    } else if (event == kBack || event == kAccept) {
         play(context, kSoundBack);
         close(context, menu);
-    } else if (event == kAccept && selected >= 0 && selected < pc_options::count()) {
-        play(context, kSoundAccept);
-        pc_options::next(selected);
-        call(context, func_005978B0, {menu, selected, option_text(selected).c_str()});
     }
     context->gpr[3] = kNothing;   // the clock that starts the demo waits while a page of ours is open
 }

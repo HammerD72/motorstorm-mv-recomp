@@ -12,6 +12,7 @@
 // The two rows of the loudness in SETUP are a scale. They keep their ends.
 #include "guest_call.h"
 #include "menu_travel.h"
+#include "options_pages.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -98,6 +99,27 @@ void step(ppu_context* context, const Row& row, bool right, void (*original)(ppu
     context->gpr[3] = 0;
 }
 
+// SETUP asks its row first whether there is a word on this side, and then does nothing. So the turn begins here.
+void setup_step(ppu_context* context) {
+    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]), event = static_cast<std::uint32_t>(context->gpr[4]);
+    const std::uint32_t menu = load(state + kSetupRow), type = load(state);
+    const bool right = event == kRight;
+    if (!menu_travel::turns() || (!right && event != kLeft) || !menu || load(state + kSetupWaits) != kNoWait || type == kMusicVolume || type == kSoundVolume ||
+        vm_base[menu + kClosed]) {
+        game_original_setup_event(context);
+        return;
+    }
+    const std::uint32_t chosen = load(menu + kRow.chosen), end = other_end(menu, kRow, right);
+    if (words(menu, kRow) < 2 || chosen != (right ? words(menu, kRow) - 1 : 0)) {
+        game_original_setup_event(context);
+        return;
+    }
+    store(menu + kRow.chosen, end);
+    game_original_setup_event(context);
+    guest::complete_calls(context);
+    if (load(menu + kRow.chosen) == end) store(menu + kRow.chosen, chosen);
+}
+
 }  // namespace
 
 namespace menu_travel {
@@ -128,23 +150,6 @@ void motorstorm_page_row_input(ppu_context* context) {
     else game_original_page_row_input(context);
 }
 
-// SETUP asks its row first whether there is a word on this side, and then does nothing. So the turn begins here.
 void motorstorm_setup_event(ppu_context* context) {
-    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]), event = static_cast<std::uint32_t>(context->gpr[4]);
-    const std::uint32_t menu = load(state + kSetupRow), type = load(state);
-    const bool right = event == kRight;
-    if (!menu_travel::turns() || (!right && event != kLeft) || !menu || load(state + kSetupWaits) != kNoWait || type == kMusicVolume || type == kSoundVolume ||
-        vm_base[menu + kClosed]) {
-        game_original_setup_event(context);
-        return;
-    }
-    const std::uint32_t chosen = load(menu + kRow.chosen), end = other_end(menu, kRow, right);
-    if (words(menu, kRow) < 2 || chosen != (right ? words(menu, kRow) - 1 : 0)) {
-        game_original_setup_event(context);
-        return;
-    }
-    store(menu + kRow.chosen, end);
-    game_original_setup_event(context);
-    guest::complete_calls(context);
-    if (load(menu + kRow.chosen) == end) store(menu + kRow.chosen, chosen);
+    if (!options_pages_event(context, setup_step)) setup_step(context);
 }

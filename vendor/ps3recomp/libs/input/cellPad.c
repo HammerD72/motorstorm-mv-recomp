@@ -102,7 +102,29 @@ static int s_sdl_inited = 0;
 #define PAD_STICK_DEADZONE  7849
 #define PAD_TRIGGER_THRESHOLD 30
 
-static u8 pad_xinput_stick_to_u8(short raw, short deadzone)
+/* PAD_DEADZONE_LEFT and PAD_DEADZONE_RIGHT: percent of the way of a stick, 0 to
+ * 100, that counts as the middle. Not set: PAD_STICK_DEADZONE. */
+static volatile int s_stick_deadzone[2] = { -1, -1 };
+
+void cellPad_set_stick_deadzone(int right, int percent)
+{
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    /* 32768: no value of a stick is beyond it. */
+    s_stick_deadzone[right != 0] = percent == 100 ? 32768 : percent * 32767 / 100;
+}
+
+static int pad_stick_deadzone(int right)
+{
+    if (s_stick_deadzone[right] < 0) {
+        const char* text = getenv(right ? "PAD_DEADZONE_RIGHT" : "PAD_DEADZONE_LEFT");
+        if (text && *text) cellPad_set_stick_deadzone(right, atoi(text));
+        else s_stick_deadzone[right] = PAD_STICK_DEADZONE;
+    }
+    return s_stick_deadzone[right];
+}
+
+static u8 pad_xinput_stick_to_u8(short raw, int deadzone)
 {
     float normalized;
     if (raw > deadzone)
@@ -257,10 +279,10 @@ static void pad_map_gamepad(PadHostState* hs, const XINPUT_GAMEPAD* gp)
      * 128 (256 - x), NOT 255 - x: the latter turns a centered stick into 127,
      * whose bits (0x7F) alias SELECT+START and can make the guest self-exit.
      * (via sagemono, PR #42) */
-    hs->analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE);
-    hs->analog_ly = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE));
-    hs->analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE);
-    hs->analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE));
+    hs->analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, pad_stick_deadzone(0));
+    hs->analog_ly = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbLY, pad_stick_deadzone(0)));
+    hs->analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, pad_stick_deadzone(1));
+    hs->analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, pad_stick_deadzone(1)));
 
     /* Triggers */
     hs->trigger_l2 = gp->bLeftTrigger;

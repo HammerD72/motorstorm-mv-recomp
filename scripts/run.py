@@ -93,7 +93,7 @@ def main():
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
-    ap.add_argument('--pc-options',choices=('0','1'),default='0',help='1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0|1 and --fps-limit N win over them (default 0)')
+    ap.add_argument('--pc-options',choices=('0','1'),default='0',help='1: OPTIONS in the main menu of the game in place of SETUP, and QUIT GAME; pc_options.txt in the userdata folder keeps the choices, and --vsync 0|1 and --fps-limit N win over them (default 0)')
     ap.add_argument('--wreckreation',choices=('0','1'),default='0',help='1: WRECKREATION in the main menu of the game, a race of the own choice against the AI; wreckreation.txt in the userdata folder keeps the choices')
     ap.add_argument('--vsync',choices=('0','1'),default=None,help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
     ap.add_argument('--headless',action='store_true',help='Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)')

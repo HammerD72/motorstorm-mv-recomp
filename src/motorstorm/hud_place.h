@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 
-// Where the parts of the race HUD stand in a picture wider than 16:9: HUD in PC OPTIONS, MS_HUD_PLACE at the start.
+// Where the parts of the race HUD stand in a picture wider than 16:9: HUD in OPTIONS, MS_HUD_PLACE at the start.
 //   middle  on the 16:9 page in the middle of the picture, as the game places them (default)
 //   edges   the boost display at the left edge of the picture; the time, the lap and the position at the right one
 namespace hud_place {

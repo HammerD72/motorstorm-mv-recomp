@@ -267,7 +267,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--particle-box-reject` | flag | scripts/run.py | `Pre-test of the lifted particle-box loop: 1 skips records that certainly miss the box, shadow compares; requires a --native-particle-collisions build` | `docs/OPERATIONS.md` |
 | `--particle-collisions` | flag | scripts/native_game_binding.py | `Bind the verified particle-box collision loop of SPU image 213` |  |
 | `--particle-random` | flag | scripts/native_game_binding.py | `Bind the verified particle random generator of SPU image 213` |  |
-| `--pc-options` | flag | scripts/run.py | `1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0\|1 and --fps-limit N win over them (default 0)` | `docs/OPERATIONS.md` |
+| `--pc-options` | flag | scripts/run.py | `1: OPTIONS in the main menu of the game in place of SETUP, and QUIT GAME; pc_options.txt in the userdata folder keeps the choices, and --vsync 0\|1 and --fps-limit N win over them (default 0)` | `docs/OPERATIONS.md` |
 | `--pcm-cubic` | flag | scripts/native_game_binding.py | `Bind the resampler and the Fourier transforms of the sound mixer` |  |
 | `--pdb-sha` | flag | scripts/analyze_native_stacks.py |  |  |
 | `--pgo-generate` | flag | scripts/project.py | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
@@ -413,6 +413,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
+| `AUDIO_OUTPUT` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
 | `AUDIO_PEAK` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
 | `AUDIO_RATE` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
 | `AUDIO_WAV` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |

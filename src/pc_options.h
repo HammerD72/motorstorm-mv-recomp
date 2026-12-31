@@ -1,4 +1,4 @@
-// The settings of the PC OPTIONS menu (src/motorstorm/pc_options_menu.cpp).
+// The settings of the PC version in the menu OPTIONS (src/motorstorm/options_pages.cpp).
 //
 // MS_PC_OPTIONS=<file> turns the menu on and names the file that keeps the
 // choices, one "key=value" per line. A switch that the launcher sets wins over
@@ -6,12 +6,16 @@
 // never written to the file, so the choices never depend on a test run.
 #pragma once
 
-#include <cstddef>
+#include <string>
+#include <vector>
 
 namespace pc_options {
 
+enum Page { kPicture, kAudio, kControls };   // where an option stands in the menu
+
 struct Option {
-    const char* label;          // in the menu, in front of the value
+    Page page;
+    const char* label;          // in the menu
     const char* key;            // in the file
     const char* variable;       // the switch that holds the value at the start
     const char* const* names;   // the values in the menu
@@ -25,12 +29,16 @@ struct Option {
 void load();
 bool enabled();
 
-int count();
-// "VSYNC ON": the text of an option for the menu.
-void text(int option, char* out, std::size_t size);
-// The next value of an option: the game changes at once and the file is written.
-void next(int option);
-// QUIT TO DESKTOP: closes the window as its cross does, so the process ends the same way.
+int count(Page page);
+// The word of an option. A choice of two shows its value too ("VSYNC ON") and changes with a press of the button.
+std::string word(Page page, int option);
+bool two(Page page, int option);
+// The values of the others stand in a row of their own.
+std::vector<std::string> values(Page page, int option);
+int current(Page page, int option);
+// The game changes at once and the file is written.
+void choose(Page page, int option, int value);
+// QUIT GAME: closes the window as its cross does, so the process ends the same way.
 void quit();
 
 }  // namespace pc_options

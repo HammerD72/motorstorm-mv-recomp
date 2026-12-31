@@ -1,0 +1,238 @@
+// OPTIONS in the main menu: PICTURE, AUDIO and CONTROLS (MS_PC_OPTIONS, src/pc_options.h).
+//
+// OPTIONS is the SETUP of the game with other words. SETUP is a stack of rows, one above the other. Each row belongs to
+// a state, ToolboxState, and the row of the page before it stays below, with all its words dark but the chosen one. The
+// game fills a row in setupMenu(), and HandleEvent() gives the event of the chosen word to the state machine.
+//
+// The first page gets the word PICTURE, and the pages AUDIO and CONTROLS get the options of the PC version behind their
+// own words. The game has no states for these. So their rows are made here, by the same functions of the game and in the
+// same group of widgets as the row of the state that is open. The game draws a whole group at once, and it removes a
+// whole group when the menus end.
+#include "guest_call.h"
+#include "options_pages.h"
+#include "../pc_options.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+void game_original_setup_page(ppu_context*);      // ToolboxMenuState::setupMenu(): the first page
+void game_original_setup_audio(ppu_context*);     // AudioMenuState::setupMenu()
+void game_original_setup_controls(ppu_context*);  // ControllerOptionsMenuState::setupMenu()
+void game_original_setup_end(ppu_context*);       // ToolboxState::UnInitialise(RenderCallbackInfo&)
+void func_0047C518(ppu_context*);   // GUIAudio::PlaySound(GUISound)
+void func_00543418(ppu_context*);   // ToolboxState::getMenu(): makes the row if there is none
+void func_0054E578(ppu_context*);   // ToolboxState::setMenuLevel(int): the height of its row
+void func_0058F95C(ppu_context*);   // HorizontalSlideMenu::setState(State)
+void func_0058F9DC(ppu_context*);   // HorizontalSlideMenu::setSelection(int)
+void func_00590220(ppu_context*);   // HorizontalSlideMenu::disapear()
+void func_005903D4(ppu_context*);   // HorizontalSlideMenu::highlight(int, bool)
+void func_00593D98(ppu_context*);   // HorizontalSlideMenu::resetMenuItems()
+void func_00594000(ppu_context*);   // HorizontalSlideMenu::addMenuItem(const char*)
+void func_00596958(ppu_context*);   // HorizontalSlideMenu::appear()
+void func_005978B0(ppu_context*);   // HorizontalSlideMenu::setMenuItemText(int, const char*)
+
+namespace {
+
+using guest::call;
+using guest::load;
+using guest::store;
+
+constexpr std::uint32_t kGuiAudio = 0x10138D10;                                       // g_pGUIAudio
+constexpr std::uint32_t kRow = 0x78, kWaits = 0x84, kNoWait = 0xFFFFFFFF;             // ToolboxState: its row; frames until a choice acts
+constexpr std::uint32_t kItems = 0x50, kItemsEnd = 0x54, kItemBytes = 0x4C, kSelection = 0x60;   // the row
+constexpr std::uint32_t kMiddle = 0x74, kBetween = 0x80;                              // its middle on the screen, the room between two words
+enum Event { kRight = 0, kAccept = 4, kBack = 8, kNothing = 0x30, kLeft = 0x3F };
+enum Sound { kSoundAccept = 1, kSoundBack = 2 };
+enum RowState { kActive = 0, kBelow = 2 };                                            // kBelow: only the chosen word is bright
+
+struct Page {
+    std::uint32_t state;        // the state of the game that shows it, or 0
+    pc_options::Page options;
+    int first, level;           // the place of the first word of ours, and the row above the page
+};
+Page pages[] = {{0, pc_options::kPicture, 0, 1}, {0, pc_options::kAudio, 3, 2}, {0, pc_options::kControls, 3, 2}};
+Page& root = pages[0];
+
+struct Own { std::uint32_t state; int level; std::uint32_t row; };
+std::vector<Own> made;          // a row stays for its next use, as those of the game do
+struct {
+    Page* page;                 // the page with rows of ours above it, or null
+    std::uint32_t list, values; // the options (PICTURE only) and the values of one; 0: closed
+    int option;
+} open;
+
+int items(std::uint32_t row) { return static_cast<int>((load(row + kItemsEnd) - load(row + kItems)) / kItemBytes); }
+int selection(std::uint32_t row) { return static_cast<int>(load(row + kSelection)); }
+void play(const ppu_context* context, Sound sound) {
+    if (const std::uint32_t audio = load(kGuiAudio)) call(context, func_0047C518, {audio, sound});
+}
+void fill(const ppu_context* context, std::uint32_t row, const std::vector<std::string>& words) {
+    call(context, func_00593D98, {row});
+    for (const std::string& w : words) call(context, func_00594000, {row, w.c_str()});
+    call(context, func_0058F9DC, {row, 0});
+}
+
+// The functions of a state work on its own row. This lends them another one.
+struct Lent {
+    Lent(std::uint32_t state, std::uint32_t row) : place(state + kRow), own(load(place)) { store(place, row); }
+    ~Lent() { store(place, own); }
+    Lent(const Lent&) = delete;
+    std::uint32_t place, own;
+};
+
+std::uint32_t show(const ppu_context* context, std::uint32_t state, int level, const std::vector<std::string>& words, int chosen, bool mark) {
+    std::uint32_t row = 0;
+    for (const Own& o : made) if (o.state == state && o.level == level) row = o.row;
+    const bool fresh = !row;
+    {
+        const Lent lent(state, row);
+        if (fresh) {
+            call(context, func_00543418, {state});
+            row = load(state + kRow);
+        }
+        call(context, func_0054E578, {state, level});
+    }
+    if (fresh) made.push_back({state, level, row});
+    fill(context, row, words);
+    const std::uint32_t own = load(state + kRow);
+    store(row + kMiddle, load(own + kMiddle));
+    store(row + kBetween, load(own + kBetween));
+    call(context, func_0058F9DC, {row, chosen});
+    if (mark) call(context, func_005903D4, {row, chosen, 1});
+    call(context, func_0058F95C, {row, kActive});
+    call(context, func_00596958, {row});
+    return row;
+}
+
+std::uint32_t below() { return open.list ? open.list : load(open.page->state + kRow); }   // the row under the values
+void show_values(const ppu_context* context, int option) {
+    const int level = open.page->level + (open.list ? 1 : 0);
+    const std::vector<std::string> words = pc_options::values(open.page->options, option);
+    open.option = option;
+    open.values = show(context, open.page->state, level, words, pc_options::current(open.page->options, option), true);
+    call(context, func_0058F95C, {below(), kBelow});
+}
+void hide_values(const ppu_context* context) {
+    call(context, func_00590220, {open.values});
+    call(context, func_0058F95C, {below(), kActive});
+    open.values = 0;
+    if (!open.list) open.page = nullptr;
+}
+void show_list(const ppu_context* context) {
+    std::vector<std::string> words;
+    for (int i = 0; i < pc_options::count(root.options); ++i) words.push_back(pc_options::word(root.options, i));
+    open.page = &root;
+    open.list = show(context, root.state, root.level, words, 0, false);
+    call(context, func_0058F95C, {load(root.state + kRow), kBelow});
+}
+void hide_list(const ppu_context* context) {
+    call(context, func_00590220, {open.list});
+    call(context, func_0058F95C, {load(root.state + kRow), kActive});
+    open.list = 0;
+    open.page = nullptr;
+}
+
+void accept(const ppu_context* context) {
+    play(context, kSoundAccept);
+    if (open.values) {
+        pc_options::choose(open.page->options, open.option, selection(open.values));
+        hide_values(context);
+        return;
+    }
+    const int option = selection(open.list);
+    if (pc_options::two(root.options, option)) {
+        pc_options::choose(root.options, option, 1 - pc_options::current(root.options, option));
+        call(context, func_005978B0, {open.list, option, pc_options::word(root.options, option).c_str()});
+    } else {
+        show_values(context, option);
+    }
+}
+
+void page_filled(ppu_context* context, Page& page, std::uint32_t state) {
+    guest::complete_calls(context);
+    page.state = state;
+    open = {};
+}
+
+}  // namespace
+
+bool options_pages_event(ppu_context* context, void (*original)(ppu_context*)) {
+    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]), event = static_cast<std::uint32_t>(context->gpr[4]);
+    if (!pc_options::enabled()) return false;
+    Page* page = nullptr;
+    for (Page& p : pages) if (p.state && p.state == state) page = &p;
+    if (!page || load(state + kWaits) != kNoWait) return false;
+
+    if (open.page == page) {
+        if (event == kRight || event == kLeft) {
+            const Lent lent(state, open.values ? open.values : open.list);
+            original(context);
+            guest::complete_calls(context);
+            return true;
+        }
+        if (event == kAccept) {
+            accept(context);
+        } else if (event == kBack) {
+            play(context, kSoundBack);
+            if (open.values) hide_values(context);
+            else hide_list(context);
+        }
+        context->gpr[3] = kNothing;
+        return true;
+    }
+
+    const std::uint32_t row = load(state + kRow);
+    if (event != kAccept || !row) return false;
+    const int chosen = selection(row);
+    if (page == &root && chosen > 0) {   // the game counts its words without PICTURE
+        store(row + kSelection, static_cast<std::uint32_t>(chosen - 1));
+        original(context);
+        guest::complete_calls(context);
+        store(row + kSelection, static_cast<std::uint32_t>(chosen));
+        return true;
+    }
+    if (page != &root && chosen < page->first) return false;
+    play(context, kSoundAccept);
+    if (page == &root) {
+        show_list(context);
+    } else {
+        open.page = page;
+        show_values(context, chosen - page->first);
+    }
+    context->gpr[3] = kNothing;
+    return true;
+}
+
+void motorstorm_setup_page(ppu_context* context) {
+    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]);
+    game_original_setup_page(context);
+    if (!pc_options::enabled()) return;
+    page_filled(context, root, state);
+    fill(context, load(state + kRow), {"PICTURE", "AUDIO", "CONTROLS"});
+}
+void motorstorm_setup_audio(ppu_context* context) {
+    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]);
+    game_original_setup_audio(context);
+    if (!pc_options::enabled()) return;
+    page_filled(context, pages[1], state);
+    fill(context, load(state + kRow), {"EFFECTS", "MUSIC", "PLAYLIST", pc_options::word(pc_options::kAudio, 0)});
+}
+void motorstorm_setup_controls(ppu_context* context) {
+    const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]);
+    game_original_setup_controls(context);
+    if (!pc_options::enabled()) return;
+    page_filled(context, pages[2], state);
+    const std::uint32_t row = load(state + kRow);
+    if (items(row) != pages[2].first) return;   // on the way back into the page our words are there
+    for (int i = 0; i < pc_options::count(pc_options::kControls); ++i)
+        call(context, func_00594000, {row, pc_options::word(pc_options::kControls, i).c_str()});
+}
+
+// The game removes the rows of a state, ours too.
+void motorstorm_setup_end(ppu_context* context) {
+    made.clear();
+    open = {};
+    for (Page& p : pages) p.state = 0;
+    game_original_setup_end(context);
+}
