@@ -8,7 +8,12 @@ buffers for every format with a guest layout, odd and padded widths and
 pitches, then reads them back through rsx_surface_readback_rows. Mutants of
 the fill must each fail a named state. The wiring of off_rt_get is checked in
 the backend source.
+
+RSX_RT_FILL_THREADS: rsx_rt_fill_rows gives the rows to several threads. It must
+write the same bytes as rsx_surface_upload_rows, refuse the same arguments, let
+other threads take a part, and return only when every part is done.
 """
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -87,6 +92,25 @@ static void one(unsigned f, unsigned w, unsigned h, unsigned pad) {
 done:
     free(g); free(d); free(back);
 }
+/* One guest texel everywhere, other bytes in the padding: uniform until one byte of a row differs. */
+static void uniform(unsigned f, unsigned w, unsigned h, unsigned pad) {
+    unsigned bpp = guest_bpp(f), row = w * bpp, pitch = row + pad;
+    size_t gsize = (size_t)(h - 1) * pitch + row;
+    unsigned char texel[16], *g = malloc(gsize);
+    if (!g) { fprintf(stderr, "out of memory\n"); exit(2); }
+    for (unsigned i = 0; i < bpp; i++) texel[i] = next_byte();
+    for (size_t i = 0; i < gsize; i++) g[i] = i % pitch < row ? texel[i % pitch % bpp] : next_byte();
+    if (rsx_surface_uniform(g, gsize, pitch, w, h, f) != 1) fail("uniform", f, w, h, pitch);
+    if (rsx_surface_uniform(g, gsize - 1, pitch, w, h, f) || rsx_surface_uniform(g, gsize, row - 1, w, h, f) ||
+        rsx_surface_uniform(g, gsize, pitch, w, h, 1)) fail("uniform bounds", f, w, h, pitch);
+    for (unsigned y = 0; y < h && w * h > 1; y++)
+        for (unsigned i = 0; i < row; i += i + 1 < row ? (row - 1 - i + 1) / 2 : 1) {   /* the first, the middle and the last bytes */
+            g[(size_t)y * pitch + i] ^= 0x10;
+            if (rsx_surface_uniform(g, gsize, pitch, w, h, f)) { fail("two values", f, w, h, pitch); y = h - 1; }
+            g[(size_t)y * pitch + i] ^= 0x10;
+        }
+    free(g);
+}
 int main(void) {
     static const unsigned formats[] = { 4, 5, 8, 9, 11, 12, 13, 0x149 /* B8 with the upper bits */ };
     static const unsigned widths[] = { 1, 3, 64, 257, 320 };
@@ -96,7 +120,7 @@ int main(void) {
         for (unsigned b = 0; b < sizeof widths / sizeof widths[0]; b++)
             for (unsigned c = 0; c < sizeof heights / sizeof heights[0]; c++)
                 for (unsigned e = 0; e < sizeof pads / sizeof pads[0]; e++)
-                    one(formats[a], widths[b], heights[c], pads[e]);
+                    one(formats[a], widths[b], heights[c], pads[e]), uniform(formats[a], widths[b], heights[c], pads[e]);
     static const unsigned none[] = { 1, 2, 3, 10, 14, 15, 16 };
     unsigned char g[64] = {0}, d[256] = {0};
     for (unsigned i = 0; i < sizeof none / sizeof none[0]; i++)
@@ -107,6 +131,85 @@ int main(void) {
 }
 '''
 
+THREADS = r'''#ifndef _WIN32
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <time.h>
+#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "rsx_surface_readback.h"
+#ifdef _WIN32
+#include <windows.h>
+static unsigned long me(void) { return GetCurrentThreadId(); }
+static void nap(void) { Sleep(3); }
+#else
+static unsigned long me(void) { return (unsigned long)pthread_self(); }
+static void nap(void) { struct timespec t = {0, 3000000}; nanosleep(&t, NULL); }
+#endif
+/* Each part passes here. The parts of other threads are slow when `slow` is set. */
+static unsigned long caller; static int slow; static volatile long elsewhere;
+static int spy(void *gpu, size_t gpu_bytes, unsigned gpu_pitch, const void *guest, size_t guest_bytes, unsigned guest_pitch,
+               unsigned w, unsigned h, unsigned f) {
+    if (me() != caller) { elsewhere = elsewhere + 1; if (slow) nap(); } else if (slow) nap();
+    return rsx_surface_upload_rows(gpu, gpu_bytes, gpu_pitch, guest, guest_bytes, guest_pitch, w, h, f);
+}
+#define rsx_surface_upload_rows spy
+#include "rsx_rt_fill.h"
+#undef rsx_surface_upload_rows
+static int fails;
+static void fail(const char *state, unsigned f, unsigned w, unsigned h, int threads) {
+    if (fails++ < 12) fprintf(stderr, "FAIL %s: fmt=0x%X %ux%u threads=%d\n", state, f, w, h, threads);
+}
+static void one(unsigned f, unsigned w, unsigned h, unsigned pad, int threads) {
+    const unsigned pitch = w * rsx_surface_upload_bpp(f) + pad, row = w * rsx_surface_upload_bpp(f);
+    const unsigned hrow = w * rsx_surface_upload_host_bpp(f), hp = (hrow + 255u) & ~255u;
+    const size_t gsize = (size_t)(h - 1) * pitch + row, hsize = (size_t)(h - 1) * hp + hrow, guard = 64;
+    unsigned char *g = malloc(gsize), *a = malloc(hsize + 2 * guard), *b = malloc(hsize + 2 * guard);
+    if (!g || !a || !b) { fprintf(stderr, "out of memory\n"); exit(2); }
+    for (size_t i = 0; i < gsize; i++) g[i] = (unsigned char)(i * 2654435761u >> 13);
+    memset(a, 0xCD, hsize + 2 * guard); memset(b, 0xCD, hsize + 2 * guard);
+    if (rsx_surface_upload_rows(a + guard, hsize, hp, g, gsize, pitch, w, h, f) ||
+        rsx_rt_fill_rows(b + guard, hsize, hp, g, gsize, pitch, w, h, f, threads)) fail("accepted", f, w, h, threads);
+    if (memcmp(a, b, hsize + 2 * guard)) fail("same bytes", f, w, h, threads);
+    if (rsx_rt_fill_rows(b + guard, hsize, hp, g, gsize - 1, pitch, w, h, f, threads) != -1) fail("short guest", f, w, h, threads);
+    if (rsx_rt_fill_rows(b + guard, hsize - 1, hp, g, gsize, pitch, w, h, f, threads) != -1) fail("short host", f, w, h, threads);
+    if (rsx_rt_fill_rows(b + guard, hsize, hp, g, gsize, row - 1, w, h, f, threads) != -1) fail("short pitch", f, w, h, threads);
+    free(g); free(a); free(b);
+}
+int main(void) {
+    static const unsigned formats[] = {5, 8, 9, 11, 13}, heights[] = {1, 63, 64, 65, 200, 1000};
+    static const int counts[] = {-1, 0, 1, 2, 4, 8, 20};
+    caller = me();
+    for (unsigned a = 0; a < sizeof formats / sizeof *formats; a++)
+        for (unsigned b = 0; b < sizeof heights / sizeof *heights; b++)
+            for (unsigned c = 0; c < sizeof counts / sizeof *counts; c++)
+                one(formats[a], 257, heights[b], a & 1 ? 0 : 16, counts[c]);
+    if (rsx_rt_fill_rows(NULL, 64, 64, "x", 1, 1, 1, 1, 9, 4) != -1 || rsx_rt_fill_rows(&fails, 4, 4, "x", 1, 1, 1, 0, 9, 4) != -1)
+        fail("nothing to fill", 9, 1, 0, 4);
+    elsewhere = 0;
+    for (int i = 0; i < 20; i++) one(9, 64, 1000, 0, 1);
+    if (elsewhere) fail("one thread", 9, 64, 1000, 1);
+    slow = 1;   /* a caller that did not wait would compare a half filled buffer */
+    for (int i = 0; i < 10; i++) one(9, 64, 1000, 0, 4);
+    if (!elsewhere) fail("other threads take parts", 9, 64, 1000, 4);
+    printf("%s\n", fails ? "FAILED" : "ok");
+    return fails ? 1 : 0;
+}
+'''
+WAIT = (('WaitForThreadpoolWorkCallbacks(work,TRUE);CloseThreadpoolWork(work);', '') if os.name == 'nt' else
+        ('while(count)pthread_join(started[--count],NULL);', 'while(count)pthread_detach(started[--count]);'))
+THREAD_MUTANTS = (
+    ('the last part has 64 rows', 'f->height-y<RSX_RT_FILL_ROWS?f->height-y:RSX_RT_FILL_ROWS', 'RSX_RT_FILL_ROWS', 'accepted'),
+    ('guest rows with the host pitch', 'guest_at=(size_t)y*f->guest_pitch', 'guest_at=(size_t)y*f->width', 'same bytes'),
+    ('a row less for each part', 'f->guest_pitch,f->width,rows,f->format)', 'f->guest_pitch,f->width,rows>1?rows-1:1,f->format)', 'same bytes'),
+    ('a part ignores the end of the guest bytes', 'f->guest_bytes-guest_at', 'f->guest_bytes', 'short guest'),
+    ('a part ignores the end of the buffer', 'f->gpu_bytes-gpu_at', 'f->gpu_bytes', 'short host'),
+    ('a refusal is lost', 'return f.failed?-1:0;', 'return 0;', 'short pitch'),
+    ('the caller works alone', 'i<threads;i++)', 'i<1;i++)', 'other threads take parts'),
+    ('the caller does not wait', *WAIT, 'same bytes'),
+)
 UPLOAD = 'static inline int rsx_surface_upload_rows('
 MUTANTS = (
     ('B8 read as four guest bytes', 'return (format&31u)==13 ? 4 : rsx_surface_readback_bpp(format);',
@@ -122,6 +225,10 @@ MUTANTS = (
     ('F_X32 not swapped', 'else if(f==12||f==13)', 'else if(f==12)', 'float32 order'),
     ('ARGB channels rotated', '{d[x*4]=s[x*4+1];d[x*4+1]=s[x*4+2];d[x*4+2]=s[x*4+3];d[x*4+3]=s[x*4];}',
      '{d[x*4]=s[x*4];d[x*4+1]=s[x*4+1];d[x*4+2]=s[x*4+2];d[x*4+3]=s[x*4+3];}', 'argb texels'),
+    ('uniform from the first row alone', 'for(unsigned y=1;y<height;y++)if(memcmp(', 'for(unsigned y=height;y<height;y++)if(memcmp(', 'two values'),
+    ('uniform without the first row', 'if(memcmp(s,s+bpp,row-bpp))return 0;', '', 'two values'),
+    ('uniform rows without the pitch', 'memcmp(s,s+(size_t)y*guest_pitch,row)', 'memcmp(s,s+(size_t)y*row,row)', 'uniform'),
+    ('uniform reads past the guest bytes', '||(uint64_t)(height-1)*guest_pitch+row>guest_bytes)return 0;', '||!guest_bytes)return 0;', 'uniform bounds'),
 )
 
 
@@ -134,20 +241,25 @@ def mutate(header, old, new):
 
 
 def wiring(backend):
-    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
+    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address, rsx_res_scale scale)')
     for text in ('u32 gbpp = want_fmt == rsx_surface_dxgi(rsx_fmt) ? rsx_surface_upload_bpp(rsx_fmt) : 0u;',
                  'u32 bpp = gbpp ? rsx_surface_upload_host_bpp(rsx_fmt) : 4u;',
                  'u32 gpitch = (gbpp && guest_pitch >= grow) ? guest_pitch : grow;',
-                 'rsx_surface_upload_rows(mp, (size_t)pitch * h, pitch, sp,',
-                 '(size_t)(h - 1) * gpitch + grow, gpitch, w, h, rsx_fmt)',
+                 'const int threads = (u64)w * h >= RT_FILL_TEXELS ? off_rt_fill_threads() : 1;',
+                 'rsx_rt_fill_rows(mp, (size_t)pitch * h, pitch, sp,',
+                 '(size_t)(h - 1) * gpitch + grow, gpitch, w, h, rsx_fmt, threads)',
                  'const u8* srow = sp + (u64)y * gpitch;',
-                 'csrc.PlacedFootprint.Footprint.RowPitch = pitch;'):
+                 'if (rsx_res_scale_on(scale) && !(mp = calloc(h, pitch))) {',
+                 'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, scale))',
+                 'csrc.PlacedFootprint.Footprint.RowPitch = host_pitch;'):
         assert get.count(text) == 1, f'off_rt_get: {text}'
     assert '* w * bpp' not in get, 'off_rt_get: guest rows sized from the host format'
     frame = function(backend, 'static void render_frame(void)')
     assert frame.count('off_rt_get(') == 2
-    assert 'off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0]);' in frame
-    assert 'off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1]);' in frame
+    assert 'off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0], dr->cpu_address[0], dr_scale(dr));' in frame
+    assert 'off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1], dr->cpu_address[_m + 1], dr_scale(dr));' in frame
+    threads = function(backend, 'static int off_rt_fill_threads(void)')
+    assert 'getenv("RSX_RT_FILL_THREADS")' in threads and ": 1;" in threads, 'the switch is off by default'
     dxgi = function(backend, 'static DXGI_FORMAT rsx_surface_dxgi(u32 fmt)')
     for case in ('case 0x0B: return DXGI_FORMAT_R16G16B16A16_FLOAT;',
                  'case 0x0C: return DXGI_FORMAT_R32G32B32A32_FLOAT;',
@@ -179,7 +291,30 @@ def main():
             r = run(f'mutant{i}', mutate(header, old, new))
             if r.returncode == 0 or f'FAIL {state}:' not in r.stderr:
                 raise RuntimeError(f'{name} mutant not exposed by "{state}": {r.returncode} {r.stderr}')
-    print(f'PASS: guest-format surface fill, 8 formats x 60 layouts, {len(MUTANTS)} mutants exposed')
+
+        fill = (VIDEO / 'rsx_rt_fill.h').read_text(encoding='utf-8')
+
+        def run_threads(name, text):
+            case = out / name; case.mkdir()
+            unit = case / 'test.c'; exe = case / 'test.exe'
+            (case / 'rsx_surface_readback.h').write_text(header, encoding='utf-8')
+            (case / 'rsx_rt_fill.h').write_text(text, encoding='utf-8')
+            unit.write_text(THREADS, encoding='utf-8')
+            compile_c(unit, exe, case)
+            return subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+
+        r = run_threads('threads', fill)
+        if r.returncode != 0 or r.stdout.strip() != 'ok':
+            raise RuntimeError(f'threads: {r.returncode} {r.stdout} {r.stderr}')
+        for i, (name, old, new, state) in enumerate(THREAD_MUTANTS):
+            places = 2 if name == 'the caller works alone' else 1
+            assert fill.count(old) == places, f'{name}: {fill.count(old)} places'
+            r = run_threads(f'threads{i}', fill.replace(old, new))
+            crashed = r.returncode not in (0, 1)   # a caller that does not wait frees the bytes under its helpers
+            if r.returncode == 0 or not (crashed or f'FAIL {state}:' in r.stderr):
+                raise RuntimeError(f'{name} mutant not exposed by "{state}": {r.returncode} {r.stderr}')
+    print(f'PASS: guest-format surface fill, 8 formats x 60 layouts, {len(MUTANTS)} mutants exposed; '
+          f'the same bytes on several threads, {len(THREAD_MUTANTS)} mutants exposed')
 
 
 if __name__ == '__main__':

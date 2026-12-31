@@ -26,6 +26,8 @@ PREFETCH = "/* Prefetched copies of opted-in surfaces"
 FAST = "/* Snapshot fast path, client thread."
 EAGER = "/* Eager submission after writes to listed surfaces."
 PROMPT = "/* Prompt service between batches."
+GIVEN = "#define CPU_SURFACE_GIVEN_MS "   # the early submission of the prompt block asks it; the service follows
+SERVICE = "static void cpu_surface_service("
 INIT = "static void cpu_surface_init"
 RETIRE = "static void cpu_surface_retire"
 IDENTITY = ("if((LONG)GetCurrentThreadId()==InterlockedCompareExchange(&s_cpu_surface_thread,0,0))\n"
@@ -37,7 +39,8 @@ SWITCH = ("const char *snapshot_fast=getenv(\"RSX_CPU_SURFACE_SNAPSHOT_FAST\");"
           "s_cpu_surface_snapshot_fast=snapshot_fast&&snapshot_fast[0]=='1'&&!snapshot_fast[1];")
 HANDLER = "vm_read_snapshot_set_handler(cpu_surface_snapshot_request,NULL);"
 BOUNDARY = "if(cpu_surface_snapshot_pending())(void)cellGcm_with_fifo_boundary(cpu_surface_snapshot_boundary,NULL);"
-CAPTURE = "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],rows)"
+TARGET = "const u32 address=draw->cpu_address[i],pitch=draw->cpu_pitch[i];"
+CAPTURE = "cpu_surface_pending_add(address,pitch,rows)"
 RESET = ("    cpu_surface_view_store(&s_cpu_surface_pending_count,count-split);\n"
          "    cpu_surface_view_store(&s_cpu_surface_pending_overflow,(u64)s_cpu_surface_pending_overflow_new);\n")
 STEP = ("cpu_surface_view_store(&s_cpu_surface_pending_sequence,"
@@ -94,7 +97,7 @@ def wiring(source, fast, prompt, request, init, backend, capture):
     assert "cpu_surface_view_load(&s_cpu_surface_extents)!=extents)return -1;" in clear, (
         "a range change during the range check gives no answer")
     assert backend.count(BOUNDARY) == 1, "the pump keeps the FIFO boundary for queued snapshot requests"
-    assert CAPTURE in capture and "cpu_surface_service_ready();" in capture, (
+    assert TARGET in capture and CAPTURE in capture and "cpu_surface_service_ready();" in capture, (
         "each recorded draw registers its targets before the prompt service")
 
 
@@ -119,26 +122,37 @@ def record_failure(run):
                 address, bytes_, ", ".join("%s=%d" % (key, record[key]) for key in wrong))
         if record["client"] != 7:
             return "record of %08X/%u names the wrong client" % (address, bytes_)
+    counts = re.findall(r"^\[CPUSURFACE_SNAPSHOT_FAST\] served=(\d+) queued=(\d+) retried=(\d+)$", run.stderr, re.M)
+    if not counts or counts[0] != ("1", "0", "0"):
+        return "wrong first snapshot counts"
+    first, marker, _ = run.stderr.partition("First successful retry complete\n")
+    if not marker or not re.search(r"^\[CPUSURFACE_SNAPSHOT_FAST\] served=\d+ queued=\d+ retried=1\n\Z", first, re.M):
+        return "missing first snapshot retry"
+    if len(counts) < 3 or counts[2][0] != "256" or int(counts[2][2]) < 4:
+        return "missing periodic snapshot retry count"
     return None
 
 
 # (name, where, [(before, after), ...])
 MUTANTS = [
     ("serves-pending-draw", "prompt",
-     [("    if(targeted)return 0;\n", "")]),
+     [("    if(targeted)return 0;\n", "    (void)targeted;\n")]),
+    ("draw-submitted-during-the-scan", "prompt",
+     [("    u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);\n    if(pending&1)return -1;\n    u64 table=", "    u64 table="),
+      ("    int targeted=0;\n", "    u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);\n    if(pending&1)return -1;\n    int targeted=0;\n")]),
     ("serves-superseded-generation", "prompt",
      [("if(!ready || first<begin || last>end || owners[j]++)return 0;",
-       "if(first<begin || last>end || owners[j]++)return 0;")]),
+       "if((void)ready,first<begin || last>end || owners[j]++)return 0;")]),
     ("serves-partial-range", "prompt",
      [("if(!ready || first<begin || last>end || owners[j]++)return 0;",
        "if(!ready || owners[j]++)return 0;")]),
     ("serves-two-surfaces", "prompt",
      [("if(!ready || first<begin || last>end || owners[j]++)return 0;",
-       "if(!ready || first<begin || last>end)return 0;")]),
+       "if(!ready || first<begin || last>end || (owners[j]++,0))return 0;")]),
     ("serves-during-update", "prompt",
-     [("i=table>>CPU_SURFACE_VIEW_COUNT;i;i--,v++) {\n        u64 sequence=cpu_surface_view_load(&v->sequence);\n        if(sequence&1)return -1;\n",
-       "i=table>>CPU_SURFACE_VIEW_COUNT;i;i--,v++) {\n        u64 sequence=cpu_surface_view_load(&v->sequence);\n")]),
-    ("serves-during-list-change", "prompt", [("    if(pending&1)return -1;\n    int targeted=0;\n", "    int targeted=0;\n")]),
+     [("        if(sequence&1)return -1;\n        u64 begin=cpu_surface_view_load(&v->begin),end=cpu_surface_view_load(&v->end),ready=",
+       "        u64 begin=cpu_surface_view_load(&v->begin),end=cpu_surface_view_load(&v->end),ready=")]),
+    ("serves-during-list-change", "prompt", [("    if(pending&1)return -1;\n    u64 table=", "    u64 table=")]),
     ("adjacent-below-overlaps", "prompt", [("if(first>=end || last<=begin)continue;", "if(first>=end || last<begin)continue;")]),
     ("adjacent-above-overlaps", "prompt", [("if(first>=end || last<=begin)continue;", "if(first>end || last<=begin)continue;")]),
     ("ignores-view-change", "prompt",
@@ -165,7 +179,18 @@ MUTANTS = [
     ("larger-target-unpublished", "prompt",
      [("cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}",
        "cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && begin<cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return 1;}")]),
+    ("ignores-deform-change", "prompt",
+     [("if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return -1;",
+       "s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences);")]),
+    ("queues-at-a-deform-change", "prompt",
+     [("if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return -1;",
+       "if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return 0;")]),
+    ("ignores-deform-paint", "prompt",
+     [("ranges[j].bytes,&sequences))return -1;", "ranges[j].bytes,&(u64){0}))return -1;")]),
     ("one-try", "fast", [("#define CPU_SURFACE_SNAPSHOT_TRIES 16\n", "#define CPU_SURFACE_SNAPSHOT_TRIES 1\n")]),
+    ("false-retry-proof", "fast", [("tries>1?", "tries>0?")]),
+    ("hides-first-retry", "fast", [(" || retried==1)", ")")]),
+    ("late-first-retry", "fast", [(" || retried==1)", " || (!retried && cpu_surface_view_load(&s_cpu_surface_snapshot_retried)==1))")]),
     ("keeps-bytes-of-a-changed-read", "fast",
      [("        clear=cpu_surface_snapshot_recheck(ranges,count,seen);\n        if(!clear)goto queued;\n",
        "        clear=cpu_surface_snapshot_recheck(ranges,count,seen);\n        if(!clear)goto queued;\n        clear=1;\n")]),
@@ -226,9 +251,10 @@ def main():
         assert fixture.count(marker) == 1, marker
     assert prefetch.count("/* PRODUCTION */") == 1
     model = prefetch[: prefetch.index("/* PRODUCTION */")]
-    for marker in (START, PROFILE, FENCE, VIEWS, PREFETCH, FAST, EAGER, PROMPT, INIT, RETIRE):
+    markers = (START, PROFILE, FENCE, VIEWS, PREFETCH, GIVEN, SERVICE, FAST, EAGER, PROMPT, INIT, RETIRE)
+    for marker in markers:
         assert source.count(marker) == 1, marker
-    order = [source.index(marker) for marker in (START, PROFILE, FENCE, VIEWS, PREFETCH, FAST, EAGER, PROMPT, INIT, RETIRE)]
+    order = [source.index(marker) for marker in markers]
     assert order == sorted(order), "the production blocks moved"
     request = function(source, "cpu_surface_snapshot_request")
     blocks = {
@@ -237,7 +263,7 @@ def main():
         "views": source[source.index(VIEWS): source.index(PREFETCH)],
         "hooks": "\n".join(function(source, name) for name in ("cpu_surface_bind", "cpu_surface_written")),
         "fast": source[source.index(FAST): source.index(EAGER)],
-        "prompt": source[source.index(PROMPT): source.index(INIT)],
+        "prompt": source[source.index(GIVEN): source.index(SERVICE)] + source[source.index(PROMPT): source.index(INIT)],
     }
     init = source[source.index(INIT): source.index(RETIRE)]
     assert request in blocks["fast"] and SWITCH in init
@@ -296,8 +322,7 @@ def main():
         (folder / "build.log").write_text(r.stdout + r.stderr, encoding="utf-8")
         report["commands"].append({"name": name, "command": cmd, "returncode": r.returncode, "kind": "build"})
         save()
-        if r.returncode:
-            return "build failed: " + r.stderr.strip()[-300:]
+        assert r.returncode == 0, name + " does not build: " + (r.stdout + r.stderr).strip()[-900:]
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
         (folder / "run.log").write_text(r.stdout + r.stderr, encoding="utf-8")
         report["commands"].append({"name": name, "returncode": r.returncode, "kind": "run"})
@@ -330,6 +355,10 @@ def main():
             text = text.replace(before, after)
         failure = check(name, {where: text})
         assert failure is not None, "mutant survived: " + name
+        if name == "false-retry-proof":
+            assert re.fullmatch(r"exit 1: FAIL: wrong served retry count \(line \d+\)", failure), failure
+        if name in ("hides-first-retry", "late-first-retry"):
+            assert failure == "missing first snapshot retry", failure
         report["mutants_rejected"].append(name)
         save()
         print("PASS mutant " + name + " rejected: " + failure)

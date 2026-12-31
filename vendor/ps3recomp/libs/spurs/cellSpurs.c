@@ -647,6 +647,7 @@ static void spurs_api_unlock(struct SpursInst* si)
 #define SPURS_KERNEL_POLL_MS 1
 #endif
 #include "spurs_notify_wait.h"   /* the wait of the coordinator: clock and timer */
+#include "../../runtime/platform/host_wait.h"   /* on Wine: a plain timeout, no timer object */
 static int spurs_kernel_notify(void)
 {
     static _Thread_local int v = -1;
@@ -2146,12 +2147,14 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
                  * set. The timer ends the wait at the fallback deadline only. A
                  * timer that is armed to expire at once ends a wait at the next
                  * system tick, so a kick does not use it. */
-                const int armed = spurs_poll_arm(si->poll_timer, next_poll);
+                const int plain = ps3_host_timeouts();   /* host_wait.h */
+                const int armed = plain || spurs_poll_arm(si->poll_timer, next_poll);
                 ReleaseSRWLockExclusive(&si->lock);
                 DWORD wait_res = WAIT_OBJECT_0;
                 if (!__atomic_load_n(&si->kicks, __ATOMIC_ACQUIRE)) {
                     HANDLE waits[2] = { si->poll_timer, si->kick_event };
-                    wait_res = armed ? WaitForMultipleObjects(2, waits, FALSE, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;
+                    if (plain) wait_res = ps3_host_wait_for(si->kick_event, next_poll - now) ? WAIT_OBJECT_0 + 1 : WAIT_OBJECT_0;
+                    else wait_res = armed ? WaitForMultipleObjects(2, waits, FALSE, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;
                 }
                 if (!armed || (wait_res != WAIT_OBJECT_0 && wait_res != WAIT_OBJECT_0 + 1 && wait_res != WAIT_TIMEOUT)) {
                     static int s_timer_fail_logged = 0;

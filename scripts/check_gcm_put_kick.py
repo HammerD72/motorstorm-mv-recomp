@@ -37,7 +37,7 @@ MUTANTS = {  # name: (original, replacement, state that must fail)
 LINES = {
     'src/motorstorm/frame_submit.cpp': ('    game_original_frame_submit(context);\n    cellGcm_put_kick();\n',),
     'src/motorstorm/native_world.cmake': ('        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")\n',),
-    'scripts/native_game_binding.py': ('        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, PROGRAM_READ, HAVOK_ISLANDS, FRAME_SUBMIT))\n',
+    'scripts/native_game_binding.py': ('        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))\n',
         ' VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)'),
     'scripts/project.py': ("        identity['frame_submit']=frame_time\n",),
     'src/main.cpp': ('        if (cellGcm_fifo_ready()) {\n',),
@@ -104,8 +104,6 @@ int main() { func_00C8F9F0(&state); return state.value == 123 ? 0 : 1; }
 def main():
     source = flip.SOURCE.read_text(encoding='utf-8')
     flip.FIXTURE = ROOT / 'scripts/fixtures/gcm_put_kick.c'
-    # This fixture signals and waits for a real event. On POSIX hosts these calls are in win32_compat.c.
-    flip.POSIX_EXTRA = [flip.PS3 / 'runtime/platform/win32_compat.c']
     with tempfile.TemporaryDirectory(prefix='put-kick-') as directory:
         out = Path(directory)
         shared_submit(out)

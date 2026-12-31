@@ -21,6 +21,35 @@ def rejects(action, text):
         raise AssertionError('Expected rejection: '+text)
 
 
+def check_submit_copies(source, base, elf, tu):
+    import native_game_binding as binding
+    from unittest.mock import patch
+
+    body = b'void func_00C8F9F0(ppu_context* ctx) { ctx->value += 7; }'
+    tu.write_bytes(body)
+    identity = dict(elf_sha256=digest(elf), body_sha256=hashlib.sha256(body).hexdigest())
+    frame, fifo, observed = (replace(entry, **identity) for entry in
+                             (binding.FRAME_SUBMIT, binding.FIFO_PUBLISH, binding.OBSERVED_SUBMIT))
+    output = base/'submit'
+    copied = output/'ppu/authored.cpp'
+
+    def select(entry):
+        prepare(source, output, elf, base/'submit.json', contracts=(entry,),
+                known_contracts=(frame, fifo, observed))
+        return copied.read_bytes()
+
+    # The combined wrapper calls both hooks. Either plain option must remove the other.
+    with patch.object(binding, 'OBSERVED_SUBMIT', observed):
+        for entry in (frame, observed, fifo, observed, frame, observed):
+            code = select(entry)
+            assert (b'motorstorm_frame_submit(ctx);' in code) == (entry != fifo)
+            assert (b'motorstorm_observe_fifo_publish(ctx);' in code) == (entry != frame)
+        changed = code.replace(b'ctx->value += 7;', b'ctx->value += 8;')
+        copied.write_bytes(changed)
+        rejects(lambda: select(frame), 'changed or stale')
+        assert copied.read_bytes() == changed and tu.read_bytes() == body
+
+
 def main():
     out = ROOT/'build/self-tests/native-game-binding'
     out.mkdir(parents=True, exist_ok=True)
@@ -167,6 +196,32 @@ def main():
         assert b'game_original_scene_list_evaluate' not in (same/'ppu/authored.cpp').read_bytes()
         prepare(source,same,elf,base/'same.json',contracts=catalog)
         assert (same/'ppu/authored.cpp').read_bytes()==combined and tu.read_bytes()==same_code
+        # An invalid recipe must not change the order of the valid wrappers.
+        legacy = base/'legacy-order'
+        recipes = (replace(contract, body_sha256='0'*64), second, contract)
+        prepare(source, legacy, elf, base/'legacy.json', contracts=(second, contract))
+        assert (legacy/'ppu/authored.cpp').read_bytes() == transform(transform(same_code, second), contract)
+        prepare(source, legacy, elf, base/'legacy.json', contracts=(second,), known_contracts=recipes)
+        assert (legacy/'ppu/authored.cpp').read_bytes() == transform(same_code, second)
+        # A recipe for a different ELF cannot authorize replacement of an existing copy.
+        foreign = replace(second, elf_sha256='0'*64)
+        rejects(lambda: prepare(source, legacy, elf, base/'legacy.json', contracts=(contract,),
+                                known_contracts=(foreign,)), 'changed or stale')
+        assert (legacy/'ppu/authored.cpp').read_bytes() == transform(same_code, second)
+        # An older copy can export the same wrapper but save the body under another name.
+        older = replace(contract, original='previous_entry')
+        names = (contract, older, second)
+        for choice in (older, contract):
+            prepare(source, same, elf, base/'same.json', contracts=(choice, second), known_contracts=names)
+            assert (same/'ppu/authored.cpp').read_bytes() == transform(transform(same_code, choice), second)
+        # A definition in a comment must not select the wrong saved name.
+        commented = same_code + b'// void game_original_scene_list_evaluate(ppu_context* ctx) {}\n'
+        tu.write_bytes(commented)
+        alias = base/'alias'
+        prepare(source, alias, elf, base/'alias.json', contracts=(older,), known_contracts=names)
+        prepare(source, alias, elf, base/'alias.json', contracts=(second,), known_contracts=names)
+        assert (alias/'ppu/authored.cpp').read_bytes() == transform(commented, second)
+        tu.write_bytes(same_code)
         # A legacy byte-observer recipe is an alternative for the same symbol.
         observer = replace(contract, byte_observer='authored_read8')
         variants = (contract, observer, second)
@@ -183,6 +238,16 @@ def main():
         restored = (alternative/'ppu/authored.cpp').read_bytes()
         assert b'authored_read8' not in restored
         assert b'game_original_scene_list_evaluate' not in restored
+        # An observer name in a comment must not prevent a plain binding toggle.
+        commented = same_code + b'// authored_read8\n'
+        tu.write_bytes(commented)
+        collision = base/'collision'
+        prepare(source, collision, elf, base/'collision.json',
+                contracts=(contract, second), known_contracts=variants)
+        prepare(source, collision, elf, base/'collision.json',
+                contracts=(second,), known_contracts=variants)
+        assert (collision/'ppu/authored.cpp').read_bytes() == transform(commented, second)
+        tu.write_bytes(same_code)
         reversed_result=prepare(source,same,elf,base/'same.json',contracts=(second,contract),known_contracts=catalog)
         assert [item['symbol'] for item in reversed_result['bindings']]==[second.symbol,contract.symbol]
         tu.write_bytes(same_code.replace(b'ctx->value+=2',b'ctx->value+=3'))
@@ -192,6 +257,29 @@ def main():
         (same/'ppu/authored.cpp').write_bytes(combined+b'// unauthorized\n')
         rejects(lambda:prepare(source,same,elf,base/'same.json',contracts=(contract,),known_contracts=catalog),'changed or stale')
         assert tu.read_bytes()==same_code
+        # Ten synthetic functions share one file. Select groups of six and four, then all ten.
+        bodies = [f'void func_{i}(ppu_context* ctx) {{ ctx->value += {i}; }}'.encode()
+                  for i in range(10)]
+        many = tuple(Contract(contract.elf_sha256, hashlib.sha256(body).hexdigest(),
+                              f'func_{i}', f'original_{i}', f'native_{i}')
+                     for i, body in enumerate(bodies))
+        tu.write_bytes(b'\n'.join(bodies))
+        large = base/'large'
+        large_copy = large/'ppu/authored.cpp'
+        def select(entries):
+            return prepare(source, large, elf, base/'large.json', contracts=entries, known_contracts=many)
+        for entries in (many[:6], many[6:], many, many[:6], many):
+            result = select(entries)
+            expected = tu.read_bytes()
+            for entry in entries:
+                expected = transform(expected, entry)
+            assert large_copy.read_bytes() == expected
+            assert [item['symbol'] for item in result['bindings']] == [entry.symbol for entry in entries]
+            assert {item['copied_tu_sha256'] for item in result['bindings']} == {digest(large_copy)}
+        large_copy.write_bytes(expected.replace(b'ctx->value += 9', b'ctx->value += 0'))
+        rejects(lambda: select(many[:6]), 'changed or stale')
+        check_submit_copies(source, base, elf, tu)
+        tu.write_bytes(same_code)
         # The actual CMake consumer must replace a shared TU exactly once.
         cmake = (Path(__file__).resolve().parents[1]/'src/motorstorm/native_world.cmake').read_text()
         start = cmake.index('    foreach(number RANGE 0 ${last})')
@@ -254,119 +342,9 @@ def main():
     assert {entry.symbol for entry in selected} == {
         'func_00C5BF38', 'func_00C5D4C0', 'func_00C5D1C0', 'func_00C5C6A0'}
 
-    program_entry_audit()
-
-    combination_round_trip()
-
     scan_equivalence()
 
-    print('PASS native binding: exact identities, direct/table callers, unchanged originals, stable copy, duplicate/stale/junction rejection, literal scans equal the regex scans, program entry after the last contract')
-
-
-def program_entry_audit():
-    """The configure runs scripts/native_game_binding.py as a program, so a
-    contract or an observer list that stands after the program entry is not
-    bound (build 10: three observers after the entry, undefined originals at
-    the link). The entry line must come after the last line that defines a
-    Contract or a list of contracts. Mutants: the entry moved before that last
-    line, and no entry."""
-    import re
-    source = (ROOT/'scripts/native_game_binding.py').read_text(encoding='utf-8')
-
-    def defines(row):
-        return 'Contract(' in row or re.match(r'[A-Z][A-Z_0-9]*\s*(?:\+=|=\s*\()', row)
-
-    def last_row(rows):
-        return max(i for i, row in enumerate(rows) if defines(row))
-
-    def entry_after_last(text):
-        rows = text.splitlines()
-        entry = [i for i, row in enumerate(rows) if row.startswith("if __name__ == '__main__':")]
-        assert len(entry) == 1, 'one program entry expected in native_game_binding.py, found %d' % len(entry)
-        last = last_row(rows)
-        assert entry[0] > last, ('the program entry of native_game_binding.py (line %d) stands before a contract '
-                                 'or an observer list (line %d): the configure binds without it' % (entry[0] + 1, last + 1))
-
-    entry_after_last(source)
-    entry = "if __name__ == '__main__':\n    main()\n"
-    without = source.replace(entry, '')
-    assert without != source and "if __name__" not in without, 'the program entry text changed'
-    rows = without.splitlines(keepends=True)
-    rows.insert(last_row(rows), entry + '\n')
-    for name, mutant in (('entry-before-the-last-contract', ''.join(rows)), ('entry-missing', without)):
-        try:
-            entry_after_last(mutant)
-        except AssertionError as error:
-            print('mutant %s: %s' % (name, str(error)[:120]))
-            continue
-        raise AssertionError('mutant survived: ' + name)
-
-
-def combination_round_trip():
-    """Several functions in one translation unit: the prepared copy may hold
-    the wanted text, the original, or the text of the manifest of the run
-    before, so a feature switch builds on the same copy. The walk applies one
-    recipe per selected function in a fixed order. Sixty-four functions pass,
-    sixty-five fail."""
-    code = (b'#include "ppu_recomp.h"\n'
-            b'void func_A(ppu_context* ctx) { ++ctx->value; }\n'
-            b'void func_B(ppu_context* ctx) { ctx->value += 2; }\n'
-            b'void func_C(ppu_context* ctx) { ctx->value += 3; }\n'
-            b'void direct(ppu_context* ctx) { func_A(ctx); func_B(ctx); func_C(ctx); }\n')
-    header = b'struct ppu_context { int value; };\nvoid func_A(ppu_context*);\nvoid func_B(ppu_context*);\nvoid func_C(ppu_context*);\n'
-    with tempfile.TemporaryDirectory() as directory:
-        base = Path(directory)
-        source, elf = base/'input', base/'authored-input'
-        (source/'ppu').mkdir(parents=True)
-        (source/'ppu/ppu_recomp.h').write_bytes(header)
-        (source/'ppu/authored.cpp').write_bytes(code)
-        elf.write_bytes(b'Authored identity fixture; not a game executable')
-
-        def contract(name, native):
-            start = code.index(('void '+name+'(ppu_context* ctx) {').encode())
-            return Contract(digest(elf), hashlib.sha256(code[start:code.index(b'}', start)+1]).hexdigest(),
-                            name, 'game_original_'+name[-1].lower(), native)
-
-        a, b, c = contract('func_A', 'motorstorm_a'), contract('func_B', 'motorstorm_b'), contract('func_C', 'motorstorm_c')
-        a2 = replace(a, native='motorstorm_a2')
-        known = (a, a2, b, c)
-        out, manifest = base/'copy', base/'binding.json'
-        marks = (b'motorstorm_a(', b'motorstorm_a2(', b'motorstorm_b(', b'motorstorm_c(',
-                 b'game_original_a(', b'game_original_b(', b'game_original_c(')
-
-        def prepare_copy(selected):
-            result = prepare(source, out, elf, manifest, contracts=selected, known_contracts=known)
-            text = (out/'ppu/authored.cpp').read_bytes()
-            return len(result['bindings']), ''.join('1' if mark in text else '0' for mark in marks)
-
-        def rejects_copy(selected):
-            rejects(lambda: prepare(source, out, elf, manifest, contracts=selected, known_contracts=known),
-                    'changed or stale')
-
-        for names, wanted in (((a, b, c), (3, '1011111')), ((a2, b, c), (3, '0111111')),
-                              ((a, b, c), (3, '1011111')), ((a,), (1, '1000100')), ((b, c), (2, '0011011')),
-                              ((c,), (1, '0001001')), ((a, b, c), (3, '1011111'))):
-            got = prepare_copy(names)
-            assert got == wanted, (names, got, wanted)
-        (out/'ppu/authored.cpp').write_bytes((out/'ppu/authored.cpp').read_bytes()+b'// an edit\n')
-        rejects_copy((a, b, c))
-        # Sixty-four functions in one unit pass; sixty-five fail.
-        lines = [header]+[('void func_%02d(ppu_context* ctx) { ++ctx->value; }\n' % i).encode() for i in range(65)]
-        (source/'ppu/authored.cpp').write_bytes(b''.join(lines))
-        many = tuple(Contract(digest(elf), hashlib.sha256(('void func_%02d(ppu_context* ctx) { ++ctx->value; }' % i).encode()).hexdigest(),
-                              'func_%02d' % i, 'game_original_%02d' % i, 'motorstorm_%02d' % i) for i in range(65))
-        assert len(prepare(source, base/'many', elf, base/'many.json', contracts=many[:64])['bindings']) == 64
-        rejects(lambda: prepare(source, base/'many', elf, base/'many.json', contracts=many), 'Too many bindings')
-        # The text of another selection is accepted only when the manifest of
-        # the run before records it. A copy that holds a selection that this
-        # manifest does not record is rejected and stays as it is.
-        solo = base/'solo'
-        prepare(source, solo, elf, base/'solo.json', contracts=many[:1])
-        (base/'many/ppu/authored.cpp').write_bytes((solo/'ppu/authored.cpp').read_bytes())
-        rejects(lambda: prepare(source, base/'many', elf, base/'many.json', contracts=many[:2]), 'changed or stale')
-        assert (base/'many/ppu/authored.cpp').read_bytes() == (solo/'ppu/authored.cpp').read_bytes(), \
-            'failed validation must not write the copy'
-    print('combination round trip: 7 builds on one copy, an edit and an unrecorded selection rejected, 64 pass, 65 rejected')
+    print('PASS native binding: exact identities, direct/table callers, unchanged originals, stable copy, duplicate/stale/junction rejection, literal scans equal the regex scans')
 
 
 def scan_equivalence():

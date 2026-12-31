@@ -52,12 +52,14 @@ WIRING = [
     ('const int notify = spurs_kernel_notify() && si->poll_timer != NULL && si->kick_event != NULL;', 1),
     ('uint64_t next_poll = notify ? spurs_kernel_now() + SPURS_KERNEL_POLL_100NS : 0;', 1),
     ('            uint64_t now = spurs_kernel_now();', 1),
-    ('                const int armed = spurs_poll_arm(si->poll_timer, next_poll);\n'
+    ('                const int plain = ps3_host_timeouts();   /* host_wait.h */\n'
+     '                const int armed = plain || spurs_poll_arm(si->poll_timer, next_poll);\n'
      '                ReleaseSRWLockExclusive(&si->lock);\n'
      '                DWORD wait_res = WAIT_OBJECT_0;\n'
      '                if (!__atomic_load_n(&si->kicks, __ATOMIC_ACQUIRE)) {\n'
      '                    HANDLE waits[2] = { si->poll_timer, si->kick_event };\n'
-     '                    wait_res = armed ? WaitForMultipleObjects(2, waits, FALSE, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n'
+     '                    if (plain) wait_res = ps3_host_wait_for(si->kick_event, next_poll - now) ? WAIT_OBJECT_0 + 1 : WAIT_OBJECT_0;\n'
+     '                    else wait_res = armed ? WaitForMultipleObjects(2, waits, FALSE, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n'
      '                }\n', 1),
     ('                AcquireSRWLockExclusive(&si->lock);\n'
      '                now = spurs_kernel_now();\n', 1),
@@ -95,9 +97,8 @@ SOURCE_MUTANTS = [
      '                DWORD wait_res = WAIT_OBJECT_0;\n',
      '                DWORD wait_res = WAIT_OBJECT_0;\n'),
     ("wait-without-event",
-     '                    HANDLE waits[2] = { si->poll_timer, si->kick_event };\n'
-     '                    wait_res = armed ? WaitForMultipleObjects(2, waits, FALSE, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n',
-     '                    wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n'),
+     '                    else wait_res = armed ? WaitForMultipleObjects(2, waits, FALSE, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n',
+     '                    else wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n'),
     ("kick-without-wake",
      "    if (si->kick_event) spurs_kick_event_wake(si->kick_event);",
      "    (void)si->kick_event;"),

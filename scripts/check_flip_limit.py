@@ -1,5 +1,5 @@
-"""Compile the production GCM_FLIP_LIMIT_FPS hold decision (and its GCM_FLIP_LIMIT_GRID deadline grid)
-against an authored frame clock."""
+"""Compile the production GCM_FLIP_LIMIT_FPS hold decision (its GCM_FLIP_LIMIT_GRID deadline grid, and the
+places of GCM_FLIP_LIMIT_RESERVE) against an authored frame clock."""
 import os
 import re
 import subprocess
@@ -11,6 +11,7 @@ from check_rsx_submit_draws import VIDEO, compile_c, function
 ROOT = Path(__file__).resolve().parents[1]
 FPS = 'GCM_FLIP_LIMIT_FPS'
 GRID = 'GCM_FLIP_LIMIT_GRID'
+RESERVE = 'GCM_FLIP_LIMIT_RESERVE'
 REPORT = 'GCM_FLIP_LIMIT_FPS must be a decimal 1..240'
 LAUNCH_RANGE = 'Frame limit must be 0 (off) or 1..240'
 MIN_INTERVAL = 'GCM_FLIP_MIN_INTERVAL_US'
@@ -18,6 +19,7 @@ INTERVAL_RANGE = 'Flip minimum interval must be 0..100000 us'
 INTERVAL_NEEDS = '--flip-min-interval-us needs --prompt-flip or --fps-limit'
 # Production parts. Each one is found in its file by the anchor.
 PARSER = 'unsigned cellGcm_flip_limit_fps(void)'
+SETTER = 'static _Atomic int s_flip_limit_fps = -1;'   # up to the parser
 LIMIT_ON = 'static int gcm_flip_limit_on(void)'
 SWITCH = 'static int gcm_flip_switch('
 PROMPT = 'static int gcm_flip_prompt(void)'
@@ -34,7 +36,8 @@ PRESENT = 'static void present_guest_frame(void)'
 ITERATION = 'static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)'
 # The loop of src/main.cpp: what each change must keep.
 LOOP = (
-    ('read once', 'const unsigned flip_limit_fps = cellGcm_flip_limit_fps();', 1),
+    ('limit', '    unsigned flip_limit_fps = cellGcm_flip_limit_fps();', 1),
+    ('limit of each pass', '    for (;;) {', 2), ('its read', '\n        flip_limit_fps = cellGcm_flip_limit_fps();\n', 2),
     ('slice', 'const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);', 1),
     ('timer', 'due.QuadPart = -(LONGLONG)slice;', 1),
     ('kick wait', 'WaitForSingleObject(kick, (slice + 9999) / 10000);', 1),
@@ -92,6 +95,9 @@ static long InterlockedIncrement(long* value) { return ++*value; }
 static int drains, flips;
 static int rsx_backend_pump(void) { return 0; }
 static void rsx_backend_present(void) { note('P'); }
+static int backend_place = -1;            /* GCM_FLIP_LIMIT_RESERVE: 1 a place is free, 0 none, -1 no reserve */
+static unsigned backend_asked;
+static int rsx_backend_place(unsigned fps) { backend_asked = fps; return backend_place; }
 static void cellGcm_rsx_process_fifo(void) { drains++; }
 static unsigned cellGcm_flip_request_count(void) { return (unsigned)flips; }
 '''
@@ -346,6 +352,59 @@ static void state_nogrid(void) {
     expect_u64("due at 134.667 ms", (u64)presented(), 3);
 }
 
+/* cellGcm_set_flip_limit_fps: the PC OPTIONS menu changes the limit of the running game. */
+static void switches(const char* what, int on) {
+    expect_u64(what, (u64)(gcm_flip_prompt() * 2 + gcm_flip_at_take()), on ? 3u : 0u);
+}
+static void state_set(void) {
+    expect_u64("no limit at the start", cellGcm_flip_limit_fps(), 0);
+    switches("both switches are off without a limit", 0);
+    cellGcm_set_flip_limit_fps(60);
+    expect_u64("the new limit", cellGcm_flip_limit_fps(), 60);
+    switches("the new limit turns both switches on", 1);
+    grid_start(cellGcm_flip_limit_fps());
+    cellGcm_set_flip_limit_fps(0);
+    expect_u64("off again", cellGcm_flip_limit_fps(), 0);
+    switches("both switches are off again", 0);
+    at(120 * MS); iterate(cellGcm_flip_limit_fps());
+    expect_u64("the held flip presents without a limit", (u64)presented(), 3);
+    cellGcm_set_flip_limit_fps(241);
+    expect_u64("a value out of range is off", cellGcm_flip_limit_fps(), 0);
+}
+static void state_set_first(void) {
+    cellGcm_set_flip_limit_fps(120);
+    expect_u64("a limit that is set before the first read wins", cellGcm_flip_limit_fps(), 120);
+    switches("this limit turns both switches on", 1);
+    cellGcm_set_flip_limit_fps(0);
+    switches("0 turns off the limit of the switch too", 0);
+}
+
+/* The backend has places for finished frames: a flip waits for a place and not for a time. */
+static void state_reserve(void) {
+    unsigned fps = cellGcm_flip_limit_fps();
+    backend_place = 1;
+    at(100 * MS); frame_ready(1); iterate(fps);
+    at(102 * MS); frame_ready(1); iterate(fps);
+    at(104 * MS); frame_ready(1); iterate(fps);
+    expect_u64("a free place takes a frame that comes early", (u64)presented(), 3);
+    expect_u64("the backend knows the limit", backend_asked, fps);
+    expect_u64("no deadline ends the slice", flip_limit_slice_100ns(fps, 400000u), 400000u);
+    backend_place = 0;
+    at(106 * MS); frame_ready(1); iterate(fps);
+    at(400 * MS); iterate(fps);
+    expect_u64("without a place the flip waits, also after its period", (u64)presented(), 3);
+    expect_u64("the held flip is not taken", (u64)s_flip_pending, 1);
+    backend_place = 1;
+    at(401 * MS); iterate(fps);
+    expect_u64("it goes in when a place is free", (u64)presented(), 4);
+    backend_place = -1;                      /* the window moved to a screen with another rate */
+    at(402 * MS); frame_ready(1); iterate(fps);
+    expect_u64("without a reserve the limit holds the flip", (u64)presented(), 4);
+    expect_u64("and its deadline ends the slice", flip_limit_slice_100ns(fps, 400000u), 323334u);
+    at(435 * MS); iterate(fps);
+    expect_u64("until the end of the period", (u64)presented(), 5);
+}
+
 int main(int argc, char** argv) {
     static const struct { const char* name; void (*run)(void); } states[] = {
         {"off", state_nolimit}, {"zero", state_nolimit}, {"empty", state_nolimit},
@@ -359,6 +418,8 @@ int main(int argc, char** argv) {
         {"beat_unrequested", state_beat_unrequested}, {"beat_taken", state_beat_taken},
         {"no_block", state_no_block},
         {"grid", state_grid}, {"nogrid", state_nogrid}, {"grid_rejected", state_nogrid},
+        {"set", state_set}, {"set_first", state_set_first},
+        {"reserve", state_reserve},
     };
     if (argc != 2) return 2;
     for (unsigned i = 0; i < sizeof(states) / sizeof(states[0]); i++)
@@ -388,10 +449,11 @@ STATES = (
     ('no_block', {FPS: '30'}),
     ('grid', {FPS: '60', GRID: '1'}), ('nogrid', {FPS: '60'}),
     ('grid_rejected', [{FPS: '60', GRID: value} for value in ('10', '1 ', ' 1', '', '0', '2', 'true', 'on')]),
+    ('set', {}), ('set_first', {FPS: '30'}), ('reserve', {FPS: '30'}),
 )
 # The run log line of the first hold: state: frames a second.
 HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30,
-        'grid': 60, 'nogrid': 60, 'grid_rejected': 60}
+        'grid': 60, 'nogrid': 60, 'grid_rejected': 60, 'set': 60, 'reserve': 30}
 # name, part, original, replacement, state that must fail
 MUTANTS = (
     ('limit on by default', 'PARSER', '    fps = 0;\n', '    fps = 30;\n', 'off'),
@@ -414,6 +476,10 @@ MUTANTS = (
     ('beat defers a taken flip', 'REQUESTED', ' && s_flip_present_gen != s_flip_wait_gen;',
      ' && s_flip_requested_gen == s_flip_wait_gen;', 'beat_taken'),
     ('limit leaves the switches off', 'SWITCH', ' || gcm_flip_limit_on();', ';', 'switches_limit'),
+    ('switches keep the first limit', 'SWITCH', 'on = rsx_env_once(name) != NULL;',
+     'on = rsx_env_once(name) != NULL || gcm_flip_limit_on();', 'set_first'),
+    ('setter does nothing', 'PARSER', 'atomic_store_explicit(&s_flip_limit_fps, fps <= 240', 'if (0) atomic_store_explicit(&s_flip_limit_fps, fps <= 240', 'set'),
+    ('setter without a range', 'PARSER', 'fps <= 240 ? (int)fps : 0', '(int)fps', 'set'),
     ('value above 240 accepted', 'PARSER', 'if (p == value || *p || n > 240)',
      'if (p == value || *p || n > 2400)', 'above240'),
     ('value 0 is on', 'PARSER', 'fps = (int)n;   /* 0 stays off */',
@@ -428,6 +494,11 @@ MUTANTS = (
      'now - s_flip_limit_present_ns < period + period)', 'grid'),
     ('grid never restarts', 'ITERATION', '                s_flip_limit_present_ns = now;',
      '                s_flip_limit_present_ns = s_flip_limit_presents ? s_flip_limit_present_ns + period : now;', 'grid'),
+    ('reserve not asked', 'LIMIT', '    if (place >= 0) return !place;\n', '', 'reserve'),
+    ('no wait for a place', 'LIMIT', 'if (place >= 0) return !place;', 'if (place >= 0) return 0;', 'reserve'),
+    ('no reserve is no place', 'LIMIT', 'if (place >= 0) return !place;', 'if (place) return place < 0;', 'hold30'),
+    ('slice of a deadline with a reserve', 'LIMIT', ' || s_flip_limit_reserve) return slice_100ns;', ') return slice_100ns;', 'reserve'),
+    ('slice without a deadline for ever', 'LIMIT', 's_flip_limit_reserve = place >= 0;', 's_flip_limit_reserve |= place >= 0;', 'reserve'),
 )
 
 
@@ -455,7 +526,7 @@ def parts():
     assert request.index('gcm_flip_wait_opened();') < request.index(stamp) < request.index('ReleaseSRWLockExclusive(&s_flip_lock);')
     return {
         'VBLANK': define('GCM_VBLANK_PERIOD_NS'), 'FALLBACK': define('GCM_FLIP_BEAT_FALLBACK_NS'),
-        'HOLD_ENABLED': function(gcm, HOLD_ENABLED), 'PARSER': function(gcm, PARSER),
+        'HOLD_ENABLED': function(gcm, HOLD_ENABLED), 'PARSER': gcm[gcm.index(SETTER):gcm.index(PARSER)] + function(gcm, PARSER),
         'LIMIT_ON': function(gcm, LIMIT_ON), 'SWITCH': function(gcm, SWITCH),
         'PROMPT': function(gcm, PROMPT), 'AT_TAKE': function(gcm, AT_TAKE),
         'REQUESTED': function(gcm, REQUESTED), 'BEAT': function(gcm, BEAT),
@@ -519,7 +590,9 @@ def check_launcher():
     text = (ROOT / 'scripts/run.py').read_text(encoding='utf-8')
     marks = ("ap.add_argument('--fps-limit',", 'if not 0<=args.fps_limit<=240:', 'for key in list(env):',
              "if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)",
-             "if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'", "'GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF'")
+             "if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'",
+             "if args.fps_limit_reserve:env['GCM_FLIP_LIMIT_RESERVE']=str(args.fps_limit_reserve)",
+             "'GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','GCM_FLIP_LIMIT_RESERVE','PERF'")
     places = [text.index(mark) for mark in marks]
     assert places == sorted(places), 'launcher: the strip must come before the set, the record last'
     import check_runtime_profile as profiles
@@ -563,6 +636,33 @@ def check_launcher():
         made.rejected(re.escape('--fps-limit-grid needs --fps-limit'), '--fps-limit-grid')
     finally:
         made.doCleanups()
+    def reserve(*options, inherited=None):
+        made = case()
+        try:
+            with patch.dict(os.environ, inherited or {}):
+                record, env = made.launch(*options)
+            return record['environment'].get(RESERVE), env.get(RESERVE)
+        finally:
+            made.doCleanups()
+    reserves = (
+        ('inherited reserve cleared', reserve('--fps-limit', '30', inherited={RESERVE: '2'}), (None, None)),
+        ('--fps-limit-reserve 0', reserve('--fps-limit', '30', '--fps-limit-reserve', '0'), (None, None)),
+        ('--fps-limit-reserve 2', reserve('--fps-limit', '30', '--fps-limit-reserve', '2'), ('2', '2')),
+        ('--fps-limit-reserve 1 with the preset and vsync', reserve('--preset', 'race', '--vsync', '1', '--fps-limit', '30', '--fps-limit-reserve', '1'), ('1', '1')),
+    )
+    for name, got, want in reserves:
+        if got != want:
+            raise RuntimeError(f'launcher {name}: record, env = {got}; want {want}')
+    for pattern, *options in (('The reserve must be 0 (off) or 1..3 frames', '--fps-limit', '30', '--fps-limit-reserve', '4'),
+                              ('The reserve must be 0 (off) or 1..3 frames', '--fps-limit', '30', '--fps-limit-reserve', '-1'),
+                              ('--fps-limit-reserve needs --fps-limit and vsync', '--fps-limit-reserve', '1'),
+                              ('--fps-limit-reserve needs --fps-limit and vsync', '--fps-limit', '30', '--fps-limit-reserve', '1', '--vsync', '0'),
+                              ('--fps-limit-reserve needs --fps-limit and vsync', '--preset', 'race', '--fps-limit', '30', '--fps-limit-reserve', '1')):
+        made = case()
+        try:
+            made.rejected(re.escape(pattern), *options)
+        finally:
+            made.doCleanups()
     def interval(*options, inherited=None):
         made = case()
         try:
@@ -590,7 +690,7 @@ def check_launcher():
     for value in ('100001', '-1'):
         refused(INTERVAL_RANGE, '--prompt-flip', '--flip-min-interval-us', value)
     refused(INTERVAL_NEEDS, '--flip-min-interval-us', '0')
-    return len(results) + len(intervals) + 7
+    return len(results) + len(reserves) + 5 + len(intervals) + 7
 
 
 def check_fixture(out):
@@ -612,7 +712,7 @@ def main():
         states = check_states(Path(directory))
         check_fixture(Path(directory))
     launches = check_launcher()
-    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip (GCM_FLIP_LIMIT_GRID: deadline grid); {states} states, '
+    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip (GCM_FLIP_LIMIT_GRID: deadline grid; GCM_FLIP_LIMIT_RESERVE: places); {states} states, '
           f'{len(MUTANTS)} mutants exposed; the flip fixture in mode both with the limit only; '
           f'launcher: {launches} launches')
 

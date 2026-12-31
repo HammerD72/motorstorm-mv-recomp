@@ -8,6 +8,10 @@ frame paid two resource creations and a full copy per frame for nothing.
 The bind, the walk over the records and the decision are the production text
 (rsx_d3d12_backend.c, rsx_d3d12_atlas.h). They run against a model of the old
 backend. Each mutant must fail. No game file is needed.
+
+The count of the plan results is production text too (rsx_atlas_count). The
+fixture reads the counters for one skip, one upload by a sampling record, one
+upload without a resource and one keep, and it reads the line [ATLASUPLOAD].
 """
 import os
 import re
@@ -58,6 +62,12 @@ def main():
         ('a new size keeps the skip', 'fixture', '            s_d3d.tex_skipped = 0;\n        }', '        }'),
         ('the switch is lost', 'fixture', 'always || atlas_sampled', 'atlas_sampled'),
         ('a skip without a ready atlas', 'header', 'if (!ready) return RSX_ATLAS_UPLOAD;', ''),
+        ('a keep counts as a skip', 'header', 'if (plan == RSX_ATLAS_SKIP) c->skipped++;', 'if (plan != RSX_ATLAS_UPLOAD) c->skipped++;'),
+        ('an upload without a resource counts as a skip', 'header', 'if (plan == RSX_ATLAS_SKIP) c->skipped++;',
+         'if (plan == RSX_ATLAS_SKIP || !ready) c->skipped++;'),
+        ('an upload without a resource is not counted', 'header', 'if (!ready) c->no_resource++;', ''),
+        ('the line comes for each batch', 'header', 'c->batches % 4096 == 0', '1'),
+        ('the line never comes', 'header', 'c->skipped + c->uploaded == 1', 'c->skipped + c->uploaded == 0'),
     ]
     with tempfile.TemporaryDirectory(prefix='rsx-atlas-') as directory:
         out = Path(directory)
@@ -94,7 +104,8 @@ def main():
             changed = text.replace(old, new)
             codes = run(f'mutant{index}', fixture if where == 'header' else changed, changed if where == 'header' else header)
             assert any(code == 1 for code, _ in codes), f'mutant survived: {name}'
-    print(f'PASS legacy atlas: upload for a sampling batch or for a new resource, same pictures and pipeline choice; {len(mutants)} mutants fail')
+    print(f'PASS legacy atlas: upload for a sampling batch or for a new resource, same pictures and pipeline choice; '
+          f'the [ATLASUPLOAD] counters skip, upload, no resource and keep; {len(mutants)} mutants fail')
 
 
 if __name__ == '__main__':

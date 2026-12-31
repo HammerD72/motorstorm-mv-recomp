@@ -73,6 +73,10 @@ static int vp_get_vs(const rsx_state* s)
 }
 static u32 vp_fp_snap_for(u32 a) { (void)a; return 0; }
 static void vp_record_cb(u32 slot, int vs, D3D12DrawRecord* dr) { (void)slot; (void)vs; (void)dr; }
+/* The draw merge of pull request 535 group F is not part of this fixture: each record writes its own slot and no draw merges. */
+static void vp_record_cb_merge(u32 slot, D3D12DrawRecord* dr) { dr->cb_slot = slot; vp_record_cb(slot, 0, dr); }
+static void record_tex_copy(D3D12DrawRecord* dr) { (void)dr; }
+static int vp_draw_merge(D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive) { (void)dr; (void)first; (void)count; (void)indexed; (void)primitive; return 0; }
 static int guest_sampler_matches(const D3D12DrawRecord* dr) { (void)dr; return 1; }
 static u32 rsx_blend_key(const rsx_state* s, int b) { (void)s; return (u32)(b ? 1 : 0); }
 static u32 rsx_depth_stencil_key(const rsx_state* s) { (void)s; return 0; }
@@ -101,15 +105,52 @@ static void cpu_surface_capture(D3D12DrawRecord* dr)
     dr->cpu_address[0] = s_test_rt_addr;
     dr->cpu_pitch[0] = s_test_rt_pitch;
 }
-/* No reader of the game thread runs here, so nothing looks at the extent count. */
-static void cpu_surface_extents_step(void) { }
+/* The painter calls it inside of a rebind. A range check of the game thread at
+ * that time has no answer for the old place, the new place or another one. */
+static int rsx_deform_sequence(u32 address, u32 bytes, u64* sum);
+static u32 s_reader_ranges[3];
+static int s_rebinds, s_reader_answers;
+static void cpu_surface_extents_step(void)
+{
+    u64 sum = 0;
+    s_rebinds++;
+    for (int i = 0; i < 3; i++) s_reader_answers += rsx_deform_sequence(s_reader_ranges[i], 4, &sum) != 0;
+}
+/* The targets that a read waits for, as the painter adds them. */
+static u32 s_pending_adds, s_pending_words[3];
+static void cpu_surface_pending_add(u32 address, u32 pitch, u32 height)
+{
+    s_pending_adds++;
+    s_pending_words[0] = address;
+    s_pending_words[1] = pitch;
+    s_pending_words[2] = height;
+}
 static int deform_capture_open(int which) { (void)which; return 0; }
 static void deform_capture_record(int which, const D3D12DrawRecord* dr, const rsx_state* st,
                                   u32 first, u32 count, int indexed)
 { (void)which; (void)dr; (void)st; (void)first; (void)count; (void)indexed; }
 static FILE* deform_dump_open(void) { return NULL; }
 
+/* The brush cases count the decodes and the comparisons of deform_brush_get. */
+static u32 s_brush_decodes, s_brush_compares;
+static int brush_memcmp(const void* a, const void* b, size_t bytes)
+{
+    s_brush_compares++;
+    return memcmp(a, b, bytes);
+}
+static void brush_decode(void* dst, u32 dst_pitch, const u8* src, u32 w, u32 h,
+                         const rsx_tex_layout* tl, int argb_as_rgba)
+{
+    s_brush_decodes++;
+    rsx_texture_decode(dst, dst_pitch, src, w, h, tl, argb_as_rgba);
+}
+#define memcmp brush_memcmp
+#define rsx_texture_decode brush_decode
+
 @PRODUCTION@
+
+#undef memcmp
+#undef rsx_texture_decode
 
 /* ---- test driver -------------------------------------------------------- */
 
@@ -266,6 +307,7 @@ static void reset_env(int use_vc, u32 rt_off)
     s_deform.buffer = 1;
     s_deform.op = 0; /* fp16 */
     s_deform.log_frames = 100000;
+    s_pending_adds = 0;
 
     /* Initialize target surface level 0 (32x32) and level 1 row 0 (16 bytes) to 0x80. */
     memset(guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), 0x80,
@@ -405,63 +447,479 @@ static int verify_split(const char* mode, const char* label, const u32* splits, 
     return 0;
 }
 
+#define BRUSH_CHECK(ok, text) \
+    do { if (!(ok)) { fprintf(stderr, "FAIL brush: %s\n", text); return 1; } } while (0)
+
+/* The target after one draw of the mesh in this frame, with the brush texture at this offset. */
+static void paint_with_brush(u32 brush_off, u64 frame, u8* l0)
+{
+    reset_env(0, DEFORM_RT_OFF);
+    s_d3d.frame_count = frame;
+    s_deform_batch = frame;
+    state.textures[1].offset = brush_off;
+    load_mesh_array(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    memcpy(l0, guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), DEFORM_TEST_PITCH * DEFORM_TEST_H);
+}
+
+/* Another track can put another brush with the same texture words at the same
+ * address. The stamps follow the guest bytes, at the price of one comparison a frame. */
+static int brush_cases(void)
+{
+    enum { TEXELS = DEFORM_BRUSH_W * DEFORM_BRUSH_H, PITCH = 64, ROWS = 4 };
+    enum { BOTH_TRACKS = DEFORM_BRUSH_OFF + 0x1000u, SECOND_TRACK = DEFORM_BRUSH_OFF + 0x2000u,
+           LOADED_LATE = DEFORM_BRUSH_OFF + 0x3000u, SHEET = DEFORM_BRUSH_OFF + 0x4000u,
+           MORTON = DEFORM_BRUSH_OFF + 0x5000u };
+    u8 flat[TEXELS], slope[TEXELS], other = 77u;
+    u8 first[DEFORM_TEST_PITCH * DEFORM_TEST_H], second[sizeof first], wanted[sizeof first];
+    const DeformBrush* b;
+    memset(flat, 200, sizeof flat);
+    for (u32 i = 0; i < TEXELS; i++) slope[i] = (u8)i;
+
+    guest_write(cellGcmResolveLocated(1, BOTH_TRACKS), flat, sizeof flat);
+    paint_with_brush(BOTH_TRACKS, 1u, first);
+    guest_write(cellGcmResolveLocated(1, BOTH_TRACKS), slope, sizeof slope);
+    paint_with_brush(BOTH_TRACKS, 2u, second);
+    guest_write(cellGcmResolveLocated(1, SECOND_TRACK), slope, sizeof slope);
+    paint_with_brush(SECOND_TRACK, 2u, wanted);
+    BRUSH_CHECK(memcmp(first, wanted, sizeof first) != 0, "both brushes paint the same");
+    BRUSH_CHECK(memcmp(second, wanted, sizeof second) == 0, "the second track is stamped with the brush of the first");
+
+    /* The same bytes. Nothing was written here: an unmapped range of the game reads as zeros too. */
+    rsx_texture_state t = state.textures[1];
+    t.offset = LOADED_LATE;
+    s_brush_decodes = s_brush_compares = 0;
+    for (u32 frame = 0; frame < 3u; frame++, s_d3d.frame_count++, s_deform_batch++) {
+        for (u32 use = 0; use < 2u; use++) {
+            b = deform_brush_get(&t);
+            BRUSH_CHECK(b && !b->bytes[0] && !b->bytes[TEXELS - 1], "an empty range is not a brush of zeros");
+            BRUSH_CHECK(s_brush_decodes == 1u, "the same bytes are decoded again");
+            BRUSH_CHECK(s_brush_compares == frame, "not one comparison in each later frame");
+        }
+    }
+    /* The last texel arrives. */
+    guest_write(cellGcmResolveLocated(1, LOADED_LATE) + TEXELS - 1u, &other, 1u);
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && b->bytes[TEXELS - 1] == other && !b->bytes[TEXELS - 2], "bytes that arrive late are missed");
+
+    /* Rows of 64 bytes with 16 texels each. The range ends at the last texel. */
+    const u32 sheet = cellGcmResolveLocated(1, SHEET);
+    t.offset = SHEET;
+    t.image_rect = ((u32)DEFORM_BRUSH_W << 16) | ROWS;
+    t.control3 = PITCH;
+    guest_write(sheet, slope, PITCH * ROWS);
+    s_brush_decodes = 0;
+    b = deform_brush_get(&t);
+    for (u32 i = 0; i < DEFORM_BRUSH_W * ROWS; i++)
+        BRUSH_CHECK(b && b->bytes[i] == i / DEFORM_BRUSH_W * PITCH + i % DEFORM_BRUSH_W,
+                    "the rows of a brush with a pitch");
+    guest_write(sheet + PITCH * (ROWS - 1u) + DEFORM_BRUSH_W, flat, PITCH - DEFORM_BRUSH_W);
+    s_d3d.frame_count++, s_deform_batch++;
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && s_brush_decodes == 1u, "the bytes behind the last texel count");
+    guest_write(sheet + PITCH * (ROWS - 1u) + DEFORM_BRUSH_W - 1u, &other, 1u);
+    s_d3d.frame_count++, s_deform_batch++;
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && b->bytes[DEFORM_BRUSH_W * ROWS - 1u] == other, "the last row of a brush with a pitch is not compared");
+
+    /* Texels in Morton order: no pitch, the range is every texel. */
+    t = state.textures[1];
+    t.offset = MORTON;
+    t.format = (0x81u << 8) | 1u;
+    guest_write(cellGcmResolveLocated(1, MORTON), slope, sizeof slope);
+    b = deform_brush_get(&t);
+    for (u32 i = 0; i < TEXELS; i++)
+        BRUSH_CHECK(b && b->bytes[i] == rsx_swizzle_offset(i % DEFORM_BRUSH_W, i / DEFORM_BRUSH_W, 4u, 4u),
+                    "a brush in Morton order");
+    guest_write(cellGcmResolveLocated(1, MORTON) + TEXELS - 1u, &other, 1u);
+    s_d3d.frame_count++, s_deform_batch++;
+    b = deform_brush_get(&t);
+    BRUSH_CHECK(b && b->bytes[TEXELS - 1] == other, "the last texel in Morton order is not compared");
+
+    /* d3d12_present sets s_d3d.frame_count to 0 about once a second. The first use in the
+     * next batch compares also when that count is the count of the last note. */
+    guest_write(cellGcmResolveLocated(1, SECOND_TRACK), slope, sizeof slope);
+    paint_with_brush(SECOND_TRACK, 2u, second);
+    guest_write(cellGcmResolveLocated(1, SECOND_TRACK), flat, sizeof flat);
+    s_brush_compares = s_brush_decodes = 0;
+    rsx_deform_batch_end();                 /* the batch with the note ends */
+    s_d3d.frame_count = 2u;                 /* the count repeats */
+    b = deform_brush_get(&state.textures[1]);
+    BRUSH_CHECK(s_brush_compares == 1u && s_brush_decodes == 1u && b && b->bytes[0] == flat[0],
+                "the first use in the next batch does not compare when the frame count repeats");
+    printf("PASS: the brush follows the guest bytes, with one decode for the same bytes and one comparison a frame\n");
+    return 0;
+}
+
 static void brush_texture(rsx_texture_state* t, u32 slot, u8 fill)
 {
     u8 texels[DEFORM_BRUSH_W * DEFORM_BRUSH_H];
     memset(texels, fill, sizeof texels);
     *t = state.textures[1];
-    t->offset = DEFORM_BRUSH_OFF + 0x1000u * (slot + 1u);
+    t->offset = DEFORM_BRUSH_OFF + 0x1000u * (slot + 8u);   /* behind those of brush_cases */
     guest_write(cellGcmResolveLocated(1, t->offset), texels, sizeof texels);
 }
 
-#define BRUSH_CHECK(ok, text) \
-    do { if (!(ok)) { fprintf(stderr, "FAIL brush cache: %s\n", text); return 1; } } while (0)
-
-/* The painter keeps RSX_DEFORM_BRUSH_MAX decoded brushes and compares each
- * one with the guest bytes once a frame. */
-static int brush_cases(void)
+/* The painter keeps RSX_DEFORM_BRUSH_MAX decoded brushes and compares each one
+ * with the guest bytes once a batch. */
+static int brush_cache_cases(void)
 {
-    enum { N = RSX_DEFORM_BRUSH_MAX };
+    enum { N = RSX_DEFORM_BRUSH_MAX, TEXELS = DEFORM_BRUSH_W * DEFORM_BRUSH_H, OLDEST = 3 };
     rsx_texture_state t[N + 1];
-    const u8* bytes[N];
     const DeformBrush* b;
     reset_env(0, DEFORM_RT_OFF);
     for (u32 i = 0; i <= N; i++) brush_texture(&t[i], i, (u8)(10u + i));
     for (u32 i = 0; i < N; i++) {
         b = deform_brush_get(&t[i]);
-        BRUSH_CHECK(b && b->bytes[0] == 10u + i && b->bytes[255] == 10u + i, "decoded bytes");
-        bytes[i] = b->bytes;
-        for (u32 j = 0; j < i; j++) BRUSH_CHECK(bytes[j] != b->bytes, "each brush has its own bytes");
+        BRUSH_CHECK(b && b->bytes[0] == 10u + i && b->bytes[TEXELS - 1] == 10u + i, "the decoded bytes of a brush");
     }
-    for (u32 round = 0; round < 3u; round++) {   /* the third round is in the next frame */
-        if (round == 2u) s_d3d.frame_count++;
+    /* All are held: two rounds in this batch and one in the next decode nothing. */
+    s_brush_decodes = s_brush_compares = 0;
+    for (u32 round = 0; round < 3u; round++) {
+        if (round == 2u) s_deform_batch++;
         for (u32 n = 0; n < N; n++) {
-            const u32 i = round ? n : N - 1u - n;   /* the first round goes backwards */
+            const u32 i = round ? n : N - 1u - n;  /* the first round goes backwards */
             b = deform_brush_get(&t[i]);
-            BRUSH_CHECK(b && b->bytes == bytes[i] && b->bytes[0] == 10u + i, "a held brush was decoded again");
+            BRUSH_CHECK(!s_brush_decodes, "a held brush is decoded again");
+            BRUSH_CHECK(b && b->bytes[0] == 10u + i, "a held brush has the bytes of another one");
+        }
+        BRUSH_CHECK(s_brush_compares == (round == 2u ? (u32)N : 0u), "not one comparison for each held brush in the next batch");
+    }
+    /* One brush more takes the slot unused the longest, which is not the one loaded first. */
+    for (u32 i = 0; i < N; i++) if (i != OLDEST) (void)deform_brush_get(&t[i]);
+    b = deform_brush_get(&t[N]);
+    BRUSH_CHECK(b && b->bytes[0] == 10u + N && s_brush_decodes == 1u, "one brush more than the slots");
+    for (u32 i = 0; i < N; i++) {
+        if (i == OLDEST) continue;
+        b = deform_brush_get(&t[i]);
+        BRUSH_CHECK(b && b->bytes[0] == 10u + i && s_brush_decodes == 1u, "a brush in use lost its slot");
+    }
+    b = deform_brush_get(&t[OLDEST]);
+    BRUSH_CHECK(b && b->bytes[0] == 10u + OLDEST && s_brush_decodes == 2u, "the brush unused the longest kept its slot");
+    printf("PASS: %u brushes keep their decoded bytes, one more takes the slot unused the longest\n", (u32)N);
+    return 0;
+}
+
+/* The boxes in the record hold each texel that the draw changes: the copy of the
+ * target for the next draw takes only them. A draw that cannot tell says so. */
+#define BOX_CHECK(ok, text) \
+    do { if (!(ok)) { fprintf(stderr, "FAIL boxes: %s\n", text); return 1; } } while (0)
+
+static u8* box_target(void) { return guest + cellGcmResolveLocated(1, DEFORM_RT_OFF); }
+/* The texels of the target that are not 0x80 any more: how many, and how many of them are outside of the boxes. */
+static u32 box_outside(const D3D12DrawRecord* dr, u32* changed)
+{
+    u32 outside = 0;
+    *changed = 0;
+    for (u32 y = 0; y < s_test_rt_h; y++)
+        for (u32 x = 0; x < s_test_rt_w; x++) {
+            int in = 0;
+            if (box_target()[y * s_test_rt_pitch + x] == 0x80) continue;
+            ++*changed;
+            for (u32 i = 0; i + 1u < dr->paint_known; i++)
+                in |= x >= dr->paint[i].x0 && x < dr->paint[i].x1 && y >= dr->paint[i].y0 && y < dr->paint[i].y1;
+            outside += !in;
+        }
+    return outside;
+}
+static u32 box_area(const D3D12DrawRecord* dr)
+{
+    u32 area = 0;
+    for (u32 i = 0; i + 1u < dr->paint_known; i++) area += rsx_paint_area(dr->paint[i]);
+    return area;
+}
+static void box_env(const TestVtx* mesh, u32 count)
+{
+    reset_env(0, DEFORM_RT_OFF);
+    init_brush();
+    state.textures[0].offset = DEFORM_RT_OFF;   /* the paint program reads its own target */
+    load_mesh_array(mesh, count);
+}
+/* Another record in the first place of the table. */
+static void box_draw(const TestVtx* mesh, u32 count)
+{
+    s_d3d.draw_count = 0;
+    s_d3d.merge_prev_draw = 0;
+    s_d3d.vp_vb_offset = 0;
+    load_mesh_array(mesh, count);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, count);
+}
+
+/* A GPU: the viewport in float steps, then steps of 1 / 256 texel with a half step to the even one, and the top left
+ * rule. The painter rounds a half step up. Returns the texels outside of the boxes of the record. */
+typedef struct { int64_t x, y; } GpuPlace;
+static GpuPlace gpu_place(const TestVtx* v)
+{
+    volatile float x = v->x * ((float)s_test_rt_w * 0.5f) + (float)s_test_rt_w * 0.5f;
+    volatile float y = v->y * ((float)s_test_rt_h * -0.5f) + (float)s_test_rt_h * 0.5f;
+    const GpuPlace p = { (int64_t)nearbyint((double)x * 256.0), (int64_t)nearbyint((double)y * 256.0) };
+    return p;
+}
+static int64_t gpu_edge(GpuPlace a, GpuPlace b, int64_t x, int64_t y) { return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x); }
+static u32 gpu_outside(const D3D12DrawRecord* dr, const TestVtx* mesh, u32 count, u32* covered)
+{
+    u32 outside = 0;
+    for (u32 t = 0; t + 3u <= count; t += 3u) {
+        GpuPlace a = gpu_place(&mesh[t]), b = gpu_place(&mesh[t + 1u]), c = gpu_place(&mesh[t + 2u]);
+        const int64_t area = gpu_edge(a, b, c.x, c.y);
+        if (!area) continue;
+        if (area < 0) { const GpuPlace other = b; b = c; c = other; }
+        const GpuPlace p[4] = { a, b, c, a };
+        for (int64_t y = 0; y < (int64_t)s_test_rt_h; y++)
+            for (int64_t x = 0; x < (int64_t)s_test_rt_w; x++) {
+                int in = 1, told = 0;
+                for (int e = 0; e < 3 && in; e++) {
+                    const int64_t side = gpu_edge(p[e], p[e + 1], x * 256 + 128, y * 256 + 128);
+                    in = side > 0 || (!side && (p[e + 1].y < p[e].y || (p[e + 1].y == p[e].y && p[e + 1].x > p[e].x)));
+                }
+                if (!in) continue;
+                ++*covered;
+                for (u32 i = 0; i + 1u < dr->paint_known; i++)
+                    told |= x >= dr->paint[i].x0 && x < dr->paint[i].x1 && y >= dr->paint[i].y0 && y < dr->paint[i].y1;
+                outside += !told;
+            }
+    }
+    return outside;
+}
+static u32 box_random(u32 limit)
+{
+    static u32 seed = 2463534242u;
+    seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+    return seed % limit;
+}
+/* A corner at (x, y) halves of a step of 1 / 256 texel. */
+static TestVtx box_corner(int x, int y)
+{
+    const TestVtx v = { (float)x / (256.0f * (float)s_test_rt_w) - 1.0f, 1.0f - (float)y / (256.0f * (float)s_test_rt_h), 0.4f, 0.6f, 200, 0, 0, 255 };
+    return v;
+}
+/* Triangles that are a line, or nearly one: the stamps of a wheel that moves less than a step. */
+static int thin_cases(void)
+{
+    const D3D12DrawRecord* const dr = &s_d3d.draws[0];
+    TestVtx mesh[12];
+    u32 covered = 0, lines = 0;
+
+    /* Two corners half a step right of the texel centres of a column (below those of a row), the third one a whole step:
+     * a line for the painter, and texels for a GPU. */
+    box_env(k_mesh, 12u);
+    for (u32 t = 0; t < 4u; t++) {
+        const int at = (int)(4u + 7u * t) * 512 + 256, from = (int)(3u + 6u * t) * 512, to = from + 5 * 512;
+        const int along[3] = { from, (from + to) / 2, to }, across[3] = { at + 1, at + 2, at + 1 };
+        for (u32 k = 0; k < 3u; k++) mesh[t * 3u + k] = t & 1u ? box_corner(along[k], across[k]) : box_corner(across[k], along[k]);
+    }
+    box_draw(mesh, 12u);
+    BOX_CHECK(dr->paint_known && s_deform_surface[0].texels == 0, "the painter paints a line");
+    BOX_CHECK(gpu_outside(dr, mesh, 12u, &covered) == 0u && covered == 20u, "a texel of a thin triangle is outside of the boxes");
+
+    /* Corners at random halves of a step, two of them close together. */
+    covered = 0;
+    for (u32 round = 0; round < 2000u; round++) {
+        for (u32 t = 0; t < 4u; t++) {
+            const int x = (int)box_random(30u * 512u) + 512, y = (int)box_random(30u * 512u) + 512;
+            mesh[t * 3u] = box_corner(x, y);
+            mesh[t * 3u + 1u] = box_corner(x + (int)box_random(5u) - 2, y + (int)box_random(5u) - 2);
+            mesh[t * 3u + 2u] = box_corner((int)box_random(32u * 512u), (int)box_random(32u * 512u));
+        }
+        s_deform_surface[0].texels = 0;
+        box_draw(mesh, 12u);
+        BOX_CHECK(dr->paint_known && gpu_outside(dr, mesh, 12u, &covered) == 0u, "a texel of a thin triangle is outside of the boxes");
+        lines += s_deform_surface[0].texels == 0;
+    }
+    BOX_CHECK(covered > 100u && lines > 1000u, "the random triangles are not thin");
+
+    /* A wheel that stands still: no texel on any GPU, and no box. Two of three corners are enough. */
+    for (u32 i = 0; i < 12u; i++) mesh[i] = box_corner(5000 + (i % 3u == i / 3u % 3u ? 3000 : 0), 7000);
+    for (u32 i = 9; i < 12u; i++) mesh[i] = box_corner(9000, 9000);
+    box_draw(mesh, 12u);
+    BOX_CHECK(dr->paint_known == 1u, "a stamp without a size has a box");
+    return 0;
+}
+static int box_cases(void)
+{
+    enum { WIDE = 1024 };                       /* it ends where the brush begins */
+    const D3D12DrawRecord* const dr = &s_d3d.draws[0];
+    TestVtx mesh[12];
+    u32 changed;
+
+    /* One packet, and the same vertices in packets that cut triangles. */
+    const u32 cuts[][4] = { { 12, 0, 0, 0 }, { 3, 3, 6, 0 }, { 1, 3, 8, 0 }, { 2, 2, 1, 7 } };
+    for (u32 c = 0; c < 4u; c++) {
+        box_env(k_mesh, 12u);
+        for (u32 i = 0, at = 0; i < 4u && cuts[c][i]; at += cuts[c][i++])
+            d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, at, cuts[c][i]);
+        BOX_CHECK(s_d3d.draw_count == 1u && dr->vertex_count == 12u, "the packets are one record");
+        BOX_CHECK(dr->paint_known > 1u && box_outside(dr, &changed) == 0u && changed > 100u, "a changed texel is outside of the boxes");
+    }
+
+    /* Four marks in the corners of a large target: small boxes, not one around all. */
+    static u8 before[WIDE * 8];
+    box_env(k_mesh, 12u);
+    s_test_rt_w = s_test_rt_h = s_test_rt_pitch = WIDE;
+    state.viewport_w = state.viewport_h = WIDE;
+    memset(box_target(), 0x80, (size_t)WIDE * WIDE);
+    memcpy(before, box_target(), sizeof before);
+    for (u32 i = 0; i < 12u; i++) {
+        mesh[i] = k_mesh[i % 3u];
+        mesh[i].x = mesh[i].x * 0.02f + (i / 3u & 1u ? 0.95f : -0.95f);
+        mesh[i].y = mesh[i].y * 0.02f + (i / 6u ? 0.95f : -0.95f);
+    }
+    load_mesh_array(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 5u && box_outside(dr, &changed) == 0u && changed > 200u, "four marks are not four boxes");
+    BOX_CHECK(box_area(dr) < 4u * 20u * 20u, "the boxes of four marks are too large");
+    BOX_CHECK(memcmp(before, box_target(), sizeof before) == 0, "a mark is at the edge");
+
+    /* A target that is not a square: marks near its right edge. */
+    box_env(mesh, 12u);
+    s_test_rt_w = s_test_rt_pitch = WIDE;
+    s_test_rt_h = WIDE / 4;
+    state.viewport_w = WIDE;
+    state.viewport_h = WIDE / 4;
+    memset(box_target(), 0x80, (size_t)WIDE * (WIDE / 4));
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known > 1u && box_outside(dr, &changed) == 0u && changed > 50u, "a mark of a wide target is outside of the boxes");
+
+    /* Another record in the same place of the table knows nothing of the one before. */
+    memcpy(mesh, k_mesh, sizeof mesh);
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    s_d3d.draw_count = 0;
+    s_d3d.merge_prev_draw = 0;
+    state.textures[0].offset = 0;               /* a program that does not read the target: another shader */
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 0u, "a draw of another program tells boxes");
+
+    /* A triangle without a place covers nothing. One whose colour is no number covers texels. */
+    mesh[4].x = (float)NAN;
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known > 1u && box_outside(dr, &changed) == 0u && changed > 50u, "a triangle without a place takes the boxes away");
+    memcpy(mesh, k_mesh, sizeof mesh);
+    mesh[7].u = (float)NAN;
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 0u, "a triangle that only the GPU paints is not in the boxes");
+
+    /* A draw that the painter leaves to the GPU, also as the second packet of a record that knew its boxes. */
+    box_env(k_mesh, 12u);
+    state.vertex_attribs[3].enabled = 0;
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 0u, "a draw that is not painted tells boxes");
+    box_env(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 6u);
+    BOX_CHECK(dr->paint_known > 1u, "the first packet knows its boxes");
+    state.vertex_attribs[3].stride = 0;
+    rsx_deform_capture(&s_d3d.draws[0], 6u, 6u, 0, RSX_PRIMITIVE_TRIANGLES, 6u);
+    BOX_CHECK(dr->paint_known == 0u, "a packet that is not painted keeps the boxes of the packet before");
+    state.vertex_attribs[3].stride = 20;
+    rsx_deform_capture(&s_d3d.draws[0], 6u, 6u, 0, RSX_PRIMITIVE_TRIANGLES, 6u);
+    BOX_CHECK(dr->paint_known == 0u, "a later packet gives the record boxes again");
+    /* The first packet has a triangle that only the GPU paints, the second one has none. */
+    mesh[1].u = (float)NAN;
+    mesh[7] = k_mesh[7];
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 6u);
+    BOX_CHECK(dr->paint_known == 0u, "a triangle that only the GPU paints is not in the boxes");
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 6u, 6u);
+    BOX_CHECK(s_d3d.draw_count == 1u && dr->paint_known == 0u, "a later packet gives the record boxes again");
+    printf("PASS: the boxes of a record hold each texel that it changes, or the record tells none\n");
+    return 0;
+}
+
+#define SKIP_CHECK(ok, text) \
+    do { if (!(ok)) { fprintf(stderr, "FAIL painter: %s\n", text); return 1; } } while (0)
+
+/* One packet of a draw, or a clear, of the target, as the record sites of the backend make it. */
+static int paint_packet(D3D12DrawRecord* dr, u32 primitive, u32 first, u32 count, u32 prior_vertices)
+{
+    dr->rt_off = s_test_rt_off;
+    dr->rt_w = s_test_rt_w;
+    dr->rt_h = s_test_rt_h;
+    dr->rt_fmt = state.surface_format;
+    cpu_surface_capture(dr);
+    dr->vertex_count = prior_vertices + count;
+    rsx_deform_capture(dr, first, count, 0, primitive, prior_vertices);
+    return dr->cpu_painted;
+}
+
+/* A draw that the painter cannot paint is on the GPU surface only. */
+static int skip_cases(void)
+{
+    enum { BYTES = DEFORM_TEST_PITCH * DEFORM_TEST_H, QUADS = 8 };
+    RsxDeformSurface* s = &s_deform_surface[0];
+    const u8* image = guest + cellGcmResolveLocated(1, DEFORM_RT_OFF);
+    u8 kept[BYTES];
+    for (int reason = 0; reason < 3; reason++) {
+        for (int merged = 0; merged < 3; merged++) {
+            D3D12DrawRecord dr, clear;
+            memset(&dr, 0, sizeof dr);
+            memset(&clear, 0, sizeof clear);
+            clear.is_clear = 1;
+            clear.cc[2] = 0.5f;
+            reset_env(0, DEFORM_RT_OFF);
+            load_mesh_array(k_mesh, 12u);
+            /* merged 0: a draw after a painted one; 1: the second packet of a draw; 2: the first of two packets. */
+            u32 prior = 0;
+            if (merged < 2) SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 3, 0) == 1, "a painted draw has no mark");
+            if (merged == 1) prior = 3;
+            SKIP_CHECK(merged == 2 || (atomic_load(&s->sequence) && !s_pending_adds), "a painted draw ends the record");
+            if (reason == 1) state.vertex_attribs[3].enabled = 0;
+            if (reason == 2) state.textures[1].format = (0xA5u << 8) | 1u;     /* A8R8G8B8 */
+            SKIP_CHECK(paint_packet(&dr, reason ? RSX_PRIMITIVE_TRIANGLES : QUADS, 3, 3, prior) == 0,
+                       "a draw that is not painted counts as painted");
+            SKIP_CHECK(atomic_load(&s->sequence) == 0, "the record goes on without the draw");
+            SKIP_CHECK(s_pending_adds == 1 && s_pending_words[0] == s_test_rt_addr && s_pending_words[1] == DEFORM_TEST_PITCH
+                       && s_pending_words[2] == DEFORM_TEST_H, "no read waits for the draw");
+            state.vertex_attribs[3].enabled = 1;
+            state.textures[1].format = (0xA1u << 8) | 1u;
+            memcpy(kept, image, sizeof kept);
+            SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 6, 6, merged ? prior + 3 : 0) == 0
+                       && atomic_load(&s->sequence) == 0 && memcmp(kept, image, sizeof kept) == 0,
+                       "a paint covers bytes that guest memory does not have");
+            SKIP_CHECK(paint_packet(&clear, 0, 0, 0, 0) == 1 && atomic_load(&s->sequence) != 0
+                       && image[0] == 128 && image[BYTES - 1] == 128, "a clear does not start the record again");
+            SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 12, 0) == 1 && image[DEFORM_TEST_PITCH] != 128,
+                       "no paint after the clear");
+            SKIP_CHECK(s_pending_adds == 1, "a read waits for a painted draw");
         }
     }
-    /* Other bytes at the same address, in the last texel only: the next frame takes them. */
-    u8 last = 77;
-    guest_write(cellGcmResolveLocated(1, t[2].offset) + 255u, &last, 1);
-    s_d3d.frame_count++;
-    b = deform_brush_get(&t[2]);
-    BRUSH_CHECK(b && b->bytes[255] == 77u && b->bytes[254] == 12u, "changed guest bytes");
-    /* One more brush takes the slot unused the longest: brush 0, not 1. */
-    for (u32 i = 1; i < N; i++) (void)deform_brush_get(&t[i]);
-    b = deform_brush_get(&t[N]);
-    BRUSH_CHECK(b && b->bytes[0] == 10u + N, "the new brush");
-    for (u32 i = 1; i < N; i++) {
-        b = deform_brush_get(&t[i]);
-        BRUSH_CHECK(b && b->bytes[0] == 10u + i && (i == 2u || b->bytes == bytes[i]), "the brushes in use stay");
+    /* The shadow mode compares its copies with the GPU: a skipped draw is a difference there, no end. */
+    reset_env(0, DEFORM_RT_OFF);
+    s_deform.shadow = 1;
+    load_mesh_array(k_mesh, 12u);
+    {
+        D3D12DrawRecord dr;
+        memset(&dr, 0, sizeof dr);
+        SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 3, 0) == 0, "the shadow mode marks a draw as painted");
+        SKIP_CHECK(paint_packet(&dr, QUADS, 3, 3, 0) == 0 && atomic_load(&s->sequence) != 0 && !s_pending_adds,
+                   "a skipped draw ends a record of the shadow mode");
     }
-    b = deform_brush_get(&t[0]);
-    BRUSH_CHECK(b && b->bytes[0] == 10u, "brush 0 again");
+    /* The age of a place follows the paints. d3d12_present sets the frame count to 0 about once a second. */
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    s_deform.offsets[1] = DEFORM_RT_OFF + 0x10000u;
+    s_deform.n_offsets = 2;
+    {
+        D3D12DrawRecord dr;
+        memset(&dr, 0, sizeof dr);
+        s_d3d.frame_count = 59;
+        (void)paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 12, 0);
+        s_d3d.frame_count = 0;
+        s_test_rt_off += 0x10000u;
+        s_test_rt_addr += 0x10000u;
+        (void)paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 12, 0);
+        SKIP_CHECK(s_deform_surface[1].used > s_deform_surface[0].used, "a later paint does not make a place younger");
+    }
+    printf("PASS: a draw that is not painted ends the record until the next clear, and a read waits for it\n");
     return 0;
 }
 
 int main(void)
 {
+    if (brush_cases() != 0) return 1;
+    if (box_cases() != 0 || thin_cases() != 0) return 1;
+    if (skip_cases() != 0) return 1;
     init_brush();
 
     /* 1. Compute unsplit reference for k_mesh (12 vertices, 4 overlapping triangles). */
@@ -531,8 +989,32 @@ int main(void)
         cases++;
     }
 
-    if (brush_cases() != 0) return 1;
-    /* 3. An empty record that is painted again with its last binding takes the
+    /* 3. The target moves to another place and back. The range check of the game thread
+     * asks again inside of each rebind, and counts the paints of the place that holds the range. */
+    const u32 here = cellGcmResolveLocated(1, DEFORM_RT_OFF), there = here + 4u * DEFORM_TEST_PITCH * DEFORM_TEST_H;
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    s_reader_ranges[0] = here;
+    s_reader_ranges[1] = there;
+    s_reader_ranges[2] = here - 4u;
+    s_rebinds = s_reader_answers = 0;
+    u64 last_sum = 0;
+    for (u32 i = 0; i < 4u; i++) {
+        u64 at_here = 0, at_there = 0;
+        s_test_rt_addr = i & 1u ? there : here;
+        state.begin_epoch = 100u + i;
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int answers = rsx_deform_sequence(here, 4u, &at_here) + rsx_deform_sequence(there, 4u, &at_there);
+        const u64 sum = i & 1u ? at_there : at_here, other = i & 1u ? at_here : at_there;
+        if (answers != 2 || sum <= last_sum || (sum & 1u) || other || s_rebinds != (int)i + 1 || s_reader_answers) {
+            fprintf(stderr, "FAIL move %u: answers=%d sum=%llu other=%llu rebinds=%d answers inside of a rebind=%d\n",
+                    i, answers, (unsigned long long)sum, (unsigned long long)other, s_rebinds, s_reader_answers);
+            return 1;
+        }
+        last_sum = sum;
+    }
+
+    /* 4. An empty record that is painted again with its last binding takes the
      * long path: the live record under its range is empty again after the
      * paint. With the short path the record comes back and both stay live
      * over the same bytes. */
@@ -550,6 +1032,7 @@ int main(void)
         inner->guest_address = base + DEFORM_TEST_PITCH;
         inner->mip_address = inner->guest_address + DEFORM_TEST_PITCH * DEFORM_TEST_H;
         atomic_store(&inner->sequence, 2);
+        const u64 old_seq = atomic_load(&outer->sequence);
         deform_record_empty(outer);
         if (atomic_load(&outer->sequence) != 0 || outer->guest_address != base) {
             fprintf(stderr, "FAIL empty record: sequence=%llu address=%08X\n",
@@ -558,15 +1041,42 @@ int main(void)
         }
         d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
         const u64 outer_seq = atomic_load(&outer->sequence), inner_seq = atomic_load(&inner->sequence);
-        if ((outer_seq & 1u) != 0 || outer_seq == 0 || inner_seq != 0) {
-            fprintf(stderr, "FAIL empty record painted again: outer=%llu inner=%llu (want even and not 0, 0)\n",
-                    (unsigned long long)outer_seq, (unsigned long long)inner_seq);
+        if ((outer_seq & 1u) != 0 || outer_seq <= old_seq || inner_seq != 0) {
+            fprintf(stderr, "FAIL empty record painted again: outer=%llu inner=%llu (want even and above %llu, 0)\n",
+                    (unsigned long long)outer_seq, (unsigned long long)inner_seq, (unsigned long long)old_seq);
             return 1;
         }
         cases++;
     }
 
-    printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u)\n",
+    /* 5. The record of a paint says that guest memory has the write. A record
+     * of another target does not, also in a slot that held a paint before.
+     * Neither does the shadow mode, which paints private copies. */
+    s_deform_surface[1].draw = NULL;   /* the copy of case 4 names the table of record 0 */
+    for (int shadow = 0; shadow < 2; shadow++) {
+        reset_env(0, DEFORM_RT_OFF);
+        s_deform.shadow = shadow;
+        load_mesh_array(k_mesh, 12u);
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int painted = s_d3d.draw_count == 1u && s_d3d.draws[0].cpu_painted;
+        s_d3d.draws[0].cpu_painted = 1;
+        s_d3d.draw_count = 0;          /* the next batch takes the same slot */
+        s_d3d.vp_vb_offset = 0;
+        s_d3d.merge_prev_draw = 0;
+        s_test_rt_off += 0x20000u;
+        s_test_rt_addr += 0x20000u;
+        state.begin_epoch = 2u;
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int other = s_d3d.draw_count != 1u || s_d3d.draws[0].cpu_painted;
+        if (painted != !shadow || other) {
+            fprintf(stderr, "FAIL mark of a paint: shadow=%d painted=%d other=%d\n", shadow, painted, other);
+            return 1;
+        }
+        cases++;
+    }
+    if (brush_cache_cases() != 0) return 1;
+
+    printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u), 4 rebinds beside a range check\n",
            cases, changed, mip_changed);
     return 0;
 }

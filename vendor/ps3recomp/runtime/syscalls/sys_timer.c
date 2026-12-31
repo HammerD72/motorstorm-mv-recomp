@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #ifdef _WIN32
 #include <intrin.h>   /* __rdtsc, __cpuid */
+#include "../platform/host_wait.h"   /* on Wine: a plain timeout, no timer object */
 #endif
 /* RD_PROBE_THREADSTATES: blocked-on tagging (sys_ppu_thread.c) */
 extern void ppu_thread_wait_begin(ppu_context* ctx, const char* kind, uint64_t a, uint64_t b);
@@ -80,6 +81,13 @@ static uint64_t lv2_short_sleep_min_us(void)
 
 static int lv2_wait_timer_usec(uint64_t usec)
 {
+    if (ps3_host_timeouts()) {
+        static volatile LONG told = 0;
+        if (!told && !InterlockedExchange(&told, 1))
+            fprintf(stderr, "[host-wait] Wine: the short waits use plain timeouts (PS3_HOST_TIMEOUT=0: timer objects)\n");
+        ps3_host_sleep(usec * 10);
+        return 1;
+    }
     HANDLE timer = lv2_thread_waitable_timer();
     if (!timer) return 0;
     LARGE_INTEGER due;

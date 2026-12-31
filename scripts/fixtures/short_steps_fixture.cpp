@@ -1,7 +1,8 @@
 // Fixture of scripts/check_short_steps.py: src/motorstorm/short_steps.cpp and the
-// even step of src/motorstorm/step_smooth.h on a small guest memory.
+// even step of src/motorstorm/step_smooth.h on a small guest memory. The lean, the
+// shake, the race camera and the camera on a path come from rider_lean.cpp,
+// camera_shake.cpp, camera_follow.cpp and camera_path.cpp, which link here.
 #include "ppu_recomp.h"
-#include "camera_path.h"
 #include "chosen_step.h"
 #include "step_smooth.h"
 
@@ -160,11 +161,13 @@ static double ai_seconds = 0;
 static unsigned ai_runs[2] = {};
 static bool ai_other = true;
 static unsigned ai_presses = 0; // runs that saw a press of SELECT
+static bool ai_throws = false;
 static std::uint32_t select() { return vm_read32(0x1F00) + 0x1EC; }
 void game_original_ai_race_pre_update(ppu_context*) {
     ai_seconds += seconds_of(t1());
     ai_other = ai_other && seconds_of(0x80) == 7.0;
     ++ai_runs[0];
+    if (ai_throws) throw 1;
 }
 void game_original_ai_race_update(ppu_context* ctx) {
     const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
@@ -174,6 +177,7 @@ void game_original_ai_race_update(ppu_context* ctx) {
     ai_seconds += seconds_of(t1());
     ++ai_runs[1];
     ai_presses += memory[select()] != 0;
+    if (ai_throws) throw 1;
 }
 
 // The chase camera: the two springs of UpdateFinalChaseCamera on one axis, and the
@@ -253,6 +257,10 @@ static void rider() {
     std::memset(memory, 0, sizeof(memory));
     word(0x1F00, 0x1E00);
     word(0x1E68, 0x1D00);
+    // The same global variables for race_clock.h, and a camera system without a time demo,
+    // for rider_lean.cpp, camera_shake.cpp, camera_follow.cpp and camera_path.cpp.
+    numbers[0x10138E40] = 0x1E00;
+    numbers[0x10138E20] = 0x2A00;
     put(0x1D14, slow);
     memory[controller + 0x8D] = 1;
     word(controller + 0x14, ragdoll);
@@ -481,7 +489,7 @@ int main(int argc, char** argv) {
         motorstorm_vehicle_phase3(&ctx);
         std::printf("pause %.4f\nphases %u\n", get(vehicle + 0x1384), phases % 2);
     } else if (mode == "ai") {
-        slow = argc > 3 ? 0.25 : 1.0;
+        slow = argc > 3 && !std::strcmp(argv[3], "slow") ? 0.25 : 1.0;
         rider();
         put(target + 0x70, 1.0);
         put(target + 0x74, 0.0);
@@ -522,6 +530,28 @@ int main(int argc, char** argv) {
             motorstorm_ai_race_update(&ctx);
         }
         std::printf("pause %u %d\n", ai_runs[1] - before, ai_seconds < 0.08);
+        // Both halves throw, the second one with a press of the frame before: T1 and the byte are those of the game again.
+        if (argc > 3 && !std::strcmp(argv[3], "throws")) {
+            int thrown = 0;
+            bool clean = true;
+            const auto half = [&](void (*run)(ppu_context*)) {
+                ppu_context ctx{};
+                ctx.gpr[3] = target;
+                try { run(&ctx); } catch (int) { ++thrown; }
+                clean = clean && std::fabs(seconds_of(t1()) - static_cast<double>(main_step) * 1e-6) < 1e-7;
+            };
+            main_step = 5714; // 175 frames per second: this frame rests, and the press waits
+            half(motorstorm_ai_race_pre_update);
+            memory[select()] = 1;
+            half(motorstorm_ai_race_update);
+            memory[select()] = 0;
+            main_step = 33333;
+            ai_throws = true;
+            const unsigned seen = ai_presses;
+            half(motorstorm_ai_race_pre_update);
+            half(motorstorm_ai_race_update);
+            std::printf("throw %d %d %u %d\n", thrown, clean, ai_presses - seen, memory[select()]);
+        }
     } else if (mode == "camera") {
         slow = argc > 3 ? 0.25 : 1.0;
         rider();
@@ -595,30 +625,6 @@ int main(int argc, char** argv) {
         motorstorm_fixed_camera(&ctx);
         std::printf("other %.4f\n", number(0x10139A00));
     } else if (mode == "path") {
-        // Two cameras on a path: the update adds 1 per call. 10 s of the console are 300
-        // places. The first gets the even step of the race, the second the time only.
-        camera_path::Clock clock;
-        float place = 5, look = 40;
-        double time = 100, largest = 0;
-        clock.place(0x1500, place, 1.0, time);
-        clock.place(0x1530, look, 0.0, time);
-        for (unsigned i = 0; time < 110.0 - 1e-9; ++i) {
-            const double step = std::min(frame(rate, i), 110.0 - time);
-            time += step;
-            const float before = place;
-            place = clock.place(0x1500, place + 1, 30.0 * step, time);
-            look = clock.place(0x1530, look + 1, 0.0, time);
-            largest = std::max(largest, static_cast<double>(place) - before);
-        }
-        std::printf("way %.3f %.3f\nlargest %.3f\n", place - 5, look - 40, largest);
-        // A stall of 3 s, a clock that stands still, another path, a camera at rest.
-        const float stall = clock.place(0x1500, place + 1, 0.0, time + 3);
-        std::printf("stall %.3f\n", stall - place);
-        std::printf("still %.3f\n", clock.place(0x1500, stall + 1, 0.0, time + 3) - stall);
-        std::printf("even %.3f\n", clock.place(0x1500, stall + 1, 0.25, time + 9) - stall);
-        std::printf("jump %.3f\n", clock.place(0x1500, 7, 0.25, time + 9.001));
-        std::printf("rest %.3f\n", clock.place(0x1500, 7, 0.25, time + 9.002));
-        std::printf("other %.3f\n", clock.place(0x1600, 8, 0.25, time + 9.003));
         // The hook: a camera on a path, and one that is not (mode 1). The frame has
         // 8 ms of T1: 0.24 of a place.
         rider();
@@ -642,6 +648,9 @@ int main(int argc, char** argv) {
         for (unsigned i = 0; i < 4; ++i) put(shake + 0x34 + 4 * i, 0.5 + i);
         put(shake + 0x48, 100.0);
         put(shake + 0x4C, 60.0);
+        // g_impactDamping and g_groggynessDecay, which camera_shake.cpp reads.
+        for (const auto& [address, value] : std::map<std::uint32_t, float>{{0x10062060, 0.85f}, {0x1006205C, 0.8f}})
+            std::memcpy(&numbers[address], &value, sizeof(value));
         double time = 0;
         for (unsigned i = 0; time < 0.4; ++i) {
             // The steps of T1 are whole microseconds. The last one ends at 0.4 s.

@@ -30,6 +30,8 @@
 
 /* The lifter's generated header, which declares ppu_context and the function
  * table. It comes first: everything below is written against that struct. */
+#include "pc_options.h"
+#include "wreckreation.h"
 #include "ppu_recomp.h"
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
@@ -43,6 +45,7 @@
 #include "motorstorm/job_capture_control.h"
 #endif
 #include "pgo_profile_flush.h"  /* a --pgo-generate build writes its raw profile (#386) */
+#include "log_thread.h"               /* LOG_THREAD=1: a thread writes the log */
 #include "motorstorm/no_dialogs.h"   /* a diagnostic build writes its reports to stderr, not to a dialog */
 #if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)
 #include "motorstorm/deformation_depth_observer.h"
@@ -136,9 +139,11 @@ void ps3_sampler_start(void);
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
+extern "C" int  rsx_d3d12_frame_place(unsigned fps);   /* GCM_FLIP_LIMIT_RESERVE: 1 a place is free, 0 none, -1 no reserve */
 #  define rsx_backend_init    rsx_d3d12_backend_init
 #  define rsx_backend_present rsx_d3d12_backend_present
 #  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
+#  define rsx_backend_place   rsx_d3d12_frame_place
 #  define RSX_BACKEND_NAME    "D3D12"
 #elif defined(__APPLE__)
 extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title);
@@ -147,6 +152,7 @@ extern "C" int  rsx_metal_backend_pump_messages(void);
 #  define rsx_backend_init    rsx_metal_backend_init
 #  define rsx_backend_present rsx_metal_backend_present
 #  define rsx_backend_pump    rsx_metal_backend_pump_messages
+#  define rsx_backend_place(fps) (-1)
 #  define RSX_BACKEND_NAME    "Metal"
 #else
 extern "C" int  rsx_null_backend_init(uint32_t w, uint32_t h, const char* title);
@@ -155,6 +161,7 @@ extern "C" int  rsx_null_backend_pump_messages(void);
 #  define rsx_backend_init    rsx_null_backend_init
 #  define rsx_backend_present rsx_null_backend_present
 #  define rsx_backend_pump    rsx_null_backend_pump_messages
+#  define rsx_backend_place(fps) (-1)
 #  define RSX_BACKEND_NAME    "null (headless software)"
 #endif
 
@@ -221,6 +228,7 @@ static void present_guest_frame(void)
 static unsigned long long s_flip_limit_present_ns;   /* start of the previous present */
 static unsigned s_flip_limit_presents;               /* guest frames presented */
 static unsigned s_flip_limit_holds;                  /* held flips; the first prints the run log line */
+static int s_flip_limit_reserve;                     /* the backend shows the frames at the limit: no deadline here */
 
 /* Frame clock time in ns, from its first read. Frame clock thread only. */
 static unsigned long long frame_clock_ns(void)
@@ -256,11 +264,16 @@ static unsigned long long flip_limit_period_ns(unsigned fps)
     return fps ? 1000000000ull / fps : 0;
 }
 
-/* 1 while a pending flip has to wait for the end of its period. */
+/* 1 while a pending flip has to wait: for the end of its period or, with
+ * GCM_FLIP_LIMIT_RESERVE, for a place among the finished frames. The screen
+ * then shows them at the limit, and the title may be that far ahead. */
 static int flip_limit_holds(unsigned fps)
 {
     const unsigned long long period = flip_limit_period_ns(fps);
     if (!period || !s_flip_limit_presents || !cellGcm_peek_flip_pending_synced()) return 0;
+    const int place = rsx_backend_place(fps);
+    s_flip_limit_reserve = place >= 0;
+    if (place >= 0) return !place;
     const unsigned long long now = frame_clock_ns();
     if (now - s_flip_limit_present_ns >= period) return 0;
     if (!s_flip_limit_holds++)
@@ -275,7 +288,7 @@ static int flip_limit_holds(unsigned fps)
 static unsigned flip_limit_slice_100ns(unsigned fps, unsigned slice_100ns)
 {
     const unsigned long long period = flip_limit_period_ns(fps);
-    if (!period || !s_flip_limit_presents) return slice_100ns;
+    if (!period || !s_flip_limit_presents || s_flip_limit_reserve) return slice_100ns;
     const unsigned long long now = frame_clock_ns();
     const unsigned long long end = s_flip_limit_present_ns + period;
     if (now >= end) return slice_100ns;
@@ -356,6 +369,7 @@ static void close_exit_tick(int closed, unsigned long long now_ms)
     pgo_profile_flush();
     fflush(stderr);
     fflush(stdout);
+    motorstorm::log_thread_stop();
 #ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), 0);
 #else
@@ -372,8 +386,9 @@ static DWORD WINAPI frame_clock(LPVOID)
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
 
-    /* GCM_FLIP_LIMIT_FPS, read once: 0 keeps the loop as it is. */
-    const unsigned flip_limit_fps = cellGcm_flip_limit_fps();
+    /* GCM_FLIP_LIMIT_FPS: 0 keeps the loop as it is. The PC OPTIONS menu can
+     * change the limit, so each pass reads it again (one load). */
+    unsigned flip_limit_fps = cellGcm_flip_limit_fps();
     const int window_opened = rsx_ok;   /* a run that never had a window does not end by itself */
 
 #ifdef _WIN32
@@ -410,6 +425,7 @@ static DWORD WINAPI frame_clock(LPVOID)
          * high-resolution timer). GCM_FLIP_LIMIT_FPS ends a slice earlier,
          * at the end of the period, and the take follows there. Each slice
          * ticks the beats and drains. */
+        flip_limit_fps = cellGcm_flip_limit_fps();
         const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);
         int woke = 0;
         if (cellGcm_fifo_ready()) {
@@ -459,6 +475,7 @@ static DWORD WINAPI frame_clock(LPVOID)
      * 17 ms whole-ms beats ~= 58.8 Hz (the smoke titles do not pace on it). */
     ULONGLONG next_tick = GetTickCount64();
     for (;;) {
+        flip_limit_fps = cellGcm_flip_limit_fps();
         Sleep((flip_limit_slice_100ns(flip_limit_fps, 20000) + 9999) / 10000);   /* 2 ms; GCM_FLIP_LIMIT_FPS ends it at the end of the period */
         ULONGLONG now = GetTickCount64();
         while ((long long)(now - next_tick) >= 0) {
@@ -547,11 +564,23 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
     ppu_guest_call(opd, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
+/* Switches of the runtime whose default is wrong for this title. scripts/run.py sets them for its
+ * runs; a shortcut starts the program without it. A value that is set stays.
+ * SCREEN_AS_TEX: by default the renderer replaces each texture of the size of the display by a copy
+ * of the last picture. MotorStorm plays its intro and the background of its menus as textures of
+ * 1280x720, so they showed that copy with wrong colours instead of the video. */
+static void title_defaults(void)
+{
+    if (!getenv("SCREEN_AS_TEX")) _putenv("SCREEN_AS_TEX=0");
+}
+
 int main(int argc, char** argv)
 {
     /* First: no modal dialog from the debug CRT or from WER. A dialog stops
      * the thread until a person clicks it, and an owned run has nobody there. */
     motorstorm::no_dialogs();
+    pc_options::load();   /* before anything reads the switches that the player can choose */
+    wreckreation::load();
     if (argc < 2) {
         printf("usage: %s <PPU ELF>\n", argv[0]);
         return 2;
@@ -565,6 +594,7 @@ int main(int argc, char** argv)
     timeBeginPeriod(1);
     setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
 #endif
+    motorstorm::log_thread_start();
 
     printf("=== ps3recomp game runner ===\n");
 
@@ -602,6 +632,7 @@ int main(int argc, char** argv)
      * with out-params untouched. Sockets that cannot reach PSN fail with
      * honest host errors, which is the offline behavior the game expects. */
     _putenv("PS3_NET_ONLINE=1");
+    title_defaults();
 
     ppu_recomp_register();   /* lifted function table -> address map */
 #if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)

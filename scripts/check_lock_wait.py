@@ -3,7 +3,7 @@
 Issue 333. A host thread that waits for the SPU lock-line lock, for a cellSync
 mutex ticket, or (as an SPU task) for a change of one guest line parks after its
 spin budget instead of spinning and yielding. This check compiles the production
-vendor/ps3recomp/runtime/spu/spu/spu_coherency.c and
+vendor/ps3recomp/runtime/spu/spu_coherency.c and
 vendor/ps3recomp/libs/sync/cellSync.c with an embedded game-free fixture and proves:
 
 - a parked waiter uses no CPU while the lock is held (thread CPU time);
@@ -16,7 +16,8 @@ vendor/ps3recomp/libs/sync/cellSync.c with an embedded game-free fixture and pro
   time out and the waiter then re-reads its word);
 - with SPU_LOCKLINE_WAIT=0 and SPU_GETLLAR_WAIT=0 the old spin path is taken
   (yields are counted, no park happens) and every wait still ends;
-- seven source mutants fail.
+- each wait reports its first park once when on and never when off;
+- seven wait mutants and one missing park report fail.
 
 Hosts without WaitOnAddress keep the spins: there the check stops after the
 standalone compiles. --source-root DIR reads each production file below DIR when
@@ -87,7 +88,7 @@ MUTANTS = (
      'the unlock does not wake the parked waiter'),
     ('lock-waiter-uncounted', COH_SRC,
      '                _InterlockedIncrement(&g_lockline_ctl[0]);\n', '', 1,
-     'the waiter does not count itself, so the unlock does not wake'),
+     'the waiter skips the increment but still decrements the count'),
     ('lock-observe-at-wait', COH_SRC,
      '                if (!WaitOnAddress((volatile VOID*)&g_lockline, &observed, sizeof(observed), SPU_COH_LOCK_WAIT_MS))',
      '                observed = g_lockline;\n'
@@ -99,8 +100,8 @@ MUTANTS = (
      'void spu_coh_notify_write(uint32_t ea)\n{\n', 1,
      'an SPU release of the mutex line does not wake the PPU waiter'),
     ('ticket-no-recheck', SYNC_SRC,
-     '    if ((uint16_t)(g >> 16) != ticket)\n',
-     '    if (1)\n', 1,
+     '    if ((uint16_t)(g >> 16) != ticket) {\n',
+     '    if (1) {\n', 1,
      'the ticket wait parks without a re-read of the word'),
     ('sync-cas-no-wake', SYNC_SRC,
      '    if (ok) spu_coh_wake_word(ea);   /* a PPU thread parked on this mutex */\n', '', 1,
@@ -415,6 +416,9 @@ static void test_lock_release_before_wait(void)
     g_hook_point = SPU_COH_HOOK_LOCK_BEFORE_WAIT;
     HANDLE t = start_waiter(&w, KIND_LOCK, NULL, waiter_main);
     CHECK(WaitForSingleObject(g_hook_at, 10000) == WAIT_OBJECT_0);
+    /* A missing increment can leave a negative count after a wait.
+     * The unlock still wakes on a nonzero count. Check the count directly. */
+    CHECK(g_lockline_ctl[0] == 1);
     spu_lockline_unlock();            /* its wake reaches nobody: the waiter is not in its wait */
     spu_lockline_lock();              /* the lock is taken again: the waiter parks on a held lock */
     SetEvent(g_hook_go);
@@ -425,6 +429,7 @@ static void test_lock_release_before_wait(void)
     reset_hooks();
     spu_coh_wait_stat s1 = stat_now();
     double lat = w.got - t_unlock;
+    CHECK(g_lockline_ctl[0] == 0);
     printf("  release and re-lock before the wait: acquire %.2f ms after the second unlock\n", lat);
     CHECK(lat <= WAKE_MS);
     CHECK(s1.lock_timeouts == s0.lock_timeouts);
@@ -658,6 +663,11 @@ VARIANTS = (
 )
 
 
+def first_parks(stderr):
+    prefix = '[LOCKWAIT] first park: '
+    return sorted(line[len(prefix):] for line in stderr.splitlines() if line.startswith(prefix))
+
+
 def source_root():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--source-root', help='read each production file below this directory when it exists there')
@@ -796,6 +806,8 @@ def build_and_run(cc, env, out, label, paths, coh_text, sync_text, hooks, run_en
     if built.returncode != 0:
         raise SystemExit(f'Build failed for {label}:\n{built.stdout}\n{built.stderr}')
     child_env = dict(os.environ)
+    for switch in OFF_ENV:
+        child_env.pop(switch, None)
     child_env.update(run_env)
     ran = subprocess.run([str(exe)], cwd=folder, env=child_env, capture_output=True, text=True, timeout=120)
     (folder / 'run.log').write_text(ran.stdout + ran.stderr, encoding='utf-8')
@@ -842,6 +854,10 @@ def main():
         rc, stdout, stderr = build_and_run(cc, env, out, label, paths, coh_base, sync_base, hooks, run_env)
         stdout, stderr = stdout or '', stderr or ''
         passed = rc == 0 and stdout.strip().splitlines()[-1:] == ['PASS']
+        parks = first_parks(stderr)
+        expected = ['getllar', 'lockline', 'mutex'] if label.startswith('on-') else []
+        print(f'first parks/{label}: {parks}, expected {expected}')
+        passed &= parks == expected
         report['variants'][label] = {'returncode': rc, 'passed': passed, 'output': (stdout + stderr).strip()}
         print(f'variant/{label}: {"PASS" if passed else "FAIL"}')
         for line in stdout.splitlines():
@@ -862,10 +878,22 @@ def main():
             sync_text = apply_mutant(sync_base, old, new, count, name)
         rc, stdout, stderr = build_and_run(cc, env, out, 'mutant-' + name, paths, coh_text, sync_text, True, {})
         # A mutant is dead when a named assertion fails. A crash alone is not a kill.
-        first_fail = next((ln for ln in stderr.splitlines() if ln.startswith('FAIL:')), '')
+        # A timeout under contention does not prove that the waiter count is wrong.
+        required = 'g_lockline_ctl[0] == 1' if name == 'lock-waiter-uncounted' else ''
+        first_fail = next((ln for ln in stderr.splitlines() if ln.startswith('FAIL:') and required in ln), '')
         killed = rc != 0 and first_fail != ''
         report['mutants'][name] = {'killed': killed, 'why': why, 'returncode': rc, 'first_fail': first_fail}
         print(f'mutant/{name}: {"KILLED" if killed else "SURVIVED"} ({why}; {first_fail})')
+        ok &= killed
+
+    name = 'ticket-park-uncounted'
+    if only is None or 'mutant-' + name in only:
+        sync_text = apply_mutant(sync_base, '        spu_coh_wait_word_park();\n', '', 1, name)
+        rc, stdout, stderr = build_and_run(cc, env, out, 'mutant-' + name, paths, coh_base, sync_text, True, {})
+        parks = first_parks(stderr)
+        killed = rc == 0 and stdout.strip().endswith('PASS') and parks == ['getllar', 'lockline']
+        report['mutants'][name] = {'killed': killed, 'returncode': rc, 'first_parks': parks}
+        print(f'mutant/{name}:', 'KILLED' if killed else 'SURVIVED', f'(fixture rc={rc}, first parks={parks})')
         ok &= killed
 
     (out / 'result.json').write_text(json.dumps(report, indent=2), encoding='utf-8')

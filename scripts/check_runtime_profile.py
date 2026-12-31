@@ -100,6 +100,295 @@ class ExecutionProfileTests(unittest.TestCase):
             self.assertEqual(launch[key], final[key])
         return launch, self.calls[0][1]['env']
 
+    @staticmethod
+    def camera_bindings(*contracts):
+        return [dict(symbol=c.symbol, reference_body_sha256=c.body_sha256) for c in contracts]
+
+    def test_rider_lean_requires_verified_steer_weights(self):
+        from native_game_binding import STEER_WEIGHTS, VEHICLE_CAMERA
+        weights, vehicle = self.camera_bindings(STEER_WEIGHTS, VEHICLE_CAMERA)
+        option = ('--rider-lean-time', '1')
+        required = '--rider-lean-time 1 requires'
+        self.record.update(frame_time=True)
+        self.save_record()
+        self.rejected(required, *option)
+        wrong_body = dict(weights, reference_body_sha256=vehicle['reference_body_sha256'])
+        wrong_symbol = dict(weights, symbol=vehicle['symbol'])
+        for entries in (None, [], [None], [wrong_body], [wrong_symbol], [wrong_body, wrong_symbol]):
+            with self.subTest(entries=entries):
+                self.record.update(native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(required, *option)
+        for frame_time in (False, '0'):
+            self.record.update(frame_time=frame_time, native_world_binding={'bindings': [weights]})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_RIDER_LEAN_TIME'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+            self.assertNotIn('MS_CAMERA_PATH_TIME', settings)
+
+    def test_rider_lean_and_camera_follow_require_all_three_hooks(self):
+        from native_game_binding import STEER_WEIGHTS, VEHICLE_CAMERA, FIXED_CAMERA
+        weights, vehicle, fixed = self.camera_bindings(STEER_WEIGHTS, VEHICLE_CAMERA, FIXED_CAMERA)
+        options = ('--rider-lean-time', '1', '--camera-follow-time', '1')
+        for entries, missing in (([vehicle, fixed], 'rider-lean'), ([weights, vehicle], 'camera-follow'),
+                                 ([weights, fixed], 'camera-follow')):
+            with self.subTest(entries=entries):
+                self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(f'--{missing}-time 1 requires', *options)
+        self.record.update(native_world_binding={'bindings': [weights, vehicle, fixed]})
+        self.save_record()
+        self.rejected('--camera-path-time 1 requires', *options, '--camera-path-time', '1')
+        launch, env = self.launch(*options)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_RIDER_LEAN_TIME'], '1')
+            self.assertEqual(settings['MS_CAMERA_FOLLOW_TIME'], '1')
+
+    def test_rider_lean_rejects_stale_executable(self):
+        self.exe.write_bytes(b'changed executable')
+        self.rejected('executable does not match', '--rider-lean-time', '1')
+
+    def test_rider_lean_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_RIDER_LEAN_TIME': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_RIDER_LEAN_TIME', settings)
+
+    def test_rider_lean_off_needs_no_hooks(self):
+        with patch.dict(os.environ, {'MS_RIDER_LEAN_TIME': '1'}):
+            launch, env = self.launch('--rider-lean-time', '0')
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_RIDER_LEAN_TIME', settings)
+
+    def test_camera_path_requires_verified_location(self):
+        from native_game_binding import CAMERA_LOCATION, VEHICLE_CAMERA
+        location, vehicle = self.camera_bindings(CAMERA_LOCATION, VEHICLE_CAMERA)
+        option = ('--camera-path-time', '1')
+        required = '--camera-path-time 1 requires'
+        self.record.update(frame_time=True)
+        self.save_record()
+        self.rejected(required, *option)
+        wrong_body = dict(location, reference_body_sha256=vehicle['reference_body_sha256'])
+        wrong_symbol = dict(location, symbol=vehicle['symbol'])
+        for entries in (None, [], [None], [wrong_body], [wrong_symbol], [wrong_body, wrong_symbol]):
+            with self.subTest(entries=entries):
+                self.record.update(native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(required, *option)
+        self.record.update(frame_time=False, native_world_binding={'bindings': [location]})
+        self.save_record()
+        self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_PATH_TIME'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+
+    def test_camera_path_and_follow_require_all_three_hooks(self):
+        from native_game_binding import CAMERA_LOCATION, VEHICLE_CAMERA, FIXED_CAMERA
+        location, vehicle, fixed = self.camera_bindings(CAMERA_LOCATION, VEHICLE_CAMERA, FIXED_CAMERA)
+        options = ('--camera-path-time', '1', '--camera-follow-time', '1')
+        for entries, missing in (([vehicle, fixed], 'path'), ([location, vehicle], 'follow'),
+                                 ([location, fixed], 'follow')):
+            with self.subTest(entries=entries):
+                self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(f'--camera-{missing}-time 1 requires', *options)
+        self.record.update(native_world_binding={'bindings': [location, vehicle, fixed]})
+        self.save_record()
+        launch, env = self.launch(*options)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_PATH_TIME'], '1')
+            self.assertEqual(settings['MS_CAMERA_FOLLOW_TIME'], '1')
+
+    def test_camera_shake_requires_verified_hook(self):
+        from native_game_binding import CAMERA_SHAKE
+        shake, = self.camera_bindings(CAMERA_SHAKE)
+        option = ('--camera-shake-time', '1')
+        required = '--camera-shake-time 1 requires'
+        self.record.update(frame_time=True)
+        self.save_record()
+        self.rejected(required, *option)
+        wrong_body = dict(shake, reference_body_sha256='0' * 64)
+        wrong_symbol = dict(shake, symbol='other')
+        for entries in (None, [], [None], [wrong_body], [wrong_symbol], [wrong_body, wrong_symbol]):
+            with self.subTest(entries=entries):
+                self.record.update(native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(required, *option)
+        for frame_time in (False, '0'):
+            self.record.update(frame_time=frame_time, native_world_binding={'bindings': [shake]})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_SHAKE_TIME'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+            self.assertNotIn('MS_CAMERA_PATH_TIME', settings)
+
+    def test_camera_shake_and_follow_require_all_three_hooks(self):
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_SHAKE
+        vehicle, fixed, shake = self.camera_bindings(VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_SHAKE)
+        options = ('--camera-follow-time', '1', '--camera-shake-time', '1')
+        for entries, missing in (([vehicle, fixed], 'shake'), ([vehicle, shake], 'follow'),
+                                 ([fixed, shake], 'follow')):
+            with self.subTest(entries=entries):
+                self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(f'--camera-{missing}-time 1 requires', *options)
+        self.record.update(native_world_binding={'bindings': [vehicle, fixed, shake]})
+        self.save_record()
+        self.rejected('--camera-path-time 1 requires', *options, '--camera-path-time', '1')
+        launch, env = self.launch(*options)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_FOLLOW_TIME'], '1')
+            self.assertEqual(settings['MS_CAMERA_SHAKE_TIME'], '1')
+
+    def test_camera_shake_rejects_stale_executable(self):
+        self.exe.write_bytes(b'changed executable')
+        self.rejected('executable does not match', '--camera-shake-time', '1')
+
+    def test_camera_shake_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_CAMERA_SHAKE_TIME': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_SHAKE_TIME', settings)
+
+    def test_camera_shake_off_needs_no_hooks(self):
+        with patch.dict(os.environ, {'MS_CAMERA_SHAKE_TIME': '1'}):
+            launch, env = self.launch('--camera-shake-time', '0')
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_SHAKE_TIME', settings)
+
+    def test_camera_follow_requires_both_verified_hooks(self):
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
+        vehicle, fixed = self.camera_bindings(VEHICLE_CAMERA, FIXED_CAMERA)
+        option = ('--camera-follow-time', '1')
+        required = '--camera-follow-time 1 requires'
+        self.rejected(required, *option)
+        for entries in ([vehicle], [fixed], [vehicle, dict(fixed, reference_body_sha256='0' * 64)]):
+            self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(frame_time=False, native_world_binding={'bindings': [vehicle, fixed]})
+        self.save_record()
+        self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        self.assertEqual(env['MS_CAMERA_FOLLOW_TIME'], '1')
+        self.assertEqual(launch['environment']['MS_CAMERA_FOLLOW_TIME'], '1')
+
+    def test_camera_log_requires_both_verified_hooks(self):
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
+        vehicle, fixed = self.camera_bindings(VEHICLE_CAMERA, FIXED_CAMERA)
+        option, required = ('--camera-log', '1'), '--camera-log 1 requires'
+        self.rejected(required, *option)
+        for entries in ([vehicle], [fixed]):
+            self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(native_world_binding={'bindings': [vehicle, fixed]})
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_CAMERA_LOG'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+
+    def test_log_thread(self):
+        with patch.dict(os.environ, {'LOG_THREAD': '0'}):
+            launch, env = self.launch('--log-thread', '1')
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['LOG_THREAD'], '1')
+
+    def test_log_thread_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'LOG_THREAD': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('LOG_THREAD', settings)
+
+    def test_camera_log_off_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_CAMERA_LOG': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_LOG', settings)
+
+    def test_camera_switches_reject_stale_executable(self):
+        self.exe.write_bytes(b'changed executable')
+        self.rejected('executable does not match', '--camera-log', '1')
+        self.rejected('executable does not match', '--camera-follow-time', '1')
+        self.rejected('executable does not match', '--camera-path-time', '1')
+
+    def test_camera_defaults_clear_inherited_settings(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1', 'MS_CAMERA_PATH_TIME': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+            self.assertNotIn('MS_CAMERA_PATH_TIME', settings)
+
+    def test_camera_switches_off_need_no_hooks(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1', 'MS_CAMERA_PATH_TIME': '1'}):
+            launch, env = self.launch('--camera-follow-time', '0', '--camera-path-time', '0')
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+            self.assertNotIn('MS_CAMERA_PATH_TIME', settings)
+
+    def test_ai_steer_time_requires_all_three_verified_hooks(self):
+        from native_game_binding import AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE
+        bindings = self.camera_bindings(AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE)
+        option = ('--ai-steer-time', '1')
+        required = '--ai-steer-time 1 requires'
+        self.record.update(frame_time=True)
+        self.save_record()
+        self.rejected(required, *option)
+        for entries in (None, [], [None]):
+            with self.subTest(entries=entries):
+                self.record.update(native_world_binding={'bindings': entries})
+                self.save_record()
+                self.rejected(required, *option)
+        for index, entry in enumerate(bindings):
+            others = bindings[:index] + bindings[index + 1:]
+            wrong_body = dict(entry, reference_body_sha256=others[0]['reference_body_sha256'])
+            wrong_symbol = dict(entry, symbol=others[0]['symbol'])
+            for extra in ([], [wrong_body], [wrong_symbol], [wrong_body, wrong_symbol]):
+                with self.subTest(missing=entry['symbol'], extra=extra):
+                    self.record.update(native_world_binding={'bindings': others + extra})
+                    self.save_record()
+                    self.rejected(required, *option)
+        self.record.update(frame_time=False, native_world_binding={'bindings': bindings})
+        self.save_record()
+        self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_AI_STEER_TIME'], '1')
+            self.assertNotIn('MS_CAMERA_FOLLOW_TIME', settings)
+
+    def test_ai_steer_time_rejects_stale_executable(self):
+        self.exe.write_bytes(b'changed executable')
+        self.rejected('executable does not match', '--ai-steer-time', '1')
+
+    def test_ai_steer_time_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_AI_STEER_TIME': '1'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_AI_STEER_TIME', settings)
+
+    def test_ai_steer_time_off_needs_no_hooks(self):
+        with patch.dict(os.environ, {'MS_AI_STEER_TIME': '1'}):
+            launch, env = self.launch('--ai-steer-time', '0')
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_AI_STEER_TIME', settings)
+
     def test_wait_profile_default_clears_inherited_selectors(self):
         with patch.dict(os.environ, {'MS_NATIVE_JOB_WAIT_PROFILE': '1',
                                      'MS_NATIVE_JOB_WAIT': '0'}):
@@ -702,7 +991,7 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_submit_draws_rejects_tiny_cap(self):
         self.rejected('Submit draw cap must be 0', '--submit-draws', '15')
 
-    WATCH_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'PS3RECOMP_VM_WRITE_WATCH_STRICT', 'RSX_TEX_WATCH', 'RSX_TEX_WATCH_VERIFY')
+    WATCH_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'PS3RECOMP_VM_WRITE_WATCH_STRICT', 'PS3RECOMP_VM_WATCH_COMPARE', 'RSX_TEX_WATCH', 'RSX_TEX_WATCH_VERIFY')
 
     def check_texture_watch(self, options, expected):
         with patch.dict(os.environ, {k: 'inherited' for k in self.WATCH_KEYS}):
@@ -723,10 +1012,14 @@ class ExecutionProfileTests(unittest.TestCase):
                                  {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_TEX_WATCH': '1',
                                   'RSX_TEX_WATCH_VERIFY': '1', 'PS3RECOMP_VM_WRITE_WATCH_STRICT': '1'})
 
+    def test_texture_watch_compare_is_recorded(self):
+        self.check_texture_watch(('--texture-retention', '1', '--texture-watch', '1', '--watch-compare', '8'),
+                                 {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_TEX_WATCH': '1', 'PS3RECOMP_VM_WATCH_COMPARE': '8'})
+
     def test_texture_watch_requires_retention(self):
         self.rejected('Texture watch needs --texture-retention 1', '--texture-watch', '1')
 
-    VC_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'RSX_VC_CACHE', 'RSX_VC_CACHE_VERIFY', 'RSX_VC_CACHE_MB')
+    VC_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'PS3RECOMP_VM_WATCH_COMPARE', 'RSX_VC_CACHE', 'RSX_VC_CACHE_VERIFY', 'RSX_VC_CACHE_MB')
 
     def check_vertex_cache(self, options, expected):
         with patch.dict(os.environ, {k: 'inherited' for k in self.VC_KEYS}):
@@ -744,6 +1037,13 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_vertex_cache_verify(self):
         self.check_vertex_cache(('--vertex-cache', 'verify'),
                                 {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_VC_CACHE': '1', 'RSX_VC_CACHE_VERIFY': '1'})
+
+    def test_vertex_cache_compare_is_recorded(self):
+        self.check_vertex_cache(('--vertex-cache', '1', '--watch-compare', '8'),
+                                {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_VC_CACHE': '1', 'PS3RECOMP_VM_WATCH_COMPARE': '8'})
+
+    def test_watch_compare_rejects_a_negative_number(self):
+        self.rejected('--watch-compare must be 0', '--vertex-cache', '1', '--watch-compare', '-1')
 
     def test_pm_native_services_default_clears_inherited_selection(self):
         with patch.dict(os.environ, {'SPU_PM_NATIVE_SVC': '1', 'SPU_PM_SVC_VERIFY': '1'}):
@@ -1271,6 +1571,58 @@ class ExecutionProfileTests(unittest.TestCase):
         with patch('menu_replay.load_profile', return_value=profile), patch.object(launcher, 'require_worktree_private_replay'):
             record, env = self.launch('--menu-replay', str(self.root / 'profile.json'))
         self.assertEqual(env['MS_BOOT_MENU'], '1')
+
+    def test_replay_ticket_requires_each_ticket_page_hook(self):
+        from native_game_binding import REPLAY_TICKET
+        entries = self.camera_bindings(*REPLAY_TICKET)
+        required = '--replay-ticket requires'
+        for present in (None, [], [None], *(entries[:i] + entries[i + 1:] for i in range(len(entries))),
+                        entries[:-1] + [dict(entries[-1], reference_body_sha256='0' * 64)]):
+            with self.subTest(present=present):
+                self.record.update(native_world_binding={'bindings': present})
+                self.save_record()
+                self.rejected(required, '--replay-ticket', '7')
+        self.record.update(native_world_binding={'bindings': entries})
+        self.save_record()
+        with patch.dict(os.environ, {'MS_REPLAY_TICKET': '3'}):
+            launch, env = self.launch('--replay-ticket', '7')
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_REPLAY_TICKET'], '7')
+
+    def test_replay_ticket_range(self):
+        for ticket in ('0', '22', '-1'):
+            with self.subTest(ticket=ticket):
+                self.rejected('Replay ticket must be 1..21', '--replay-ticket', ticket)
+
+    def test_replay_race_is_one_of_the_ticket(self):
+        from native_game_binding import REPLAY_TICKET
+        for arguments in (('--replay-race', '1'), ('--replay-ticket', '2', '--replay-race', '0'), ('--replay-ticket', '2', '--replay-race', '4'),
+                          ('--replay-ticket', '1', '--replay-race', '2'), ('--replay-ticket', '21', '--replay-race', '5')):
+            with self.subTest(arguments=arguments):
+                self.rejected('--replay-race needs --replay-ticket', *arguments)
+        self.record.update(native_world_binding={'bindings': self.camera_bindings(*REPLAY_TICKET)})
+        self.save_record()
+        with patch.dict(os.environ, {'MS_REPLAY_RACE': '1'}):
+            launch, env = self.launch('--replay-ticket', '2', '--replay-race', '3')
+        for settings in (env, launch['environment']):
+            self.assertEqual((settings['MS_REPLAY_TICKET'], settings['MS_REPLAY_RACE']), ('2', '3'))
+
+    def test_replay_ticket_alone_clears_an_inherited_race(self):
+        from native_game_binding import REPLAY_TICKET
+        self.record.update(native_world_binding={'bindings': self.camera_bindings(*REPLAY_TICKET)})
+        self.save_record()
+        with patch.dict(os.environ, {'MS_REPLAY_RACE': '3'}):
+            launch, env = self.launch('--replay-ticket', '2')
+        for settings in (env, launch['environment']):
+            self.assertEqual(settings['MS_REPLAY_TICKET'], '2')
+            self.assertNotIn('MS_REPLAY_RACE', settings)
+
+    def test_replay_ticket_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_REPLAY_TICKET': '7', 'MS_REPLAY_RACE': '2'}):
+            launch, env = self.launch()
+        for settings in (env, launch['environment']):
+            self.assertNotIn('MS_REPLAY_TICKET', settings)
+            self.assertNotIn('MS_REPLAY_RACE', settings)
 
     def test_menu_boot_uses_selected_capability(self):
         self.record['menu_boot'] = True

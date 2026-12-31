@@ -45,13 +45,18 @@ static struct {
 } s_d3d;
 static size_t s_vs_disk_source_bytes;
 static unsigned extent_calls, compiles;
+static u32 vp_hash_ucode(const u8* uc, u32 bytes);
 /* Program extent: through the first instruction whose first byte is 0xEE. */
 static u32 ref_extent(const u8* uc, u32 max)
 { u32 n = 0; while ((n + 1) * 16 <= max) { ++n; if (uc[(n - 1) * 16] == 0xEE) break; } return n; }
 u32 rsx_vp_program_extent_instrs(const u8* uc, u32 max, u32 start)
 { (void)start; ++extent_calls; return ref_extent(uc, max); }
 int rsx_vp_decompile(const u8* uc, u32 n, char* out, u32 size)
-{ (void)uc; (void)n; snprintf(out, size, "float4 main() : SV_Position { return 0; }"); return 1; }
+{ snprintf(out, size, "%u float4 main() : SV_Position { return 0; }", vp_hash_ucode(uc, n)); return 1; }
+/* RSX_VP_CONST_LIST keeps the constants that the program of a slot reads, from its text. Here the text has the number of the program. */
+typedef struct { u32 program; } VPConstUse;
+static VPConstUse s_vp_const_use[VP_VS_CACHE];
+static void vp_const_use_set(VPConstUse* use, const char* hlsl) { use->program = (u32)strtoul(hlsl, NULL, 10); }
 void rsx_vp_set_branch_base(u32 s) { (void)s; }
 static int vp_renderer_text(const u8* uc, u32 n, u32 slot, char* out, u32 size, u32* mask)
 { (void)slot; *mask = 0xFFFFu; return rsx_vp_decompile(uc, n, out, size); }
@@ -110,6 +115,7 @@ static void draw(rsx_state* s)
         return;
     }
     CHECK(r < s_d3d.vp_vs_n && s_d3d.vp_vs[r].hash == expected_hash(s), "stale program");
+    CHECK(s_vp_const_use[r].program == expected_hash(s), "the constants of another program");
     const int fresh = r >= n_before || s_d3d.vp_vs[r].refs == 1;
     CHECK(fresh || s_d3d.vp_vs[r].refs == refs[r] + 1, "reference not taken");
     for (int i = 0; i < VP_VS_CACHE; ++i)
@@ -161,6 +167,8 @@ MUTANTS = [
     ('memo-hit-no-reference', 'rsx_d3d12_backend.c',
      '            s_d3d.vp_vs[m].refs++;\n            s_d3d.vp_vs[m].last_frame', '            s_d3d.vp_vs[m].last_frame',
      'reference not taken'),
+    ('constants-of-the-slot-before', 'rsx_d3d12_backend.c',
+     '    vp_const_use_set(&s_vp_const_use[slot], hlsl);\n', '', 'the constants of another program'),
     ('no-memo', 'rsx_d3d12_backend.c',
      'const int use_memo = !pick && st->vp_ucode_epoch != 0;', 'const int use_memo = 0;', 'memo unused'),
 ]
@@ -245,7 +253,7 @@ def main():
             changed[file] = changed[file].replace(before, after)
             build_run(name, compose(changed['rsx_d3d12_backend.c'], changed['rsx_commands.c']), why)
         result['passed'] = True
-        print('PASS: production vp_get_vs memo follows microcode, start, copies, resets and eviction; 5 mutants caught')
+        print(f'PASS: production vp_get_vs memo follows microcode, start, copies, resets and eviction; {len(MUTANTS)} mutants caught')
     finally:
         (out / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         print('Evidence:', out)

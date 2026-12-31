@@ -2,31 +2,24 @@
 // step per frame of any length: the rider, the steering and the weight shift of
 // a bike. Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
-#include "camera_path.h"
 #include "chosen_step.h"
 #include "step_smooth.h"
 #include <algorithm>
-#include <chrono>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <iterator>
 #include <cstring>
 
 void game_original_rider_apply_ragdoll(ppu_context*);
 void game_original_rider_fall(ppu_context*);
 void game_original_bike_steering(ppu_context*);
 void game_original_weight_shift(ppu_context*);
-void game_original_steer_weights(ppu_context*);
-void game_original_camera_shake(ppu_context*);
 void game_original_vehicle_phase3(ppu_context*);
 void game_original_vehicle_phase7(ppu_context*);
 void game_original_ai_race_update(ppu_context*);
 void game_original_ai_race_pre_update(ppu_context*);
 void game_original_time_seconds(ppu_context*);
-void game_original_vehicle_camera(ppu_context*);
-void game_original_fixed_camera(ppu_context*);
-void game_original_camera_location(ppu_context*);
 
 namespace {
 // MS_RIDER_NEXT_STEP=1: Character::ApplyRagdoll 0x237FC4 takes the step of the
@@ -61,29 +54,10 @@ bool fallTime() {
 //   stick six times faster.
 // - Weightshift::CalculateNewCMPos 0x656C00: pull = 0.8 x pull + 0.2 x force
 //   (0x656C30). 75 ms on the console, 13 ms at 175 frames per second.
+//
+// They change the forces on a bike, so MS_SHORT_STEPS=1 does not turn them on.
 bool filterTime() {
-    static const bool value = step_smooth::readCorrection("MS_BIKE_FILTER_TIME");
-    return value;
-}
-
-// MS_RIDER_LEAN_TIME=1: the rider leans at the speed of the console.
-// Character::UpdateSteerWeights 0x232BDC runs once per frame and moves the two
-// weights of the lean poses by 0.05 (0.065 on a vehicle with a steering wheel
-// or a bar) of the way to the wanted lean, with no time in it. The time constant
-// is 650 ms on the console and 111 ms at 175 frames per second. The body of the
-// rider has to follow the pose: it jolts to the side, and he falls off.
-bool leanTime() {
-    static const bool value = step_smooth::readCorrection("MS_RIDER_LEAN_TIME");
-    return value;
-}
-
-// MS_CAMERA_SHAKE_TIME=1: the shake of the camera keeps its speed.
-// CameraShake::Update 0x1DDF7C runs once per frame and has no time in it. Per
-// call it moves four phases by a fixed angle, takes 0.3 of the distance to the
-// wanted strength and lets the impact and the daze of a crash decay. At 175
-// frames per second the camera shakes six times faster than on the console.
-bool shakeTime() {
-    static const bool value = step_smooth::readCorrection("MS_CAMERA_SHAKE_TIME");
+    static const bool value = step_smooth::readSwitch("MS_BIKE_FILTER_TIME");
     return value;
 }
 
@@ -118,26 +92,6 @@ bool aiTick() {
     return value;
 }
 
-// MS_CAMERA_FOLLOW_TIME=1: the camera of the race follows by the time of the
-// frame. CameraSystem::UpdateFinalChaseCamera 0x20AD84 moves two springs by
-// 1/60 s in each call and has no time input. The vehicle moves by the time of
-// the frame, so with uneven frames the distance to it jumps, and at 120 frames
-// per second the springs run four times too fast. The way in and out after a
-// collision of the camera, the filter of the speed and the way of the camera of
-// a crash (UpdateDeathSpinCamera 0x206580) are per call too.
-bool cameraFollowTime() {
-    static const bool value = step_smooth::readCorrection("MS_CAMERA_FOLLOW_TIME");
-    return value;
-}
-
-// MS_CAMERA_PATH_TIME=1: a camera on a path keeps the speed of the console
-// (camera_path.h). hkCamLocator::GetLocationAndOrientation 0x202404 reads the
-// place right after the update moved it.
-bool cameraPathTime() {
-    static const bool value = step_smooth::readCorrection("MS_CAMERA_PATH_TIME");
-    return value;
-}
-
 // MS_RIDER_FALL_LOG=1: one [fall] line per fall, and one per second with the
 // largest change of the second.
 bool fallLog() {
@@ -146,7 +100,6 @@ bool fallLog() {
 }
 
 constexpr double consoleFrame = 1.0 / 30.0;
-constexpr std::uint32_t pathMode = 2, pathPlaceOffset = 0x20; // hkCamLocator: the mode at +0, the place
 constexpr std::uint32_t steerOffset = 0x14;     // Steering: the filtered steer
 constexpr std::uint32_t pullOffset = 0x30;      // Weightshift: the filtered force
 constexpr std::uint32_t forceOffset = 0x120;    // ChassisState: the mean force
@@ -254,11 +207,8 @@ struct Rider {
     }
 };
 
-// CameraShake: four phases, their steps, the strength, the wanted strength and the daze.
-constexpr std::uint32_t phaseOffset = 0x14, phaseStepOffset = 0x34, strengthOffset = 0x44, impactOffset = 0x48,
-                        dazeOffset = 0x4C;
 // The step of T1 (GlobalVars + 0x50 + 0x10), in microseconds, through the TOC slot of g_pGlobalVars.
-constexpr std::uint32_t globalVarsSlot = 0xE829CC, mainStepOffset = 0x60, realStepOffset = 0xA0, resetPressOffset = 0x1EC;
+constexpr std::uint32_t globalVarsSlot = 0xE829CC, mainStepOffset = 0x60, resetPressOffset = 0x1EC;
 // The time mode of T1 (Timer + 0x18) and its time rate: below 1 in the slow motion of a crash.
 constexpr std::uint32_t mainModeOffset = 0x68, rateOffset = 0x14;
 
@@ -281,29 +231,22 @@ constexpr double havokClamp = 0.050847456;      // HavokUpdate cuts a longer ste
 
 // The frames of the console in the last step of T1. A frame of the console and
 // a game without g_pGlobalVars give 1.
-double consoleFrames(bool orNone = false) {
+double consoleFrames() {
     const std::uint32_t globals = vm_read32(globalVarsSlot) ? vm_read32(vm_read32(globalVarsSlot)) : 0;
-    if (!globals) return orNone ? 0.0 : 1.0;
+    if (!globals) return 1.0;
     const double step = std::clamp(static_cast<double>(vm_read64(globals + mainStepOffset)) * 1e-6, 0.0, havokClamp);
     const double frames = step / consoleFrameNow();
     return std::fabs(frames - 1.0) < 1e-3 ? 1.0 : frames;
 }
 
-// The same by the real-time timer T3 (GlobalVars + 0x90), which also runs in a pause.
-// No frame is longer than one of the console.
-double realFrames() {
-    const std::uint32_t globals = vm_read32(globalVarsSlot) ? vm_read32(vm_read32(globalVarsSlot)) : 0;
-    return globals ? std::min(static_cast<double>(vm_read64(globals + realStepOffset)) * 1e-6 / consoleFrame, 1.0) : 1.0;
-}
-
 // The AI drivers. PreUpdate runs on the thread of the AI or on the main thread,
 // and Update later in the same frame on the main thread. The semaphores of the
-// game order them.
+// game order them, which the compiler does not know: the numbers are atomic.
 struct AiClock {
-    double owed = 0;              // frames of the console since the last run
-    std::uint64_t elapsedUs = 0;  // T1 of these frames
-    std::uint64_t stepUs = 0;     // the time of this run
-    bool rests = false;           // this frame has no run
+    std::atomic<double> owed{0};              // frames of the console since the last run
+    std::atomic<std::uint64_t> elapsedUs{0};  // T1 of these frames
+    std::atomic<std::uint64_t> stepUs{0};     // the time of this run
+    std::atomic<bool> rests{false};           // this frame has no run
 };
 AiClock aiClock;
 // The time that GetSeconds gives this thread for T1. 0: no AI code runs in it.
@@ -314,94 +257,31 @@ std::uint32_t mainStepAddress() {
     return globals ? globals + mainStepOffset : 0;
 }
 
+// While it lives, T1 gives this thread the time of the run. A throw ends it too.
+class AiTime {
+public:
+    AiTime() { aiStepUs = aiClock.stepUs; }
+    ~AiTime() { aiStepUs = 0; }
+    AiTime(const AiTime&) = delete;
+    AiTime& operator=(const AiTime&) = delete;
+};
+
+// While it lives, the byte of a press of SELECT is 1. 0: no press to give.
+class GivenPress {
+public:
+    explicit GivenPress(std::uint32_t address) : address_(address) { if (address_) vm_write8(address_, 1); }
+    ~GivenPress() { if (address_) vm_write8(address_, 0); }
+    GivenPress(const GivenPress&) = delete;
+    GivenPress& operator=(const GivenPress&) = delete;
+
+private:
+    const std::uint32_t address_;
+};
+
 void runAi(ppu_context* ctx, void (*original)(ppu_context*)) {
-    aiStepUs = aiClock.stepUs;
+    const AiTime time;
     original(ctx);
-    aiStepUs = 0;
 }
-
-// The numbers of the cameras that count per call. The original functions run with
-// the numbers for the time of the frame. Only the cameras read them, but for the
-// 60 (VehicleComponent::CalcImp, on the same thread).
-struct CameraNumber {
-    std::uint32_t address;
-    enum { step, rate, part } kind; // a way, one over a way, a part of the distance
-};
-constexpr CameraNumber cameraNumbers[] = {
-    {0x10007170, CameraNumber::step}, {0x10007174, CameraNumber::step}, // 1/60 s of the springs
-    {0x10007178, CameraNumber::step}, {0x1000717C, CameraNumber::step},
-    {0x10007180, CameraNumber::rate}, {0x10007184, CameraNumber::rate}, // 60: a way in one call to a speed
-    {0x10007188, CameraNumber::rate}, {0x1000718C, CameraNumber::rate},
-    {0x100622D4, CameraNumber::step}, {0x100622D8, CameraNumber::step}, // camCollideSpeedOut, camCollideSpeedIn
-    {0x100622DC, CameraNumber::part}, {0x100622E0, CameraNumber::part}, // deathCamTargetLerp, deathCamPosLerp
-    {0x101398C0, CameraNumber::part}, {0x10139898, CameraNumber::part}, // the speed in g_FinalChaseCamSF, g_BonnetCamSF
-};
-
-// No step is longer than that of the game. The first spring (900 and 80) swings up by
-// itself when a step is longer than 1.33 frames of the console: the camera would fly
-// away below 22 frames per second.
-double cameraFrames() { return cameraFollowTime() ? std::min(consoleFrames(), 1.0) : 1.0; }
-
-void runCamera(ppu_context* ctx, void (*original)(ppu_context*)) {
-    static thread_local bool inside = false;
-    double frames = inside ? 1.0 : cameraFrames();
-    // In a pause T1 has no step, but the camera moves on around the vehicle.
-    if (frames <= 0.0) frames = realFrames();
-    if (frames == 1.0 || frames <= 0.0) {
-        original(ctx);
-        return;
-    }
-    std::uint32_t before[std::size(cameraNumbers)];
-    for (std::size_t i = 0; i < std::size(cameraNumbers); ++i) {
-        const auto& number = cameraNumbers[i];
-        before[i] = vm_read32(number.address);
-        const double value = readFloat(number.address);
-        writeFloat(number.address, static_cast<float>(number.kind == CameraNumber::step   ? value * frames
-                                                      : number.kind == CameraNumber::rate ? value / frames
-                                                                                          : 1.0 - std::pow(1.0 - value, frames)));
-    }
-    inside = true;
-    original(ctx);
-    inside = false;
-    for (std::size_t i = 0; i < std::size(cameraNumbers); ++i) vm_write32(cameraNumbers[i].address, before[i]);
-}
-
-// The view from a bike or an ATV (UpdateFixedCamera): gBikeCamOffset moves the eye.
-// Each call makes it 0.3 x (offset + way of the eye since the last call). At a steady
-// speed that is 0.43 x the way per call: 0.43 m at 30 m/s on the console, and 0.09 m
-// at 150 frames per second.
-constexpr std::uint32_t eyeOffset = 0x10139A00, eyePlace = 0x101399F0, eyePlaceValid = 0x10139A10, eyeMode = 0x10139A14,
-                        eyeDamping = 0x1006225C;
-struct Eye {
-    std::uint32_t offset[3], place[3];
-};
-Eye eyeNow() {
-    Eye eye;
-    for (std::uint32_t i = 0; i < 3; ++i) {
-        eye.offset[i] = vm_read32(eyeOffset + 4 * i);
-        eye.place[i] = vm_read32(eyePlace + 4 * i);
-    }
-    return eye;
-}
-float floatOf(std::uint32_t bits) {
-    float value = 0;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-// After a call that moved the eye: the offset for the time of the frame.
-void followEye(const Eye& before, bool valid) {
-    const double frames = cameraFrames();
-    const Eye after = eyeNow();
-    if (frames == 1.0 || frames <= 0.0 || !std::memcmp(&before, &after, sizeof(after))) return;
-    const double damping = readFloat(eyeDamping), kept = std::pow(damping, frames);
-    for (std::uint32_t i = 0; i < 3; ++i) {
-        const double way = valid ? (static_cast<double>(floatOf(after.place[i])) - floatOf(before.place[i])) / frames : 0.0;
-        writeFloat(eyeOffset + 4 * i, static_cast<float>(kept * floatOf(before.offset[i]) + (1.0 - kept) * damping / (1.0 - damping) * way));
-    }
-}
-
-// Character: the two filtered weights of the lean poses and the kind of its vehicle.
-constexpr std::uint32_t leanOffset = 0x32C, kindOffset = 0x368;
 
 // GameVehicleAction: the vehicle and its body. Vehicle: the vertical velocity of
 // the chassis and the one that goes back to the body.
@@ -547,63 +427,6 @@ void motorstorm_weight_shift(ppu_context* ctx) {
     game_original_weight_shift(ctx);
 }
 
-void motorstorm_steer_weights(ppu_context* ctx) {
-    const double frames = leanTime() ? consoleFrames() : 1.0;
-    if (frames == 1.0) {
-        game_original_steer_weights(ctx);
-        return;
-    }
-    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
-    const double part = vm_read32(self + kindOffset) == 1 ? 0.065 : 0.05;
-    const double kept = std::pow(1.0 - part, frames);
-    const ppu_context entry = *ctx;
-    const double before[2] = {readFloat(self + leanOffset), readFloat(self + leanOffset + 4)};
-    game_original_steer_weights(ctx);
-    // The first call shows the lean that the game wants. The function gives its
-    // result to the animations, so it runs again with the weights that make this
-    // result the wanted one.
-    for (std::uint32_t i = 0; i < 2; ++i) {
-        const double lean = before[i] + (readFloat(self + leanOffset + 4 * i) - before[i]) / part;
-        const double wanted = lean + (before[i] - lean) * kept;
-        writeFloat(self + leanOffset + 4 * i, static_cast<float>((wanted - part * lean) / (1.0 - part)));
-    }
-    *ctx = entry;
-    game_original_steer_weights(ctx);
-}
-
-void motorstorm_camera_shake(ppu_context* ctx) {
-    const auto self = static_cast<std::uint32_t>(ctx->gpr[3]);
-    const double frames = shakeTime() ? consoleFrames() : 1.0;
-    if (frames == 1.0) {
-        game_original_camera_shake(ctx);
-        return;
-    }
-    float phase[4];
-    for (std::uint32_t i = 0; i < 4; ++i) phase[i] = readFloat(self + phaseOffset + 4 * i);
-    const double strength = readFloat(self + strengthOffset), impact = readFloat(self + impactOffset);
-    const double daze = readFloat(self + dazeOffset);
-    // The function takes 0.3 of the way to the impact and then shakes with the
-    // result. It gets the strength that makes this result the wanted one.
-    constexpr double part = 0.7;
-    const double wanted = impact + (strength - impact) * std::pow(part, frames);
-    const auto given = static_cast<float>((wanted - (1.0 - part) * impact) / part);
-    writeFloat(self + strengthOffset, given);
-    game_original_camera_shake(ctx);
-    // A camera without a vehicle returns before it reads the strength.
-    if (readFloat(self + strengthOffset) == given) writeFloat(self + strengthOffset, static_cast<float>(strength));
-    for (std::uint32_t i = 0; i < 4; ++i) {
-        // A camera without a vehicle returns before the phases move.
-        if (readFloat(self + phaseOffset + 4 * i) == phase[i]) continue;
-        const double step = readFloat(self + phaseStepOffset + 4 * i);
-        writeFloat(self + phaseOffset + 4 * i, static_cast<float>(phase[i] + frames * step));
-    }
-    const double impactAfter = readFloat(self + impactOffset), dazeAfter = readFloat(self + dazeOffset);
-    if (impact > 0 && impactAfter > 0)
-        writeFloat(self + impactOffset, static_cast<float>(impact * std::pow(impactAfter / impact, frames)));
-    if (daze > dazeAfter)
-        writeFloat(self + dazeOffset, static_cast<float>(std::max(0.0, daze - frames * (daze - dazeAfter))));
-}
-
 // GameVehicleAction::applyActionPhase3 0x65495C: the start of a half step. It
 // copies the velocity of the body to the vehicle.
 void motorstorm_vehicle_phase3(ppu_context* ctx) {
@@ -649,14 +472,15 @@ void motorstorm_ai_race_pre_update(ppu_context* ctx) {
     }
     const std::uint32_t address = mainStepAddress();
     const std::uint64_t step = address ? vm_read64(address) : 0;
-    aiClock.owed += consoleFrames();
-    aiClock.elapsedUs += step;
+    const double owed = aiClock.owed + consoleFrames();
+    const std::uint64_t elapsed = aiClock.elapsedUs + step;
     // A frame without time (a pause) and a frame of the console run as in the game.
-    aiClock.rests = step && aiClock.owed < 1.0 - 1e-6;
-    if (aiClock.rests) return;
-    aiClock.owed = std::clamp(step ? aiClock.owed - 1.0 : 0.0, 0.0, 1.0);
-    aiClock.stepUs = aiClock.elapsedUs;
-    aiClock.elapsedUs = 0;
+    const bool rests = step && owed < 1.0 - 1e-6;
+    aiClock.rests = rests;
+    aiClock.owed = rests ? owed : std::clamp(step ? owed - 1.0 : 0.0, 0.0, 1.0);
+    aiClock.elapsedUs = rests ? elapsed : 0;
+    if (rests) return;
+    aiClock.stepUs = elapsed;
     runAi(ctx, game_original_ai_race_pre_update);
 }
 
@@ -677,9 +501,8 @@ void motorstorm_ai_race_update(ppu_context* ctx) {
     }
     const bool gives = waits && press && !pressed;
     waits = false;
-    if (gives) vm_write8(press, 1);
+    const GivenPress given(gives ? press : 0);
     runAi(ctx, game_original_ai_race_update);
-    if (gives) vm_write8(press, 0);
 }
 
 // Time::GetSeconds 0x67173C: microseconds to seconds, in the steps of the game.
@@ -689,28 +512,4 @@ void motorstorm_time_seconds(ppu_context* ctx) {
         return;
     }
     game_original_time_seconds(ctx);
-}
-
-// CameraSystem: UpdateCameraVehicle 0x216F1C (the chase cameras and the camera of
-// a crash) and UpdateFixedCamera 0x20E808.
-void motorstorm_vehicle_camera(ppu_context* ctx) { runCamera(ctx, game_original_vehicle_camera); }
-void motorstorm_fixed_camera(ppu_context* ctx) {
-    const Eye before = eyeNow();
-    const bool valid = vm_read8(eyePlaceValid) != 0;
-    const std::uint32_t mode = vm_read32(eyeMode);
-    runCamera(ctx, game_original_fixed_camera);
-    // A look back or to the side changes the mode, and the call starts the offset anew.
-    if (vm_read32(eyeMode) == mode) followEye(before, valid);
-}
-
-void motorstorm_camera_location(ppu_context* ctx) {
-    static camera_path::Clock clock;   // the main thread only
-    const auto locator = static_cast<std::uint32_t>(ctx->gpr[3]);
-    if (cameraPathTime() && locator && vm_read32(locator) == pathMode) {
-        const std::chrono::duration<double> now = std::chrono::steady_clock::now().time_since_epoch();
-        const float before = readFloat(locator + pathPlaceOffset);
-        const float place = clock.place(locator, before, consoleFrames(true), now.count());
-        if (place != before) writeFloat(locator + pathPlaceOffset, place);
-    }
-    game_original_camera_location(ctx);
 }

@@ -472,6 +472,7 @@ typedef struct {
   int st;
   u32 cpu_address, cpu_pitch, cpu_format;
   u64 gpu_generation, cpu_generation;
+  const ID3D12Resource *snap_of;
   ID3D12Resource *cpu_readback;
   u64 gpu_fence;
 } OffRT;
@@ -494,7 +495,9 @@ static const char *fixture_getenv(const char *name) {
 /* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
 #define replay_join() ((void)0)
 #include "rsx_cpu_surface_profile.h"
+#include "rsx_read_sync_memo.h"
 #include "rsx_surface_readback.h"
+#include "rsx_res_scale.h"
 static u64 GetTickCount64(void) {
   static u64 ticks;
   return ++ticks;

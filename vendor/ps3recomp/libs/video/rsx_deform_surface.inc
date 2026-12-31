@@ -659,17 +659,21 @@ typedef struct DeformDrawFirst {
 
 typedef struct {
     double x, y;   /* window position in texels; texel (i, j) has its centre at (i + 0.5, j + 0.5) */
+    float  px, py; /* the same as the vertex stream has it: equal values are one place on each host */
     float  u, v, a;
+    int    placed; /* 1: the position is finite, or not known */
 } DeformVertex;
 
 typedef struct RsxDeformSurface {
-    _Atomic u64 sequence;      /* 0 = empty; odd while the renderer changes the record or paints */
+    _Atomic u64 sequence;      /* 0 = empty; odd while the renderer changes the record or paints.
+                                * Else the number of its last change (s_deform_changes)       */
     u32        offset;         /* RSX offset of level 0                                    */
     u32        guest_address;  /* guest address of texel (0, 0) of level 0                 */
     u32        pitch;          /* guest bytes per row of level 0 and of level 1            */
     u32        width, height;  /* texels per row and rows of level 0                       */
     u32        mip_address;    /* guest address of texel (0, 0) of level 1                 */
     u32        mip_width;      /* texels of row 0 of level 1 that the painter holds        */
+    _Atomic u64 place[2];      /* level 0 and row 0 of level 1 for rsx_deform_sequence: count << 32 | first byte */
     /* Shadow mode only. A reader of the game thread reads ops and mip. */
     u8*        ops[RSX_DEFORM_OP_COUNT]; /* level 0 as each operation paints it; all 0 else */
     u8*        retired[RSX_DEFORM_OP_COUNT + 1]; /* ops and mip of the last binding */
@@ -677,6 +681,8 @@ typedef struct RsxDeformSurface {
     u32*       cols;           /* per row: first painted column, last + 1, since a compare */
     /* Renderer thread only. */
     u32        dirty_y0, dirty_y1;
+    rsx_paint_box boxes[RSX_PAINT_DRAW_BOXES];   /* the texels of the current draw, for its record */
+    u32        box_count;
     u32        painted, skipped;
     u64        texels;
     /* The first destinations of the texels of the current draw. */
@@ -705,11 +711,38 @@ typedef struct RsxDeformSurface {
     int        noted_state;
     int        noted_bad;
     u32        noted_skip;
-    u64        used;               /* frame of the last paint, or of the listing            */
+    u64        used;               /* number of the last paint, or of the listing (s_deform_uses) */
+    int        behind;             /* a draw was not painted: only a clear starts the record again */
 } RsxDeformSurface;
 
 static RsxDeformSurface s_deform_surface[RSX_DEFORM_TARGETS_MAX];
 static _Atomic u64 s_deform_reads;
+
+/* ---- the numbers of the changes -------------------------------------------- */
+
+/* The renderer thread is the only writer. Each change of a record takes the
+ * next numbers from here, so no record gets a number that it, or another one,
+ * had before: a reader that finds the same number before and after its loads
+ * has a pointer and bounds of one binding. A record that counted for itself
+ * came back to an old number after it was empty. */
+static _Atomic u64 s_deform_changes;
+static u64 s_deform_uses;          /* paints and listings: the age of a place. The frame count goes back to 0 each second. */
+
+static u64 deform_changes_add(u64 steps)
+{
+    const u64 number = atomic_load_explicit(&s_deform_changes, memory_order_relaxed) + steps;
+    atomic_store_explicit(&s_deform_changes, number, memory_order_release);
+    return number;
+}
+static void deform_change_begin(RsxDeformSurface* s)
+{
+    atomic_store_explicit(&s->sequence, deform_changes_add(1), memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);   /* the odd number is there before the first new byte */
+}
+static void deform_change_end(RsxDeformSurface* s)
+{
+    atomic_store_explicit(&s->sequence, deform_changes_add(1), memory_order_release);
+}
 
 /* ---- a target that is gone ------------------------------------------------ */
 
@@ -722,8 +755,10 @@ static _Atomic u64 s_deform_reads;
  * readers know an empty record by its sequence. */
 static void deform_record_empty(RsxDeformSurface* s)
 {
+    s->level = NULL;   /* the next surface can get the same address: RSX_DEFORM_SHADOW starts its copies anew */
+    s->behind = 0;
     if (!atomic_load_explicit(&s->sequence, memory_order_relaxed)) return;
-    atomic_store_explicit(&s->sequence, 1, memory_order_seq_cst);
+    (void)deform_changes_add(2);   /* two: this can fall into the change of another record, whose number is odd now */
     atomic_store_explicit(&s->sequence, 0, memory_order_release);
 }
 
@@ -742,7 +777,7 @@ static void deform_records_replaced(const RsxDeformSurface* s)
     }
 }
 
-static void deform_slot_used(int slot) { s_deform_surface[slot].used = s_d3d.frame_count; }
+static void deform_slot_used(int slot) { s_deform_surface[slot].used = ++s_deform_uses; }
 
 /* Renderer thread. The place of the target without a paint for the longest
  * time, now empty, or -1 when the text lists every place. */
@@ -864,6 +899,43 @@ static int rsx_deform_owned(u32 offset)
     return s && atomic_load_explicit(&s->sequence, memory_order_acquire) != 0;
 }
 
+/* 1 when a target with these words is the level 0 that the record holds. */
+static int deform_same_target(const RsxDeformSurface* s, u32 address, u32 pitch, u32 width, u32 height, u32 format)
+{
+    return s->guest_address == address && s->pitch == pitch && s->width == width && s->height == height
+        && rsx_surface_readback_bpp(format) == 1;
+}
+
+/* Renderer thread, for each target that a recorded draw or clear writes. 1:
+ * the target is the level 0 of a record, so no read of it waits for the batch.
+ * Another target over a level 0, also one of another format or size at the same
+ * address, tells that the game gave this memory to something else, often long
+ * before the next track paints its own map: the record ends. Else a read of the
+ * new target would take the guest bytes and never the bytes of the GPU. */
+static int rsx_deform_target_drawn(u32 address, u32 pitch, u32 width, u32 height, u32 format)
+{
+    const u64 bytes = (u64)pitch * height;
+    if (!deform_buffer_on() || !address || address == 0xffffffffu || !pitch) return 0;
+    for (int i = 0; i < s_deform.n_offsets; i++) {
+        RsxDeformSurface* s = &s_deform_surface[i];
+        if (!atomic_load_explicit(&s->sequence, memory_order_relaxed)) continue;
+        if (deform_same_target(s, address, pitch, width, height, format)) return 1;
+        if (address >= s->mip_address || (u64)address + bytes <= s->guest_address) continue;
+        fprintf(stderr, "[DEFORM] target %08X ends: another target at %08X\n", s->offset, address);
+        deform_record_empty(s);
+    }
+    return 0;
+}
+
+/* Renderer thread. The block has a new owner: the records that begin in it end. */
+static void rsx_deform_given(u32 address, u32 bytes)
+{
+    for (int i = 0; i < s_deform.n_offsets; i++)
+        if (s_deform_surface[i].guest_address >= address
+            && (u64)s_deform_surface[i].guest_address < (u64)address + bytes)
+            deform_record_empty(&s_deform_surface[i]);
+}
+
 /* 1 when the target keeps its clip size: the backend must not replace the
  * size of a deformation target by the display size. */
 static int rsx_deform_true_size(u32 offset)
@@ -871,23 +943,52 @@ static int rsx_deform_true_size(u32 offset)
     return deform_on() && s_deform.buffer && deform_listed(offset);
 }
 
-/* The sum of the paint sequence numbers of the records whose painted bytes
- * meet the guest range. A snapshot path adds it to its check words: a paint of
- * one of them between two checks makes the words differ. A paint of another
- * record does not matter for the range. deform_surface_get steps
- * s_cpu_surface_extents when a record gets another place. */
-static u64 rsx_deform_sequence(u32 address, u32 bytes)
+/* Renderer thread. The record gets another place or size between these two
+ * calls: its sequence number is odd there. The place words tell the other
+ * threads where bytes can change. During the change they say: anywhere. */
+#define DEFORM_PLACE_ANY ((u64)0xffffffffu << 32)
+static void deform_rebind_begin(RsxDeformSurface* s)
 {
-    u64 sum = 0;
-    if (!deform_buffer_on()) return 0;
+    deform_change_begin(s);   /* a reader that sees one of the new words also sees the odd number */
+    atomic_store_explicit(&s->place[0], DEFORM_PLACE_ANY, memory_order_relaxed);
+    cpu_surface_extents_step();
+}
+static void deform_rebind_end(RsxDeformSurface* s)
+{
+    atomic_store_explicit(&s->place[0], (u64)(s->pitch * s->height) << 32 | s->guest_address, memory_order_relaxed);
+    atomic_store_explicit(&s->place[1], (u64)s->mip_width << 32 | s->mip_address, memory_order_relaxed);
+    deform_change_end(s);
+}
+
+/* Any thread. Adds the paint sequence numbers of the records whose painted
+ * bytes meet the guest range to *sum. A snapshot path adds them to its check
+ * words: a paint of one of them between two checks makes the words differ. A
+ * paint of another record does not matter for the range. deform_surface_get
+ * steps s_cpu_surface_extents when a record gets another place.
+ * Nothing keeps the renderer from a paint or a rebind during this call. So it
+ * reads the place as atomic words between two loads of the sequence number,
+ * and returns 0 when the number changed, or when it is odd and bytes of the
+ * range can change now: the caller asks again. An odd number with old place
+ * words is a rebind that wrote no byte of the new place yet. */
+static int rsx_deform_sequence(u32 address, u32 bytes, u64* sum)
+{
+    const u64 last = (u64)address + bytes;
+    if (!deform_buffer_on()) return 1;
     for (int i = 0; i < s_deform.n_offsets; i++) {
         const RsxDeformSurface* s = &s_deform_surface[i];
         u64 sequence = atomic_load_explicit(&s->sequence, memory_order_acquire);
-        u64 begin = s->guest_address, end = begin + (u64)s->pitch * s->height, last = (u64)address + bytes;
-        u64 mip = s->mip_address, mip_end = mip + s->mip_width;
-        if ((address < end && last > begin) || (address < mip_end && last > mip)) sum += sequence;
+        int meets = 0;
+        for (int k = 0; k < 2; k++) {
+            u64 place = atomic_load_explicit(&s->place[k], memory_order_relaxed), begin = (u32)place;
+            if (address < begin + (place >> 32) && last > begin) meets = 1;
+        }
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&s->sequence, memory_order_relaxed) != sequence) return 0;
+        if (!meets) continue;
+        if (sequence & 1) return 0;
+        *sum += sequence;
     }
-    return sum;
+    return 1;
 }
 
 /* The image the painter paints and rsx_deform_sample reads: the private copy
@@ -986,16 +1087,13 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
         deform_record_empty(s);   /* the track before had its deformation here */
         return NULL;
     }
-    u64 sequence = atomic_load_explicit(&s->sequence, memory_order_relaxed);
+    const int live = atomic_load_explicit(&s->sequence, memory_order_relaxed) != 0;
     /* An empty record takes the long path, also for its last binding: that
      * path empties the records under the range again. Its copies of the
      * shadow mode start again at the next batch end. */
-    if (sequence && s->guest_address == address && s->pitch == pitch && s->width == dr->rt_w
-        && s->height == dr->rt_h)
-        return s;
-    if (!sequence) s->level = NULL;
-    atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);
-    cpu_surface_extents_step();
+    if (live && deform_same_target(s, address, pitch, dr->rt_w, dr->rt_h, dr->rt_fmt)) return s;
+    if (!live) s->level = NULL;
+    deform_rebind_begin(s);
     /* A reader of the game thread can still hold the private copies of the
      * last binding. They are released at this binding, one binding later. */
     int resized = s->width && (s->pitch != pitch || s->width != dr->rt_w || s->height != dr->rt_h);
@@ -1033,7 +1131,7 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
     s->noted_skip = 0;
     if (s_deform.shadow && !s->ops[0]) deform_shadow_allocate(s, (size_t)pitch * dr->rt_h);
     deform_records_replaced(s);
-    atomic_store_explicit(&s->sequence, sequence + 2, memory_order_release);
+    deform_rebind_end(s);
     fprintf(stderr, "[DEFORM] target address=%08X offset=%08X: %ux%u, pitch %u, level 1 row 0 at %08X"
                     " (%u texels), mode %s\n",
             s->guest_address, s->offset, s->width, s->height, s->pitch, s->mip_address,
@@ -1049,7 +1147,7 @@ typedef struct {
     u8* bytes;           /* width * height bytes: blue of each texel, as B8 is stored */
     u8* raw;             /* the guest bytes that were decoded, in the same block      */
     size_t raw_bytes;
-    u64 frame;           /* the frame that compared raw with the guest bytes          */
+    u64 frame;           /* the batch that compared raw with the guest bytes           */
     u64 used;            /* the draw that used the brush last                         */
     u32 wrap_s, wrap_t;  /* address mode: 1 wrap, 2 mirror, 3 clamp, 4 border, 6 once */
     int linear;
@@ -1059,6 +1157,12 @@ typedef struct {
  * its decoded bytes. RSX_DEFORM_BRUSHES=<1..8> (default 8) sets how many. */
 static DeformBrush s_deform_brush[RSX_DEFORM_BRUSH_MAX];
 static u64 s_deform_brush_draws;
+
+/* The number of the batch that the painter is in: one more after each submitted batch
+ * (rsx_deform_batch_end). The brush note uses it and not s_d3d.frame_count, because
+ * d3d12_present sets frame_count to 0 about once a second and a first use on the count
+ * of the last note would skip the compare. */
+static u64 s_deform_batch;
 
 static u32 deform_brush_slots(void)
 {
@@ -1138,14 +1242,15 @@ static u32 deform_brush_sample(const DeformBrush* b, float u, float v)
 /* Renderer thread. The decoded base level of the brush texture, or 0 when
  * the painter cannot sample it. The first use in a frame compares the guest
  * bytes with those the brush was decoded from: another track can put another
- * texture at the same address. A new brush takes the slot unused the longest. */
+ * texture with the same words at the same address. A new brush takes the slot
+ * unused the longest. */
 static const DeformBrush* deform_brush_get(const rsx_texture_state* t)
 {
     extern u32 cellGcmResolveLocated(int local, u32 offset);
     u32 format = (t->format >> 8) & 0xFFu;
     u32 width = (t->image_rect >> 16) & 0xFFFFu, height = t->image_rect & 0xFFFFu;
     if (!width || !height || (t->format & 4u)) return NULL;      /* none, or a cube */
-    const u64 key = deform_brush_key(t), frame = s_d3d.frame_count;
+    const u64 key = deform_brush_key(t), frame = s_deform_batch;
     const u32 slots = deform_brush_slots();
     DeformBrush* b = &s_deform_brush[0];
     for (u32 i = 0; i < slots; i++) {
@@ -1162,12 +1267,16 @@ static const DeformBrush* deform_brush_get(const rsx_texture_state* t)
         rsx_texture_layout_pitched(format, width, height, t->control3 & 0xFFFFFu, &layout);
         if (layout.compressed || layout.bytes_per_texel != 1 || layout.dst_bytes_per_texel != 1) return NULL;
         const u8* guest = vm_base + cellGcmResolveLocated((t->format & 3u) == 1u, t->offset);
+        /* The range ends at the last texel, as in the decode: the rest of the
+         * last row can belong to something else. Other bytes between two rows
+         * only cost a decode. */
         const size_t texels = (size_t)width * height;
         const size_t raw_bytes = (size_t)layout.row_bytes * (height - 1u) + width;
         if (!held || b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)) {
             u8* bytes = (u8*)malloc(texels + raw_bytes);
             if (!bytes) return NULL;
             memset(bytes, 0, texels);
+            /* Decode the copy: the game can write the guest bytes meanwhile. */
             memcpy(bytes + texels, guest, raw_bytes);
             rsx_texture_decode(bytes, width, bytes + texels, width, height, &layout,
                                rsx_texture_argb_is_rgba());
@@ -1205,6 +1314,9 @@ static int deform_vertex(const rsx_state* st, u32 index, const float rect[4], De
     rsx_fetch_attrib(st, 3, index, c);
     double x = rect[0] + ((double)p[0] + 1.0) * 0.5 * (double)rect[2];
     double y = rect[1] + (1.0 - (double)p[1]) * 0.5 * (double)rect[3];
+    out->placed = x - x == 0.0 && y - y == 0.0;
+    out->px = p[0];
+    out->py = p[1];
     if (x - x != 0.0 || y - y != 0.0 || t[0] - t[0] != 0.0f || t[1] - t[1] != 0.0f
         || c[0] - c[0] != 0.0f)
         return 0;
@@ -1242,6 +1354,11 @@ static void deform_paint_note(RsxDeformSurface* s, u32 at, u32 dest, u32 brush, 
     p->ky = (int)floorf(v * (float)b->height);
 }
 
+static int deform_one_place(const DeformVertex* a, const DeformVertex* b)
+{
+    return a->px == b->px && a->py == b->py;
+}
+
 /* Paints one triangle with the top left rule of the host. clip is the
  * scissor: left, top, right, bottom. Right and bottom are outside. */
 static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* v0,
@@ -1249,8 +1366,9 @@ static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* 
                             const DeformBrush* brush, const RsxDeformOp* op, const int clip[4])
 {
     DeformVertex a = *v0, b = *v1, c = *v2, swap;
+    /* A stamp of a wheel that stands still. No host paints a texel for it. */
+    if (deform_one_place(&a, &b) || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;
     double area = deform_edge(&a, &b, c.x, c.y);
-    if (area == 0.0) return;
     if (area < 0.0) { swap = b; b = c; c = swap; area = -area; }
     /* Inside the triangle the three edge functions are positive. A pixel
      * centre on an edge is painted only when the edge is a top edge or a
@@ -1268,6 +1386,12 @@ static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* 
     if (miny < clip[1]) miny = clip[1];
     if (maxx > clip[2]) maxx = clip[2];
     if (maxy > clip[3]) maxy = clip[3];
+    if (minx <= maxx && miny <= maxy)
+        rsx_paint_add(s->boxes, &s->box_count, RSX_PAINT_DRAW_BOXES,
+                      rsx_paint_box_of(minx, miny, maxx, maxy, s->width, s->height));
+    /* A line here can be a thin triangle on a host that rounds a half step to
+     * the even one. So the box comes first. */
+    if (area == 0.0) return;
     int x0 = (int)ceil(minx - 0.5), x1 = (int)floor(maxx - 0.5);
     int y0 = (int)ceil(miny - 0.5), y1 = (int)floor(maxy - 0.5);
     int shadow = s->ops[0] != NULL;
@@ -1349,25 +1473,26 @@ static void deform_state_log(RsxDeformSurface* s, const D3D12DrawRecord* dr, con
                         " The painter ignores them.\n", s->offset);
 }
 
-static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRecord* dr,
-                              const rsx_state* st, u32 first, u32 count, int indexed,
-                              u32 primitive, u32 prior_vertices)
+/* 1: the image has the draw. 0: the painter cannot paint it. */
+static int deform_paint_draw(RsxDeformSurface* s, u8* image, D3D12DrawRecord* dr,
+                             const rsx_state* st, u32 first, u32 count, int indexed,
+                             u32 primitive, u32 prior_vertices, u32 known)
 {
     (void)count;
     if (prior_vertices == 0) s->tail_count = 0;
     if (primitive != 5) {
         deform_skip(s, 0, "the primitive type is not triangles");
-        return;
+        return 0;
     }
     if (!st->vertex_attribs[0].enabled || !st->vertex_attribs[0].stride
         || !st->vertex_attribs[3].enabled || !st->vertex_attribs[3].stride) {
         deform_skip(s, 1, "attr 0 or attr 3 has no array");
-        return;
+        return 0;
     }
     const DeformBrush* brush = deform_brush_get(&st->textures[1]);
     if (!brush) {
         deform_skip(s, 2, "tex[1] is not a texture the painter can decode");
-        return;
+        return 0;
     }
     /* The viewport of the backend: the guest rect when it fits the target,
      * else the full target. The scissor is the same rect. */
@@ -1408,9 +1533,20 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
                                                   rect, &s->tail[k]);
             } else {
                 s->tail_finite[k] = 0;
+                s->tail[k].placed = 1;
             }
             s->tail_count++;
         }
+    }
+    /* The texels that the GPU can change with this record, for the snapshot of
+     * its next feedback draw. They are known when the draw is one of the paint
+     * program, which reads its own target, and when all packets of the record
+     * were. */
+    int boxes = st->textures[0].offset == dr->rt_off && (!prior_vertices || known);
+    s->box_count = 0;
+    while (s->box_count + 1u < known) {
+        s->boxes[s->box_count] = dr->paint[s->box_count];
+        s->box_count++;
     }
     DeformVertex v[3];
     int v_finite[3];
@@ -1430,6 +1566,8 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
             /* A triangle with a value that is not finite covers no pixel. */
             if (cursor < end_v && v_finite[0] && v_finite[1] && v_finite[2])
                 deform_triangle(s, image, &v[0], &v[1], &v[2], brush, op, clip);
+            else if (cursor < end_v && v[0].placed && v[1].placed && v[2].placed)
+                boxes = 0;   /* the GPU covers texels, with a colour of its own */
             cursor += 3u;
             have = 0;
         }
@@ -1441,6 +1579,11 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
         s->tail_finite[k] = v_finite[k];
     }
     if (prior_vertices == 0) s->painted++;
+    if (boxes) {
+        memcpy(dr->paint, s->boxes, s->box_count * sizeof dr->paint[0]);
+        dr->paint_known = s->box_count + 1u;
+    }
+    return 1;
 }
 
 /* Renderer thread. Row 0 of level 1 from rows 0 and 1 of level 0: the mip
@@ -1480,17 +1623,26 @@ static void deform_frame_log(void)
 }
 
 /* Renderer thread. Paints the clear or the draw of one record into the CPU
- * buffer of its target. The sequence number is odd while the bytes change. */
-static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
-                         u32 primitive, u32 prior_vertices)
+ * buffer of its target. The sequence number is odd while the bytes change.
+ * 1: guest memory has this write, so nothing of it is left to land. 0 also in
+ * the shadow mode, which paints private copies.
+ *
+ * A draw that the painter cannot paint is on the GPU surface only. The record
+ * ends with it, and the reads take the GPU path. The paints after it would
+ * cover bytes that guest memory does not have, so the record starts again
+ * with the next clear, which writes every byte. */
+static int deform_paint(D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
+                        u32 primitive, u32 prior_vertices, u32 known)
 {
     const rsx_state* st = s_d3d.current_rsx_state;
-    if (!st || !deform_listed(dr->rt_off)) return;
-    RsxDeformSurface* s = deform_surface_get(dr);
-    if (!s || (s_deform.shadow && !s->ops[0])) return;
-    s->used = s_d3d.frame_count;
-    u64 sequence = atomic_load_explicit(&s->sequence, memory_order_relaxed);
-    atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);
+    RsxDeformSurface* s = st ? deform_surface_at(dr->rt_off) : NULL;
+    if (!s || (s->behind && !dr->is_clear)) return 0;
+    s = deform_surface_get(dr);
+    if (!s || (s_deform.shadow && !s->ops[0])) return 0;
+    int painted = 1;
+    s->behind = 0;
+    s->used = ++s_deform_uses;
+    deform_change_begin(s);
     u8* image = deform_image(s);
     if (dr->is_clear) {
         u32 value = dr->cc[2] <= 0.0f ? 0 : dr->cc[2] >= 1.0f ? 255 : (u32)(dr->cc[2] * 255.0f + 0.5f);
@@ -1505,11 +1657,19 @@ static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int in
         s->dirty_y1 = s->height;
         s->tail_count = 0;
     } else {
-        deform_paint_draw(s, image, dr, st, first, count, indexed, primitive, prior_vertices);
+        painted = deform_paint_draw(s, image, dr, st, first, count, indexed, primitive, prior_vertices, known);
     }
     if (s->dirty_y0 < 2) deform_mip_row(s, image);
-    atomic_store_explicit(&s->sequence, sequence + 2, memory_order_release);
+    deform_change_end(s);
     deform_frame_log();
+    if (s_deform.shadow) return 0;
+    if (!painted) {
+        fprintf(stderr, "[DEFORM] target %08X ends: the GPU has a draw that the buffer does not have\n", s->offset);
+        deform_record_empty(s);
+        s->behind = 1;
+        cpu_surface_pending_add(dr->cpu_address[0], dr->cpu_pitch[0], dr->rt_h);   /* a read waits for this draw */
+    }
+    return painted;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1752,13 +1912,12 @@ static void deform_shadow_done(RsxDeformSurface* s)
  * either. The sequence number is odd while the bytes change. */
 static void deform_shadow_start(RsxDeformSurface* s, OffRT* level, u64 frame)
 {
-    u64 sequence = atomic_load_explicit(&s->sequence, memory_order_relaxed);
-    atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);
+    deform_change_begin(s);
     cpu_surface_copy(level);
     size_t bytes = (size_t)s->pitch * s->height;
     for (int k = 0; k < RSX_DEFORM_OP_COUNT; k++)
         memcpy(s->ops[k], vm_base + s->guest_address, bytes);
-    atomic_store_explicit(&s->sequence, sequence + 2, memory_order_release);
+    deform_change_end(s);
     s->paint_n = 0;
     for (u32 y = 0; y < s->height; y++) deform_columns_reset(s, y);
     s->level = level->res;
@@ -2040,14 +2199,19 @@ static void rsx_deform_init(void)
     s_cpu_surface_deform.serve = rsx_deform_serve_range;
     s_cpu_surface_deform.owned = rsx_deform_owned;
     s_cpu_surface_deform.sequence = rsx_deform_sequence;
+    s_cpu_surface_deform.drawn = rsx_deform_target_drawn;
+    s_cpu_surface_deform.given = rsx_deform_given;
     atexit(deform_row_stats_print);
 }
 
 /* Hook of the backend: after cpu_surface_frame_complete(), when a batch is
- * submitted and its queued reads are served. Shadow mode only. */
+ * submitted and its queued reads are served. Counts the batch for the note of
+ * the brushes; the shadow compare runs in shadow mode only. */
 static void rsx_deform_batch_end(void)
 {
-    if (!deform_on() || !s_deform.shadow) return;
+    if (!deform_on()) return;
+    s_deform_batch++;
+    if (!s_deform.shadow) return;
     for (int i = 0; i < s_deform.n_offsets; i++) deform_shadow_compare(&s_deform_surface[i]);
 }
 
@@ -2056,11 +2220,16 @@ static void rsx_deform_batch_end(void)
  * draw record sites. first and count are the arguments of the draw, indexed
  * is 1 when the vertices come through the guest index array, and primitive
  * is the RSX primitive type of the draw (0 for a clear). */
-static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
+static void rsx_deform_capture(D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
                                u32 primitive, u32 prior_vertices)
 {
     if (!deform_on()) return;
-    if (s_deform.buffer) deform_paint(dr, first, count, indexed, primitive, prior_vertices);
+    const u32 known = prior_vertices ? dr->paint_known : 0;   /* of the packets before */
+    dr->paint_known = 0;   /* a slot of the record table keeps its old value */
+    /* Each packet of a merged draw comes here. The last one speaks for all:
+     * a packet that the painter skips ends the record, and no later packet of
+     * the draw is painted. */
+    dr->cpu_painted = s_deform.buffer && deform_paint(dr, first, count, indexed, primitive, prior_vertices, known);
     if (!s_deform.capture) return;
     if (!s_deform_capture.file[DEFORM_CAPTURE_DRAWS]) {
         if (!deform_capture_open(DEFORM_CAPTURE_DRAWS)) {

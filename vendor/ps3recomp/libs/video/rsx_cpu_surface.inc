@@ -2,6 +2,7 @@
 #include "ps3emu/guest_read_sync.h"
 #include "rsx_read_sync_memo.h"
 #include "rsx_surface_readback.h"
+#include "rsx_res_scale.h"
 #include "rsx_cpu_surface_profile.h"
 #include "rsx_cpu_surface_snapshot.h"
 #include "rsx_fifo_boundary.h"
@@ -16,11 +17,12 @@ typedef struct CpuSurfaceRequest {
     u32 snapshot_trace_sequence;
     u32 client_thread;
     HANDLE done;
-    int write;   /* a store: cpu_surface_write serves it */
+    int write;   /* CPU_SURFACE_LOAD, _STORE or _GIVEN: what serves it */
     int status;
     u64 queued_ms;
     RsxCpuSurfaceProfile profile;
 } CpuSurfaceRequest;
+enum { CPU_SURFACE_LOAD, CPU_SURFACE_STORE, CPU_SURFACE_GIVEN };
 static SRWLOCK s_cpu_surface_lock = SRWLOCK_INIT;
 static _Atomic(CpuSurfaceRequest*) s_cpu_surface_head;
 static CpuSurfaceRequest *s_cpu_surface_tail;
@@ -32,6 +34,9 @@ static HANDLE s_cpu_surface_event;
 static u64 s_cpu_surface_fence_value;
 static int s_cpu_surface_live;
 static int s_cpu_surface_recording;
+/* Ranges of the read sync marks: a bind of a surface that an earlier bind marked
+ * makes no second mark (rsx_read_sync_memo.h). The render thread owns it. */
+static rsx_read_sync_memo s_cpu_surface_mark_memo;
 static void cpu_surface_fail(const char *operation, HRESULT result) {
     fprintf(stderr,"[CPUSURFACE] %s failed: 0x%08lX\n",operation,(unsigned long)result);abort();
 }
@@ -171,7 +176,9 @@ static int cpu_surface_view_probe(const CpuSurfaceView *v,u32 address,u32 bytes)
 static struct {
     int (*serve)(u32 address,u32 bytes);   /* 1: the CPU buffer holds every byte of the range */
     int (*owned)(u32 rsx_offset);          /* 1: level 0 of a listed surface, buffer mode on   */
-    u64 (*sequence)(u32 address,u32 bytes);   /* sum of the paint sequence numbers of the buffers that hold a byte of the range */
+    int (*sequence)(u32 address,u32 bytes,u64 *sum);   /* adds the paint sequence numbers of the buffers that hold a byte of the range; 0: one changes now */
+    int (*drawn)(u32 address,u32 pitch,u32 width,u32 height,u32 format); /* an output that a recorded draw or clear writes. 1: a CPU buffer holds it. Another target ends the buffer under it */
+    void (*given)(u32 address,u32 bytes);  /* the memory has a new owner: the buffers that begin there end */
 } s_cpu_surface_deform;
 /* Defined with the prompt service: the recorded draws of the current batch. */
 static _Atomic u64 s_cpu_surface_pending_sequence;
@@ -639,6 +646,28 @@ static void cpu_surface_stale_attach(void) {
         fprintf(stderr,"[CPUSURFACE_STALE] enabled offset=%08X\n",(unsigned)off);
     }
 }
+/* The scale of a surface (rsx_res_scale.h). Its copy has the size of the host
+ * resource; guest memory gets one host pixel for each pixel of the title. */
+#ifndef CPU_SURFACE_SCALE
+#define CPU_SURFACE_SCALE(r) rsx_res_scale_one()
+#endif
+static u32 cpu_surface_host_w(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r).x,r->w);}
+static u32 cpu_surface_host_h(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r).y,r->h);}
+static int cpu_surface_pack_rows(const OffRT *r,const void *mapped,size_t bytes,u32 pitch,u32 width) {
+    extern uint8_t *vm_base;
+    const rsx_res_scale scale=CPU_SURFACE_SCALE(r);
+    const size_t guest_bytes=(size_t)((u64)r->cpu_pitch*r->h);
+    if(!rsx_res_scale_on(scale))
+        return rsx_surface_readback_rows(vm_base+r->cpu_address,guest_bytes,r->cpu_pitch,mapped,bytes,pitch,width,r->h,r->cpu_format);
+    const u32 bpp=rsx_surface_readback_host_bpp(r->cpu_format),row=width*bpp;
+    if((u64)pitch*cpu_surface_host_h(r)>bytes)return -1;
+    unsigned char *one=(unsigned char *)malloc((size_t)row*r->h);
+    if(!one)return -1;
+    const int failed=rsx_res_scale_pick_rows(one,row,mapped,pitch,r->w,width,r->h,bpp,scale) ||
+        rsx_surface_readback_rows(vm_base+r->cpu_address,guest_bytes,r->cpu_pitch,one,(size_t)row*r->h,row,width,r->h,r->cpu_format);
+    free(one);
+    return failed;
+}
 static void cpu_surface_prefetch_untrack(CpuSurfacePrefetch *e) {
     e->slot=-1;e->wanted=0;e->generation=0;e->fence=0;
     e->address=e->pitch=e->w=e->width=e->height=e->format=0;
@@ -671,11 +700,10 @@ static int cpu_surface_prefetch_moved(const CpuSurfacePrefetch *e,const OffRT *r
 /* Pack the copy of e into the guest bytes of r; vm_base then holds that
  * copy of generation `generation`. The caller publishes the view. */
 static void cpu_surface_prefetch_pack(CpuSurfacePrefetch *e,OffRT *r,u64 generation) {
-    extern uint8_t *vm_base;
     D3D12_RANGE range={0,(SIZE_T)e->readback_bytes};void *mapped=NULL;
     CPU_SURFACE_HR(e->readback->lpVtbl->Map(e->readback,0,&range,&mapped));
-    if(!mapped || rsx_surface_readback_rows(vm_base+r->cpu_address,(size_t)((u64)r->cpu_pitch*r->h),r->cpu_pitch,
-        mapped,(size_t)e->readback_bytes,e->readback_pitch,cpu_surface_prefetch_width(r),r->h,r->cpu_format))cpu_surface_fail("prefetched surface packing",E_INVALIDARG);
+    if(!mapped || cpu_surface_pack_rows(r,mapped,(size_t)e->readback_bytes,e->readback_pitch,cpu_surface_prefetch_width(r)))
+        cpu_surface_fail("prefetched surface packing",E_INVALIDARG);
     D3D12_RANGE empty={0,0};e->readback->lpVtbl->Unmap(e->readback,0,&empty);
     r->cpu_generation=generation;
 }
@@ -709,8 +737,8 @@ static OffRT *cpu_surface_prefetch_track(CpuSurfacePrefetch *e) {
 }
 /* Make sure e holds a readback buffer of the size of the copy of r. */
 static void cpu_surface_prefetch_readback(CpuSurfacePrefetch *e,OffRT *r) {
-    u32 pitch=rsx_surface_readback_host_pitch(r->w,r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    u64 bytes=(u64)pitch*r->h;
+    u32 pitch=rsx_surface_readback_host_pitch(cpu_surface_host_w(r),r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    u64 bytes=(u64)pitch*cpu_surface_host_h(r);
     if(!pitch || bytes>256u*1024u*1024u)cpu_surface_fail("prefetch surface copy bounds",E_INVALIDARG);
     if(e->readback && e->readback_bytes!=bytes){e->readback->lpVtbl->Release(e->readback);e->readback=NULL;}
     if(!e->readback) {
@@ -734,7 +762,7 @@ static void cpu_surface_prefetch_record(ID3D12GraphicsCommandList *list,CpuSurfa
     D3D12_TEXTURE_COPY_LOCATION src={0},dst={0};src.pResource=r->res;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.pResource=e->readback;dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Footprint.Format=(DXGI_FORMAT)r->dxgi;
-    dst.PlacedFootprint.Footprint.Width=r->w;dst.PlacedFootprint.Footprint.Height=r->h;
+    dst.PlacedFootprint.Footprint.Width=cpu_surface_host_w(r);dst.PlacedFootprint.Footprint.Height=cpu_surface_host_h(r);
     dst.PlacedFootprint.Footprint.Depth=1;dst.PlacedFootprint.Footprint.RowPitch=e->readback_pitch;
     list->lpVtbl->CopyTextureRegion(list,&dst,0,0,0,&src,NULL);
     if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
@@ -905,7 +933,6 @@ static void cpu_surface_prefetch_shutdown(void) {
     s_cpu_surface_prefetch_list=NULL;s_cpu_surface_prefetch_alloc=NULL;s_cpu_surface_prefetch_fence=NULL;s_cpu_surface_prefetch_event=NULL;
 }
 static void cpu_surface_copy(OffRT *r) {
-    extern uint8_t *vm_base;
     replay_join();
     if(s_cpu_surface_deform.owned&&s_cpu_surface_deform.owned(r->off))return;
     if(!r->res || !r->cpu_address || !r->cpu_pitch || !r->gpu_generation || r->cpu_generation==r->gpu_generation){if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->hits++;return;}
@@ -916,8 +943,8 @@ static void cpu_surface_copy(OffRT *r) {
     if(!bpp || r->cpu_pitch%bpp)cpu_surface_fail("unsupported guest surface layout",E_INVALIDARG);
     u32 width=r->w;
     if(width>r->cpu_pitch/bpp)width=r->cpu_pitch/bpp;
-    u32 pitch=rsx_surface_readback_host_pitch(r->w,r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    u64 bytes=(u64)pitch*r->h;
+    u32 pitch=rsx_surface_readback_host_pitch(cpu_surface_host_w(r),r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    u64 bytes=(u64)pitch*cpu_surface_host_h(r);
     u64 guest_bytes=(u64)r->cpu_pitch*r->h;
     if(!width || !r->h || !pitch || bytes>256u*1024u*1024u || (u64)r->cpu_address+guest_bytes>0x100000000ull)
         cpu_surface_fail("surface copy bounds",E_INVALIDARG);
@@ -950,7 +977,7 @@ static void cpu_surface_copy(OffRT *r) {
     D3D12_TEXTURE_COPY_LOCATION src={0},dst={0};src.pResource=r->res;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.pResource=r->cpu_readback;dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Footprint.Format=(DXGI_FORMAT)r->dxgi;
-    dst.PlacedFootprint.Footprint.Width=r->w;dst.PlacedFootprint.Footprint.Height=r->h;
+    dst.PlacedFootprint.Footprint.Width=cpu_surface_host_w(r);dst.PlacedFootprint.Footprint.Height=cpu_surface_host_h(r);
     dst.PlacedFootprint.Footprint.Depth=1;dst.PlacedFootprint.Footprint.RowPitch=pitch;
     s_cpu_surface_list->lpVtbl->CopyTextureRegion(s_cpu_surface_list,&dst,0,0,0,&src,NULL);
     if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
@@ -970,8 +997,7 @@ static void cpu_surface_copy(OffRT *r) {
     profile_begin=cpu_surface_tick();
     D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;
     CPU_SURFACE_HR(r->cpu_readback->lpVtbl->Map(r->cpu_readback,0,&range,&mapped));
-    if(!mapped || rsx_surface_readback_rows(vm_base+r->cpu_address,(size_t)guest_bytes,r->cpu_pitch,
-        mapped,(size_t)bytes,pitch,width,r->h,r->cpu_format))cpu_surface_fail("guest surface packing",E_INVALIDARG);
+    if(!mapped || cpu_surface_pack_rows(r,mapped,(size_t)bytes,pitch,width))cpu_surface_fail("guest surface packing",E_INVALIDARG);
     D3D12_RANGE empty={0,0};r->cpu_readback->lpVtbl->Unmap(r->cpu_readback,0,&empty);
     r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);
     if(s_cpu_surface_profile_active) {
@@ -1016,6 +1042,7 @@ static void cpu_surface_write(u32 address,u32 bytes) {
         if(address>=stop || (u64)address+bytes<=first)continue;
         if(s_cpu_surface_write_copies++<8)fprintf(stderr,"[CPUSURFACE_WRITE] ea=%08X bytes=%u surface=%08X offset=%08X pitch=%u size=%ux%u generation=%llu\n",
             address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);
+        if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->matched++;
         cpu_surface_copy(r);
     }
 }
@@ -1116,6 +1143,72 @@ static int cpu_surface_snapshot(const VmReadSnapshotRange *ranges,u32 count,
     }
     return VM_READ_SNAPSHOT_OK;
 }
+/* Renderer thread. The marks of the pages of [begin,end) that no target
+ * touches end. The memo then holds ranges without a mark, so it starts anew. */
+static void cpu_surface_unmark(u64 begin,u64 end) {
+    const u32 last=(u32)((end-1)>>12);
+    for(u32 page=(u32)(begin>>12);page<=last;) {
+        u32 stop=last+1,held=0;   /* the pages from `page` up to stop are free, or held ones up to held */
+        for(int i=0;i<CPU_SURFACE_CAPACITY;i++) {
+            const OffRT *r=&s_d3d.off_rt[i];
+            if(!r->res || !r->cpu_address || !r->cpu_pitch || !r->h)continue;
+            const u32 first=r->cpu_address>>12,behind=(u32)(((u64)r->cpu_address+(u64)r->cpu_pitch*r->h-1)>>12)+1;
+            if(first<=page && page<behind){if(behind>held)held=behind;}
+            else if(first>page && first<stop)stop=first;
+        }
+        if(held){page=held;continue;}
+        vm_read_sync_unmark_range(page,stop-1);
+        page=stop;
+    }
+    rsx_read_sync_memo_clear(&s_cpu_surface_mark_memo);
+}
+extern u32 cellGcmResolveLocated(int local,u32 offset);
+static u64 s_cpu_surface_given[3];   /* blocks, targets, targets with a picture that would have landed */
+/* Renderer thread, between two batches. The title's allocator handed out memory
+ * of the old block [address, address+bytes) again (vm_memory_given), so the
+ * targets that begin in it are gone. The console had each picture in memory
+ * long before; here a pending one would land over the data of the new owner,
+ * whoever writes them: vector stores, SPU transfers and the painter of the
+ * deformation buffer tell nobody. A texture or a target at an old offset is
+ * another one from now on. A target that begins outside of the block stays,
+ * also when its registered rows reach into it. */
+static void cpu_surface_forget(u32 address,u32 bytes) {
+    const u64 end=(u64)address+bytes;
+    u64 last=end;
+    unsigned gone=0,pending=0;
+    replay_join();
+    if(s_cpu_surface_recording)cpu_surface_fail("memory given away while a batch is recorded",E_FAIL);
+    if(s_cpu_surface_deform.given)s_cpu_surface_deform.given(address,bytes);
+    for(int i=0;i<CPU_SURFACE_CAPACITY;i++) {
+        OffRT *r=&s_d3d.off_rt[i];
+        if(!r->res || !r->cpu_address || r->cpu_address<address || r->cpu_address>=end)continue;
+        const u64 behind=(u64)r->cpu_address+(u64)r->cpu_pitch*r->h;
+        if(behind>last)last=behind;
+        pending+=r->gpu_generation && r->cpu_generation!=r->gpu_generation;
+        r->cpu_generation=r->gpu_generation;   /* nothing of it lands */
+        if(!gone++)wait_for_gpu_required();
+        if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->matched++;   /* the retire counts a hit */
+        off_rt_drop(i);
+    }
+    rt_cube_forget(address,end);   /* also a cube whose face 0 left the pool before */
+    /* A depth surface that begins in the block holds nothing for a texture unit before the next owner draws into it. */
+    for(u32 i=0;i<s_d3d.depth_cache.count;i++) {
+        const u32 zeta=cellGcmResolveLocated(1,s_d3d.depth_cache.surfaces[i].offset);
+        if(zeta>=address && zeta<end)s_d3d.depth_cache.surfaces[i].initialized=0;
+    }
+    cpu_surface_unmark(address,last);
+    s_cpu_surface_given[0]++;s_cpu_surface_given[1]+=gone;s_cpu_surface_given[2]+=pending;
+    if(gone && s_cpu_surface_given[1]-gone<64)fprintf(stderr,"[CPUSURFACE_GIVEN] block=%08X bytes=%u targets=%u pending=%u\n",address,bytes,gone,pending);
+}
+/* A given block waits until the FIFO walker has read every published command:
+ * a draw of the old owner that comes later would make its target again, and
+ * nobody reports the block a second time. But not for long: the title can wait
+ * inside of a command list that the walker cannot finish. */
+#define CPU_SURFACE_GIVEN_MS 250u
+static int cpu_surface_given_early(const CpuSurfaceRequest *request) {
+    return request->write==CPU_SURFACE_GIVEN && GetTickCount64()-request->queued_ms<CPU_SURFACE_GIVEN_MS;
+}
+static int s_cpu_surface_flush;   /* RSX_CPU_SURFACE_FLUSH, defined with the prompt service below */
 static void cpu_surface_service(int snapshot_boundary) {
     LONG thread=(LONG)GetCurrentThreadId();
     LONG owner=InterlockedCompareExchange(&s_cpu_surface_thread,thread,0);
@@ -1130,14 +1223,21 @@ static void cpu_surface_service(int snapshot_boundary) {
      * empty queue has nothing to serve. A later request signals the kick. */
     if(replay_in_flight()) { if(!s_cpu_surface_head)return; replay_join(); }
     AcquireSRWLockExclusive(&s_cpu_surface_lock);
-    CpuSurfaceRequest *request=s_cpu_surface_head;
-    if(snapshot_boundary)s_cpu_surface_head=s_cpu_surface_tail=NULL;
-    else {
-        CpuSurfaceRequest *before=NULL,*cursor=request;
-        while(cursor && !cursor->snapshot_ranges){before=cursor;cursor=cursor->next;}
-        if(before){before->next=NULL;s_cpu_surface_head=cursor;if(!cursor)s_cpu_surface_tail=NULL;}
-        else request=NULL;
+    CpuSurfaceRequest *pending=s_cpu_surface_head,*request=NULL,**taken=&request,*kept=NULL;
+    int behind=0;   /* a snapshot and its suffix wait for their boundary; a given block does not wait for them */
+    for(CpuSurfaceRequest **link=&pending;*link;) {
+        CpuSurfaceRequest *r=*link;
+        const int given=r->write==CPU_SURFACE_GIVEN;
+        if(r->snapshot_ranges && !snapshot_boundary)behind=1;
+        /* A recorded or a published draw can still use an old target. An access that came after the look of
+         * cpu_surface_flush_wanted and needs a recorded draw waits for the next look. */
+        if(given?s_d3d.draw_count || (!snapshot_boundary && cpu_surface_given_early(r))
+                :behind || (!r->snapshot_ranges && s_cpu_surface_flush && s_d3d.draw_count && cpu_surface_pending_overlaps(r->address,r->bytes))){
+            kept=r;link=&r->next;continue;
+        }
+        *link=r->next;r->next=NULL;*taken=r;taken=&r->next;
     }
+    s_cpu_surface_head=pending;s_cpu_surface_tail=kept;
     ReleaseSRWLockExclusive(&s_cpu_surface_lock);
     while(request) {
         CpuSurfaceRequest *next=request->next;
@@ -1147,7 +1247,8 @@ static void cpu_surface_service(int snapshot_boundary) {
             cpu_surface_snapshot_trace(request);
             request->snapshot_result=cpu_surface_snapshot(request->snapshot_ranges,request->snapshot_count,
                 request->snapshot_staging,request->snapshot_output_bytes);
-        } else if(request->write)cpu_surface_write(request->address,request->bytes);
+        } else if(request->write==CPU_SURFACE_GIVEN)cpu_surface_forget(request->address,request->bytes);
+        else if(request->write)cpu_surface_write(request->address,request->bytes);
         else cpu_surface_read(request->address,request->bytes);
         request->status=0;
         s_cpu_surface_profile_active=NULL;
@@ -1187,8 +1288,72 @@ static int cpu_surface_snapshot_pending(void) {
         s_rsx_flip_head_hint.fell_back++;
     }
     int pending=0;AcquireSRWLockShared(&s_cpu_surface_lock);
-    for(CpuSurfaceRequest *r=s_cpu_surface_head;r;r=r->next)if(r->snapshot_ranges){pending=1;break;}
+    for(CpuSurfaceRequest *r=s_cpu_surface_head;r;r=r->next)if(r->snapshot_ranges || r->write==CPU_SURFACE_GIVEN){pending=1;break;}
     ReleaseSRWLockShared(&s_cpu_surface_lock);return pending;
+}
+/* A thread that loads a track waits here with its report while the disk is busiest, and a drive that resets can hold the
+ * renderer for half a minute. So a report gets ten times the time of an access. */
+static DWORD cpu_surface_wait(const CpuSurfaceRequest *request) {
+    DWORD wait=WaitForSingleObject(request->done,30000);
+    for(u32 n=1;wait==WAIT_TIMEOUT && request->write==CPU_SURFACE_GIVEN && n<10u;n++) {
+        fprintf(stderr,"[CPUSURFACE_GIVEN] still waiting for the renderer: address=%08X bytes=%u after %u s\n",request->address,request->bytes,n*30u);
+        wait=WaitForSingleObject(request->done,30000);
+    }
+    return wait;
+}
+/* Client thread. Queues a request for the renderer and waits until it is served. */
+static void cpu_surface_queue(u32 address,u32 bytes,int write,u32 client_thread) {
+    CpuSurfaceRequest request={0};request.address=address;request.bytes=bytes;request.client_thread=client_thread;request.write=write;request.status=-1;request.queued_ms=GetTickCount64();request.profile.queued=cpu_surface_tick();
+    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);
+    if(!request.done)cpu_surface_fail("CPU read event creation",E_FAIL);
+    AcquireSRWLockExclusive(&s_cpu_surface_lock);
+    if(!s_cpu_surface_live){ReleaseSRWLockExclusive(&s_cpu_surface_lock);CloseHandle(request.done);return;}
+    if(s_cpu_surface_tail)s_cpu_surface_tail->next=&request;else s_cpu_surface_head=&request;
+    s_cpu_surface_tail=&request;ReleaseSRWLockExclusive(&s_cpu_surface_lock);
+    extern void *cellGcm_fifo_kick_event(void);
+    HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();if(kick&&!SetEvent(kick))cpu_surface_fail("renderer kick",E_FAIL);
+    DWORD wait=cpu_surface_wait(&request);
+    DWORD wait_error=wait==WAIT_FAILED?GetLastError():0;
+    if(wait!=WAIT_OBJECT_0 || request.status) {
+        fprintf(stderr,"[CPUSURFACE] request address=%08X bytes=%u wait=%08lX error=%lu status=%d elapsed_ms=%llu requester=%lu renderer=%ld\n",
+            address,bytes,(unsigned long)wait,(unsigned long)wait_error,request.status,
+            (unsigned long long)(GetTickCount64()-request.queued_ms),
+            (unsigned long)GetCurrentThreadId(),s_cpu_surface_thread);
+        cpu_surface_fail("CPU read synchronization",E_FAIL);
+    }
+    request.profile.returned=cpu_surface_tick();
+    cpu_surface_profile_emit(&request);
+    CloseHandle(request.done);
+}
+/* The allocator of the title handed out memory of this old block again. Most
+ * blocks never held a target: then nobody waits. A target gets its marks and
+ * its entry in the list of the recorded draws when its first draw is recorded
+ * (cpu_surface_capture). A report can end the marks while the draw is still
+ * recorded; the bind of the batch sets them again. So the list comes first: an
+ * entry leaves it after the marks are there. */
+static void cpu_surface_given_request(u32 address,u32 bytes,void *opaque) {
+    (void)opaque;
+    const u32 client_thread=(u32)GetCurrentThreadId();
+    if((LONG)client_thread==InterlockedCompareExchange(&s_cpu_surface_thread,0,0))return;   /* no title code runs there */
+    const u64 listed=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+    int wanted=(listed&1) || cpu_surface_pending_overlaps(address,bytes) || cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=listed;
+    /* A page that the block has for itself, or a target that begins in the block. The first and the last page can have
+     * the mark of a neighbour that lives on. Without views (RSX_CPU_SURFACE_WRITE_SYNC=0 and no other reader of them)
+     * nothing tells whose mark it is: then both count. */
+    const u64 views=cpu_surface_view_load(&s_cpu_surface_views),part=views?4095u:0;
+    const u32 behind=(u32)(((u64)address+bytes+4095u-part)>>12);
+    for(u32 page=(u32)(((u64)address+part)>>12);!wanted && page<behind;page++)wanted=vm_read_sync_page(page);
+    CpuSurfaceView *v=(CpuSurfaceView *)(uintptr_t)(views&CPU_SURFACE_VIEW_ADDRESS);
+    for(u64 i=views>>CPU_SURFACE_VIEW_COUNT;i && !wanted;i--,v++) {
+        const u64 begin=cpu_surface_view_load(&v->begin);
+        wanted=begin>=address && begin<(u64)address+bytes && cpu_surface_view_load(&v->end)>begin;
+    }
+    /* A depth surface has no mark. Its entry stays in its place, and count grows after it is filled. */
+    for(u32 i=0;i<s_d3d.depth_cache.count && !wanted;i++) {
+        const u32 zeta=cellGcmResolveLocated(1,s_d3d.depth_cache.surfaces[i].offset);
+        wanted=zeta>=address && zeta<(u64)address+bytes;
+    }
+    if(wanted)cpu_surface_queue(address,bytes,CPU_SURFACE_GIVEN,client_thread);
 }
 /* The handler of the guest reads. The store handler below calls it with a non-NULL opaque. */
 static void cpu_surface_request(u32 address,u32 bytes,void *opaque) {
@@ -1213,30 +1378,11 @@ static void cpu_surface_request(u32 address,u32 bytes,void *opaque) {
         /* The scans above answer only for a load that meets a surface. */
         if(near_on && cpu_surface_near_find(0,address,bytes))return;
     }
-    CpuSurfaceRequest request={0};request.address=address;request.bytes=bytes;request.client_thread=client_thread;request.write=write;request.status=-1;request.queued_ms=GetTickCount64();request.profile.queued=cpu_surface_tick();
-    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);
-    if(!request.done)cpu_surface_fail("CPU read event creation",E_FAIL);
-    AcquireSRWLockExclusive(&s_cpu_surface_lock);
-    if(!s_cpu_surface_live){ReleaseSRWLockExclusive(&s_cpu_surface_lock);CloseHandle(request.done);return;}
-    if(s_cpu_surface_tail)s_cpu_surface_tail->next=&request;else s_cpu_surface_head=&request;
-    s_cpu_surface_tail=&request;ReleaseSRWLockExclusive(&s_cpu_surface_lock);
-    extern void *cellGcm_fifo_kick_event(void);
-    HANDLE kick=(HANDLE)cellGcm_fifo_kick_event();if(kick&&!SetEvent(kick))cpu_surface_fail("renderer kick",E_FAIL);
-    DWORD wait=WaitForSingleObject(request.done,30000);
-    DWORD wait_error=wait==WAIT_FAILED?GetLastError():0;
-    if(wait!=WAIT_OBJECT_0 || request.status) {
-        fprintf(stderr,"[CPUSURFACE] request address=%08X bytes=%u wait=%08lX error=%lu status=%d elapsed_ms=%llu requester=%lu renderer=%ld\n",
-            address,bytes,(unsigned long)wait,(unsigned long)wait_error,request.status,
-            (unsigned long long)(GetTickCount64()-request.queued_ms),
-            (unsigned long)GetCurrentThreadId(),s_cpu_surface_thread);
-        cpu_surface_fail("CPU read synchronization",E_FAIL);
-    }
-    request.profile.returned=cpu_surface_tick();
-    cpu_surface_profile_emit(&request);
-    CloseHandle(request.done);
+    cpu_surface_queue(address,bytes,write,client_thread);
 }
 /* The store side. A store of the renderer thread while it records a batch
- * cannot wait for that batch: it goes to the guest memory at once. */
+ * cannot wait for that batch: it goes to the guest memory at once. A batch at
+ * the replay helper ends first. */
 static void cpu_surface_write_request(u32 address,u32 bytes,void *opaque) {
     (void)opaque;
     static int store;
@@ -1275,6 +1421,7 @@ static int cpu_surface_snapshot_recheck(const VmReadSnapshotRange *ranges,u32 co
 #define CPU_SURFACE_SNAPSHOT_TRIES 16
 static int s_cpu_surface_snapshot_fast;   /* RSX_CPU_SURFACE_SNAPSHOT_FAST=1 */
 static _Atomic u64 s_cpu_surface_snapshot_served, s_cpu_surface_snapshot_queued;
+static _Atomic u64 s_cpu_surface_snapshot_retried;
 /* Returns 1 when it served the request and staging holds the bytes. Returns 0
  * when the request takes the boundary path. */
 static int cpu_surface_snapshot_fast(const VmReadSnapshotRange *ranges,u32 count,void *staging,u32 output_bytes,u32 client_thread) {
@@ -1285,8 +1432,8 @@ static int cpu_surface_snapshot_fast(const VmReadSnapshotRange *ranges,u32 count
         if(!ranges[i].bytes || (u64)ranges[i].address+ranges[i].bytes>0x100000000ull || (u64)ranges[i].output_offset+ranges[i].bytes>output_bytes)return 0;
     unsigned char bytes[VM_READ_SNAPSHOT_MAX_BYTES];
     u64 seen[CPU_SURFACE_SNAPSHOT_SEEN];
-    int clear=-1;
-    for(int tries=0;clear<0;tries++) {
+    int clear=-1,tries;
+    for(tries=0;clear<0;tries++) {
         if(tries==CPU_SURFACE_SNAPSHOT_TRIES)goto queued;
         clear=cpu_surface_snapshot_clear(ranges,count,seen);
         if(!clear)goto queued;
@@ -1304,7 +1451,13 @@ static int cpu_surface_snapshot_fast(const VmReadSnapshotRange *ranges,u32 count
     fast.profile.queued=fast.profile.started=fast.profile.finished=fast.profile.returned=cpu_surface_tick();
     fast.profile.matched=fast.profile.hits=seen[CPU_SURFACE_SNAPSHOT_MATCHED];cpu_surface_profile_emit(&fast);
     u64 served=cpu_surface_view_increase(&s_cpu_surface_snapshot_served);
-    if(served==1 || !(served&255))fprintf(stderr,"[CPUSURFACE_SNAPSHOT_FAST] served=%llu queued=%llu\n",(unsigned long long)served,(unsigned long long)cpu_surface_view_load(&s_cpu_surface_snapshot_queued));
+    u64 retried=tries>1?cpu_surface_view_increase(&s_cpu_surface_snapshot_retried):0;
+    if(served==1 || !(served&255) || retried==1) {
+        if(!retried)retried=cpu_surface_view_load(&s_cpu_surface_snapshot_retried);
+        fprintf(stderr,"[CPUSURFACE_SNAPSHOT_FAST] served=%llu queued=%llu retried=%llu\n",
+            (unsigned long long)served,(unsigned long long)cpu_surface_view_load(&s_cpu_surface_snapshot_queued),
+            (unsigned long long)retried);
+    }
     return 1;
 queued:
     cpu_surface_view_increase(&s_cpu_surface_snapshot_queued);
@@ -1438,16 +1591,19 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     if(!height){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}   /* unknown extent: serve nothing early */
     u64 begin=address,end=begin+(u64)pitch*height;
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
-    /* A range that touches an entry of this batch extends it: together they are
-     * one range of the same bytes. A title that clears many small targets side
-     * by side (MotorStorm at a race start: the dirt maps of all vehicles, six
-     * faces of 4 KB each) needs one entry for them and does not overflow the list. */
+    /* A range that touches an entry extends it: together they are one range of
+     * the same bytes. A title that clears many small targets side by side
+     * (MotorStorm at a race start: the dirt maps of all vehicles, six faces of
+     * 4 KB each) needs one entry for them and does not overflow the list. The
+     * entry holds more bytes then, so the ranges that the clients remember end.
+     * Only the entries of the batch being recorded: those of the batch in the
+     * replay leave the list with it. */
     for(u64 i=s_cpu_surface_pending_split;i<count;i++) {
         u64 first=cpu_surface_view_load(&s_cpu_surface_pending[i].begin),last=cpu_surface_view_load(&s_cpu_surface_pending[i].end);
         if(begin>last || end<first)continue;
         if(begin<first)cpu_surface_view_store(&s_cpu_surface_pending[i].begin,begin);
         if(end>last)cpu_surface_view_store(&s_cpu_surface_pending[i].end,end);
-        cpu_surface_extent_changed();
+        if(begin<first || end>last)cpu_surface_extent_changed();
         return;
     }
     if(count==CPU_SURFACE_PENDING_MAX){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}
@@ -1457,9 +1613,9 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     cpu_surface_extent_changed();
 }
 /* Renderer thread. 1 when one entry of this batch holds [begin, end): a draw to
- * that range adds nothing. The entries before the split go away when the helper
- * has submitted its batch, so they do not count. Only this thread writes the
- * list, so it reads it without the sequence number. */
+ * that range adds nothing. An entry of the batch in the replay does not count:
+ * it leaves the list with that batch. Only this thread writes the list, so it
+ * reads it without the sequence number. */
 static int cpu_surface_pending_holds(u64 begin,u64 end) {
     static u64 hit;   /* most draws repeat the target of the draw before */
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
@@ -1471,7 +1627,6 @@ static int cpu_surface_pending_holds(u64 begin,u64 end) {
 /* Renderer thread. Each recorded draw or clear registers its targets here. */
 static void cpu_surface_pending_add(u32 address,u32 pitch,u32 height) {
     if(!address || address==0xffffffffu || !pitch)return;   /* no target */
-    if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,(u32)((u64)pitch*height)))return;
     /* No step without a change: a client that reads the list then keeps its answer. */
     if(height && cpu_surface_pending_holds(address,address+(u64)pitch*height))return;
     cpu_surface_view_store(&s_cpu_surface_pending_sequence,cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);
@@ -1537,9 +1692,13 @@ static int cpu_surface_near_scan(CpuSurfaceNear *out,u32 address,u32 bytes) {
  * 0 when the renderer has to answer. -1 when it changed a view or a recorded
  * draw during the scan: that scan has no answer. */
 static int cpu_surface_snapshot_clear(const VmReadSnapshotRange *ranges,u32 count,u64 *seen) {
+    /* Before the views and again after the list of the draws: a draw that was recorded before this scan can be
+     * submitted during it. Its surface was still current when its view was read, and its list is empty after that. */
+    u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+    if(pending&1)return -1;
     u64 table=cpu_surface_view_load(&s_cpu_surface_views),extents=cpu_surface_view_load(&s_cpu_surface_extents),sequences=0,matched=0;
     if(s_cpu_surface_deform.sequence)
-        for(u32 j=0;j<count;j++)sequences+=s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes);
+        for(u32 j=0;j<count;j++)if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return -1;
     CpuSurfaceView *v=(CpuSurfaceView *)(uintptr_t)(table&CPU_SURFACE_VIEW_ADDRESS);
     u32 owners[VM_READ_SNAPSHOT_MAX_RANGES]={0};
     for(u64 i=table>>CPU_SURFACE_VIEW_COUNT;i;i--,v++) {
@@ -1557,8 +1716,6 @@ static int cpu_surface_snapshot_clear(const VmReadSnapshotRange *ranges,u32 coun
         }
         if(holds){sequences+=sequence;matched++;}
     }
-    u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
-    if(pending&1)return -1;
     int targeted=0;
     for(u32 j=0;j<count;j++)targeted|=cpu_surface_pending_overlaps(ranges[j].address,ranges[j].bytes);
     if(cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=pending || cpu_surface_view_load(&s_cpu_surface_views)!=table ||
@@ -1612,7 +1769,8 @@ static void cpu_surface_service_ready(void) {
         CpuSurfaceRequest *request=*link;
         /* Snapshot requests retain their owned FIFO-boundary barrier. */
         if(request->snapshot_ranges){kept=s_cpu_surface_tail;break;}
-        if(cpu_surface_pending_overlaps(request->address,request->bytes)){kept=request;link=&request->next;continue;}
+        /* A given block needs the end of the batch: its draws can sample an old target. */
+        if(request->write==CPU_SURFACE_GIVEN || cpu_surface_pending_overlaps(request->address,request->bytes)){kept=request;link=&request->next;continue;}
         *link=request->next;request->next=NULL;*ready_tail=request;ready_tail=&request->next;
     }
     atomic_store_explicit(&s_cpu_surface_head,pending,memory_order_release);
@@ -1622,7 +1780,8 @@ static void cpu_surface_service_ready(void) {
         CpuSurfaceRequest *next=ready->next;
         ready->profile.started=cpu_surface_tick();
         s_cpu_surface_profile_active=s_cpu_surface_profile?&ready->profile:NULL;
-        cpu_surface_read(ready->address,ready->bytes);ready->status=0;
+        if(ready->write)cpu_surface_write(ready->address,ready->bytes);else cpu_surface_read(ready->address,ready->bytes);
+        ready->status=0;
         s_cpu_surface_profile_active=NULL;
         ready->profile.finished=cpu_surface_tick();
         if(!SetEvent(ready->done))cpu_surface_fail("CPU completion event",E_FAIL);
@@ -1647,16 +1806,18 @@ static int cpu_surface_drain_boundary(void *opaque) {
 static int s_cpu_surface_flush;
 static unsigned long long s_cpu_surface_flushes[2];
 static int cpu_surface_flush_wanted(int at_pump) {
-    if(!s_cpu_surface_flush)return 0;
     if(!atomic_load_explicit(&s_cpu_surface_head,memory_order_acquire))return 0;   /* unlocked hint, as in service_ready */
     if(InterlockedCompareExchange(&s_cpu_surface_thread,0,0)!=(LONG)GetCurrentThreadId())return 0;
     if(s_cpu_surface_recording)return 0;
-    int wanted=0;
+    int wanted=0,behind=0;
     AcquireSRWLockExclusive(&s_cpu_surface_lock);
     for(CpuSurfaceRequest *request=s_cpu_surface_head;request && !wanted;request=request->next) {
         /* The snapshot and its suffix wait for their owned FIFO boundary. */
-        if(request->snapshot_ranges)break;
-        wanted=cpu_surface_pending_overlaps(request->address,request->bytes);
+        if(request->snapshot_ranges)behind=1;
+        if(behind && request->write!=CPU_SURFACE_GIVEN)continue;
+        /* A given block waits for the end of the batch, and the thread that waits for it can be the one that
+         * records the frame: it ends the batch with RSX_CPU_SURFACE_FLUSH=0 too. */
+        wanted=(request->write==CPU_SURFACE_GIVEN && !cpu_surface_given_early(request)) || (s_cpu_surface_flush && cpu_surface_pending_overlaps(request->address,request->bytes));
     }
     ReleaseSRWLockExclusive(&s_cpu_surface_lock);
     if(wanted && s_cpu_surface_profile && !(++s_cpu_surface_flushes[at_pump?1:0]&63))
@@ -1703,17 +1864,22 @@ static void cpu_surface_init(void) {
     cpu_surface_prefetch_init();
     s_cpu_surface_live=1;vm_read_snapshot_set_handler(cpu_surface_snapshot_request,NULL);vm_read_sync_set_handler(cpu_surface_request,NULL);
     if(s_cpu_surface_write_sync)vm_write_sync_set_handler(cpu_surface_write_request,NULL);
+    vm_memory_given_set_handler(cpu_surface_given_request,NULL);
 }
 static void cpu_surface_retire(OffRT *r) {
     cpu_surface_prefetch_retire(r);
     cpu_surface_copy(r);
     if(r->cpu_readback){r->cpu_readback->lpVtbl->Release(r->cpu_readback);r->cpu_readback=NULL;}
     r->cpu_address=r->cpu_pitch=0;r->gpu_generation=r->cpu_generation=0;cpu_surface_view_retire(r);
+    r->snap_of=NULL;   /* its writes are counted anew */
 }
 static void cpu_surface_shutdown(void) {
     rsx_flip_pipeline_print();
     vm_read_sync_set_handler(NULL,NULL);
     vm_write_sync_set_handler(NULL,NULL);
+    vm_memory_given_set_handler(NULL,NULL);
+    if(s_cpu_surface_given[0])fprintf(stderr,"[CPUSURFACE_GIVEN] blocks=%llu targets=%llu pending=%llu\n",
+        (unsigned long long)s_cpu_surface_given[0],(unsigned long long)s_cpu_surface_given[1],(unsigned long long)s_cpu_surface_given[2]);
     vm_read_snapshot_set_handler(NULL,NULL);
     cpu_surface_prefetch_shutdown();
     AcquireSRWLockExclusive(&s_cpu_surface_lock);
@@ -1755,13 +1921,20 @@ static void cpu_surface_capture(D3D12DrawRecord *draw) {
     /* Every recorded draw/clear passes here; its targets are pending until
      * the batch is submitted. Then serve the reads none of them touch. */
     u32 rows=cpu_surface_recorded_height(draw,st);
-    for(unsigned i=0;i<4;i++)cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],rows);
+    for(unsigned i=0;i<4;i++) {
+        const u32 address=draw->cpu_address[i],pitch=draw->cpu_pitch[i];
+        /* The marks before the bind: they can end (cpu_surface_unmark), and a guest access of a target whose first draw
+         * is only recorded has to find the list. */
+        if((i?draw->rt_mrt[i-1]:draw->rt_off) && rows && address && address!=0xffffffffu && pitch)
+            (void)rsx_read_sync_memo_mark(&s_cpu_surface_mark_memo,address,(u64)pitch*rows);
+        /* The CPU buffers hear only of the outputs that the draw writes. A configured output that it does not select changes
+         * no byte: its readers wait for the batch, and nothing more. */
+        if((!i || draw->rt_mrt[i-1]) && s_cpu_surface_deform.drawn&&s_cpu_surface_deform.drawn(address,pitch,draw->rt_w,rows,draw->rt_fmt))continue;
+        cpu_surface_pending_add(address,pitch,rows);
+    }
     /* RSX_SERVICE_AT_BOUNDARY=1: the drain boundary and the pump serve the queue. */
     if(s_rsx_flip_service_boundary.on)s_rsx_flip_service_boundary.ran++;else cpu_surface_service_ready();
 }
-/* Ranges of the read sync marks: a bind of a surface that an earlier bind marked
- * makes no second mark (rsx_read_sync_memo.h). The render thread owns it. */
-static rsx_read_sync_memo s_cpu_surface_mark_memo;
 static void cpu_surface_bind(int index,const D3D12DrawRecord *draw,unsigned target) {
     if(index<0)return;OffRT *r=&s_d3d.off_rt[index];
     u32 address=draw->cpu_address[target],pitch=draw->cpu_pitch[target];
@@ -1779,5 +1952,14 @@ static void cpu_surface_replayed(int primary,const int secondary[3]) {
 static void cpu_surface_written(int primary,const int secondary[3]) {
     if(primary>=0){s_d3d.off_rt[primary].gpu_generation++;if(s_rsx_flip_fence_nonblock.on)s_d3d.off_rt[primary].gpu_fence=RSX_FLIP_WRITER_PENDING;cpu_surface_view_update(&s_d3d.off_rt[primary]);}
     for(int i=0;i<3;i++)if(secondary[i]>=0){s_d3d.off_rt[secondary[i]].gpu_generation++;if(s_rsx_flip_fence_nonblock.on)s_d3d.off_rt[secondary[i]].gpu_fence=RSX_FLIP_WRITER_PENDING;cpu_surface_view_update(&s_d3d.off_rt[secondary[i]]);}
+}
+/* After cpu_surface_written, for a write that a CPU deformation buffer painted
+ * into guest memory when it was recorded: nothing of the surface is left to
+ * land. The buffer of a track ends when the next track paints. The game has
+ * other data in that memory then, and a copy of the old surface would go over it. */
+static void cpu_surface_painted(int primary) {
+    if(primary<0)return;
+    OffRT *r=&s_d3d.off_rt[primary];
+    r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);
 }
 #undef CPU_SURFACE_HR

@@ -21,6 +21,7 @@ option(PORT_NATIVE_FRAME_TIME "Bind the measured game step, race countdown, UI s
 option(PORT_VEHICLE_STEP_LOG "Bind the vehicle step rate observers" OFF)
 option(PORT_NATIVE_VEHICLE_BATCH "Bind the native vehicle batch shadow verification hooks" OFF)
 option(PORT_NATIVE_BIND_AUTO "Bind the native renderer::Technique::BindAutoParams" OFF)
+option(PORT_NATIVE_LIST_WORKER "Build a second copy of the object lists of the renderer for helper threads" OFF)
 set(PORT_TARGET_ELF "" CACHE FILEPATH "Original ELF for verified native game binding")
 
 function(motorstorm_bind_world_transforms)
@@ -77,6 +78,12 @@ function(motorstorm_bind_world_transforms)
     endif()
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND binding_options --frame-time)
+    endif()
+    if(PORT_NATIVE_LIST_WORKER)
+        if(NOT PORT_NATIVE_FRAME_TIME)
+            message(FATAL_ERROR "The list worker requires PORT_NATIVE_FRAME_TIME")
+        endif()
+        list(APPEND binding_options --list-worker)
     endif()
     if(PORT_HAVOK_THREADS)
         list(APPEND binding_options --havok-threads)
@@ -137,6 +144,26 @@ function(motorstorm_bind_world_transforms)
             endforeach()
         endif()
     endforeach()
+    if(PORT_NATIVE_LIST_WORKER)
+        # The copy comes from the bound units, so both sides run the same code.
+        set(list_code "${CMAKE_BINARY_DIR}/native-world-input/list_worker_code.cpp")
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${MOTORSTORM_NATIVE_ROOT}/scripts/gen_list_worker.py"
+            --input "${CMAKE_BINARY_DIR}/native-world-input/ppu"
+            --functions "${MOTORSTORM_NATIVE_SOURCE_DIR}/list_worker_functions.txt" --output "${list_code}"
+            RESULT_VARIABLE status OUTPUT_VARIABLE list_report ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "The copy of the object lists failed:\n${list_report}\n${errors}")
+        endif()
+        message(STATUS "${list_report}")
+        list(APPEND RECOMP_SOURCES "${list_code}")
+        # The units with guarded stores (list_worker_guard.h) replace the bound or original units.
+        file(GLOB guarded_units "${CMAKE_BINARY_DIR}/native-world-input/list_worker_units/ppu_recomp.cpp_*.cpp")
+        foreach(unit IN LISTS guarded_units)
+            get_filename_component(name "${unit}" NAME)
+            list(REMOVE_ITEM RECOMP_SOURCES "${CMAKE_BINARY_DIR}/native-world-input/ppu/${name}" "${RECOMP_DIR}/${name}")
+            list(APPEND RECOMP_SOURCES "${unit}")
+        endforeach()
+    endif()
     set(RECOMP_SOURCES "${RECOMP_SOURCES}" PARENT_SCOPE)
     set(SPU_SOURCES "${SPU_SOURCES}" PARENT_SCOPE)
     message(STATUS "${report}")
@@ -180,16 +207,18 @@ function(motorstorm_configure_world_transforms target)
     endif()
 
     if(PORT_NATIVE_VISIBILITY_BATCH)
-        set(batch_source "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch.c")
-        set(batch_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch_adapter.cpp")
-        target_sources(${target} PRIVATE "${batch_source}" "${batch_adapter}")
-        set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
+        set(batch_source "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch.c"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_occluders.c")
+        set(batch_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch_adapter.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_occluders_adapter.cpp")
+        target_sources(${target} PRIVATE ${batch_source} ${batch_adapter})
+        set_source_files_properties(${batch_source} ${batch_adapter} PROPERTIES
             INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
         if(MSVC)
-            set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
+            set_source_files_properties(${batch_source} ${batch_adapter} PROPERTIES
                 COMPILE_OPTIONS "/O2;/fp:strict;/clang:-O2")
         else()
-            set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
+            set_source_files_properties(${batch_source} ${batch_adapter} PROPERTIES
                 COMPILE_OPTIONS "-O2;-ffp-contract=off;-frounding-math")
         endif()
     endif()
@@ -207,33 +236,77 @@ function(motorstorm_configure_world_transforms target)
         list(APPEND baseline_sources "${cpu}")
     endif()
     if(PORT_NATIVE_MENU_BOOT)
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_boot.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_boot.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/pc_options_menu.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_page.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_race.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_pictures.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/picture_shape.cpp")
     endif()
     if(PORT_NATIVE_FRAME_TIME)
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_follow.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/text_numbers.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/unpack.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/fragment_prepare.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/disc_shaders.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/screen_mud.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/console_frames.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/short_steps.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/chosen_step.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/video_pace.cpp")
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/short_steps.cpp")
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/chosen_step.cpp")
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_queue.cpp")
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp")
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/fragment_prepare.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/console_rates.cpp")
+        if(PORT_NATIVE_LIST_WORKER)
+            list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/list_worker.cpp")
+            set_property(SOURCE "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp" APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_LIST_WORKER=1)
+            set_property(SOURCE "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp" APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_LIST_WORKER=1)
+        endif()
+    endif()
+    if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_shake.cpp")
     endif()
     if(PORT_QUEUE_CALL_OBSERVATION)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/job_queue_lifecycle.cpp")
         target_compile_definitions(${target} PRIVATE PORT_QUEUE_CALL_OBSERVATION=1)
     endif()
+    if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/rider_lean.cpp")
+    endif()
     if(PORT_HAVOK_THREADS)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_threads.cpp")
     endif()
+    if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/graphics_memory.cpp")
+    endif()
+    if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_path.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_queue.cpp")
+    endif()
     if(PORT_VEHICLE_STEP_LOG)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/vehicle_step_log.cpp")
+    endif()
+    if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_steering.cpp")
+    endif()
+    if(PORT_NATIVE_MENU_BOOT)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/replay_ticket.cpp")
+    endif()
+    if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_wait.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_wait_spu.cpp")
+        set_source_files_properties("${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_wait_spu.cpp" PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
     endif()
     if(PORT_NATIVE_MEMORY_COPY)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/memory_copy.cpp")
     endif()
     if(PORT_NATIVE_BIND_AUTO)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp")
+    endif()
+    if(PORT_NATIVE_MENU_BOOT)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_travel.cpp")
     endif()
     if(PORT_NATIVE_WORLD_TRANSFORMS)
         list(APPEND baseline_sources "${adapter}" "${cpu}")
@@ -267,7 +340,20 @@ function(motorstorm_configure_world_transforms target)
         set(pcm_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/pcm_cubic_adapter.cpp")
         list(APPEND baseline_sources "${pcm_adapter}" "${cpu}")
         list(APPEND math_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/pcm_cubic.cpp")
-        set_source_files_properties("${pcm_adapter}" PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+        # The Fourier transforms belong to the same program, the sound mixer.
+        set(mixer_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform_adapter.cpp")
+        list(APPEND baseline_sources "${mixer_adapter}")
+        list(APPEND math_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform.cpp")
+        set_source_files_properties("${pcm_adapter}" "${mixer_adapter}" PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+        # So do its small loops.
+        set(loops_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_loops_adapter.cpp")
+        list(APPEND baseline_sources "${loops_adapter}")
+        list(APPEND math_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_loops.cpp")
+        set_source_files_properties("${loops_adapter}" PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+        # The binding takes the race filter when the generated tree has its module.
+        if(IS_DIRECTORY "${SPU_DIR}/mstream_dsp_dbg_race_b2EF80")
+            set_source_files_properties("${loops_adapter}" PROPERTIES COMPILE_DEFINITIONS MOTORSTORM_RACE_FILTER=1)
+        endif()
     endif()
     if(PORT_NATIVE_VEHICLE_UPDATE OR PORT_NATIVE_VEHICLE_BATCH)
         set(vehicle_kernel "${MOTORSTORM_NATIVE_SOURCE_DIR}/vehicle_update.c")
@@ -326,6 +412,10 @@ function(motorstorm_configure_world_transforms target)
             set_source_files_properties("${math_source}" PROPERTIES COMPILE_OPTIONS "-O2;-fexceptions;-mavx2;-mfma;-ffp-contract=off;-frounding-math")
         endforeach()
     endif()
+    if(PORT_NATIVE_LIST_WORKER AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # The main thread passes list_worker_share at each guarded store to a new page.
+        set_property(SOURCE "${MOTORSTORM_NATIVE_SOURCE_DIR}/list_worker.cpp" APPEND PROPERTY COMPILE_OPTIONS "/clang:-O2")
+    endif()
     if(PORT_NATIVE_BIND_AUTO)
         # The vector products and sums of bind_auto.cpp keep the two roundings of the lifted VMX
         # helpers. A compiler with FMA must not fuse them into one instruction. These lines follow
@@ -340,8 +430,10 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_NATIVE_PCM_CUBIC AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # clang-cl forwards /clang flags after driver /O flags. Override the
-        # checked build's forwarded O1 for these two handwritten DSP units.
+        # checked build's forwarded O1 for these handwritten DSP units.
         set_property(SOURCE "${pcm_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/pcm_cubic.cpp"
+            "${mixer_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_transform.cpp"
+            "${loops_adapter}" "${MOTORSTORM_NATIVE_SOURCE_DIR}/mixer_loops.cpp"
             APPEND PROPERTY COMPILE_OPTIONS "/clang:-O2")
     endif()
     if(PORT_NATIVE_VISIBILITY AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")

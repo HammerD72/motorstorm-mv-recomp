@@ -22,14 +22,40 @@ jobs:
         run: python scripts/check_ppu_lifter_patches.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: Festival starts on a chosen ticket
+        run: python scripts/check_replay_ticket.py
+      - name: PC OPTIONS in the main menu
+        run: python scripts/check_pc_options.py
+      - name: Rules of WRECKREATION
+        run: python scripts/check_wreckreation.py
+      - name: Pages and race of WRECKREATION
+        run: python scripts/check_wreckreation_pages.py
+      - name: Shape of the picture
+        run: python scripts/check_picture_shape.py
+      - name: Render targets with a scale
+        run: python scripts/check_rsx_res_scale.py
       - name: Lift manifest gate
         run: python scripts/check_lift_manifest.py
+      - name: Camera shake at the speed of the console
+        run: python scripts/check_camera_shake.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
-      - name: Menu and intro videos at their own rate
-        run: python scripts/check_video_pace.py
       - name: Order of the Havok islands
         run: python scripts/check_havok_islands.py
+      - name: Sleeping waits inside a Havok step
+        run: python scripts/check_havok_wait.py
+      - name: Race camera follows at the speed of the console
+        run: python scripts/check_camera_follow.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
+      - name: Held directions and rows without an end in the menus
+        run: python scripts/check_menu_travel.py
+      - name: Log of the race camera and its report
+        run: python scripts/check_camera_log.py
+      - name: A thread writes the log, and no ending loses a line
+        run: python scripts/check_log_thread.py
+      - name: Short waits on Wine use plain timeouts of the same time
+        run: python scripts/check_host_wait.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: Chosen step of T1 at a change of the time rate
@@ -40,19 +66,34 @@ jobs:
         run: python scripts/check_ai_drive.py
       - name: Loaded fragment programs handed to the renderer
         run: python scripts/check_fragment_prepare.py
+      - name: Shaders of the whole disc
+        run: python scripts/check_disc_shaders.py
       - name: Fragment programs keyed by the textures they sample
         run: python scripts/check_rsx_fp_unit_inputs.py
-      - name: Input file looked at 20 times a second
+      - name: Input file read at every poll or 20 times a second
         run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
+      - name: Graphics memory with a new owner (MS_MEMORY_GIVEN)
+        run: |
+          python scripts/check_graphics_memory.py
+          python scripts/check_memory_owner.py
+      - name: Numbers of the text files (MS_NATIVE_TEXT_NUMBERS)
+        run: python scripts/check_text_numbers.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
           python scripts/check_window_state.py
+          python scripts/check_title_defaults.py
           python scripts/check_rsx_headless.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
@@ -91,18 +132,18 @@ jobs:
         run: python scripts/check_rsx_vertex_cache.py
       - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
         run: python scripts/check_rsx_vc_cache_gpu_upload.py
+      - name: Textures and targets in shared graphics heaps (RSX_HEAP_POOL)
+        run: python scripts/check_rsx_heap_pool.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
       - name: Batches in flight, ring rules and upload segments
         run: python scripts/check_rsx_batch_ring.py --mutants
-      - name: Vertex helper thread
-        run: python scripts/check_rsx_vertex_worker.py
       - name: Replay helper, pending list of two batches and its joins
         run: python scripts/check_rsx_replay_thread.py --mutants
-      - name: Waits for the lock-line lock and the cellSync mutex
-        run: python scripts/check_lock_wait.py
+      - name: Vertex helper thread
+        run: python scripts/check_rsx_vertex_worker.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -114,6 +155,10 @@ jobs:
         run: python scripts/check_gcm_flip_prompt.py
       - name: Frame submit wakes the FIFO walker (GCM_PUT_KICK)
         run: python scripts/check_gcm_put_kick.py
+      - name: Flip wait wakes the present thread (GCM_FLIP_KICK)
+        run: python scripts/check_gcm_flip_kick.py
+      - name: Object lists on helper threads (MS_LIST_WORKER)
+        run: python scripts/check_list_worker.py
       - name: Full render-batch accounting and submission errors
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
@@ -168,6 +213,8 @@ jobs:
           python scripts/check_deformation_depth_observer.py
           python scripts/check_deformation_query.py
           python scripts/check_deformation_projection.py
+      - name: CPU buffer of the deformation maps, its records and their readers
+        run: python scripts/check_deform_cpu_buffer.py
       - name: CPU surface target-fence ownership
         run: python scripts/check_rsx_surface_fence.py
       - name: Coherent snapshot transport and renderer admission
@@ -189,8 +236,16 @@ jobs:
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
         run: python scripts/check_native_visibility_batch.py
+      - name: Native occluder stage of the visibility job
+        run: python scripts/check_native_occluders.py
       - name: Native PCM DSP and independent rational oracle
         run: python scripts/check_pcm_cubic.py
+      - name: Adapter of the native PCM resampler on random contexts
+        run: python scripts/check_pcm_cubic_adapter.py
+      - name: Native transforms of the sound mixer, plain integer form and faulty copies
+        run: python scripts/check_mixer_transform.py
+      - name: Native loops of the sound mixer and its race filter
+        run: python scripts/check_mixer_loops.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
@@ -211,6 +266,8 @@ jobs:
         run: python scripts/check_native_job_wait.py
       - name: Native memory copy binding, fixture and negative controls
         run: python scripts/check_native_memory_copy.py
+      - name: Unpacking of the game files (MS_NATIVE_UNPACK)
+        run: python scripts/check_native_unpack.py
       - name: Native vehicle batch shadow verification binding, fixture and negative controls
         run: python scripts/check_native_vehicle_batch.py
       - name: Native BindAutoParams binding, fixture and negative controls
@@ -228,16 +285,21 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_rsx_frame_reserve.py
           python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
           python scripts/check_rsx_atlas.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lean of the rider at the speed of the console
+        run: python scripts/check_rider_lean.py
       - name: Lifter PPU float results that match the console
         run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
@@ -248,14 +310,16 @@ jobs:
         run: python scripts/check_rsx_working_sets.py
       - name: Guest sampler tables, checked retirement and compiled-PS mask
         run: python scripts/check_rsx_sampler_tables.py
+      - name: A draw record copies the vertex constants that its program reads
+        run: python scripts/check_rsx_vp_const_list.py
       - name: Per-draw sampler-table hash and render-target index
         run: python scripts/check_rsx_render_lookups.py
-      - name: Full render-target pool keeps the targets of the running frame
-        run: python scripts/check_rsx_rt_pool.py
       - name: The 2026 Steam Controller as the pad of port 0
         run: python scripts/check_pad_steam_controller.py
       - name: XInput poll backs off disconnected ports
         run: python scripts/check_pad_xinput_backoff.py
+      - name: Full render-target pool keeps the targets of the running frame
+        run: python scripts/check_rsx_rt_pool.py
       - name: Per-draw vertex-program lookup memo
         run: python scripts/check_rsx_vp_get_memo.py
       - name: Fragment pipeline store index answers as the scan
@@ -278,6 +342,8 @@ jobs:
         run: python scripts/check_rsx_strip_expand.py
       - name: Named SPU extraction identities and rejections
         run: python scripts/check_spu_named_extract.py
+      - name: AI drivers steer at the pace of the console
+        run: python scripts/check_ai_steering.py
       - name: Actual VP upload capacity preservation
         run: python scripts/check_rsx_vp_upload.py
       - name: Actual raw vertex fetch stage D0 regression
@@ -286,16 +352,20 @@ jobs:
         run: python scripts/check_rsx_vertex.py
       - name: Actual fragment source modifier regression
         run: python scripts/check_rsx_fp_source.py
-      - name: Formatter of the fragment translator gives the text of snprintf
-        run: python scripts/check_rsx_fp_format.py
       - name: Fragment register copies keep packed halves (text)
         run: python scripts/check_rsx_fp_raw_move.py
       - name: Typed guest surface readback regression
         run: python scripts/check_rsx_cpu_surface.py
+      - name: Formatter of the fragment translator gives the text of snprintf
+        run: python scripts/check_rsx_fp_format.py
+      - name: Half registers with and without the rounding of each write
+        run: python scripts/check_rsx_fp_half_round.py
       - name: CPU surface latency accounting regression
         run: python scripts/check_cpu_surface_profile.py
       - name: CPU surface prompt service regression
         run: python scripts/check_cpu_surface_prompt.py
+      - name: Waits for the lock-line lock and the cellSync mutex
+        run: python scripts/check_lock_wait.py
       - name: Async SPU task thread pool regression
         run: python scripts/check_spu_task_pool.py
       - name: CPU surface prefetch regression
@@ -304,6 +374,8 @@ jobs:
         run: python scripts/check_cpu_surface_eager.py
       - name: CPU surface caller-side read regression
         run: python scripts/check_cpu_surface_fast_read.py
+      - name: Check CPU surface snapshot retries
+        run: python scripts/check_cpu_surface_snapshot_fast.py
       - name: CPU surface stale read regression
         run: python scripts/check_cpu_surface_stale.py
       - name: Check the rows of a recorded display draw
@@ -318,8 +390,12 @@ jobs:
         run: python scripts/check_rsx_surface_layout.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
+      - name: Freed memory is used again
+        run: python scripts/check_memory_addresses.py
       - name: Container allocation ABI and accounting
         run: python scripts/check_memory_container.py
+      - name: Sound of the SPU mixer reaches the audio port
+        run: python scripts/check_audio_ring_address.py
       - name: Actual SPURS guest-field contract
         run: python scripts/check_spurs_guest_fields.py
       - name: SPURS task-create log gate
@@ -494,14 +570,16 @@ jobs:
         run: python scripts/check_rsx_working_sets.py
       - name: Guest sampler tables, checked retirement and compiled-PS mask
         run: python scripts/check_rsx_sampler_tables.py
+      - name: A draw record copies the vertex constants that its program reads
+        run: python scripts/check_rsx_vp_const_list.py
       - name: Per-draw sampler-table hash and render-target index
         run: python scripts/check_rsx_render_lookups.py
-      - name: Full render-target pool keeps the targets of the running frame
-        run: python scripts/check_rsx_rt_pool.py
       - name: The 2026 Steam Controller as the pad of port 0
         run: python scripts/check_pad_steam_controller.py
       - name: XInput poll backs off disconnected ports
         run: python scripts/check_pad_xinput_backoff.py
+      - name: Full render-target pool keeps the targets of the running frame
+        run: python scripts/check_rsx_rt_pool.py
       - name: Per-draw vertex-program lookup memo
         run: python scripts/check_rsx_vp_get_memo.py
       - name: Fragment pipeline store index answers as the scan
@@ -554,12 +632,40 @@ jobs:
         run: python scripts/check_menu_replay.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: Festival starts on a chosen ticket
+        run: python scripts/check_replay_ticket.py
+      - name: PC OPTIONS in the main menu
+        run: python scripts/check_pc_options.py
+      - name: Rules of WRECKREATION
+        run: python scripts/check_wreckreation.py
+      - name: Pages and race of WRECKREATION
+        run: python scripts/check_wreckreation_pages.py
+      - name: Shape of the picture
+        run: python scripts/check_picture_shape.py
+      - name: Render targets with a scale
+        run: python scripts/check_rsx_res_scale.py
+      - name: Smooth edges in the finished picture (WARP)
+        run: python scripts/check_rsx_post_aa.py
+      - name: Camera shake at the speed of the console
+        run: python scripts/check_camera_shake.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
-      - name: Menu and intro videos at their own rate
-        run: python scripts/check_video_pace.py
       - name: Order of the Havok islands
         run: python scripts/check_havok_islands.py
+      - name: Sleeping waits inside a Havok step
+        run: python scripts/check_havok_wait.py
+      - name: Race camera follows at the speed of the console
+        run: python scripts/check_camera_follow.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
+      - name: Held directions and rows without an end in the menus
+        run: python scripts/check_menu_travel.py
+      - name: Log of the race camera and its report
+        run: python scripts/check_camera_log.py
+      - name: A thread writes the log, and no ending loses a line
+        run: python scripts/check_log_thread.py
+      - name: Short waits on Wine use plain timeouts of the same time
+        run: python scripts/check_host_wait.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: Chosen step of T1 at a change of the time rate
@@ -570,19 +676,32 @@ jobs:
         run: python scripts/check_ai_drive.py
       - name: Loaded fragment programs handed to the renderer
         run: python scripts/check_fragment_prepare.py
+      - name: Shaders of the whole disc
+        run: python scripts/check_disc_shaders.py
       - name: Fragment programs keyed by the textures they sample
         run: python scripts/check_rsx_fp_unit_inputs.py
-      - name: Input file looked at 20 times a second
+      - name: Input file read at every poll or 20 times a second
         run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Mud on the camera lens keeps the pace of the console
+        run: python scripts/check_screen_mud.py
+      - name: Parts of the game that count their calls keep the pace of the console
+        run: python scripts/check_console_frames.py
+      - name: Numbers per frame for the time of the frame
+        run: python scripts/check_console_rates.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
+      - name: Graphics memory with a new owner (MS_MEMORY_GIVEN)
+        run: python scripts/check_graphics_memory.py
+      - name: Numbers of the text files (MS_NATIVE_TEXT_NUMBERS)
+        run: python scripts/check_text_numbers.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
           python scripts/check_window_state.py
+          python scripts/check_title_defaults.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
@@ -612,16 +731,21 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_rsx_frame_reserve.py
           python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
           python scripts/check_rsx_atlas.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
+      - name: Camera on a path at the speed of the console
+        run: python scripts/check_camera_path.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lean of the rider at the speed of the console
+        run: python scripts/check_rider_lean.py
       - name: Lifter PPU float results that match the console
         run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
@@ -634,6 +758,8 @@ jobs:
         run: python scripts/check_rsx_strip_expand.py
       - name: Named SPU extraction identities and rejections
         run: python scripts/check_spu_named_extract.py
+      - name: AI drivers steer at the pace of the console
+        run: python scripts/check_ai_steering.py
       - name: Actual VP upload capacity preservation
         run: python scripts/check_rsx_vp_upload.py
       - name: Actual raw vertex fetch stage D0 regression
@@ -644,12 +770,16 @@ jobs:
         run: python scripts/check_rsx_fp_source.py
       - name: Formatter of the fragment translator gives the text of snprintf
         run: python scripts/check_rsx_fp_format.py
+      - name: Half registers with and without the rounding of each write
+        run: python scripts/check_rsx_fp_half_round.py
       - name: Typed guest surface readback regression
         run: python scripts/check_rsx_cpu_surface.py
       - name: CPU surface latency accounting regression
         run: python scripts/check_cpu_surface_profile.py
       - name: CPU surface prompt service regression
         run: python scripts/check_cpu_surface_prompt.py
+      - name: Waits for the lock-line lock and the cellSync mutex
+        run: python scripts/check_lock_wait.py
       - name: Async SPU task thread pool regression
         run: python scripts/check_spu_task_pool.py
       - name: CPU surface prefetch regression
@@ -658,6 +788,8 @@ jobs:
         run: python scripts/check_cpu_surface_eager.py
       - name: CPU surface caller-side read regression
         run: python scripts/check_cpu_surface_fast_read.py
+      - name: Check CPU surface snapshot retries
+        run: python scripts/check_cpu_surface_snapshot_fast.py
       - name: CPU surface stale read regression
         run: python scripts/check_cpu_surface_stale.py
       - name: Check the rows of a recorded display draw
@@ -697,18 +829,18 @@ jobs:
         run: python scripts/check_rsx_vertex_cache.py
       - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
         run: python scripts/check_rsx_vc_cache_gpu_upload.py
+      - name: Textures and targets in shared graphics heaps (RSX_HEAP_POOL)
+        run: python scripts/check_rsx_heap_pool.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
       - name: Batches in flight, ring rules and upload segments
         run: python scripts/check_rsx_batch_ring.py --mutants
-      - name: Vertex helper thread
-        run: python scripts/check_rsx_vertex_worker.py
       - name: Replay helper, pending list of two batches and its joins
         run: python scripts/check_rsx_replay_thread.py --mutants
-      - name: Waits for the lock-line lock and the cellSync mutex
-        run: python scripts/check_lock_wait.py
+      - name: Vertex helper thread
+        run: python scripts/check_rsx_vertex_worker.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -720,10 +852,14 @@ jobs:
         run: python scripts/check_gcm_flip_prompt.py
       - name: Frame submit wakes the FIFO walker (GCM_PUT_KICK)
         run: python scripts/check_gcm_put_kick.py
-      - name: Sound follows the output device chosen in Windows
-        run: python scripts/check_audio_output_follow.py
+      - name: Flip wait wakes the present thread (GCM_FLIP_KICK)
+        run: python scripts/check_gcm_flip_kick.py
+      - name: Object lists on helper threads (MS_LIST_WORKER)
+        run: python scripts/check_list_worker.py
       - name: Sleep spin clock reads (TSC path reads no QPC)
         run: python scripts/check_sys_timer_clock_reads.py
+      - name: Sound follows the output device chosen in Windows
+        run: python scripts/check_audio_output_follow.py
       - name: Full render-batch accounting and submission errors
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
@@ -766,6 +902,8 @@ jobs:
           python scripts/check_deformation_depth_observer.py
           python scripts/check_deformation_query.py
           python scripts/check_deformation_projection.py
+      - name: CPU buffer of the deformation maps, its records and their readers
+        run: python scripts/check_deform_cpu_buffer.py
       - name: CPU surface target-fence ownership
         run: python scripts/check_rsx_surface_fence.py
       - name: Coherent snapshot transport and renderer admission
@@ -780,6 +918,8 @@ jobs:
         run: python scripts/check_rsx_headless.py --warp
       - name: Native triangle strips against expanded lists (WARP)
         run: python scripts/check_rsx_strip_native.py
+      - name: Memory with a new owner leaves no old render target (WARP)
+        run: python scripts/check_memory_owner.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -794,10 +934,18 @@ jobs:
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
         run: python scripts/check_native_visibility_batch.py
+      - name: Native occluder stage of the visibility job
+        run: python scripts/check_native_occluders.py
+      - name: Native loops of the sound mixer and its race filter
+        run: python scripts/check_mixer_loops.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle
         run: python scripts/check_native_threshold_scan.py
+      - name: Native PCM DSP and independent rational oracle
+        run: python scripts/check_pcm_cubic.py
+      - name: Adapter of the native PCM resampler on random contexts
+        run: python scripts/check_pcm_cubic_adapter.py
       - name: Private particle code binding and output preservation
         run: python scripts/check_native_particle_binding.py
       - name: Native visibility adapter and full-state negative controls
@@ -814,10 +962,14 @@ jobs:
         run: python scripts/check_native_job_wait.py
       - name: Native memory copy binding, fixture and negative controls
         run: python scripts/check_native_memory_copy.py
+      - name: Unpacking of the game files (MS_NATIVE_UNPACK)
+        run: python scripts/check_native_unpack.py
       - name: Native vehicle batch shadow verification binding, fixture and negative controls
         run: python scripts/check_native_vehicle_batch.py
       - name: Native BindAutoParams binding, fixture and negative controls
         run: python scripts/check_native_bind_auto.py
+      - name: Native transforms of the sound mixer, plain integer form and faulty copies
+        run: python scripts/check_mixer_transform.py
       - name: SPURS marker wake on a job commit, fallback and launcher
         run: python scripts/check_spurs_marker_wake.py
       - name: SPURS marker wake filter, concurrent signaler and launcher
@@ -830,8 +982,12 @@ jobs:
         run: python scripts/check_texture_capture.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
+      - name: Freed memory is used again
+        run: python scripts/check_memory_addresses.py
       - name: Container allocation ABI and accounting
         run: python scripts/check_memory_container.py
+      - name: Sound of the SPU mixer reaches the audio port
+        run: python scripts/check_audio_ring_address.py
       - name: Contended lwmutex trylock answers EBUSY
         run: python scripts/check_lwmutex_trylock_busy.py
       - name: Uncontended lwmutex fast path

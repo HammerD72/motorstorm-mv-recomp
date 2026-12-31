@@ -13,6 +13,7 @@
 #include "cellGcmSys.h"
 #include "rsx_fifo_boundary.h"
 #include "../../runtime/platform/win32_compat.h"
+#include "../../runtime/platform/host_wait.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
 #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
@@ -66,6 +67,7 @@ static HANDLE gcm_precise_timer(void)
 
 static void gcm_sleep1_precise(void)
 {
+    if (ps3_host_timeouts()) { ps3_host_sleep(10000); return; }
     HANDLE h = gcm_precise_timer();
     if (h) {
         LARGE_INTEGER due; due.QuadPart = -10000;   /* 1 ms, 100 ns units */
@@ -207,11 +209,16 @@ static u64 s_flip_requested_gen;      /* GCM_FLIP_LIMIT_FPS: the wait that holds
 void ppu_gcm_pump(void);
 /* GCM_FLIP_LIMIT_FPS=<N>: at most N guest frames a second. The frame clock
  * (src/main.cpp) holds the take of a flip that comes early. Returns N, 1..240;
- * unset, empty, 0 or a value out of range gives 0 (off). Read once. */
+ * unset, empty, 0 or a value out of range gives 0 (off). The switch is read
+ * once; cellGcm_set_flip_limit_fps changes the limit while the title runs. */
+static _Atomic int s_flip_limit_fps = -1;
+void cellGcm_set_flip_limit_fps(unsigned fps)
+{
+    atomic_store_explicit(&s_flip_limit_fps, fps <= 240 ? (int)fps : 0, memory_order_release);
+}
 unsigned cellGcm_flip_limit_fps(void)
 {
-    static _Atomic int cached = -1;
-    int fps = atomic_load_explicit(&cached, memory_order_acquire);
+    int fps = atomic_load_explicit(&s_flip_limit_fps, memory_order_acquire);
     if (fps >= 0) return (unsigned)fps;
     fps = 0;
     const char* value = rsx_env_once("GCM_FLIP_LIMIT_FPS");
@@ -224,24 +231,25 @@ unsigned cellGcm_flip_limit_fps(void)
         else
             fps = (int)n;   /* 0 stays off */
     }
-    atomic_store_explicit(&cached, fps, memory_order_release);
-    return (unsigned)fps;
+    /* A limit that was set in the meantime wins. */
+    int unread = -1;
+    return (unsigned)(atomic_compare_exchange_strong(&s_flip_limit_fps, &unread, fps) ? fps : unread);
 }
 /* GCM_FLIP_LIMIT_FPS turns both switches above on. A held take is then a
  * held guest: the waiter stays in cellGcmSetWaitFlip for the rest of the
  * period. With the beat completing the flip, the guest would start its next
  * frame while the held one waits for the present, and the game loop would
- * keep its own rate. Each switch has one read-once value: its variable, or
- * the limit. After the first call the test is one load. */
+ * keep its own rate. Each switch reads its variable once and follows the
+ * limit, which can change. */
 static int gcm_flip_limit_on(void) { return cellGcm_flip_limit_fps() != 0; }
 static int gcm_flip_switch(_Atomic int* value, const char* name)
 {
     int on = atomic_load_explicit(value, memory_order_acquire);
     if (on < 0) {
-        on = rsx_env_once(name) != NULL || gcm_flip_limit_on();
+        on = rsx_env_once(name) != NULL;
         atomic_store_explicit(value, on, memory_order_release);
     }
-    return on;
+    return on || gcm_flip_limit_on();
 }
 static int gcm_flip_prompt(void) { static _Atomic int value = -1; return gcm_flip_switch(&value, "GCM_FLIP_PROMPT"); }
 static int gcm_flip_at_take(void) { static _Atomic int value = -1; return gcm_flip_switch(&value, "GCM_FLIP_AT_TAKE"); }
@@ -831,6 +839,25 @@ void cellGcmSetFlipMode(u32 mode)
     s_flip_mode = mode;
 }
 
+/* GCM_FLIP_KICK=1: a title that waits here for its flip wakes the present
+ * thread. The title can request the flip and wait for it before it stores the
+ * `put` of the next frame (libgcm queues the wait as a command, this one blocks
+ * the caller). The FIFO is then empty, and the present thread takes the flip
+ * only at the end of its slice of 1 ms. Useful with GCM_FLIP_AT_TAKE, where the
+ * take ends the wait. Off by default. */
+void* cellGcm_fifo_kick_event(void);
+static int gcm_flip_kick_on(void)
+{
+    static _Atomic int cached = -1;
+    int on = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (on < 0) {
+        const char* e = getenv("GCM_FLIP_KICK");
+        on = e && e[0] == '1' && !e[1];   /* GCM_FLIP_KICK */
+        atomic_store_explicit(&cached, on, memory_order_relaxed);
+    }
+    return on;
+}
+
 /* NID: 0xC44D8F34 */
 void cellGcmSetWaitFlip(void)
 {
@@ -851,6 +878,7 @@ void cellGcmSetWaitFlip(void)
     const u64 lat_enter = lat ? get_timestamp_ns() : 0;
     unsigned lat_timeouts = 0;
     const int prompt = gcm_flip_prompt();
+    if (gcm_flip_kick_on() && gcm_flip_waiting(generation)) SetEvent((HANDLE)cellGcm_fifo_kick_event());
 #ifdef _WIN32
     HANDLE ev = gcm_flip_done_event();
     for (int i = 0; i < 64 && gcm_flip_waiting(generation); i++) {
@@ -1878,6 +1906,9 @@ void cellGcm_put_kick_stats(int woke, unsigned long long now, unsigned long long
     else gcm_put_kick_report();
     next = now + frequency;
 }
+
+/* The IO offset of the command word that the walker reads next. */
+u32 cellGcm_fifo_get(void) { return *(volatile u32*)&s_fifo_getoff; }
 
 void cellGcm_put_kick(void)
 {

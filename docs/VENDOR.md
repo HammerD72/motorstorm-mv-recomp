@@ -11,6 +11,83 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Pad file reads
+
+Fork `review/599-lead` at `3c915ea256` adds poll and file counters to
+`70bea1b2`. Button holds still count pad reads. This repository then made the
+wait between two file checks a switch: `PAD_FILE_LOOK_MS`, not set by default,
+so port 0 checks the file at every read. No game speed result for this change.
+
+The fork carries the file of this change on branch `review/pad599-lead`.
+Commit `51402102bc` is `libs/input/cellPad.c` as game `main` `98b0749ff` has
+it. Commit
+[`ca747384cf`](https://github.com/robbe1912/ps3recomp/commit/ca747384cfee09466577f5407463978e9484f498)
+holds the file with this change. The blob id of that commit
+(`3c4370134882879c63f21fdf6892bca30baebeb9`) is equal to the blob of the game
+at the head of #599.
+
+## Wake the present thread at the flip wait, and the walker position (#430)
+
+`libs/video/cellGcmSys.c`: `cellGcmSetWaitFlip` signals the kick event when a
+flip is outstanding (`GCM_FLIP_KICK=1`, default off). `cellGcm_fifo_get` returns
+the IO offset of the word that the walker reads next, for the object lists on
+helper threads (`src/motorstorm/list_worker.cpp`). Fork: branch
+`review/ready93-lead`, commit `f15de775e8c2ff8d3f051bf340743ba2f10b909f`.
+
+## Draw merge (535 group F ported)
+
+The merge of state-equal draws (`RSX_DRAW_MERGE`, on by default;
+`RSX_DRAW_MERGE=0` turns it off) of pull request 535 (author HammerD72,
+game branch `perf/direct-vehicle-batches`) onto the batch ring of main
+`b85c3e0a4`. The other parts of the port of wave 95 came without a Deck
+gain and are not on main: the segment merge (`RSX_SEG_MERGE`), the indirect
+draws (`RSX_SEG_INDIRECT`), the constant slot reuse (`RSX_CB_REUSE`), the
+constant extent of the vertex program (`RSX_VP_CONST_EXTENT`) and the
+constant packet (`RSX_CONST_PACKET`). They stay in the game tree on branch
+`review/wave95-lead` (commits `ca3cbb2c2`, `20df8702d`).
+Blobs of the pull request head `ff5d63e1362a` (game tree) for the five
+files that the port keeps: `libs/video/rsx_d3d12_backend.c`
+`13d05f845c31efb5795dc2ce3e8ecb91b06f9ec4`, `libs/video/rsx_commands.c`
+`0808ec970a30d57e0389b4094df9d12fe23358ed`, `libs/video/rsx_commands.h`
+`c3c961c48269d55186d4d26a0ab603c416600a6e`, `scripts/check_rsx_draw_merge.py`
+`ded34198cb858bb39d8dd8c1283664b0bad03f40`, `scripts/fixtures/rsx_draw_merge.c.in`
+`56ddeac3cd4ce84e61b8cb666df41472750ea9b4`.
+Vendor blobs of this tree: `rsx_d3d12_backend.c`
+`90b4bf6f3bbbfa2406e815b1d00abfb8bc5cbc7e`, `rsx_commands.c`
+`6abb21966c73833d2935d1941f77132c523b430c`, `rsx_commands.h`
+`b8f2c34bd12b68d223c6b1748bbeacf774e61cf9`.
+Fork branch `review/ready93-lead`, commit `8059c59a66b18c1a504906d77f5c588391c933e5` holds the three blobs above.
+
+Decisions of the port: main owns the batch ring. A merge needs equal
+constant bytes. The per-word path of `rsx_process_method` stores the write
+counter of each constant slot (one store per constant word). `vp_cb_equal`
+compares a copy of the guest bank in cached memory with the final bytes of
+each written slot. `vp_record_cb_merge` writes the slot of each record first
+(the copy of main), then keeps the compare state of the record when the
+merge is on. Not ported: the pass timer (group G), the join fast path of the
+native pass (group I), the record masks and `rsx_bytes.h` (group E), the
+batch targets include and `rsx_draw_window.h` (their callers are groups G
+and I). The proof line is one `[DRAWMERGE]` line a second with
+`RSX_DRAWMERGE_LOG=1` (default off).
+
+Game-free coverage: [check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py)
+(18 modes, 74 mutants). Measured state on the Steam Deck (wave 95, Mudpool
+AI race, 5 pairs, one exe): the arm with `RSX_DRAW_MERGE=1` and
+`RSX_SEG_MERGE=1` against the control arm of the same exe with neither
+switch (the record path of main) gives +3.85 FPS (95 % range +3.33 to
++4.37); median frame 48.7 to 40.5 ms, p95 75.4 to 65.7 ms, draws per
+present 4540 to 2160. The segment merge made no segment in any ride of
+that arm (`segments: 0` in the proof sums of the five rides), so the gain
+is the draw merge.
+
+## Screen capture after a draw drain (#430)
+
+Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
+The Deck capture missed four presents when the last batch had no draws.
+Two new recordings each contained all 240 presents. One included two
+presents with draws only in earlier batches. This changes capture selection,
+not game speed.
+
 ## Ideas and code from K2XPC
 
 [K2XPC](https://github.com/dodoflump/K2XPC) is a port of Killzone 2 by
@@ -20,14 +97,6 @@ repository has no licence file. Adapted here:
 - `spu_sf_wide_*` in `vendor/ps3recomp/runtime/spu/spu_float_simd.h`: SPU
   float operations outside the host range, four lanes at a time in doubles
   (from `ext_fma` in `runtime/include/kz/spu_ops.h`, commit `f6c74677`).
-
-## Screen capture after a draw drain (#430)
-
-Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
-The Deck capture missed four presents when the last batch had no draws.
-Two new recordings each contained all 240 presents. One included two
-presents with draws only in earlier batches. This changes capture selection,
-not game speed.
 
 ## Sprint base of the frame-time work (2026-11-26)
 
@@ -237,6 +306,33 @@ FPS, p50 22.29 +- 1.06 ms, p99 39.55 ms, 2.4 % of the frames over 33 ms;
 build `965b2b442d4a` with the change 46.40 +- 1.33 FPS, p50 21.14 +- 0.51
 ms, p99 30.84 ms, 1.0 %. p50 delta -1.15 ms, Welch t = -1.95. The pool
 file is `pool_w3_lwm.txt` of the private work log.
+
+## Waits for the lock-line lock and the cellSync mutex (#333)
+
+Source: commits `82db3678` and `5cda11c2` of draft pull request #535.
+Fork branch `review/622-lead` (`31a29a84`) includes the first wait messages.
+
+On Windows with the MSVC runtime build, `--spu-lockline-wait` and
+`--spu-getllar-wait` both default to `1`. The first lets a thread wait on an
+address after 4096 pauses on the lock-line lock or 256 on a cellSync mutex.
+`SPU_LOCKLINE_WAIT=0` keeps the spin and yield. The unlock uses a locked
+store in both cases. The second lets an SPU task wait after 1024 repeat reads
+at the same address with the same first 16 bytes. It checks those bytes again
+under the lock. `SPU_GETLLAR_WAIT=0` keeps the busy loop. Other builds keep
+the spins. Use the launcher options with `0` to disable these waits.
+
+`[LOCKWAIT] first park:` names the first wait attempt of each kind: `lockline`,
+`mutex` or `getllar`. A wake before the call can make the wait return at once.
+`scripts/check_lock_wait.py` checks the messages. With no options it uses the
+current sources and runs all cases. `--source-root` selects another source
+tree. `--only` selects a comma list of cases.
+
+Without these commits some races run slow from start to end. The Havok threads
+and the SPU task threads then use 3 to 4 times the processor time and spend 10 to
+15 % of their samples in `cellSyncMutexLock` and `spu_lockline_lock`. Measured on
+an i7-12700K, Coyote Rage, car parked: 11 of 20 races slow without the commits (72
+to 114 fps), 0 of 12 with them (121 to 126 fps), also in the six races with both
+switches at 0. This test does not isolate the cause.
 
 ## Fast lock-line reservation directory and cellSyncMutex pause
 
@@ -798,12 +894,17 @@ at the race start, where the others take 6 to 7 ms. There were four causes.
   counter steps when a surface or a CPU deformation buffer gets, changes or
   leaves its guest range, so a surface that comes to the range is seen too. A
   draw to the range itself changes the sequence number of its surface when it is
-  submitted.
+  submitted. A scan reads the sequence number of the recorded draws before the
+  views and again after the list, so a batch that is submitted between the two
+  gives no answer, and the client starts again.
 - `s_cpu_surface_pending` holds 64 ranges. At a race start the title clears the
   dirt maps of all vehicles, six faces of 4 KiB each, side by side: the list
   overflowed and refused every read until the submit. A range that touches an
   entry now extends it. A draw to a range that the list holds already changes
-  nothing, so it does not disturb the clients.
+  nothing, so it does not disturb the clients. This also holds with the switches off,
+  because the prompt service and the store handler ask the same list. An entry that grows holds more
+  bytes, so it also ends the ranges that the client threads remember (#576);
+  `check_cpu_surface_near.py` has a broken version without that step.
 
 [check_deform_cpu_buffer.py](../scripts/check_deform_cpu_buffer.py) lets the
 paint end at each load of a read; the two searches fail it.
@@ -858,9 +959,18 @@ through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 The painter keeps the decoded brushes of the last eight textures
 (`RSX_DEFORM_BRUSHES=<1..8>` sets the number; 1 is the old single
 brush). The cars of one frame paint with several brushes in turn, so a
-single brush is decoded again for nearly each draw. The first use in a
-frame compares the guest bytes with those the brush was decoded from.
-`scripts/check_rsx_vertex_continuation.py` covers it.
+single brush is decoded again for nearly each draw. The first use of a
+brush in a batch compares the guest bytes with those it was decoded from.
+`scripts/check_rsx_vertex_continuation.py` covers it: all eight brushes keep
+their bytes, one more takes the slot unused the longest, and 13 broken
+versions fail, each with the line that names its fault. The fork
+`robbe1912/ps3recomp` carries the file with this change on branch
+`review/ready93-lead`: commit `d458af2aef75517c741b8325e634119a8e4c3715`
+holds `libs/video/rsx_deform_surface.inc` with the blob id
+`c8a81c40cf8d884d289d268c7159a9df49a2495a`, equal to the game file on this
+branch. In a clone of the fork,
+`git log --all --find-object=c8a81c40cf8d884d289d268c7159a9df49a2495a` finds
+the commit.
 
 The deformation level 0 sits at a different offset on each track:
 `00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
@@ -876,12 +986,42 @@ not listed. It prints
 `[DEFORM] auto: target <n> at offset <offset>, <width>x<height>`. The list
 holds `RSX_DEFORM_TARGETS_MAX` (8) offsets. A full list gives the place of
 the target without a paint for the longest time; the offsets of the text
-stay. Without `auto` the list is as before.
+stay. Paints and listings are counted for this: the frame count of the
+backend goes back to 0 each second. Without `auto` the list has the offsets
+of the text only. The eight places and the rules below, which end a record,
+apply to them as well.
 
 A new track places its targets over those of the track before: `00AA1580`
 is inside of the 16 MiB of `00A80500`. When a target gets its record, each
 record that shares bytes with it holds no surface any more, and
-`[DEFORM] target <offset> replaces <offset>` tells it.
+`[DEFORM] target <offset> replaces <offset>` tells it. The first wheel of
+the next race can paint 30 seconds after the start. A draw or clear of
+another target over the level 0 ends a record earlier: the log has
+`[DEFORM] target <offset> ends: another target at <address>`. Only an output
+that the draw writes counts, not one that the state still has from an earlier
+pass. A target at the address of the map with another format, pitch or size
+is another target too: the buffer does not have its draw, so a read has to
+wait for it.
+
+The GPU surface of a map has nothing to land when its record ends: a write
+that the CPU buffer painted is in guest memory since it was recorded, so it
+never counts as pending. Without this rule the first queued read or store
+after a track change copied the whole old map over the memory that the next
+track uses by then: vertex data, the new map and command lists.
+
+A draw that the painter cannot paint is on the GPU surface only: a primitive
+that is not triangles, no array for attribute 0 or 3, or a brush that it
+cannot decode. The record ends there
+(`[DEFORM] target <offset> ends: the GPU has a draw that the buffer does not
+have`), a read waits for the draw as for one of any other target, and the
+surface counts as pending. The buffer starts again with the next clear of the
+map, which writes every byte. In a merged draw one such packet is enough.
+
+Each change of a record takes its number from one counter of all records. A
+reader compares the number before and after its loads. With a count for each
+record, a new map could get the number of the old one, and a read that began
+before the change mixed the pointer of the old map with the bounds of the
+new one.
 
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
@@ -926,9 +1066,11 @@ value minus `t_ms` of the first row of that file. The wheel lines start
 with the first compare that found painted texels.
 
 Checks: `python scripts/check_deform_cpu_buffer.py` passes. It compiles
-the production switch code and the read block of the query, rejects 15
-runtime mutants, 7 query mutants and 9 wiring mutants, and compiles the
-vendor backend syntax-only. In the fork,
+the production switch code and the read block of the query, rejects 78
+runtime mutants, 7 query mutants and 16 wiring mutants, and compiles the
+vendor backend syntax-only on Windows. `python
+scripts/check_rsx_vertex_continuation.py` runs the production painter with
+the draws of the backend and rejects 12 mutants of its rules. In the fork,
 `python tests/check_rsx_deform_surface.py` compiles the production
 painter, mip row, sampler, shadow comparison and dump, and rejects 41
 mutants. `python scripts/check_deformation_query.py` passes with the new
@@ -979,6 +1121,38 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## Deformation brush compared with the guest bytes (#591)
+
+Game source commit: this branch. Not in the fork.
+
+The painter of the CPU deformation buffer kept its decoded brush by the texture
+words only (`deform_brush_get` in `libs/video/rsx_deform_surface.inc`). Another
+track can put another brush with the same words at the same address. The painter
+then stamped with the old brush until a draw used another texture, and the game
+read other ruts under the wheels than the GPU had painted.
+
+The brush now keeps the guest bytes that were decoded. Its first use in a frame
+compares them, and other bytes are decoded again. The comparison has the range
+of the decode: it follows the row pitch and ends at the last texel. An unmapped
+range reads as zeros, as in the decode.
+
+The note of the comparison is the number of the batch. `d3d12_present` sets the
+frame count of the backend to 0 about once a second, so a note on that count
+skips the comparison of a first use that lands on the count of the last note.
+
+`scripts/check_rsx_vertex_continuation.py` paints with two brushes at one
+address, counts the decodes and the comparisons, and covers a row pitch and
+Morton order. One case repeats the frame count of the last note. Seven broken
+versions fail. Not run in the game.
+
+The fork `robbe1912/ps3recomp` carries the vendor file on branch
+`review/ready90-lead`. Commit
+`ea004966fda2875f1247d348ddfa1917be0ba738` (the blob of the fix commit
+`2ed50e5f3e0ec04fd5764df4948af22b07379ca8`) holds
+`libs/video/rsx_deform_surface.inc` with the blob id
+`d94ebcdd01b3f90de9023b04072cc7ca796c9d46`, equal to the blob of the
+vendor file at the head of this branch.
+
 ## Deformation reads at the edge of the map (#346, #350)
 
 `rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
@@ -1007,6 +1181,14 @@ with terminate, so a ride log holds the lines of the reads and no line of the
 process end. The count stays 0 when the deform mode is off (the default).
 Fork commit `961f7769` on `review/deform-604`, a local continuation of
 `fork/review/deform-604` at `afe00713`, not pushed.
+
+The fork carries the vendor files of game head `7482a518` on
+`robbe1912/ps3recomp`, branch `review/deform-608-lead`, commit
+`deb041d0fa6d854cbe77a33db2a5f3c3ed8da4f3`: `libs/video/rsx_cpu_surface.inc`,
+`libs/video/rsx_d3d12_backend.c` and `libs/video/rsx_deform_surface.inc`,
+each with the blob id of the game file. The fixes of review 103 in
+`rsx_cpu_surface.inc` and `rsx_deform_surface.inc` came after it and are not
+on the fork yet.
 
 ## SPURS wait priority (#327)
 
@@ -1053,8 +1235,8 @@ keeps the lines of the job list that a marker wait waits on, and signals an
 event when one of these lines commits. The wait blocks on the event and on
 the timer, so a lost wake-up cannot hang. The runtime calls the hook only
 after a successful PUTLLC or PUTLLUC, after the coherence lock is released.
-The line filter and the event are shared by all threads. A second waiting
-thread gets the wake-ups of the first and the timer as its fallback.
+Only one waiting thread owns the line filter and event at a time. It clears
+the filter when its wait ends. Other waiting threads use the timer.
 
 `SPURS_MARKER_WAKE=2` adds a filter on the committing thread. The wait
 publishes its marker with the lines of its job list. The hook reads taken
@@ -1071,6 +1253,9 @@ mutants of `spu_channels.c`, 2 adapter audit mutants, 12 adapter mutants and
 5 launcher mutants. It builds the adapter with the wait core and compiles
 `spu_channels.c` syntax-only. `scripts/check_native_job_wait.py` passes with
 the changed adapter. Both pass.
+
+The timings in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)
+cover the original path, not the reviewed version.
 
 Measured result for value `1` alone (second host, exe `af9167f5`, run
 `20261129T211942` against control `20261129T203206`, Session Y options): no
@@ -1358,7 +1543,28 @@ seconds stays writable. The watch keeps a copy of it with one epoch for each
 128 bytes, and `vm_clean_since` compares the bytes of the asking span. After
 16 seconds the page returns to the normal watch. A protection change, an
 announced OS write or a preserving watch ends the comparison at once.
-[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py) covers it.
+At most 1024 pages hold a copy: about 10.25 MiB in total at a 4 KiB page,
+allocated when the switch is on. A hot page that finds the table full keeps
+the normal watch; `[vm-watch] compared page table full` says it once.
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py) covers it:
+a changed texel in the first, the middle and the last 128 bytes of a span,
+the three ways to end the comparison, the keep time (a page that is no longer
+written costs no fault after it), the full table, and ten wrong texts.
+
+The count line of the compared pages for the log of a run is
+`[VMWATCH] compared=<n> full=<n>`. A ride that is measured ends with a
+terminate, so the line must not wait for the end of the process: it prints
+during the run at the first compared page and then at each 1024th compared
+page. One last line prints at the end of a process that compared at least
+one page. `compared` counts the pages that moved to the comparison; `full`
+is 1 when the copy table was full once at that line. The fixture of the
+check reads the lines of the long run: at compared 1, at 1024, and the end
+line with the count of its last line.
+
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/watch-590` at `9a9ea053e1c86f747423d1113e2eaa48004e0713`
+(`runtime/memory/vm_watch.c`, `runtime/memory/vm_watch.h`). The blob ids
+are equal in the game and in the fork at that commit.
 
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.
@@ -3033,26 +3239,58 @@ The cause inside the change is open. Do not carry fork `b60101eb` again.
 
 ## Vertex helper thread
 
-Local to this vendor copy; there is no `combined` counterpart. Default off.
+Fork `review/593-lead` at `d361b2006a76b7379f186b6015820b9e8974d92c` includes the
+wait before a vertex join and the upload ring changes from main. It also
+synchronizes the vertex and frame counters. The worker is off by default.
 With `RSX_VERTEX_WORKER=1` one helper thread converts the vertices of array
 draws (triangles and quads, from 48 vertices) into the upload ring
+synchronizes the vertex and frame counters. The fills of the vertex cache and
+more than one helper are not in the fork yet. The workers are off by default.
+With `RSX_VERTEX_WORKER=<1..4>` helper threads convert the vertices of array
+draws (triangles and quads, from 48 vertices) into the upload ring and the
+fills of the vertex cache (`RSX_VC_CACHE=1`, from 48 indices) into its arena
 (`libs/video/rsx_vertex_worker.inc`). The renderer thread builds the fetch
-plan, queues it in a ring of 64 jobs and goes on. A full ring, a vertex type
-that needs the live RSX state and a CPU without SSE4.1 take the direct path.
+plan, queues it in a ring of 256 jobs and goes on. A full ring, a vertex type
+that needs the live RSX state, a layout with all 16 slots and a CPU without
+SSE4.1 take the direct path. For a strip or fan `vc_fill_queue` counts the
+triangles from the indices first: the record needs the number of vertices,
+and the next draw of the same BEGIN needs the state of the strip.
+
+The fills matter because they come in bursts: when a car is dented, the game
+writes its whole mesh again, and up to 680 draws miss the cache in one frame
+(22 MB). On Rain God Mesa 117 of 193 frames over 8.33 ms were such frames.
+The first helper wakes for each job. One more wakes for each four jobs that
+nobody has begun, so in a normal frame only one runs.
 
 The guest may write its arrays again when it sees that the RSX has passed the
 draw. So each queued job ends before a label, the reference count, GET or a
 report is written, before a 2D engine method (it can write guest memory),
-before the batch is submitted, before the upload ring moves and before
-`vc_join_run` moves the vertices of a joined draw. The hook
+before the batch is submitted, before the upload ring moves, before the
+cache empties an arena, before `vc_join_run` moves the vertices of a joined
+draw and before `RSX_VC_CACHE_VERIFY` compares them. The hook
 `g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
 the renderer thread runs the jobs that the helper has not begun, so it waits
-for one job at most.
+for one job at most. The wait has no time limit.
 
 The helper polls for a short time before it sleeps
 (`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000). A `[VTXWORKER]` line each
-1000 presents counts the jobs, the vertices and the waits. Check:
+1000 presents counts the jobs, the vertices and the waits. A second
+`[VTXWORKER]` line each second of the process clock holds the jobs, the stolen
+jobs, the waits and the drains of that second. Check:
 `scripts/check_rsx_vertex_worker.py`.
+the renderer thread runs the jobs that no helper has begun, so it waits for
+the jobs in work at most. The wait has no time limit. The write watch of a
+cache entry is armed before its job is queued: a guest write in between makes
+the entry dirty.
+
+The first helper polls for a short time before it sleeps
+(`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000), the others for an eighth of
+it. A `[VTXWORKER]` line each 1000 presents counts the jobs, the vertices and
+the waits. A second `[VTXWORKER]` line each second of the process clock holds
+the jobs, the stolen jobs, the waits and the drains of that second. Checks:
+`scripts/check_rsx_vertex_worker.py` compares the bytes with 1, 2 and 4
+helpers; `scripts/check_rsx_vertex_continuation.py` runs each of its cases also
+with a helper that begins a job only when it has to end.
 
 ## Raw vertex fetch region for indexed strips (stage D0)
 
@@ -3266,6 +3504,42 @@ all such consumers without weakening checks or changing execution semantics;
 the original failed audit is retained. The same one-line change is curated here.
 
 
+## Compile shader programs during loading (#598)
+
+Fork `review/prepare-598` carries the shader workers in `659ab57c` and
+`3fc9f615`. Revision `3a30732c` keeps the color clamp and raw register moves.
+It counts compiler calls at a draw, not results from disk or a worker.
+`RSX_SHADER_PREPARE=1` sends copies of the programs to the
+workers. With any setting, only sampled texture units affect the cube,
+volume, texel and alias inputs. The key of a pipeline names the units whose
+texel coordinates are scaled, because two units can hold textures of one size.
+`scripts/check_rsx_fp_unit_inputs.py` checks those inputs and the key.
+`scripts/check_shader_pipeline.py` checks the workers and their disk output. No
+race time is available for this version.
+
+## Programs of the whole disc, and the driver's part (#635)
+
+Three vendor files change:
+
+- `libs/video/rsx_shader_prepare_backend.h`: the workers have a second list, for
+  programs that the game has not loaded yet. A program that the game loads goes
+  first, also when it already waits in that list.
+- `libs/video/rsx_shader_prepare_driver.h` (new): a worker puts each program into
+  one pipeline of its own and throws it away, so that the driver has compiled it
+  before a draw needs it (`RSX_SHADER_PREPARE_DRIVER=0` turns this off).
+- `libs/video/rsx_d3d12_backend.c`: starts and ends that.
+
+[SHADER_PIPELINE_CACHE.md](SHADER_PIPELINE_CACHE.md) has the reasons and the times.
+The fork `robbe1912/ps3recomp` carries the change on branch `review/ready93-lead`.
+Commit
+`b08a380020b2dabb1a533b0f72c292c87a85eb50` holds the two headers with the blob ids
+`80ae74878b2ad1b33416c7376686558d547ba22f` (`rsx_shader_prepare_backend.h`) and
+`07bc1758232a4b7babd8ed46dce237b3ed2d0e9e` (`rsx_shader_prepare_driver.h`), equal to
+the files here. Its `rsx_d3d12_backend.c` also has the changes of #624 and #603. In
+a clone of the fork,
+`git log --all --find-object=80ae74878b2ad1b33416c7376686558d547ba22f` finds the
+commit.
+
 ## Checked shader disk cache (#137)
 
 The matching fork-first runtime component is prepared on the research
@@ -3291,6 +3565,28 @@ headers stay byte-identical; each backend retains its existing shader ABI,
 texture state and draw ordering. Local own-fork pool component a9f79d8307ce3840beb226890bd25e2a7f4e2c41 contains this integration. The existing view-resolution pass queues work, then an owner
 walk creates PSOs before command replay. Real FXC/worker tests and an authored
 owner/device spy cover the coordinator; native acceptance remains separate.
+
+## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
+
+Fork `review/text-609-join` at `d090a7c684205e9fe06503dc92ec193de999a19e`
+combines the load workers from #598 (`3a30732c`) with HammerD72's text store
+from #609 (`04113a3c9`), joined in `c4839af9`. The workers publish their count
+after startup. The renderer limits its wait. Late bytecode shares the 96 MiB
+limit with the text. A draw that uses saved bytecode does not count as a
+compiler call. A refused fragment program leaves the text store, the shader
+cache and the disk file.
+
+New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
+`rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and
+`rsx_fp_decompiler.c`. With `RSX_FP_TEXT_STORE=1` a pipeline miss takes the HLSL
+text and the bytecode of its program from memory instead of translating it again;
+`docs/SHADER_PIPELINE_CACHE.md` describes it. The decompiler writes its text with
+`rsx_fp_format`, which replaces `snprintf` and gives the same bytes.
+
+`check_shader_pipeline.py` runs the store with its real worker and lookup code and
+rejects its mutants. `check_rsx_fp_format.py` compares the formatter with `snprintf`
+for each call shape and for the texts of random programs, and rejects eight mutants.
+
 ## Exact SPU float values and scoped SIMD
 
 This selective vendor sync ports runtime `057c56c` and `daeb1575`, preserving
@@ -4317,24 +4613,6 @@ of another link base, a sort before the header lands, a byte order that is
 turned, and a mode that is ignored. `python scripts/check_spu_jobmod_identity.py`
 passes on the new block.
 
-## SPURS marker wake (#327)
-
-Own-fork `combined` commit `79e7bb4c` includes the host line commit
-hook from `ab8da921`. The game uses the same hook without a fork change.
-
-`SPURS_MARKER_WAKE=1` lets a successful PUTLLC or PUTLLUC signal
-the waiting thread after it releases the coherence lock. One waiting
-thread owns the line filter and event. Other threads use the timer.
-The owner clears the filter when its wait ends. The timer remains
-active if an event does not arrive. `SPURS_MARKER_WAKE=2` signals only when
-the committing thread reads the waited marker complete. The switch is off by
-default.
-
-`python scripts/check_spurs_marker_wake.py` compiles the adapter and
-checks the runtime hook, wait behavior, and launcher. The author
-reported timings for the original path in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327).
-Those timings do not measure the reviewed version.
-
 ## Async SPU task thread pool
 
 `runtime/spu/spu_task_pool.h` carries the POSIX pool from
@@ -4612,6 +4890,7 @@ Game source: HammerD72's #574 (`37f2be64`). The matching fork port is
 `1e009966aa8c2a5bef43a9d179d645a254b6d517` on `combined` (`adbfef70`).
 The fork lacks the other whole-vector helpers. It uses a separate SIMD guard.
 The game version shares the guard with `ppu_vx_perm`. `vsldoi` takes 16 bytes at
+Game source commit: this branch. Not in the fork. `vsldoi` takes 16 bytes at
 offset SH from `vA||vB`. The lifter wrote both sources to a 32-byte buffer and
 read 16 bytes across them. A load that needs bytes of two stores cannot take
 them from the store buffer: it waits until both stores are in the L1 cache.
@@ -5932,6 +6211,84 @@ Fork branch `perf/ppu-icall-flat` (`6917bcfdbf`, draft fork PR 35 into
 
 Measured result: none. A/B pending.
 
+## The sound follows the output device chosen in Windows
+
+Fork branch `review/617-lead` (`f463fed5`, `504dfd62`, `7288bf3f`).
+The last change limits retries after the output device stops working.
+
+`libs/audio/cellAudio.c` opened the default output device of Windows once, at
+the first `cellAudioInit`, and kept it. When another output was chosen while the
+game ran, the sound stayed on the old one, and when the device was unplugged or
+changed its format, the game stayed silent until it started again.
+
+Now a thread of its own (`audio_device`) opens and closes the devices:
+
+- Windows tells it about another default output (`IMMNotificationClient`). It
+  compares the id of the device, so news about the same device, a microphone or
+  a property do nothing.
+- It opens the new device while the mixing thread still plays on the old one.
+  The mixer takes a ready output before it returns a failed one. If the old
+  output refuses a buffer, the mixer can send that block to one replacement.
+  It tries a busy output up to 16 times per block. If a reopened output
+  has not yet consumed frames, the mixer retires it on the first refusal
+  instead of delaying the next game event. The mixer does not repeat a
+  failed release. Windows might already have accepted that block.
+- The old output has up to 100 ms to play its queue if it still works. The
+  two outputs can play at the same time. A delay, a stopped device or an
+  unplugged device can cause a gap. Playback is not guaranteed to be gapless.
+- After a loss, the thread can reopen the same device immediately. It then
+  limits further attempts to reopen that device to one per second, even
+  if `Start` fails with a notification waiting. A different default does
+  not have to wait. The game clock paces the mixer without an output
+  and until a reopened output consumes frames. A full stream has 250 ms to
+  make room. These limits do not cancel a blocked driver call.
+- If the new stream cannot start or hold one block, the old output stays
+  active. If Windows refuses notifications, the thread checks the default
+  output each second until Windows accepts the callback.
+- The stream asks Windows to convert (`AUTOCONVERTPCM` and
+  `SRC_DEFAULT_QUALITY`, as sp00nznet/ps3recomp#385 does), so an output with
+  another rate or number of channels works too.
+
+There is no game switch. The SDL2 output is as it was. An output that was
+chosen for this program alone in the volume mixer of Windows is not tested.
+
+`scripts/check_audio_output_follow.py` (Windows) compiles `cellAudio.c` with
+devices made of memory. It chooses another one that opens slowly, unplugs it,
+leaves none, gives one that cannot be opened at first, changes a format, and
+changes back and forth faster than a device opens. It checks numbered blocks
+as each memory device consumes them, including the end of the old queue.
+It checks a ready replacement during a failed write, a missed return signal,
+repeated failures after start, recovery and shutdown. It queues a notification
+before a failed restart and checks the next retry time. It checks game events
+when a reopened output refuses `GetBuffer`. It tests broken copies and four
+failed or empty device lists. With `--devices` it opens the real
+outputs in silence. The test selects the output for this process. It does not
+change the Windows default or measure audible playback.
+
+Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
+takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
+the longest gap between two blocks was 12 to 15 ms. The owner also changed the
+output during a race: the sound moved to the other device.
+
+## The buffers of the audio ports have no other address (`spu_ea_alias.c`, `cellAudio.c`)
+
+Game source commit: this branch. An SPU address is taken for the second address of an
+allocation when that one lies `0x05000000` below it and the address itself belongs to
+no allocation. `cellAudioPortOpen` places the buffer of a port itself, at `0x58000000`
+and up, and did not tell it. When the title got a block of memory over `0x53000000`,
+each block that the SPU mixer wrote into the buffer went there: the port was silent
+until the next start of the program, and 64 KB of the title's memory were overwritten
+all the time. The table has 32 places, so only one of the first 32 allocations can do
+it. That depends on the way through the menus: 1 of 380 recorded sessions on a Steam
+Deck had it, and a memory dump of that session has the sound at `0x53000000`.
+
+`sysmem_alias_own` records such memory. Its addresses stay as they are, and
+`sys_memory_allocate` does not place a block on it. In long sessions the blocks came
+that far: the addresses of freed blocks are not used again, about 8 MB for each race.
+
+The check is `check_audio_ring_address.py`: the production allocator, the translation
+and `cellAudioPortOpen` with the layout of the silent session; 12 broken versions fail.
+
 ## XInput poll: back off disconnected ports
 
 Fork branch `perf/pad-xinput-disconnect-backoff` (`6568cc129a4a`, fork PR 40
@@ -6478,6 +6835,37 @@ state. It also checks the `off_rt_get` wiring and the two callers.
 
 Measured result: none. The shadow arm of #346 is not run again.
 
+## First fill of a render target on several threads (RSX_RT_FILL_THREADS)
+
+`libs/video/rsx_rt_fill.h` (new) and `libs/video/rsx_d3d12_backend.c`. The first
+fill of the map of the tracks in the mud (4096 x 4096, B8) turns 16 MiB of guest
+memory into 64 MiB of upload buffer. `off_rt_get` did that on the render thread,
+at the first draw into the map. That is when the first vehicle touches the ground
+in the running race.
+
+`RSX_RT_FILL_THREADS=<2 to 8>` gives the rows, in parts of 64, to that many
+threads: those of the Windows thread pool and the render thread, which waits for
+all of them. Targets of less than a million texels stay on the render thread.
+Unset or `1`: the render thread alone, as before. The bytes are the same.
+
+| Threads (i7-12700K, 64 MiB) | 1 | 2 | 3 | 4 | 6 |
+|---|---|---|---|---|---|
+| ms | 5.3 | 2.8 | 2.2 | 1.6 | 1.5 |
+
+Log: `[RTFILL] 0x00A80500 4096x4096 fmt=0x09: 1.60 ms on 4 threads` for each such
+fill. Check: `python scripts/check_rsx_surface_upload.py` compares both ways byte
+by byte in 30 sizes with 1 to 8 threads, and eight broken versions must fail.
+
+The fork `robbe1912/ps3recomp` carries the two vendor files on branch
+`review/ready93-lead`. Commit
+`4474d4166d6ef76f51919e6ed82dabce0848f0a7` holds
+`libs/video/rsx_d3d12_backend.c` with the blob id
+`5a6fce3ce68813a281af65da16997338662530e8` and `libs/video/rsx_rt_fill.h` with
+the blob id `9f8c314887c73b912282dcb89770aa30685f8442`, equal to the blobs of
+the game files on this branch. In a clone of the fork,
+`git log --all --find-object=5a6fce3ce68813a281af65da16997338662530e8` finds the
+commit.
+
 ## Render target feedback snapshot (#472)
 
 Game-repository change to `rsx_d3d12_backend.c` (PR #472); not ported to the
@@ -6517,14 +6905,43 @@ Switch: `RSX_RT_FEEDBACK_COPY` is on by default. `run.py --rsx-switch
 RSX_RT_FEEDBACK_COPY=0` keeps the direct binding. The launcher clears an
 inherited value. The backend reads the switch once per process.
 
+Only the changed pixels (`RSX_RT_FEEDBACK_BOXES`, on by default; 0 copies the
+whole target each time). The snapshot stays from one feedback draw to the next,
+and it differs from the target only where something was drawn since.
+`rsx_deform_surface.inc` knows the place of each triangle of a paint draw,
+because it paints the same triangles into guest memory. It writes up to six
+boxes into the draw record (`paint_known`, `paint`), one texel larger on each
+side. A triangle that is a line for the painter has a box too: the painter
+rounds a half step of 1/256 texel up, a GPU rounds it to the even step, so the
+line can be a thin triangle there. Only a triangle with two corners in one
+place has none. `off_rt_painted` adds the boxes to the list of the target, at
+most 16 (`rsx_paint_boxes.h`), right after `cpu_surface_replayed` counts the
+write.
+`off_rt_snapshot_take` then copies one of three things:
+- nothing, when no write came since the last copy;
+- the boxes, when each write since then told its boxes (`paint_writes` is
+  `replay_writes`);
+- the whole target in each other case: the first copy, a clear, a second colour
+  target, a draw of another program or one that the painter leaves to the GPU,
+  a draw with a pipeline of last resort (it has the vertex program of another
+  draw), a record of another size than the target has, and a target without the
+  CPU buffer (`RSX_DEFORM_BUFFER`). The debug switches that paint something no
+  record tells or move the vertices keep the whole copies: `DBG_ZOOM`,
+  `RSX_DBG_SCALE`, `RT_CLEARDBG`, `VP_BYPASS`, `VP_PROBE`, `VP_TESTTRI`,
+  `VP_W_ONE`.
+
+The boxes are right for a vertex program that takes attribute 0 as the place,
+with w = 1. The bytes of the painter need the same. Nothing checks it.
+
 Log lines on `stderr`, prefix `[RTFB]`:
 - `snapshot for RT <slot> (<offset> <width>x<height>)`: the snapshot of one
   target exists. At most 8 lines.
 - `snapshot creation failed for RT <slot> (<offset> <width>x<height>, hr
   <hr>)`: the creation of the snapshot failed. At most 8 lines.
-- `target <offset> <width>x<height> made=<n> copies=<n>`: the copy count of
-  one target. One line per power of two up to 65536 copies, then one line per
-  65536th copy.
+- `target <offset> <width>x<height> made=<n> copies=<n> parts=<n> same=<n>`:
+  the copy count of one target, how many of them took boxes only, and how many
+  draws needed no copy. One line per power of two up to 65536 copies, then one
+  line per 65536th copy.
 - `unit <unit> samples bound RT <slot> without a snapshot (raw <offset>,
   rt_off <offset>)`: a sampled unit reads a bound colour target without a
   snapshot. At most 4 lines.
@@ -6535,13 +6952,18 @@ Measured facts: on the MotorStorm race line 4 to 5 targets get a snapshot.
 The 4096x4096 deformation target gets about one copy per frame.
 
 Check: `check_rt_feedback_copy.py` compiles the production helpers and the
-three inline blocks of `render_frame` (35 states, 9 mutants). The states cover
+inline blocks of `render_frame` (44 states, 39 mutants). The states cover
 the switch, the draw-target test, the detection, the unit use, the snapshot
-resource, the copy count and the miss report. The mutants are: default off;
-detection without the program mask; unit use without the program mask; unit
-use without the draw-target test; draw-target test without the MRT entries;
-failed creation returns a resource; copy count print rule off by one; miss
-report without the program mask; miss report without the pipeline mask.
+resource, the copy count and the miss report. The states of the boxes compare
+the bytes of the snapshot with those of the target, follow each barrier, and
+send records through the calls of the replay loop. The mutants beside those of
+the boxes are: default off; detection without the program mask; unit use
+without the program mask; unit use without the draw-target test; draw-target
+test without the MRT entries; failed creation returns a resource; copy count
+print rule off by one; miss report without the program mask; miss report
+without the pipeline mask. `check_rsx_vertex_continuation.py` compares the
+boxes of the records with the texels that the painter paints, and with those
+that a GPU paints for thin triangles.
 
 ## Cube textures rendered as six offscreen faces (#537)
 
@@ -6655,6 +7077,29 @@ element. The check rejects 5 mutants: the test after the fixup, the save
 after the fixup, the image test dropped, the GET test dropped, and the
 consumed GET returning an error.
 
+## DMA repeat guard: one run
+
+Game source commit: this branch. The fork carries the two vendor files of
+this change on `robbe1912/ps3recomp`, branch `review/dma642-lead`, commit
+`db5ed8bd4209d5eada7049f1b845734e7f34d7b3` (`runtime/spu/spu_channels.c`,
+`runtime/spu/spu_context.h`). The blob ids are equal in the game and in the
+fork at that commit.
+
+`mfc_submit` halts an SPU that issues one transfer again and again: 256 times,
+or 65536 times for a GET of committed memory. The two counters (`dma_rep`) are
+in the SPU context, and the context of a SPURS policy module lives as long as
+its workload. An idle job manager reads its empty job list twice in each run,
+so the counter reached 65536 after 32768 idle runs. In a drive of 13 minutes
+the log had `65536 repeats of ea=0x4004C580 ... -- halting the SPU`. The halt
+ended one idle run and no work was lost, but the line looks like a fault.
+
+`spu_run_with_halt` now clears both counters at the start of each run, as it
+does with `host_depth`. An endless loop in one run is halted as before.
+
+Check: `check_spurs_policy_counters.py` runs 40000 idle runs of a policy module
+through the production runner, then one run with endless reads. It rejects the
+old counters and a missing guard.
+
 ## Notice when observation keeps native-owned jobs interpreted (#345)
 
 `spu_native_owned_observed` in `spu_channels.c` returns 1 when execution or
@@ -6727,6 +7172,304 @@ Checks:
   `scripts/check_docs.py`, and `scripts/check_repository.py`.
 
 Measured result: none. No game frame time is measured yet.
+
+## Direct expansion of non-indexed strips and fans
+
+Game source commit: this branch. Not in the fork.
+
+`rsx_vplan_expand_strip` (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)
+fetches each vertex of a non-indexed strip or fan once and streams it straight
+to its places in the upload buffer. `upload_strip_vp` used to copy every
+vertex up to three times into a stack tile and stream the tile afterwards. The
+bytes in the upload buffer are the same.
+`scripts/check_rsx_strip_expand.py` compares them with one fetch per output
+vertex and rejects three broken copies.
+
+Measured on the owner's host (i7-12700K + RTX 4070 SUPER), old and new path in
+one executable, no present limit, 16 v 16 races: the frame clock thread uses
+7.43 -> 7.10 ms CPU a frame (-0.33 ms, p = 0.0009, race HUD+60..90 s). The
+frame rate over HUD+0..90 s is +1.59 +/- 0.82 fps, p = 0.06.
+
+## Long non-indexed strips draw as strips (#573)
+
+Game source commit: this branch. `rsx_d3d12_backend.c` gains
+`RSX_STRIP_NATIVE=1` (off by default). A non-indexed TRIANGLE_STRIP of
+`RSX_STRIP_NATIVE_MIN` (8) or more vertices keeps its vertices: the record has
+the strip topology and `count` vertices in place of `(count - 2) * 3`. The
+vertex cache stores such a strip as its own kind. The replay sets the topology
+when it changes between records. A D3D12 strip gives each triangle the same
+vertices in the same order as the expanded list. A strip record never joins a
+TRIANGLES continuation.
+
+`scripts/check_rsx_strip_native.py` draws a scene of strips, a fan and a list
+headless with the switch off and on, with and without the vertex cache, and
+compares the pixels. It rejects 5 mutants.
+
+## Vertex cache: entries move before an arena switch
+
+`RSX_VC_CACHE=1` keeps two arenas. When the active arena is three quarters
+full, `vc_frame` switches to the older one and empties it. The entries that the
+scene still used there were converted again in the next frames: 25 to 60 MiB in
+one frame, 13 to 22 ms.
+
+`vc_move_now` (`libs/video/rsx_d3d12_backend.c`) makes a clean hit in the older
+arena convert again into the active arena, up to `RSX_VC_MOVE_KB` a present
+(512 by default, 0 for off). Few used entries are left in the older arena at
+the next switch. A move does not fill the active arena beyond three quarters,
+does not count as a guest write for the dynamic range bypass, and leaves the
+old output in place for the records that read it.
+[check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py) covers the
+bound, the room, both upload paths and six mutants.
+
+Races on Coyote Rage (i7-12700K, RTX 4070 SUPER, the game drives the car, 90 s
+from the race HUD): 10, 8, 11 and 2 frames of 12 ms or more came right after a
+switch without the move, 1, 2 and 2 with 512 KiB, and 1, 2, 2 and 3 with 2048
+KiB. The mean fps did not change beyond the noise. In a verify race every
+compared hit was equal.
+
+## Render-target pool: replace the oldest target, not the first free one
+
+`libs/video/rsx_d3d12_backend.c`. The pool of offscreen targets keeps the
+targets of earlier races. When it was full, `off_rt_get` replaced the first
+target that the batch did not use. A frame is several batches, so that target
+was often one of the next batch. Its picture was lost, and it was made again
+several times a frame, a 4096x4096 target included (issue #551).
+
+Change: `off_rt_batch_begin` stamps each target with the last batch that used
+it. A full pool replaces the target with the oldest stamp. When that is less
+than 512 batches ago, the pool grows. `[RTPOOL]` lines in the log give each
+growth and the replacements 1, 2, 4, 8 and so on.
+
+The growth has a limit: a pool with `RSX_RT_POOL_MB` MiB of targets (1024 by
+default) replaces its oldest target however young it is. One log line says so. A
+batch that uses the whole pool still gets a larger one. The limit counts for the
+empty slots of a grown pool too (`off_rt_empty`). The bytes are those of the
+targets at the size of the game, without depth buffers. In our sessions of up to
+twelve races the pool grew from 16 to 128 targets and no further.
+
+When the driver has no memory for a new target (`E_OUTOFMEMORY`), the oldest target
+that the batch does not use goes, then the next, until the new one fits
+(`off_rt_create`). A `[RTPOOL] no memory` line tells it. A target that still gets none
+has a log line now: `[D3D12] no memory for RT ...`, for the failures 1, 2, 4, 8 and so
+on. Its draws were lost without a word before.
+
+A sampled cube is six targets behind each other in guest memory. With `RSX_RT_CUBE=1`
+the batch marks all six as used (`off_rt_pin_input`). Before, only the first face was
+marked, and the pool could replace another one that the batch samples.
+
+Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
+
+`scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
+and frames of four batches: 40 targets are made once. The old rule makes 40 in
+every frame. A pool of 16 MiB tests the limit, and a device with room for a set number
+of targets tests the way back from a full memory. It rejects 32 mutants.
+
+The fork `robbe1912/ps3recomp` carries the file on branch `review/pr584-rt-pool`,
+commit [`aeba8e1bcd53`](https://github.com/robbe1912/ps3recomp/commit/aeba8e1bcd53f651feaf2e514065315258d8aa6c)
+(parent `4bb5be08` of `combined`), blob `a3077f0eb1cdb46b428f7d429a4e78886531cb9a`.
+
+## New textures and targets in shared graphics heaps (RSX_HEAP_POOL)
+
+A committed D3D12 resource brings its own memory, and `CreateCommittedResource`
+waits until the driver mapped it for the graphics card. Measured alone on an
+RTX 4070 SUPER: 0.15 to 0.85 ms for a texture, 0.10 to 0.22 ms for its upload
+buffer, 0.003 to 0.011 ms for the same texture placed in an existing heap. The
+renderer creates these resources on the render thread, in the frame that uses
+them first. In MotorStorm that adds up at two places: the first frames of a race
+(several hundred textures and targets), and the first use of a mud map while the
+race runs (a B8 target of 4096 x 4096 is a host surface of 64 MiB, and its upload
+buffer alone took 52 ms).
+
+`RSX_HEAP_POOL=1` places them instead (`rsx_d3d12_heap_pool.inc`,
+`rsx_heap_map.h`). There are four classes of heaps, as resource heap tier 1
+asks: textures, colour targets, upload buffers and readback buffers. A heap has
+units of 64 KiB and a bit map of the free ones. The range of a resource goes back
+to its heap when the resource is destroyed: a private data interface of the
+resource carries it, so every existing `Release` stays as it is. A worker creates
+the next heap of a class in advance. What does not fit stays committed.
+
+A placed resource can hold old bytes where a committed one holds zeros. So the
+renderer records an aliasing barrier for it and writes every texel before the
+first use: the upload of a texture covers all of its levels, and a new target gets
+the guest bytes as before. A target whose guest bytes are all one value is now
+cleared on the card instead (`rsx_surface_uniform`, `RSX_RT_FILL_CLEAR=0` restores
+the upload). Most new targets of a race are such targets: the title cleared them,
+or they hold zeros.
+
+Measured on Coyote Rage (i7-12700K, RTX 4070 SUPER, four race starts each, warm
+caches): the first picture of the race takes 312 to 319 ms instead of 377 to 381,
+and the longest frame after it 37 to 40 ms instead of 45 to 48.
+
+The idea of shared heaps comes from sp00nznet/ps3recomp#931 by xuxinsss, which
+pools small block-compressed textures in eight heaps, and the shared upload memory
+from sp00nznet/ps3recomp#579 by rigaz29. The code is written for this renderer.
+
+[check_rsx_heap_pool.py](../scripts/check_rsx_heap_pool.py) runs the bit map
+against a plain model, and the pool on a D3D12 device (WARP, or the graphics card
+with `--hardware`) with the debug layer: contents after a range was used again,
+ranges that come back, whole heaps, the classes, a worker without memory and the
+shutdown. It also compiles the backend with changed copies.
+[check_rsx_surface_upload.py](../scripts/check_rsx_surface_upload.py),
+[check_rsx_rt_cube.py](../scripts/check_rsx_rt_cube.py),
+[check_rt_feedback_copy.py](../scripts/check_rt_feedback_copy.py) and
+[check_rsx_texture_gpu.py](../scripts/check_rsx_texture_gpu.py) cover the changed
+callers.
+
+## Vsync and the frame limit change while the title runs (#625)
+
+Game source commit: this branch. The PC OPTIONS menu of the game changes both
+in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
+values at the start, as before.
+
+- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
+  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
+  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
+  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
+  next Present. Only a new swap chain can allow tearing, so the host calls
+  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
+  these calls gets the same swap chain as before.
+
+Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
+[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+
+## Render targets with a scale (`RSX_RES_SCALE`, `RSX_SHADOW_SCALE`)
+
+New files `rsx_res_scale.h` (pure arithmetic) and `rsx_fp_wpos.h`. A scale is a
+multiple of 0.25 from 0.5 to 4, so the sides of a display stay whole numbers,
+or a ratio such as `10/9` in this range, for 800 lines instead of 720.
+All sizes in the draw records, in `OffRT.w/h` and in the depth cache stay pixels
+of the title; `OffRT.scale`, `rsx_d3d12_depth_surface.scale` and `host_w/host_h`
+give the size of the host resource. A scale has a ratio for each axis
+(`rsx_res_scale.x` and `.y`), because the pixels of a picture of another shape
+are not square for the title.
+
+- `dr_scale` chooses the scale of a draw or a clear: `display_scale` for the
+  display buffer, `picture_scale` for a target of the picture
+  (`rsx_res_scale_picture`: one side is the width of the display or twice that,
+  the other its height or twice that; a target on its side gets the two ratios
+  the other way round), `RSX_SHADOW_SCALE` for a shadow map
+  (`rsx_res_scale_shadow`), else 1.
+- One address for the colour target and the depth buffer does not make a shadow
+  map. In a race of MotorStorm the depth passes before and after the main scene
+  have it too (0x01480000, the depth buffer of the scene), and so have the
+  resolve of the picture, the blur and exposure chains and the height maps of
+  the mud (B8, up to 4096 x 4096), which use no depth buffer. The size of the
+  picture decides first, and a shadow map is also a square of at least 512
+  pixels with four bytes a pixel: 0x02B90000, 1024 x 1024.
+- A colour target and its depth buffer always have the same scale. A depth
+  buffer that is used with another scale is made again, in the size asked for,
+  and logged: `[D3D12DEPTH] ... scale 1x1 becomes 2x2`. That happens after a
+  change of the scale only, never within a frame: the contents are lost.
+- The depth buffer of a shadow map has 2048 x 2048 pixels of the title at each
+  scale (64 MiB at 2, 256 MiB at 4), so the programs that read it do not change.
+- The viewport is multiplied by the scale of the bound target, and the scissor
+  covers every pixel that it touches.
+- Texture coordinates stay as they are: they are fractions, and the texel-space
+  units (`dr_unnorm`) divide by the size of the title. The view of a depth
+  buffer uses the sizes of the title too, and its ratio is the same.
+- A fragment program that reads WPOS divides the position by the scale. Only
+  such a program has the scale in its pipeline key; the text and the key of all
+  others do not change. 1 of 482 cached MotorStorm programs reads WPOS.
+- The first fill of a target spreads the guest picture over the host pixels. The
+  copy to guest memory (`cpu_surface_pack_rows`) takes the host pixel at the
+  centre of each guest pixel, so a fill and a copy give the same bytes back. The
+  packed depth copy (`RSX_DEPTH_ALIAS`) keeps the size of the title.
+- `rsx_d3d12_set_res_scale` and `rsx_d3d12_set_shadow_scale` change the scale
+  while the title runs. The renderer takes it at the start of its next batch:
+  it waits for the GPU and resizes the display buffers; each other target is
+  made again at its next use and keeps its picture by way of guest memory.
+- Not for a title that shows its picture with `GCM_COMPOSITE_RT` or
+  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line. Lines
+  and points stay one host pixel wide.
+
+`scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
+on the software adapter (`scripts/fixtures/rsx_frame_bench.h`: the command
+registers, the translators and the backend are the real ones) and compares each
+target pixel by pixel with the authored geometry, at ten pairs of scales and in
+ten windows.
+
+Design ideas from sp00nznet#546 (the parts that a scale touches) and
+sp00nznet#938 (`PS3RECOMP_VK_RENDER_SCALE`); no code of either is used.
+
+## The window and the shape of the picture (`RSX_DISPLAY_MODE`, `RSX_ASPECT`)
+
+New files `rsx_window_fit.h` (pure arithmetic) and `rsx_d3d12_window.inc`. The
+two switches, or `rsx_d3d12_allow_window_change` before the start, make the
+window a "fitted" one. Without them nothing changes: the display buffer has the
+size that `RSX_RES_SCALE` gives, and DXGI stretches it over the window.
+
+- `rsx_window_fit` puts the picture into the client: the largest rectangle of its
+  shape, centred, or the whole client when it misses the shape by less than 3 %.
+  The display buffer has the size of that rectangle, so the last draws of the
+  title are drawn with the pixels of the screen and nothing scales them later.
+- When the rectangle fills the client, the display buffers are those of the swap
+  chain. Else they are textures, and `window_compose` clears the buffer of the
+  swap chain to black and copies the picture into its place, with the present.
+- `rsx_window_picture_scale` gives the targets of the picture the lines of
+  `RSX_RES_SCALE` and as many columns as make the pixels square on the screen,
+  an even number: `RSX_RES_SCALE=2` at 3440 x 1440 draws 3440 x 1440, and
+  `RSX_RES_SCALE=10/9` at 1280 x 800 draws 1280 x 800. The same in the shape of
+  the title where the factor gives no whole number: 1422 x 800.
+- The title must draw for the shape: `rsx_d3d12_picture_aspect` tells it, 0 while
+  the picture has the shape of its display.
+- `borderless` is a popup window over the monitor. `exclusive` adds
+  `SetFullscreenState`. The rules of DXGI for it: only while the window is in
+  front (`window_wants_monitor`); new buffers after each change
+  (`window_take_monitor`, `s_window.stale`); DXGI can take the monitor away at any
+  time, so the state is read before each batch, and a Present that it refuses
+  loses one frame instead of the program; the monitor goes back before the window
+  or the swap chain does. After a no the next `WM_ACTIVATEAPP` asks again. The
+  swap chain has no `ALLOW_MODE_SWITCH`, so the monitor keeps its mode.
+- The thread that draws owns the window. Requests of the host are taken with the
+  window messages, new buffers are made at the start of the next batch.
+- A fullscreen window covers its monitor again after `WM_DISPLAYCHANGE` and
+  `WM_MOVE` (`window_cover`): the monitor got another resolution or went away, or
+  the user moved the window to a second one. Not in exclusive fullscreen.
+- A normal window keeps the lines that the user chose (`s_window.lines`). A wide
+  shape can have room for fewer on its monitor; the next shape starts from the
+  chosen lines again (`own_lines` tells the two apart).
+- A fitted window counts real pixels (`SetThreadDpiAwarenessContext`, Windows
+  10): on a screen of 150 % it starts larger instead of being stretched.
+
+`scripts/check_rsx_res_scale.py` draws its frames in ten windows, without a window
+and in real ones that stay hidden, and takes the real ones through the three
+modes. The monitor itself never changes there: stand-ins of `SetFullscreenState`,
+`GetFullscreenState` and `Present` keep the rules of DXGI, and one of
+`GetMonitorInfoA` gives the window another monitor.
+
+The idea of a picture that keeps its shape in a resizable window is
+sp00nznet#614 (Metal and Vulkan); no code of it is used.
+
+## Smooth edges in the finished picture (`RSX_POST_AA`)
+
+New file `rsx_post_aa.inc`. A draw to the display buffer that reads an RGBA8
+target of the size of the display (also on its side) reads a smoothed copy of it.
+
+- `post_aa_reads` and `post_aa_res` choose the copy in the pre-pass, where the
+  views of a draw are resolved; `D3D12DrawRecord.aa_mask` names the units.
+  `srv_draw_tex_equal` keeps the tables of such a draw apart from those of a draw
+  to another target with the same textures.
+- `post_aa_take` runs the compute pass just before the draw, when the
+  `gpu_generation` of the target moved since the last pass: one pass for each
+  state of the picture. It puts the pipeline of the draw back.
+- The target keeps its own pixels: other passes read them. `off_rt_get` calls
+  `post_aa_forget` before it releases a target, because the views of the copy
+  name that resource.
+- `rsx_d3d12_set_post_aa` changes the switch while the title runs.
+- `none` and `fxaa-only` leave one sample per pixel (`s_d3d.single_sample`). The title draws its
+  scene twice as wide as the display and joins two neighbours itself. `rsx_res_scale_single`
+  halves the ratio of the x axis for such a target, on top of `RSX_RES_SCALE`, so the pass of the
+  title that joins them reads the same pixel twice. A change takes the same way as a change of the
+  resolution: `scale_apply` between two batches, and all targets are made again.
+
+The filter is adapted from sp00nznet/ps3recomp#938 (`rsx_vk_post_aa.comp`, MIT
+License): the same steps in HLSL; the neighbours of a pixel are loaded instead of
+sampled with an offset.
+
+`scripts/check_rsx_post_aa.py` draws frames with the complete backend on the
+software adapter. At the edges the squared distance to the true coverage falls by
+at least 70 %; flat pixels, the HUD and the reads of other passes stay exact.
 
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
@@ -6980,93 +7723,6 @@ Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
 
-## Direct expansion of non-indexed strips and fans
-
-Game source commit: this branch. Not in the fork.
-
-`rsx_vplan_expand_strip` (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)
-fetches each vertex of a non-indexed strip or fan once and streams it straight
-to its places in the upload buffer. `upload_strip_vp` used to copy every
-vertex up to three times into a stack tile and stream the tile afterwards. The
-bytes in the upload buffer are the same.
-`scripts/check_rsx_strip_expand.py` compares them with one fetch per output
-vertex and rejects three broken copies.
-
-Measured on the owner's host (i7-12700K + RTX 4070 SUPER), old and new path in
-one executable, no present limit, 16 v 16 races: the frame clock thread uses
-7.43 -> 7.10 ms CPU a frame (-0.33 ms, p = 0.0009, race HUD+60..90 s). The
-frame rate over HUD+0..90 s is +1.59 +/- 0.82 fps, p = 0.06.
-
-
-### A guest store lands the pending bytes of its render target first
-
-Game source commit: this branch. A guest store to a render target that the
-GPU wrote was lost: the next read packed the whole old target over it (#241).
-MotorStorm frees a race target and reuses its memory for the menu background
-video, which ended in the crash of the second race (#551).
-
-- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
-  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
-- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
-  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
-  sync before the reservation step. An unmarked page costs nothing new.
-- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
-- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
-  calling thread when no surface there has pending bytes. Otherwise the
-  renderer runs `cpu_surface_write`, which copies the surfaces that the store
-  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
-
-Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
-pointer, and the refresh of the host texture after a guest store.
-
-
-### Long non-indexed strips draw as strips
-
-Game source commit: this branch. `rsx_d3d12_backend.c` gains
-`RSX_STRIP_NATIVE=1` (off by default). A non-indexed TRIANGLE_STRIP of
-`RSX_STRIP_NATIVE_MIN` (8) or more vertices keeps its vertices: the record has
-the strip topology and `count` vertices in place of `(count - 2) * 3`. The
-vertex cache stores such a strip as its own kind. The replay sets the topology
-when it changes between records. A D3D12 strip gives each triangle the same
-vertices in the same order as the expanded list. A strip record never joins a
-TRIANGLES continuation.
-
-`scripts/check_rsx_strip_native.py` draws a scene of strips, a fan and a list
-headless with the switch off and on, with and without the vertex cache, and
-compares the pixels. It rejects 5 mutants.
-
-
-### Display draws and free memory no longer stop the guest after a race (#575)
-
-Game source commit: this branch. After a race the vehicle selection screen ran
-at 50 to 65 fps instead of 175, and the menu video was slow. Two causes, both
-in `rsx_cpu_surface.inc`:
-
-- A recorded draw to a display buffer has no row count, and 0 rows meant "can
-  be anywhere". Each frame ends with such draws, so every guest access of
-  marked memory waited for the renderer. `cpu_surface_recorded_height` now
-  takes the rows from the surface clip, in samples. An unknown layout stays
-  unknown. A store whose check met a change of the surface table checks again,
-  up to 8 times, before it waits.
-- An access of memory that is still marked, but that no surface uses, took the
-  queue each time. Each client thread now keeps the last range that the table
-  proved free, one for loads and one for stores, with the version of the table.
-  A change of the table or a recorded draw ends the range.
-
-No switch. The checks are `check_cpu_surface_display_rows.py` and
-`check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
-the vehicle selection screen after a race runs at 175 fps.
-
-
-### The menu key no longer stops the game window
-
-Game source commit: this branch. `DefWindowProc` opens the window menu for ALT
-and F10 and runs its own message loop until the next key. The render thread
-owns the window, so no frame was drawn. The window procedures of
-`rsx_d3d12_backend.c` and `rsx_null_backend.c` now return 0 for
-`WM_SYSCOMMAND` / `SC_KEYMENU`. Alt+F4 is `SC_CLOSE` and still closes.
-
-
 ## Batches in flight (#233)
 
 Game source commit: this branch. Not in the fork.
@@ -7104,30 +7760,9 @@ GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
 
-
-## Render-target pool: replace the oldest target, not the first free one
-
-`libs/video/rsx_d3d12_backend.c`. The pool of offscreen targets keeps the
-targets of earlier races. When it was full, `off_rt_get` replaced the first
-target that the batch did not use. A frame is several batches, so that target
-was often one of the next batch. Its picture was lost, and it was made again
-several times a frame, a 4096x4096 target included (issue #551).
-
-Change: `off_rt_batch_begin` stamps each target with the last batch that used
-it. A full pool replaces the target with the oldest stamp. When that is less
-than 512 batches ago, the pool grows. `[RTPOOL]` lines in the log give each
-growth and the replacements 1, 2, 4, 8 and so on.
-
-Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
-
-`scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
-and frames of four batches: 40 targets are made once. The old rule makes 40 in
-every frame. It rejects ten mutants.
-
 ## The replay helper (#233)
 
-Game source commit: this branch, on top of "Batches in flight". Not in the
-fork.
+On top of "Batches in flight". Not in the fork yet.
 
 `render_frame` turns the draw records of a batch into D3D12 commands. The
 render thread cannot record the next batch meanwhile. At the start of a race,
@@ -7149,143 +7784,42 @@ The rules:
 
 - One batch at most is with the helper. `replay_join` ends it first wherever
   the batch has to be submitted: the next `render_frame`, a present, a wait
-  for the GPU, a wait for a batch of the ring, a copy or read of a surface by
-  the CPU, a queued read, the shutdown.
+  for the GPU, a wait for a batch of the ring, a copy, read or store of a
+  surface by the CPU, a queued request, the shutdown.
 - The helper takes a batch only when part 1 resolved a pipeline for each draw.
   It compiles nothing, evicts nothing and reads no guest memory. Batches of
   fewer than 64 records stay inline, because a wake costs about as much.
+- What the next batch changes goes with the hand-over: `replay_batch` holds
+  whether the legacy atlas was there (`atlas`), because a bind of the next batch
+  can end that while the helper selects its pipelines.
 - The write counters of the surfaces move before the helper starts, so only
   the render thread publishes them to the client threads. The cube copies
   compare a counter of their own (`replay_writes`), which moves in draw order.
 - The list of pending targets (`cpu_surface_pending_overlaps`) holds two
   batches. The entries of the submitted one leave it, the others stay.
-- The per-draw statistics, the capture switches and `RSX_GPU_SCALE` keep the
-  old path, and the log says so once.
+- Part 3 can find draws of the next batch. It then serves only the queued
+  requests that none of these draws touch (`cpu_surface_service_ready`). A
+  queued store is served as a store there too: a read keeps the older copy of
+  a surface of `RSX_CPU_SURFACE_STALE`, and a later copy would then go over the
+  stored bytes.
+- The per-draw statistics, whole captures and `RSX_GPU_SCALE` keep the old
+  path, and the log says so once. A whole capture lists the draw records, which
+  are those of the next batch in part 3. A capture of the display picture alone
+  (`RSX_CAP` with `RSX_CAP_BACKBUFFER_ONLY=1`) reads only the picture that part 3
+  has just submitted, on the render thread, so it leaves the helper on.
 
-The log has `[REPLAY] on` and every 2000 batches the counts of handed-over and
-inline batches and the time that joins waited.
+The log has `[REPLAY] on` and, every 500 batches and at the shutdown, the counts
+of handed-over and inline batches and the time that joins waited.
+
+`rsx_d3d12_backend_shutdown` joins the last batch and then ends the helper
+(`replay_stop`): an end signal, a wait for the thread, and the handles of the
+thread and of its two events. A start that fails closes the events too.
 
 `scripts/check_rsx_replay_thread.py --mutants` runs the pending list against a
 model with random draws, reads and hand-overs, checks that each path that
-needs the batch submitted joins first, and rejects 24 broken versions.
-
-## Waits for the lock-line lock and the cellSync mutex (#333)
-
-Source: robbe1912's commits 82db3678 and 5cda11c2, from the draft pull request
-#535. In this fork.
-
-A thread that waits for the lock-line lock or for a cellSync mutex parks after
-its spin budget. `SPU_LOCKLINE_WAIT=0` keeps the spin and yield,
-`SPU_GETLLAR_WAIT=0` keeps the busy loop of an SPU task that polls one line.
-The unlock is a locked store in both cases.
-
-Measured in this fork (i7-12700K, Coyote Rage, car parked): without the
-commits 11 of 20 races ran slow from start to end, at 72 to 114 fps. The Havok
-threads and the SPU task threads then spent 10 to 15 % of their samples in
-`cellSyncMutexLock` and `spu_lockline_lock`. With the commits 12 of 12 races ran
-at 121 to 126 fps, also the six with both switches at 0. So a part that has no
-switch makes the difference. Which part was not tested.
-
-
-## Deformation reads at the edge of the map (#346, #350)
-
-`rsx_deform_sample` gives the bytes behind the last texel of row 0 of level 1
-from guest memory. Level 1 of the deformation map has 2048 texels in a row and
-a pitch of 4096 bytes. The game blends a read of row 4095 with the bytes one
-pitch below, so for x from 2047 to 4095 it asks for these bytes. No draw and
-no surface copy writes them. The function returned fewer than four bytes for
-such a read, and the game then waited in `vm_read_snapshot` until the renderer
-ended the frame. Row 1 of level 1 (x = 4095, the right lower byte) is still
-not served.
-
-Measured with a recorder of the waits (local, not in the tree; i7-12700K,
-Coyote Rage, the game drives the car, 90 s from the race HUD): 39, 47
-and 3 frames of 12 ms or more were caused by such a read before, and 0, 1, 0
-and 4 after. The bytes were equal to those of the slow read in 48 of 48
-compared reads.
-
-
-## Vertex cache: entries move before an arena switch
-
-`RSX_VC_CACHE=1` keeps two arenas. When the active arena is three quarters
-full, `vc_frame` switches to the older one and empties it. The entries that the
-scene still used there were converted again in the next frames: 25 to 60 MiB in
-one frame, 13 to 22 ms.
-
-`vc_move_now` (`libs/video/rsx_d3d12_backend.c`) makes a clean hit in the older
-arena convert again into the active arena, up to `RSX_VC_MOVE_KB` a present
-(512 by default, 0 for off). Few used entries are left in the older arena at
-the next switch. A move does not fill the active arena beyond three quarters,
-does not count as a guest write for the dynamic range bypass, and leaves the
-old output in place for the records that read it.
-[check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py) covers the
-bound, the room, both upload paths and six mutants.
-
-Races on Coyote Rage (i7-12700K, RTX 4070 SUPER, the game drives the car, 90 s
-from the race HUD): 10, 8, 11 and 2 frames of 12 ms or more came right after a
-switch without the move, 1, 2 and 2 with 512 KiB, and 1, 2, 2 and 3 with 2048
-KiB. The mean fps did not change beyond the noise. In a verify race every
-compared hit was equal.
-
-
-## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
-
-New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
-`rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and
-`rsx_fp_decompiler.c`. With `RSX_FP_TEXT_STORE=1` a pipeline miss takes the HLSL
-text and the bytecode of its program from memory instead of translating it again;
-`docs/SHADER_PIPELINE_CACHE.md` describes it. The decompiler writes its text with
-`rsx_fp_format`, which replaces `snprintf` and gives the same bytes.
-
-`check_shader_pipeline.py` runs the store with its real worker and lookup code and
-rejects its mutants. `check_rsx_fp_format.py` compares the formatter with `snprintf`
-for each call shape and for the texts of random programs, and rejects eight mutants.
-
-## The sound follows the output device chosen in Windows
-
-`libs/audio/cellAudio.c` opened the default output device of Windows once, at
-the first `cellAudioInit`, and kept it. When another output was chosen while the
-game ran, the sound stayed on the old one, and when the device was unplugged or
-changed its format, the game stayed silent until it started again.
-
-Now a thread of its own (`audio_device`) opens and closes the devices:
-
-- Windows tells it about another default output (`IMMNotificationClient`). It
-  compares the id of the device, so news about the same device, a microphone or
-  a property do nothing.
-- It opens the new device while the mixing thread still plays on the old one.
-  The mixing thread takes the new one between two blocks and gives the old one
-  back. No block of the game is lost, doubled or late.
-- A device that ends (unplugged, another format) is given back at once. The
-  clock then paces the mixing thread at the rate of the game, as it does without
-  a device, and the thread looks for an output again each second.
-- The stream asks Windows to convert (`AUTOCONVERTPCM` and
-  `SRC_DEFAULT_QUALITY`, as sp00nznet/ps3recomp#385 does), so an output with
-  another rate or number of channels works too.
-
-There is no switch: with one output nothing changes but the thread. The SDL2
-output is as it was. An output that was chosen for this program alone in the
-volume mixer of Windows is not tested.
-
-`scripts/check_audio_output_follow.py` (Windows) compiles `cellAudio.c` with
-devices made of memory. It chooses another one that opens slowly, unplugs it,
-leaves none, gives one that cannot be opened at first, changes a format, and
-changes back and forth faster than a device opens. It rejects 11 broken copies.
-With `--devices` it also changes between the real outputs of the PC, in silence.
-
-Measured on the owner's host (i7-12700K, Windows 11, two outputs): the change
-takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
-the longest gap between two blocks was 12 to 15 ms. The owner also changed the
-output during a race: the sound moved to the other device.
-
-## Compile shader programs during loading (#598)
-
-Fork `review/prepare-598` carries the shader workers in `659ab57c` and
-`3fc9f615`. `RSX_SHADER_PREPARE=1` sends copies of the programs to the
-workers. With any setting, only sampled texture units affect the cube,
-volume, texel and alias inputs. `scripts/check_rsx_fp_unit_inputs.py` checks
-those inputs. `scripts/check_shader_pipeline.py` checks the workers and
-their disk output. No race time is available for this version.
+needs the batch submitted joins first and that a capture is a step of part 3.
+It also runs the helper itself: hand-overs, the end at a shutdown, a second start
+and a start that fails. 49 broken versions fail.
 
 ## Wake the FIFO walker at frame submit (#571)
 
@@ -7294,3 +7828,289 @@ and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
 event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
 checks the wake, the idle wait and the submit counters. No race time is
 available for this version.
+
+## Legacy atlas upload per batch (#600)
+
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it and for a batch with no atlas resource for the
+size of the bound texture. `RSX_ATLAS_ALWAYS=1` uploads it for each batch
+with a new B8 bind, as before. The count line of a run is
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>`.
+Game-free coverage: [check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
+The same two vendor files are on the fork `robbe1912/ps3recomp`, branch
+`review/atlas-600-lead` at `0719f21a53d4d0f062880a04a937eff3a62e129a`
+(`libs/video/rsx_d3d12_atlas.h`, `libs/video/rsx_d3d12_backend.c`). The
+blob ids are equal in the game and in the fork at that commit.
+
+## Window menu key and close exit (#578)
+
+Game source commit: this branch. `DefWindowProc` opens the window menu for ALT
+and F10 and runs its own message loop until the next key. The render thread
+owns the window, so no frame was drawn. The window procedures of
+`rsx_d3d12_backend.c` and `rsx_null_backend.c` now return 0 for
+`WM_SYSCOMMAND` / `SC_KEYMENU`. Alt+F4 is `SC_CLOSE` and still closes.
+
+The fork `robbe1912/ps3recomp` carries the two window files on branch
+`review/close578-lead`. Commit `0b9aa4f3` is a copy of the two files of game
+`main` at `d58f45a97`. Commit
+[`464243ad803b`](https://github.com/robbe1912/ps3recomp/commit/464243ad803b)
+adds the menu key guard to both (`libs/video/rsx_d3d12_backend.c`,
+`libs/video/rsx_null_backend.c`). The blob ids are equal in the game and in
+the fork at that commit.
+
+## A guest store lands the pending bytes of its render target first (#572)
+
+
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
+
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
+
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/store572-lead`. Commit `bae9a5e155` is a copy of the seven files of
+game `main` at `b66dec6e0`. Commit
+[`9d057817a563`](https://github.com/robbe1912/ps3recomp/commit/9d057817a563d96c277f8af852bdd2f35913a445)
+holds them with the change of this section (`include/ps3emu/guest_read_sync.h`,
+`runtime/memory/guest_read_sync.c`, `include/ps3emu/ppu_fastmem.h`,
+`runtime/ppu/ppu_loader.cpp`, `runtime/ppu/ppu_fs.cpp`,
+`runtime/syscalls/sys_fs.c`, `libs/video/rsx_cpu_surface.inc`). The blob ids
+are equal in the game and in the fork at that commit.
+
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
+
+## Display draws and free memory no longer stop the guest after a race (#576)
+
+Game source commit: this branch. After a race the vehicle selection screen ran
+at 50 to 65 fps instead of 175, and the menu video was slow. Two causes, both
+in `rsx_cpu_surface.inc`:
+
+- A recorded draw to a display buffer has no row count, and 0 rows meant "can
+  be anywhere". Each frame ends with such draws, so every guest access of
+  marked memory waited for the renderer. `cpu_surface_recorded_height` now
+  takes the rows from the surface clip, in samples. An unknown layout stays
+  unknown. A store whose check met a change of the surface table checks again,
+  up to 8 times, before it waits.
+- An access of memory that is still marked, but that no surface uses, took the
+  queue each time. Each client thread now keeps the last range that the table
+  proved free, one for loads and one for stores, with the version of the table.
+  A change of the table or a recorded draw ends the range.
+
+The fork `robbe1912/ps3recomp` carries the two vendor files on branch
+`review/ready89-576-lead`. Commit
+`b11c23575e154b0aef918407027462d77c80c696` holds `libs/video/rsx_cpu_surface.inc`
+with the blob id `5276467f289fc79b125c953c17262e340a707ee3` and
+`libs/video/rsx_d3d12_backend.c` with the blob id
+`46198c71ff0f7318610ebedb489b1f32948fd4f5`, equal to the blobs of the game
+files on this branch.
+
+No switch. The checks are `check_cpu_surface_display_rows.py` and
+`check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
+the vehicle selection screen after a race runs at 175 fps.
+
+### Memory with a new owner ends the old targets (MS_MEMORY_GIVEN)
+
+Game source commit: this branch. A render target stays on the GPU after the game
+has freed its memory. Its picture then landed over the data of the next track
+(black triangles on the ground), its page marks sent each access of the new data
+through the slow path (99 instead of 150 fps in the second race), and the list
+of the cube textures filled up. The game's allocator now reports such a block
+(`src/motorstorm/graphics_memory.cpp`), and the renderer ends what is left there.
+
+- `guest_read_sync.h/.c`: `vm_memory_given(address, bytes)` with the handler
+  `vm_memory_given_set_handler`; `vm_read_sync_unmark_range` ends the marks of
+  whole pages, with a hook for the page bytes of the fast memory path.
+- `ppu_loader.cpp`: `ppu_fm_unmark_sync` gives these page bytes the value that
+  they have without the marks.
+- `rsx_cpu_surface.inc`: `cpu_surface_forget` drops the targets, the depth
+  surfaces and the cubes that begin in the block, without a copy, and ends the
+  marks that no live target needs. A report waits until the published commands
+  are read, at most 250 ms, and until the current batch ends. A recorded draw
+  marks its pages at once. A load or a store that comes between the two looks
+  of the pump and needs a recorded draw waits for the next look.
+- `rsx_d3d12_backend.c`: `off_rt_drop` and `rt_cube_forget(address, end)`. A new
+  target takes its first picture from the address of the draw. Its offset alone
+  named main memory for each offset that the title maps.
+- `rsx_deform_surface.inc`: `rsx_deform_given` empties the record of a
+  deformation map. `rsx_read_sync_memo.h`: the memo can be cleared.
+
+`MS_MEMORY_GIVEN=0` turns the reports off. The checks are
+`check_memory_owner.py`, `check_graphics_memory.py` and
+`check_rsx_read_sync_edge.py`.
+
+The fork `robbe1912/ps3recomp` carries the seven vendor files on branch
+`review/ready93-lead`. Commit
+`4cca3f7adbb603532acee0f850686f0e4f40e06d` holds `include/ps3emu/guest_read_sync.h`
+with the blob id `05c4a9d0534664b95e92e7d7003751d28520704e`
+and `libs/video/rsx_d3d12_backend.c` with the blob id
+`7ee06e480ec0a5e4b8216a9aa84ffac8cfd77d91`. Commit
+`195c7e1dd735b2933ab2dd1d6a0e0e0be97188d3` holds `libs/video/rsx_cpu_surface.inc`
+with the blob id `d1e28c72cae835f2ec3fe488df2222832ada683c`,
+`libs/video/rsx_deform_surface.inc` with the blob id
+`983ea5550c90222c7f0acf8ad447996e41ecd421`, `libs/video/rsx_read_sync_memo.h`
+with the blob id `7982267a7a9668e45eda8669835809e058957968`,
+`runtime/memory/guest_read_sync.c` with the blob id
+`4e33c050aab5c196ba268ab80d2168518fe9387c` and `runtime/ppu/ppu_loader.cpp`
+with the blob id `95b4851e03074da650d3429ca1bff8945536c790`, equal to the blobs
+of the game files on this branch (`git log --all --find-object=<blob id>` in a
+clone of the fork finds the commit).
+
+Five repairs run also with `MS_MEMORY_GIVEN=0`: a queued store is served as a
+store; a load or a store that needs a recorded draw waits for the next look of
+the pump; a recorded draw marks its pages at record time; the profile counts the
+picture under a store; a new target takes its first picture from the address of
+the draw.
+
+## SPU in-place merge: a GET takes no lock, and other jobs leave no record
+
+Game source commit: this branch. Game-repository change; not ported to the
+runtime fork yet. The two files are `runtime/spu/spu_inplace_merge.h` (blob
+`0a5072261c6ca8ed801e25dc782435970c01f68c`) and
+`runtime/spu/spu_inplace_merge_runtime.inc` (blob
+`e669cfb90f7a6a0913b55cc0317b5c2cb657a0f3`).
+
+With `SPU_INPLACE_MERGE=1` each GET of each job lane did two things that only
+the images of `SPU_INPLACE_MERGE_IMAGES` need:
+
+- `spu_ipm_learned` read the table of learned ranges under a shared lock. The
+  table only grows, so a reader needs no lock. A writer still takes the lock
+  and stores the key of a pair last, with release. A reader loads the key with
+  acquire and then the image.
+- A GET from the code of a job outside of the filter left a record
+  (`spu_ipm_foreign_job`). No PUT of such a job can merge or teach, so it
+  leaves none now. It still ends the records of the bytes that it overwrites.
+  The kernel and the policy module fetch input for all jobs. Their code is in
+  no resident span, and their GETs keep a record.
+
+No switch, and nothing changes with `SPU_INPLACE_MERGE=0`. The check is
+`check_spu_inplace_merge.py` (37 mutants rejected, 7 of them new).
+
+Measured in the game (i7-12700K, RTX 4070 SUPER, race start on The Grizzly):
+the lock took 0.72 ms of lane time per frame and takes none now. The frame
+went from 6.90 to 6.53 ms (4 races each, p = 0.14), and in the first 10 s
+after the start from 7.49 to 7.08 ms (p = 0.03).
+
+### The shader cache works below a mount point of Wine
+
+Game source commit: this branch. The disk cache refuses a folder whose path goes
+through a reparse point. Wine shows each mount point of the host as one, and on
+SteamOS `/home` is a mount point, so the cache stayed off on a Steam Deck and
+each program was compiled during the race.
+
+`rsx_shader_disk_cache.h`: on Wine a mount point in the path is accepted. A link
+or a junction on Windows is refused as before.
+
+The check is `check_shader_pipeline.py` (Windows job): a path through a junction
+is refused, and with the answer of Wine the same path stores the programs and the
+next start reads them.
+
+### Finished frames wait for their turn (GCM_FLIP_LIMIT_RESERVE)
+
+Game source commit: this branch. The limit of the frame rate
+(`GCM_FLIP_LIMIT_FPS`) held the title until the screen got its frame, so each
+frame that took longer than the period showed as a stutter. With
+`GCM_FLIP_LIMIT_RESERVE=<1 to 3>` the title is ahead by that many finished frames
+as long as the queue of the swap chain has a place for them.
+
+- `rsx_frame_reserve.h` (new): which refresh rates have a reserve (1 to 4 times
+  the limit, within 2 %), the count of the turns without a new frame, and the
+  rate of the screen: 30 frames in a row that had to wait for their place take as
+  many turns. Four such spans in a row that are more than 4 % beside the
+  reported rate end the reserve, because the swap chain sets the pace of the title.
+  One is not enough: vkd3d-proton takes the first nine frames after a pause at one
+  refresh each.
+- `rsx_d3d12_backend.c`: the swap chain gets
+  `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`, a maximum frame latency of
+  the reserve and two buffers more than that. `rsx_d3d12_frame_place` tells the
+  frame clock whether a place is free. `rsx_present_params` takes the refreshes
+  for each frame. The index of the display buffer (`back_buffer`) is now apart
+  from that of the allocators and fence values (`frame_index`), because a run can
+  have more buffers than batches in flight.
+
+Without the switch, without vsync, without a window and on another refresh rate
+the swap chain has its two buffers and each present its one refresh, as before.
+The check is `check_rsx_frame_reserve.py`; `check_flip_limit.py`,
+`check_rsx_vsync.py` and `check_rsx_headless.py` cover the frame clock, the
+present and the two indices.
+
+### Short waits on Wine use plain timeouts (PS3_HOST_TIMEOUT)
+
+Game source commit: this branch.
+
+- `runtime/platform/host_wait.h` (new): `ps3_host_timeouts()` is 1 on Wine
+  (`wine_get_version` in ntdll.dll), unless `PS3_HOST_TIMEOUT=0`.
+  `ps3_host_sleep` and `ps3_host_wait_for` take the time in units of 100 ns and
+  call `NtDelayExecution` and `NtWaitForSingleObject`.
+- `runtime/syscalls/sys_timer.c` (`lv2_wait_timer_usec`), `libs/video/cellGcmSys.c`
+  (`gcm_sleep1_precise`) and `libs/spurs/cellSpurs.c` (the wait of the kernel
+  thread) use them on Wine, for the same time as the timer object.
+
+On Windows and Linux the functions do what they did. The check is
+`check_host_wait.py` (both CI jobs).
+
+### Half registers keep their extra bits (RSX_FP_HALF_ROUND=0)
+
+Game source commit: this branch. Each write to a half register of a fragment
+program rounds to 16 bits with `f16tof32(f32tof16(x))`. In the 230 programs of
+the scene on the disc the two conversions are 48 % of all operations, counted for
+each lane, and a host has no cheaper way to write them.
+
+`rsx_fp_decompiler.c`:
+
+- `RSX_FP_HALF_ROUND=0`: a write keeps the 32 bits. `fp_reads_exact_half` names
+  the operations that round where they read, because a small difference can become
+  a large one there. A condition code of a half register rounds too. The packed
+  view of the register (`emit_alias_lane`) has the 16 bits as before.
+- `fp_rounded_lanes` goes through the program from its end to its start and finds
+  the lanes that a position in a flat or a volume picture is made of. These round
+  at the write, as before. A program with branches, one with at most 8 half lanes
+  and what comes after 1024 instructions keep every rounding.
+- Unset or 1, the text of each program is the text of before, so the names in the
+  shader cache stay valid. The switch changes the text, and with it the name.
+
+The check is `check_rsx_fp_half_round.py` (both CI jobs).
+
+### A draw record copies the vertex constants that its program reads (RSX_VP_CONST_LIST)
+
+Game source commit: this branch.
+
+- `rsx_vp_const_list.h` (new): finds the registers `vp_c[N]` in the HLSL text of a
+  vertex program and makes a list of at most 16 runs and 128 registers from them. A
+  read with an address register, more runs or more registers: no list, the whole
+  bank. Copy and compare of a list are loads and stores of 16 bytes, no call.
+- `rsx_d3d12_backend.c`: `vp_get_vs` and `compile_vp` keep the marks of each
+  program. The list of a program has the registers of the primary program too,
+  because the fallback pipelines use that one with the constants of any record.
+  `vp_record_cb` copies the runs into the slot and into a copy in normal memory
+  (`s_cb_list`), and `vp_cb_equal` compares the state with that copy.
+- Unset or 0, both functions do what they did before. 2 makes both compares.
+
+The check is `check_rsx_vp_const_list.py` (both CI jobs).
+
+## Freed memory is used again (`sys_memory.c`)
+
+Game source commit: this branch. `sys_memory_allocate` and
+`sys_memory_allocate_from_container` gave each block new addresses and never used those
+of a freed block again. MotorStorm takes 2 MB and 6 MB for the physics of each race and
+frees them after it. In a session of 25 races the window up to `0x60000000` was used up,
+with most of the memory free, and the game ended itself with
+`sys_memory_allocate_from_container(6291456 bytes) failed`.
+
+A freed block now keeps its place in the list, and the next request with the same size
+and the same kind of page gets its addresses, with zeros in them as in new memory. Each
+other request gets new addresses as before. The translation of the SPU addresses keeps
+its record of the block, so it needs no new one.
+
+The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
+broken versions fail.

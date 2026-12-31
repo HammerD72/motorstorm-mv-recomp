@@ -83,6 +83,7 @@ MUTANTS = [
     ("moved-view-keeps-version", "    if(moved)cpu_surface_extent_changed();\n", "    (void)moved;\n"),
     ("new-target-keeps-version", "    cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);\n    cpu_surface_extent_changed();\n",
      "    cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);\n"),
+    ("longer-target-keeps-version", "        if(begin<first || end>last)cpu_surface_extent_changed();\n", ""),
     ("unknown-target-keeps-version", "    if(!height){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}",
      "    if(!height){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}"),
     ("ignores-version", " || n->version!=cpu_surface_view_load(&s_cpu_surface_extent_version))return 0;", ")return 0;"),
@@ -112,16 +113,18 @@ def main():
         part("/* What a client thread found at its last scan", "static int cpu_surface_fast_request("),
         part("/* Renderer thread only: one client-visible view", "/* Renderer thread. r left its slot."),
         part("#define CPU_SURFACE_PENDING_MAX", "static int s_cpu_surface_prompt;"),
-        part("static u64 s_cpu_surface_pending_split;", "static void cpu_surface_pending_insert("),
-        part("static void cpu_surface_pending_insert(", "static int cpu_surface_pending_overlaps("),
+        part("static u64 s_cpu_surface_pending_split;", "static int cpu_surface_pending_overlaps("),
         part("/* One step of the scan of cpu_surface_near_find", "/* Client thread. 1 when the renderer holds nothing for the bytes"),
         part("static void cpu_surface_batch_submitted(void) {", "static void cpu_surface_service_ready("),
     ])
     request = part("static void cpu_surface_request(", "\n}\n")
+    queue = part("static void cpu_surface_queue(", "\n}\n")
     first = request.index("cpu_surface_near_current(write,address,bytes)")
     assert (request.index("s_cpu_surface_thread") < first < request.index("cpu_surface_near_find(1,address,bytes)")
             < request.index("cpu_surface_write_clear(address,bytes)") < request.index("cpu_surface_stale_request(")
-            < request.index("cpu_surface_near_find(0,address,bytes)") < request.index("CreateEventA(")), "order of the client paths"
+            < request.index("cpu_surface_near_find(0,address,bytes)")
+            < request.index("cpu_surface_queue(address,bytes,write,client_thread);")), "order of the client paths"
+    assert "CreateEventA(" in queue and "CreateEventA(" not in request, "a client waits for the renderer only in cpu_surface_queue"
     assert "&& !s_cpu_surface_profile" in request, "the profile counts each access"
     out = ROOT / "build/self-tests/cpu-surface-near"
     compiler = os.environ.get("MV_CLANGXX") or os.environ.get("CC") or (

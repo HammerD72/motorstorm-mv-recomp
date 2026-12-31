@@ -356,28 +356,42 @@ unaccepted; graphics defects remain.
 
 ## PCM cubic DSP prototype (#288)
 
-The [typed PCM resampler](../src/motorstorm/pcm_cubic.h) accepts signed PCM16,
-sample positions, phase advances and an output span. Its four-lane x86 kernel
-uses truncate/flush arithmetic with the admitted fused operation boundaries;
-it restores the caller's FP controls and flags. It contains no guest context,
-registers, local store, channel operations or completion markers.
+The [typed PCM resampler](../src/motorstorm/pcm_cubic.h) reads signed PCM16 and
+writes single floats, both with the high byte first, as in the local store. Its
+state holds the sample positions and the phase advances. Its eight-lane x86
+kernel uses truncate/flush arithmetic with the admitted fused operation
+boundaries; it restores the caller's FP controls and flags. It contains no
+guest context, registers, channel operations or completion markers.
 
-The [game adapter](../src/motorstorm/pcm_cubic_adapter.cpp) replaces 63 of the
-64 original iterations (1,008 samples) and retains the final original iteration
-to preserve scratch lanes, stack restoration and the genuine return. The
-verified binding checks the original ELF/generated body and live code/table
-bytes. Runtime admission additionally checks CPU/OS support, private LS,
-registered image/first containing owner, IRQ/event/DMA state, observer and
-interpreter exclusions, constants, bounds and aliases. Unsupported inputs run
-the original operation once. Invalid mode or shadow mismatch aborts visibly.
+The [game adapter](../src/motorstorm/pcm_cubic_adapter.cpp) replaces all 64
+original iterations (1,024 samples), closes the stack frame, restores the
+registers of the caller and returns as lifted code does. The verified binding
+checks the original ELF/generated body and live code/table bytes. Runtime
+admission additionally checks CPU/OS support, private LS, registered image/first
+containing owner, IRQ/event/DMA state, observer and interpreter exclusions,
+constants, bounds, aliases and the return address. Unsupported inputs run the
+original operation once. Invalid mode or shadow mismatch aborts visibly.
+
+The original also leaves intermediate values of its last iteration in r2 to r61.
+The adapter leaves r2 to r15 and r19 to r61 as they were, and the shadow mode
+does not compare them. No code reads them: a scan of the lifted mixer followed
+them from the return address on, through every branch, every call and every
+caller, and found only code that writes them first. The effect modules of the
+race read r3 to r7, their arguments. The debug print of the mixer stores r16 to
+r18, so the adapter sets these three as the original does.
 
 Build with `--native-pcm-cubic`; run with `--native-pcm-cubic 0`, `shadow` or `1`.
 Both build and runtime default to reference execution. The launcher rejects
 active mode without a matching native-enabled executable identity. Reference,
 shadow and native use the same binary; inherited PCM mode cannot select a run.
 
-The independent Fraction oracle checks 22 authored cases across 16 caller FP
-configurations, transactional rejection and an unfused-arithmetic mutant.
+The independent Fraction oracle checks 44 authored cases across 16 caller FP
+configurations and transactional rejection. It also compares 600 source windows
+with every position of the run. 17 broken forms of the resampler must fail. A
+second check runs the adapter on random contexts against the routine written out
+in whole-number arithmetic. It compares the registers, the local store and the
+rest of the context, also after each kind of refusal, and it gives the shadow
+mode one wrong value at a time.
 Private original-loop comparisons also exercise actual scalar/vector generated
 code, the interpreter, and the production reference/shadow/native adapter.
 Those authored inputs establish bounded outputs/state/FP agreement, not complete
@@ -410,6 +424,190 @@ Present groups contained 189 presents over reconstructed 60.173134 seconds
 CPU work and remaining interpreted jobs still need work.
 This follows the pinned Mac port's measured audio specialization and retained
 reference/guarded arithmetic practice, without importing its title ABI.
+
+### Less work for each sound
+
+The first form spent more time around the samples than on them. One call makes
+1,024 samples. These are the best times of 6,000 calls on an i7-12700K for a
+sound of 44,100 Hz, with the admission and the real return. The lifted routine
+needs 11.7 microseconds.
+
+| Step | Microseconds | Change |
+| --- | --- | --- |
+| first form | 6.2 | |
+| a | 4.75 | The option `SPU_INTERP_STATS` is read once. `getenv` for every sound took 1.4. |
+| b | 3.8 | The sign of a zero is removed where a value leaves the resampler, not after each operation. |
+| c | 2.7 | The source window comes from the first positions and the steps. No walk over all positions. |
+| d | 0.88 | The kernel reads and writes the local store itself, eight samples at a time. |
+| d, last iteration | 0.71 | The last 16 samples come from the kernel too. |
+
+Every step gives the same bits. A private test compared the lifted routine with
+the adapter on random contexts: 12,000 for each step, more than 8,000 of them on
+the native path, and 40,000 for the last step, 33,325 of them on the native path.
+No time was taken on a Steam Deck. The runs and captures above belong to the
+first form.
+
+The kernel makes the sums of the four source samples in whole numbers. The scale
+to a sample comes before the three products and not after them. A product below
+2^-126 is zero in the guest, and with the scale after it another product would
+be zero. That shows in the samples of positions below 2^-55.
+
+## Fourier transforms of the sound mixer
+
+The sound mixer (SPU image `spu_0000_at_00EDE500`) changes its buses between sound and
+spectrum with two transforms of 1024 points: forward at LS `0x6E40`, inverse at LS
+`0x6450`. The inverse one either adds the overlap buffer of the last round or divides the
+result by the window. The master bus needs 8 inverse transforms for each 512 samples. The
+other buses and the voices need more.
+
+[mixer_transform.cpp](../src/motorstorm/mixer_transform.cpp) holds both transforms with
+AVX2 and FMA. Each value goes through the operations of the program in the same order and
+with the same rounding, so each result has the same bits. Only the walk through the data
+differs: the exchange of the columns, a loop of its own in the program, is part of the
+last stage. An input of zeros gives zeros, so a silent channel needs no stage.
+
+[mixer_transform_adapter.cpp](../src/motorstorm/mixer_transform_adapter.cpp) connects them
+with the program. A native transform leaves the state that the lifted code leaves: the
+output, both work arrays, the two array pointers, the stack words, the flag word that the
+last channel of a voice clears, and all 128 registers. Nothing in the program computes with
+the scratch registers after a transform. But its debug print stores them on the stack, so
+they are written too.
+
+The factors, the window and the order of the columns come from the local store. The program
+computes them when it starts. The adapter reads them at the first transform of a context and
+compares them, the code and the constants again at every 64th call, which is about one time
+per round. Other tables are read again.
+
+The lifted code runs instead, and gets the state of the call unchanged, when
+
+- the processor or the operating system lacks AVX2 or FMA;
+- the context was halted or waits for a channel, is inside an interrupt, or has a pending interrupt or
+  jump;
+- the code, the constants or the tables are not those that the native form is made for;
+- a buffer is not at a multiple of 16, leaves the local store, or touches another buffer,
+  the stack frame, the constants or the tables;
+- an input value is 2^63 or more. The SPU has a wider range of numbers than the host;
+- a watch, a probe, an observer or the lockstep gate follows the lifted code.
+
+An interrupt that arrives during a native transform is taken at the next jump of the lifted
+code, about a microsecond later.
+
+Build with `--native-pcm-cubic`. The option binds the resampler above and the two transforms,
+each with its own switch. `MS_NATIVE_MIXER_TRANSFORMS` is read once:
+
+- `0` or absent: the lifted code (default).
+- `shadow`: both forms run on copies of the context and all of it is compared. A difference
+  prints `NATIVE_MIXER_ERROR` with the place and both values, and ends the program. Then the
+  native form runs on the context itself.
+- `1`: the native form.
+
+`scripts/run.py` has no flag for it: set the variable in the environment of the run. With
+`shadow` or `1` the first transform prints `[native-mixer] mode=1 cpu=1`. The line
+`[native-mixer] calls=<n> forward=<n> inverse=<n> inverse_window=<n> silent=<n> compared=<n>
+original=<n>` follows at the first call and at every 65,536th, about every ten seconds.
+`original` counts the calls that went to the lifted code. Each new reason for that prints
+`[native-mixer] lifted code at call <n>: <reason>`, 16 lines at most.
+
+Check: `python scripts/check_mixer_transform.py`. It compares the transforms with a plain form
+that uses integer arithmetic only, runs the adapter against a stand-in for the lifted code, and
+rejects faulty copies of both files. No game file is needed.
+
+Compared with the lifted code outside of the repository: 136,000 native and 68,000 shadow calls
+from the six places where the program calls a transform, with random inputs, registers and stack
+places. The whole context was equal each time. Time per call on an i7-12700K, with the adapter,
+in a build without a profile:
+
+| Transform | Lifted | Native | Native, silent input |
+| --- | --- | --- | --- |
+| Forward | 12.4 us | 0.60 us | 0.12 us |
+| Inverse, with the overlap buffer | 13.9 us | 0.69 us | 0.17 us |
+| Inverse, divided by the window | 39.9 us | 0.82 us | 0.14 us |
+
+No race has run with it yet, and nothing was measured on a Steam Deck.
+
+## Small loops of the sound mixer and its race filter
+
+The sound mixer is SPU image 1. For each voice and each bus it runs small loops over 4 KB
+of samples: multiply with a gain, multiply and add to a buffer, copy, clear. A race adds an
+effect, a filter with two loops over 512 samples each (SPU image 24). In their lifted form
+these loops need 14 to 27 instructions for one operation on four samples, depending on the
+build options.
+[mixer_loops.cpp](../src/motorstorm/mixer_loops.cpp) does the same work with AVX2 and FMA,
+eight samples at a time. The recursive half of the filter needs its last two outputs for
+each new one, so that half still goes one sample at a time.
+
+| Work | Functions (local store address) |
+| --- | --- |
+| gain and add | `B3C8` (voice into a speaker channel), `B230`, `B6A8`, `B9E0`, `BD18`, `CBD0`, `CF18` |
+| gain | `AFB0`, `CB28` |
+| copy | `AEE8`, `C8A8`, `C93C`, `C9D0`, `CA6C`, `40E0`, `425C` |
+| clear | `7E48`, `B918`, `BC58` |
+| volume of a voice, eight gains for each channel | `4400` |
+| race filter | `2F210`, `2F4F0` |
+
+**The lifted code keeps the end of each loop.**
+[mixer_loops_adapter.cpp](../src/motorstorm/mixer_loops_adapter.cpp) does all passes of a loop
+but the last one and moves the addresses and the counter on. Then it calls the lifted loop,
+which does the last pass and the lines after the loop. So all registers end with the values of
+the lifted loop, and no register had to be studied. For `4400` the adapter sets the twelve
+registers that the inner loop at `4450` needs and goes on there.
+
+**A native part stops in time.** The SPU goes on counting above 2^128, an x86 processor does not.
+A pass with a result of 2^127 or more is not stored. The native part ends before it, and the
+lifted loop goes on with that pass. The filter stops at samples of 2^63, because then no
+sum inside the pass can come near the limit.
+
+**The race filter.** Three effects share its address, and the mixer loads one over the other. The
+adapter tests the loaded bytes against the fingerprint of the module (image 24 in
+[SPU inventory](research/SPU_INVENTORY.md)). The lifted filter works with one sample in the first
+word of a register. The other three words repeat the sums with wrong factors. The native part
+does not repeat them, so these three words end differently in registers r4, r6, r8 to r12, r28
+and r40. A scan of the mixer from both return points of an effect found one reader of them: the
+debug print at `EC80` stores its argument registers on the stack.
+
+Not every generated tree has the captured module of the race filter. Without it the build leaves
+out these two functions.
+
+Build with `--native-pcm-cubic`. The environment variable `MS_NATIVE_MIXER_LOOPS` selects the
+mode at the first call:
+
+- unset or `0`: only the lifted loops run.
+- `shadow`: both forms run on copies of the registers and of the memory that the loop uses. Each
+  64th comparison of a loop takes the whole context. The game gets the lifted result. The race
+  filter starts a transfer to main memory after its loop, and that must happen once: there the
+  native form writes to a buffer, and the samples and the last inputs and outputs are compared.
+  A difference prints `NATIVE_MIXER_DIFFERENCE` with the registers and addresses and ends the
+  program.
+- `1`: the native loops run.
+
+The log has `[native-mixer-loops] mode=1 cpu=1` at the first call. After 16,384 calls, about half a
+second of sound, and after each million calls it has a line with the calls of each loop, the native
+passes, the loops that stopped early, the refused calls and the comparisons. A refused call runs
+the lifted loop alone: registers or addresses with an unusual form, a watched local store,
+interrupts or lockstep for `4400`, another module at the address of the filter. The first one is
+logged with its reason.
+
+`python scripts/check_mixer_loops.py` compares both files with a reference that does the
+arithmetic of the SPU with whole numbers, and it rejects broken versions of both files.
+Outside of the repository the native loops also ran against the lifted functions of the game: 6,000 cases
+for each function, with special numbers, overlapping ranges and early stops. The whole
+context was equal for the 20 functions of the mixer. For the filter the memory, the parameter
+block and the first word of each register were equal.
+
+Time of one call in microseconds, Core i7-12700K, clang 23, best of 400 calls, median of 15
+series, three runs of the program:
+
+| Loop | Lifted | Native |
+| --- | --- | --- |
+| gain and add, 4 KB | 0.42 | 0.11 |
+| gain, 4 KB | 0.37 | 0.10 |
+| copy, 4 KB | 0.15 | 0.045 |
+| clear, 4 KB | 0.11 | 0.046 |
+| clear, 32 KB (`7E48`) | 0.90 | 0.15 |
+| volume, one channel | 0.83 | 0.12 |
+| race filter, one channel, both loops with their transfers | 36.6 | 2.4 |
+
+No game ran with these loops yet.
 
 ## Particle threshold scan (#204, acceptance pending)
 
@@ -579,8 +777,6 @@ Measured result: none. No run yet.
 `python scripts/project.py build --optimize --jobs 1` enables native hierarchy and job-wait bindings by default for the verified original debug-US ELF. Use `--native-visibility` to include the prototype SPU binding (`PORT_NATIVE_VISIBILITY=ON` in CMake); runtime `MS_NATIVE_VISIBILITY=0` remains reference by default. All three `--no-native-world-transforms --no-native-job-wait --no-native-visibility` retain an unbound reference build. Direct CMake configuration uses `PORT_NATIVE_WORLD_TRANSFORMS=ON`, `PORT_NATIVE_JOB_WAIT=ON` and `PORT_TARGET_ELF` pointing to the selected original ELF. This does not change the required PM interpretation for unreplaced work.
 
 [`native_game_binding.py`](../scripts/native_game_binding.py) verifies the original ELF and recovered reference-body identities, copies the selected generated tree into the build directory, and renames only the copied reference definition. A generated forwarding entry preserves direct callers and the registration table; registry-only replacement would miss direct calls. The opt-in visibility binding selects only its verified SPU module. It embeds the original 596-byte leaf and 16-byte permutation table into an exact runtime matcher in the ignored copied TU; original bytes never enter public source. An authored C fixture verifies direct/table/reference calls, both guard windows, restoration when disabled, stale-copy rejection and faulty forwarding/guard controls. Direct SPU calls keep the caller block PC until the original leaf advances; the verified wrapper establishes entry, and the adapter snapshots/rechecks the PC rather than requiring the target address. Actual-AOT and authored full-state cases cover both caller PC 0x9650 and target PC 0x83A0. Other translation units retain their source paths and commands. Changed identities, stale copies and reparse points fail preparation. Original inputs remain read-only. The accepted identities are deliberately narrow; another target or changed generated reference needs verification before its binding is added.
-
-The copy of a translation unit may hold three texts. They are the wanted text, the original text, and the text that the manifest of the run before records (`copied_tu_sha256` in `native-world-binding.json`). Any other text fails preparation with `changed or stale`. A manifest that is not valid JSON, or that has no `bindings` list, fails the same way. The walk applies one transform per selected function, in the order of the contract list. It does not enumerate the combinations of the recipes, which doubled per function. One unit holds at most 64 bound functions. The same copy serves a feature switch: the text of the selection before is the recorded one.
 
 [`scene_hierarchy.cpp`](../src/motorstorm/scene_hierarchy.cpp) converts active, dirty hierarchy inputs into pending host buffers. It checks list/object/layout/data ownership and buffer overlaps before committing world matrices and dirty flags. Inactive, clean and empty work avoids unnecessary matrix access. Topology-dirty or unsupported numeric inputs visibly execute the retained original operation before any native guest writes. The adapter does not change root indices, CPU-only translation scratch, job markers or the original implementation flag. This synchronous game operation replaces its original submission and wait for supported work.
 
@@ -1169,3 +1365,103 @@ declared output set. The stack bytes of the lifted frames are not in the
 output set: a missing native store to the stack is not caught.
 
 Measured result: no frame time is measured on this commit alone.
+
+## Object lists on helper threads
+
+`SceneObjectList` renders the shadow objects (`func_006C379C`) and the world
+objects (`func_006C6C5C`). `AmbOccVolRenderManager::Render` (`func_0074ED74`)
+draws the occlusion volumes that these lists registered: the dark patches under
+the vehicles. The calls write RSX command words and little else, but they take
+a large part of the main thread. `src/motorstorm/list_worker.cpp` runs them on
+helper threads.
+
+The copy. `scripts/gen_list_worker.py` reads the bound PPU units and writes a
+second copy of each function that the lists can call. The addresses are in
+`src/motorstorm/list_worker_functions.txt`. In the copy, each load and store goes
+through a page map (`list_worker_memory.h`). The first store to a page makes an
+own page for this list, in a second 4 GB reservation. So the copy changes no
+guest memory. Its command words go to a buffer of 1 MB at `0x70000000` that the
+RSX can read. A frame has 64 places for lists, and three frames have their own
+buffers.
+
+The order. The main thread puts a JUMP to the buffer into its command list. The
+first word of the buffer is a JUMP to itself, which holds the FIFO walker until
+the copy is ready. The buffer ends with a JUMP back. The hook of the frame submit
+waits for all lists of the frame before `put` moves.
+
+The visibility job. An SPU job writes the visible objects of a list, and the game
+waits for it when it draws the list (`PVSPPUThread::Wait`, `0x87D278`). A list
+whose job still runs goes to a helper thread at once, and that thread waits: it
+reads the counters of the job queue until they reach the marker of the job, and
+only then counts the objects. The main thread still calls the wait of the game,
+at the end of the frame. Without it the game keeps the job as running, and a
+frame that draws the list again without a new job waits for a marker of the
+frame before. `evo::kernel::frameStart` (`0x673918`) has started the counters
+again by then, so that wait never ends. For the same reason all lists end before
+the game starts a frame, also when it did not submit the last one.
+
+The state. The main thread unbinds the technique before a list and forgets the
+remembered streams, index buffer and textures. The copy ends unbound and with the
+cull face of its start. So neither side depends on the state that the other one
+leaves on the GPU. This costs some repeated state commands.
+
+The volumes. A list registers its volumes in its own pages. The render call of
+the volumes goes to a helper thread as well. It waits for the lists before it and
+reads their entries in the order of the lists.
+
+The end of a race. The game gives the table of the volumes up
+(`MotorStormRender::preUnLoad`), draws the world once more, and makes a new, empty table
+behind the lists of that frame (`AmbOccVolRenderManager::GetRenderManager`). What the old
+table had, and what these lists registered, is gone with it, as in the game. A helper that
+runs into an error does not end the game: the main thread runs the list, and a `[listw]`
+line names the error.
+
+The stores of the main thread. The main thread continues with the next work of
+the frame, and it can change a technique that a running list has still to read.
+The `guard` lines of the function file name 99 functions: the storing members of
+`Technique`, `TechniqueBase`, `TechniqueTranslate*` and `PixelBuffer`, and the
+functions that a trace of the game saw writing to a page that a list used. In
+these functions each store first looks if a running list used the page
+(`list_worker_guard.h`). If so, the list gets its own page with the old contents.
+If not, one copy of the old contents is kept, and a list that uses the page later
+takes it. The test is one compare for a page that was seen since the last start
+of a list.
+
+Pages that held a surface. The runtime marks each page where a surface of the RSX
+with CPU reads lay, and the marks stay. The lifted code asks the renderer for
+pending pixels before each load from such a page (`ps3emu/guest_read_sync.h`).
+The copy does the same, also when it takes a whole page. It sees a mark when it
+first uses the page, else from the next frame on. Other data can lie there later:
+on Coyote Rage the lists read stored command words from 12 marked pages in one
+run, and from none in another.
+
+A function outside of the set ends the copy. The main thread then runs the
+lifted list into the same buffer at the end of the frame.
+
+Limits:
+
+- Only the guarded functions protect a running list. A store by another function
+  of the main thread, or by another thread, reaches a list that has not read the
+  page yet. `--list-worker verify` looks for this case. It cannot prove that it
+  never happens on a track that nobody has tested.
+- `verify` and `compare` do not find a change that a later step of the title
+  needs from the list, because the lifted list also runs. The occlusion volumes
+  were such a case. Compare the picture as well.
+- A list that runs again after a stop reads the memory of the end of the frame.
+- The host needs free cores. The helper threads spin for 0.2 ms before they sleep.
+- The guarded stores belong to the main thread. When another thread reaches one, for example
+  to release a resource, it goes on at once: the lists of pages are not touched.
+- A copy has only the body of the game for each function. When another module binds a wrapper to
+  one of them, `list_worker_functions.txt` says what the copy does. `same`: the wrapper gives what the
+  body gives (`BindAutoParams` in native code, `memcpy` and `FwMemcpy` with `memmove`), and the copy
+  runs the body. `stop`: it does not (the tone map setup with the exposure for the time of the frame),
+  and the generator leaves the function out. A copy that reaches it
+  stops, and the main thread runs that list with the wrapper (`stopped=` in the report). A wrapper
+  without a name stops the copy too, and `check_list_worker.py` asks for the name: nearly every list
+  calls `BindAutoParams`, so one missing name can cost the whole gain.
+- At the end of the process an `atexit` handler waits until each helper is out of its copy, two
+  seconds at most.
+- With `MS_LIST_WORKER=0` the guarded stores still test one word. So mode 0 of a build with the
+  helpers is not the same as a build without them.
+- The copy does not follow the alias window of `ppu_fastmem.h`. The lists read no
+  such page in the tested races. `--list-worker compare` counts them.

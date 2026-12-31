@@ -9,16 +9,31 @@ Compiles the vendored runtime/memory/vm_watch.c and drives it:
   static span stays clean on its first epoch;
 - a write to any byte of the span dirties it, one to the byte before or after
   it does not;
+- a changed texel in the first 128 bytes, in the middle and in the last 128
+  bytes of the span each makes the span dirty, so its texture is taken again;
 - a new watch by one reader does not turn an older reader of the same bytes
   clean;
 - a span over several pages has its other pages protected as before;
 - a decommit, a commit, an announced OS write and a preserving watch take the
   page out of the comparison;
-- a page goes back to the normal watch after its time;
-- more hot pages than the copy pool holds stay correct;
-- a concurrent writer is never missed;
-- without the switch nothing changes: every write after a watch faults.
+- a page goes back to the normal watch after its time, and a page that is no
+  longer written costs no fault then;
+- more hot pages than the copy table holds stay correct, and the full table is
+  said once;
+- a concurrent writer is never missed (the loop runs until 1000 changes are
+  seen, 15 seconds at most, so the writer's processor time on the host does not
+  decide the result);
+- the count line of the compared pages prints during the run: at the first
+  compared page and at each 1024th compared page, and once more at the end of
+  the process with the count of the last line of the fixture (a ride that is
+  measured ends with a terminate, so the end line alone proves nothing);
+- without the switch nothing changes: every write after a watch faults;
+- faults that are far apart in time do not add up to a hot page.
 Mutants of the source must fail.
+
+The watch counts faults in windows of about two seconds and ends a comparison
+after a time. Here its clock stands still and the test moves it, so a slow host
+cannot end a window or a comparison in the middle of a test.
 
 No GPU, no game data, no performance claim. Run: python scripts/check_vm_watch_compare.py
 """
@@ -46,7 +61,17 @@ TEST = r'''
   #include <unistd.h>
   static void nap(unsigned ms) { usleep(ms * 1000u); }
 #endif
+static uint64_t now_ms(void)
+{
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+#endif
+}
 uint8_t* vm_base;
+uint32_t test_ms = 5000000u;                          /* the clock of the watch */
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 static uint32_t PG;                                   /* host page */
@@ -106,15 +131,18 @@ int main(void)
     const uint64_t other = vm_watch(a + 0xB00u, 0x80);
     CHECK(vm_clean_since(a + 0xB00u, 0x80, other));
     put(a + 0xB10u, (uint8_t)(vm_base[a + 0xB10u] ^ 1));
-    nap(CMP_KEEP_MS + 150u);
+    test_ms += CMP_KEEP_MS + 1u;
     CHECK(!vm_clean_since(lo, len, e));               /* back to the watch */
     e = vm_watch(lo, len);
     /* Another reader's bytes changed during the comparison. The new
      * protection of the page must not hide that. */
     CHECK(vm_clean_since(lo, len, e) && !vm_clean_since(a + 0xB00u, 0x80, other));
     f = faults(); put(hot, 9); CHECK(faults() == f + 1 && !vm_clean_since(lo, len, e));
+    /* No write any more: the page is protected again and costs no fault. A
+     * page that is written again is compared again. */
+    f = faults(); CHECK(!vm_clean_since(lo, len, e) && faults() == f);
     e = frames(lo, len, hot, 40);
-    CHECK(compared() == 2 && vm_clean_since(lo, len, e));
+    CHECK(compared() == 2 && vm_clean_since(lo, len, e) && faults() > f);
 #else
     CHECK(f == 8 && compared() == 1);
     /* The neighbour writes on: no fault, and the first epoch stays good. */
@@ -132,6 +160,17 @@ int main(void)
         put(lo + i, v);
     }
     CHECK(missed == 0 && vm_clean_since(lo, len, e));  /* put back: the same content */
+    /* A changed texel in the first 128 bytes, in the middle and in the last
+     * 128 bytes of the span: each one makes the span dirty, so the texture or
+     * the vertex data of the span is taken again. */
+    const uint32_t where[3] = { lo, lo + len / 2u, lo + len - 64u };
+    for (int k = 0; k < 3; k++) {
+        const uint8_t v = vm_base[where[k]];
+        put(where[k], (uint8_t)(v ^ 1));
+        CHECK(!vm_clean_since(lo, len, e));
+        put(where[k], v);
+    }
+    CHECK(vm_clean_since(lo, len, e));                /* the same content again */
     /* Two readers of the same bytes. The second sees new bytes and watches:
      * the first one still holds the old ones. */
     uint64_t e2 = vm_watch(lo + 0x100, 0x80);
@@ -194,6 +233,13 @@ int main(void)
     vm_preserve_end(s);
     CHECK(!vm_clean_since(d, 0x100, e));
 
+    /* Seven faults, then six seconds of rest, again and again: never a hot page. */
+    const uint32_t r = 0x500000u; memset(vm_base + r, 7, PG);
+    const uint64_t before = compared();
+    f = faults();
+    for (int k = 0; k < 4; k++) { frames(r, 0x100, r + 0x800, 7); test_ms += 6000u; }
+    CHECK(compared() == before && faults() == f + 28);
+
     /* More hot pages than copies: the rest keep the normal watch. */
     enum { MANY = 1200 };
     const uint32_t m = 0x800000u; static uint64_t me[MANY];
@@ -210,15 +256,20 @@ int main(void)
     }
     CHECK(wrong == 0 && stay > 900 && stay <= 1024 && faults() - f == MANY - stay);
 
-    /* A concurrent writer of the span itself. */
+    /* A concurrent writer of the span itself. The loop ends when 1000 changes
+     * are seen, or after 15 seconds. Its count of iterations is not fixed: the
+     * writer thread gets its processor time at another rate on every host, and
+     * that is not a fault of the watch. */
     static uint8_t snap[0x1000]; uint32_t w = 0x1F00000u; unsigned clean = 0, dirty = 0, late = 0;
+    const uint64_t until = now_ms() + 15000u;
     memset(vm_base + w, 0, PG);
 #ifdef _WIN32
     HANDLE th = CreateThread(NULL, 0, writer, &w, 0, NULL);
 #else
     pthread_t th; pthread_create(&th, NULL, writer, &w);
 #endif
-    for (int k = 0; k < 20000; k++) {
+    for (int k = 0; dirty <= 1000u && now_ms() < until; k++) {
+        nap(0);   /* the writer gets its turn when both threads share a core */
         const uint64_t h = vm_watch(w, 0x1000);
         memcpy(snap, vm_base + w, sizeof snap);
         for (volatile int z = 0; z < (k & 255) * 20; z++) {}
@@ -260,23 +311,67 @@ MUTANTS = {
     'writes during the comparison are forgotten at its end': (
         'if (s_cmp_at[p]) __atomic_store_n(&s_epoch[p], BUMP(), __ATOMIC_RELEASE);', ''),
     'the time in the comparison has no end': ('now_ms() - s_cmp_born[slot] > CMP_KEEP_MS', '0'),
+    'faults of any time add up': ('(old >> 8) == window ? old & 255u : 0;', 'old & 255u;'),
+    'the full copy table is not said': (
+        'if (full) fprintf(stderr, "[vm-watch] compared page table full:', 'if (0 && full) fprintf(stderr, "[vm-watch] compared page table full:'),
+    'the count line waits for the end of the process': (
+        'line = count == 1 || !(count % CMP_LINE_PAGES);', 'line = 0;'),
+    'the count line prints at each compared page': (
+        'line = count == 1 || !(count % CMP_LINE_PAGES);', 'line = 1;'),
 }
+
+LINE = '[VMWATCH] compared={n} full={full}'
+
+
+def count_lines(short, extra, last):
+    '''The count lines of the compared pages of one run, in order.
+
+    During the run: at the first compared page and at each 1024th compared
+    page. Then one at the end of the process, with the count of the last line
+    of the fixture. The long run fills the copy table (more than 1024 compared
+    pages), the short run compares two pages, and without the switch no line
+    prints. A line during the run says full=0: the long run fills the table
+    after its 1024th compared page.
+    '''
+    if not extra:
+        return []
+    found = re.search(r' compared=(\d+)', last)
+    n = 2 if short else found and int(found.group(1))
+    if not n:
+        return None      # the process ended before its summary line: its exit code says it
+    during = [1] if short else [1, *range(1024, n + 1, 1024)]
+    return [LINE.format(n=k, full=0) for k in during] + [LINE.format(n=n, full=0 if short else 1)]
+
+
+def mutant(name, source):
+    '''The source with the wrong texts of mutant `name`. Each anchor must be
+    found once: a source that lost one is not the source the mutant is for.'''
+    text = source
+    for old, new in zip(MUTANTS[name][::2], MUTANTS[name][1::2]):
+        if text.count(old) != 1:
+            raise SystemExit(f'FAIL mutant anchor found {text.count(old)} times: {name}')
+        text = text.replace(old, new)
+    return text
+
+
+def own_clock(source):
+    '''The source with the clock of the test: now_ms() returns test_ms.'''
+    head = 'static uint32_t now_ms(void)\n{\n'
+    if source.count(head) != 1:
+        raise SystemExit('FAIL the clock of the watch is not where the check looks for it')
+    start = source.index(head) + len(head)
+    return source[:start] + '    extern uint32_t test_ms;\n    return test_ms;\n' + source[source.index('}\n', start):]
 
 
 def main():
-    source = (base.MEMORY / 'vm_watch.c').read_text(encoding='utf-8')
-    variants = {'production': source}
-    for name, edits in MUTANTS.items():
-        text = source
-        for old, new in zip(edits[::2], edits[1::2]):
-            if text.count(old) != 1:
-                raise SystemExit(f'FAIL mutant anchor found {text.count(old)} times: {name}')
-            text = text.replace(old, new)
-        variants[name] = text
+    source = own_clock((base.MEMORY / 'vm_watch.c').read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory(prefix='vm-watch-compare-', ignore_cleanup_errors=True) as tmp:
         cc = base.compiler()
-        for name, text in variants.items():
-            caught, lines = False, []
+        # The production source runs first: an old version of the source is refused by its
+        # own lines, before a mutant anchor says that its text is not there.
+        for name in ('production', *MUTANTS):
+            text = source if name == 'production' else mutant(name, source)
+            caught, lines, shown = False, [], []
             for short in (False, True):
                 d = Path(tmp) / f"{re.sub(r'[^a-z]+', '-', name.lower())}{'-keep' if short else ''}"
                 d.mkdir(parents=True)
@@ -296,10 +391,33 @@ def main():
                         if name == 'production':
                             raise SystemExit(f'FAIL production (short={short}, {extra}):\n{out}')
                     lines += [l for l in out.splitlines() if 'faults=' in l]
+                    said = out.count('compared page table full')
+                    if not short and extra and said != 1:
+                        caught = True
+                        if name == 'production':
+                            raise SystemExit(f'FAIL production (short={short}, {extra}): the full copy table is said {said} times, not once')
+                    # The count lines of the compared pages: during the run at the first compared
+                    # page and at each 1024th compared page, then at the end of the process with
+                    # the count of the last line of the fixture. Without the switch there is no
+                    # line. stderr keeps its order: the long run prints the line of the full
+                    # table in the middle of its last loop, so each line during the run comes
+                    # before it and the end line comes after it.
+                    err = r.stderr.splitlines()
+                    counted = [l for l in err if l.startswith('[VMWATCH] compared=')]
+                    want = count_lines(short, extra, lines[-1] if lines else '')
+                    where = [i for i, l in enumerate(err) if l.startswith('[VMWATCH] compared=')]
+                    full_at = next((i for i, l in enumerate(err) if 'compared page table full' in l), -1)
+                    ordered = short or not extra or bool(where) and all(i < full_at for i in where[:-1]) and where[-1] > full_at
+                    if (want is not None and counted != want) or not ordered:
+                        caught = True
+                        if name == 'production':
+                            raise SystemExit(f'FAIL production (short={short}, {extra}): count lines of the compared pages {counted}, want {want}, in order {ordered}')
+                    if name == 'production':
+                        shown += [' | '.join(counted) or '(no count line)']
                 if caught:
                     break
             if name == 'production':
-                print('ok   production:', '; '.join(lines))
+                print('ok   production:', '; '.join(lines), ';; count lines:', ' ;; '.join(shown))
             elif not caught:
                 raise SystemExit(f'FAIL mutant not exposed: {name}')
             else:

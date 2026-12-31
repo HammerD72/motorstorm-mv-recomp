@@ -33,25 +33,42 @@ def arena_seam(backend):
     here the arenas come from the fixture's upload seam, as before that switch."""
     if 'static int vc_arena_allocate(' not in backend:
         return []
+    size = 'static u32 vc_fixed_mib('   # vc_enabled reads RSX_VC_CACHE_MB with it
     return ['static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b) '
-            '{ return vp_upload_allocate(NULL, bytes, b); }']
+            '{ return vp_upload_allocate(NULL, bytes, b); }'] + ([function(backend, size)] if size in backend else [])
+
+
+LATE_HELPER = '''
+static VertexJob s_late[VW_JOBS];
+static u32 s_late_n, s_late_total;
+static void vertex_worker_drain(int site)
+{
+    (void)site;
+    for (u32 i = 0; i < s_late_n; i++) vertex_job_run(&s_late[i]);
+    s_late_n = 0;
+}
+static void late_drain(void) { vertex_worker_drain(VW_SITES - 1); }
+static VertexJob* vertex_worker_slot(u32 vertices)
+{
+    (void)vertices;
+    if (!getenv("LATE_HELPER") || s_late_n == VW_JOBS) return NULL;
+    s_before_guest_write = late_drain;
+    return &s_late[s_late_n];
+}
+static void vertex_worker_push(VertexJob* job) { (void)job; s_late_n++; s_late_total++; }
+'''
 
 
 def worker_seam(backend):
-    """The vertex helper thread has its own check (check_rsx_vertex_worker.py); here each draw is converted at once."""
+    """The helper threads have their own check (check_rsx_vertex_worker.py). Here the production conversion runs
+    without them. With LATE_HELPER=1 a queued job begins only when the renderer thread has to end it: the worst case
+    for a reader of converted vertices that does not wait."""
     if 'vertex_worker_slot(' not in backend:
-        return []
-    return ['typedef struct { rsx_vertex_fetch_plan plan; u32 first, count, nslots; int quads; '
-            'rsx_vertex_value* out; } VertexJob;\n'
-            'static VertexJob* vertex_worker_slot(u32 vertices) { (void)vertices; return NULL; }\n'
-            'static void vertex_worker_push(VertexJob* job) { (void)job; }']
-
-
-def drain_seam(backend):
-    """vc_join_run waits for the helper; no job is ever queued here."""
-    if 'vertex_worker_drain(VW_READ)' not in backend:
-        return []
-    return ['enum { VW_READ = 6 };\nstatic void vertex_worker_drain(int site) { (void)site; }']
+        return ['static u32 s_late_total;\nstatic void vertex_worker_drain(int site) { (void)site; }']
+    worker = (VIDEO / 'rsx_vertex_worker.inc').read_text(encoding='utf-8').replace('\r\n', '\n')
+    job = worker[worker.index('enum { VW_JOBS'):worker.index('} VertexJob;') + len('} VertexJob;')]
+    convert = worker[worker.index('/* A quad list of the guest'):worker.index('/* Begins the oldest job')]
+    return ['#include <stdatomic.h>', job, convert, LATE_HELPER]
 
 
 def unit(backend, baseline=None):
@@ -64,7 +81,7 @@ def unit(backend, baseline=None):
     profile_start = backend.index('/* RSX_VERTEX_PROFILE=1:')
     profile = backend[profile_start:backend.index('static void rsx_vertex_profile_finish(', profile_start)]
     parts += [profile, 'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;']
-    parts += drain_seam(backend)
+    parts += worker_seam(backend)
     signatures = ['static void vp_upload_reserve_bytes(', 'static void vp_upload_reserve(',
                   'static void vp_vs_unref(', 'static void vp_layout_begin(',
                   'static u32 rsx_record_color_masks(', 'static u32 rsx_cull_key(',
@@ -87,13 +104,85 @@ def unit(backend, baseline=None):
     return '\n\n'.join(parts)
 
 
+# Broken versions of deform_brush_get: the name, the text, the changed text, and the line of the brush cases that it has to fail with.
 BRUSH_MUTANTS = [
-    ('if (at->bytes && at->key == key) {', 'if (i == 0 && at->bytes && at->key == key) {'),
-    ('if (at->used < b->used) b = at;', 'if (at->used > b->used) b = at;'),
-    ('if (!held || b->frame != frame) {', 'if (!held) {'),
-    ('b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)', 'b->raw_bytes != raw_bytes'),
-    ('memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, raw_bytes - 1)'),
-    ('    b->used = ++s_deform_brush_draws;\n', ''),
+    ('guest bytes never compared', 'if (!held || b->frame != frame) {', 'if (!held) {',
+     'the second track is stamped with the brush of the first'),
+    ('the result of the comparison is not used', 'b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)',
+     'b->raw_bytes != raw_bytes', 'the second track is stamped with the brush of the first'),
+    ('compared at each use', 'if (!held || b->frame != frame) {', 'if (1) {',
+     'not one comparison in each later frame'),
+    ('frame not noted after the comparison', '        b->frame = frame;\n', '',
+     'not one comparison in each later frame'),
+    ('the frame count is the note', 'const u64 key = deform_brush_key(t), frame = s_deform_batch;',
+     'const u64 key = deform_brush_key(t), frame = s_d3d.frame_count;',
+     'the first use in the next batch does not compare when the frame count repeats'),
+    ('decoded in each frame', 'if (!held || b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)) {', 'if (1) {',
+     'the same bytes are decoded again'),
+    ('comparison without the row pitch', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, texels)',
+     'the last row of a brush with a pitch is not compared'),
+    ('the last byte is not compared', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, raw_bytes - 1u)',
+     'bytes that arrive late are missed'),
+    ('last row read to its full pitch', '(size_t)layout.row_bytes * (height - 1u) + width;', '(size_t)layout.row_bytes * height;',
+     'the bytes behind the last texel count'),
+    ('only the first slot is searched', 'if (at->bytes && at->key == key) {', 'if (i == 0 && at->bytes && at->key == key) {',
+     'the same bytes are decoded again'),
+    ('the brush used last goes', 'if (at->used < b->used) b = at;', 'if (at->used > b->used) b = at;',
+     'a held brush is decoded again'),
+    ('the use is never noted', '    b->used = ++s_deform_brush_draws;\n', '',
+     'a held brush is decoded again'),
+    ('the use is noted only at a new brush', 'b->used = ++s_deform_brush_draws;', 'if (!held) b->used = ++s_deform_brush_draws;',
+     'a brush in use lost its slot'),
+]
+
+
+# Broken versions of the boxes in the draw record, in the same form.
+BOX_MUTANTS = [
+    ('a mark without its box', 'if (minx <= maxx && miny <= maxy)\n        rsx_paint_add(', 'if (minx <= maxx && miny <= maxy && !s->box_count)\n        rsx_paint_add(',
+     'a changed texel is outside of the boxes'),
+    ('boxes of the last packet only', '    while (s->box_count + 1u < known) {', '    while (0) {', 'a changed texel is outside of the boxes'),
+    ('boxes for each program', 'int boxes = st->textures[0].offset == dr->rt_off && ', 'int boxes = ', 'a draw of another program tells boxes'),
+    ('boxes of the record before', '    dr->paint_known = 0;   /* a slot of the record table keeps its old value */\n', '', 'a draw of another program tells boxes'),
+    ('a vertex without a place is one', 'out->placed = x - x == 0.0 && y - y == 0.0;', 'out->placed = 1;', 'a triangle without a place takes the boxes away'),
+    ('texels of the GPU alone not told', '                boxes = 0;   /* the GPU covers texels, with a colour of its own */\n', '                ;\n',
+     'a triangle that only the GPU paints is not in the boxes'),
+    ('a later packet starts anew', '(!prior_vertices || known);', '1;', 'a later packet gives the record boxes again'),
+    ('width and height of the target swapped', 'maxy, s->width, s->height)', 'maxy, s->height, s->width)', 'a mark of a wide target is outside of the boxes'),
+    ('no box for a triangle that is a line for the painter', '    if (deform_one_place(&a, &b) || ',
+     '    if (deform_edge(&a, &b, c.x, c.y) == 0.0 || deform_one_place(&a, &b) || ', 'a texel of a thin triangle is outside of the boxes'),
+    ('a box for a stamp without a size', '    if (deform_one_place(&a, &b) || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;\n', '',
+     'a stamp without a size has a box'),
+    ('two corners in one place get a box', ' || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;', ') return;',
+     'a stamp without a size has a box'),
+]
+
+
+# Broken versions of the painter's rules: the name, the text, the changed text, and the line of the cases that it has to fail with.
+SKIPPED, AGE = 'FAIL painter: ', 'a later paint does not make a place younger'
+PAINTER_MUTANTS = [
+    *((f'a skipped draw counts as painted ({what})', f'{line}\n        return 0;', f'{line}\n        return 1;',
+       SKIPPED + 'a draw that is not painted counts as painted') for what, line in [
+           ('no triangles', 'deform_skip(s, 0, "the primitive type is not triangles");'),
+           ('no array', 'deform_skip(s, 1, "attr 0 or attr 3 has no array");'),
+           ('no brush', 'deform_skip(s, 2, "tex[1] is not a texture the painter can decode");')]),
+    ('the painter reports nothing', '    return painted;\n', '    return 1;\n',
+     SKIPPED + 'a draw that is not painted counts as painted'),
+    ('the record goes on', '        deform_record_empty(s);\n        s->behind = 1;\n', '        s->behind = 1;\n',
+     SKIPPED + 'the record goes on without the draw'),
+    ('the next draw is painted', 'if (!s || (s->behind && !dr->is_clear)) return 0;', 'if (!s) return 0;',
+     SKIPPED + 'a paint covers bytes that guest memory does not have'),
+    ('a clear is not painted either', 'if (!s || (s->behind && !dr->is_clear)) return 0;', 'if (!s || s->behind) return 0;',
+     SKIPPED + 'a clear does not start the record again'),
+    ('no draw after the clear', '    int painted = 1;\n    s->behind = 0;\n', '    int painted = 1;\n',
+     SKIPPED + 'no paint after the clear'),
+    ('no read waits', '        cpu_surface_pending_add(dr->cpu_address[0], dr->cpu_pitch[0], dr->rt_h);   /* a read waits for this draw */\n', '',
+     SKIPPED + 'no read waits for the draw'),
+    ('the shadow mode follows the rule', '    if (s_deform.shadow) return 0;\n', '',
+     SKIPPED + 'the shadow mode marks a draw as painted'),
+    ('the frame count is the age', '    s->used = ++s_deform_uses;\n', '    s->used = s_d3d.frame_count;\n', SKIPPED + AGE),
+    ('a record keeps the paint of its slot', 'dr->cpu_painted = s_deform.buffer && deform_paint(dr, first, count, indexed, primitive, prior_vertices, known);',
+     'if (s_deform.buffer && deform_paint(dr, first, count, indexed, primitive, prior_vertices, known)) dr->cpu_painted = 1;',
+     SKIPPED + 'a draw that is not painted counts as painted'),
 ]
 
 
@@ -124,9 +213,11 @@ def deform_unit(backend, deform):
         function(deform, 'static u32 deform_guest_index('),
         deform_paint_sec,
         function(deform, 'static void rsx_deform_capture('),
+        '/* The shadow comparison (section C) is not in this unit. */\n'
+        'static void deform_shadow_compare(RsxDeformSurface* s) { (void)s; }',
+        function(deform, 'static void rsx_deform_batch_end(void)'),
         profile,
         'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
-        *drain_seam(backend),
         *worker_seam(backend),
         *[function(backend, sig) for sig in vc_helpers],
         backend[decl_start:decl_end],
@@ -161,8 +252,8 @@ def main():
     report = {'backend': str(args.backend), 'sha256': hashlib.sha256(args.backend.read_bytes()).hexdigest(),
               'cases': [], 'baseline_characterization': []}
     inputs = [Path(__file__), args.backend, VIDEO / 'rsx_vertex_fetch.c', VIDEO / 'rsx_vertex_fetch.h',
-              VIDEO / 'rsx_commands.h', VIDEO / 'rsx_index_strip.h', VIDEO / 'rsx_vp_layout.h',
-              VIDEO / 'rsx_upload_buffer.h', VIDEO / 'rsx_record_batch.h', VIDEO / 'rsx_mrt_masks.h',
+              VIDEO / 'rsx_vertex_worker.inc', VIDEO / 'rsx_commands.h', VIDEO / 'rsx_index_strip.h', VIDEO / 'rsx_vp_layout.h',
+              VIDEO / 'rsx_upload_buffer.h', VIDEO / 'rsx_record_batch.h', VIDEO / 'rsx_mrt_masks.h', VIDEO / 'rsx_paint_boxes.h',
               VIDEO / 'rsx_vertex_decode_tables.h', VIDEO / 'third_party/xxhash/xxhash.h',
               INCLUDE / 'ps3emu/ps3types.h', INCLUDE / 'ps3emu/error_codes.h', INCLUDE / 'ps3emu/endian.h',
               VIDEO / 'rsx_deform_surface.inc', VIDEO / 'rsx_deform_surface.h',
@@ -203,9 +294,10 @@ def main():
             print(result.stdout + result.stderr)
             raise SystemExit(result.returncode)
         return exe
-    def run(exe, case):
-        result = subprocess.run([str(exe), *map(str, case)], capture_output=True, text=True, timeout=3)
-        return {'case': case, 'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    def run(exe, case, late=False):
+        environment = {**os.environ, 'LATE_HELPER': '1'} if late else {k: v for k, v in os.environ.items() if k != 'LATE_HELPER'}
+        result = subprocess.run([str(exe), *map(str, case)], env=environment, capture_output=True, text=True, timeout=3)
+        return {'case': case, 'late': late, 'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
 
     exe = build('continuation', unit(backend))
     cases = []
@@ -225,11 +317,18 @@ def main():
         for cache in [0, 1]:
             for fullrecords in [0, 1]:
                 cases.append(['hit', change, cache, 1, 0, fullrecords])
-    for case in cases:
-        row = run(exe, case)
-        report['cases'].append(row)
-        if row['returncode']:
-            print('FAIL', case, row['stdout'], row['stderr'])
+    for late in (False, True):
+        for case in cases:
+            row = run(exe, case, late)
+            report['cases'].append(row)
+            if row['returncode']:
+                print('FAIL', 'late helper' if late else '', case, row['stdout'], row['stderr'])
+    queued = sum('late=0' not in row['stdout'] for row in report['cases'] if row['late'])
+    join_drain = '    VC_DRAIN(VW_READ);   /* a helper may still write the vertices of this draw */\n'
+    if join_drain in backend:
+        assert queued, 'no case queued a job'
+        broken = build('join-without-drain', unit(backend.replace(join_drain, '')))
+        assert any(run(broken, case, True)['returncode'] for case in cases), 'mutant join-without-drain passed'
     deform_src = (VIDEO / 'rsx_deform_surface.inc').read_text(encoding='utf-8').replace('\r\n', '\n')
     deform_exe = build('deform-continuation', deform_unit(backend, deform_src),
                        extra_sources=(VIDEO / 'rsx_texture_layout.c',))
@@ -239,18 +338,18 @@ def main():
         print('FAIL deform-continuation', deform_row['stdout'], deform_row['stderr'])
     else:
         print(deform_row['stdout'].strip())
-    # Each mutant of the brush cache must fail the brush cases.
-    report['brush_mutants'] = []
-    for index, (old, new) in enumerate(BRUSH_MUTANTS):
-        if deform_src.count(old) != 1:
-            raise SystemExit(f'brush mutant {index}: the text is not in the source once: {old}')
-        mutant_exe = build(f'deform-brush-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
+    for kind, mutants, prefix in [('brush', BRUSH_MUTANTS, 'FAIL brush: '), ('box', BOX_MUTANTS, 'FAIL boxes: '), ('painter', PAINTER_MUTANTS, '')]:
+        rows = report[f'{kind}_mutants'] = []
+        for index, (name, old, new, reason) in enumerate(mutants):
+            if deform_src.count(old) != 1:
+                raise SystemExit(f'broken {kind} version "{name}": its text is not in the source once')
+            mutant = build(f'deform-{kind}-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
                            extra_sources=(VIDEO / 'rsx_texture_layout.c',))
-        row = run(mutant_exe, [])
-        report['brush_mutants'].append({'old': old, 'new': new, **row})
-        if not row['returncode'] or 'FAIL brush cache' not in row['stderr']:
-            raise SystemExit(f'brush mutant {index} passed the brush cases: {old} -> {new}')
-    print(f'PASS: {len(BRUSH_MUTANTS)} brush cache mutants rejected')
+            row = run(mutant, [])
+            rows.append({'name': name, 'reason': reason, **row})
+            if not row['returncode'] or f'{prefix}{reason}\n' not in row['stderr']:
+                raise SystemExit(f'broken {kind} version "{name}" does not fail with: {reason}; {row["stderr"][-300:]}')
+        print(f'PASS: {len(mutants)} broken {kind} versions rejected, each with the line that names its fault')
     if args.baseline:
         baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
         report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()
@@ -277,7 +376,7 @@ def main():
                         print('STATE-COMPARISON', label, name, 'cache', enabled, 'exit', row['returncode'])
     (args.out / 'results.json').write_text(json.dumps(report, indent=2))
     failed = sum(row['returncode'] != 0 for row in report['cases']) + (1 if deform_row['returncode'] else 0)
-    print(f'continuation cases={len(cases)} failed={failed}')
+    print(f'continuation cases={len(cases)}, each also with a late helper ({queued} queued jobs) failed={failed}')
     print('Limits: CPU record bytes and deform CPU painter only; authored watch, shader, sampler and submission adapters; no GPU or game run.')
     return bool(failed)
 

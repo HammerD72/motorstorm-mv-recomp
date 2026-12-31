@@ -128,6 +128,7 @@ static void vc_arena_grow(vc_arena* a)
     if (s_grow_fails) { s_vca_max = 0; return; }
     free(a->mem); a->mem = (u8*)malloc(bytes); a->bytes = bytes;
 }
+@VC_SIZE@
 @VC_FRAME@
 @VC_RING@
 @VC_UPLOAD@
@@ -335,6 +336,13 @@ int main(void)
     s_vc_over = 1; vc_frame();
     CHECK(s_grown == 4 && s_vca_active == 0);
     s_vc_over = 0; (void)top0;
+
+    /* The size that a user sets: 16 to 1024 MiB, everything else is refused. */
+    {
+        static const char* const wrong[] = {"", "0", "1", "15", "1025", "4096", "text", "64MB", "-64", "+64", " 64", "99999999999999999999"};
+        CHECK(vc_fixed_mib(NULL) == 0 && vc_fixed_mib("16") == 16 && vc_fixed_mib("256") == 256 && vc_fixed_mib("1024") == 1024);
+        for (unsigned i = 0; i < sizeof wrong / sizeof *wrong; ++i) CHECK(vc_fixed_mib(wrong[i]) == 0);
+    }
 
     /* A refused watch never serves a hit. */
     s_refuse = 1; up = s_uploads;

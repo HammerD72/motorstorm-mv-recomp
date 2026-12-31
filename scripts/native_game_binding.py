@@ -1,5 +1,6 @@
 """Prepare a private generated-input copy and bind a verified native game entry."""
 import argparse
+from collections import Counter
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -50,9 +51,67 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# PC OPTIONS in the main menu (MS_PC_OPTIONS, src/motorstorm/pc_options_menu.cpp).
+PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('9065822ccbe8fe44fc23f72790a21c586a85938cc1297b02216748afd55f94af', 'func_005351DC', 'main_menu_entry'),
+        ('b536c45a8a954b0d31986101ac4fcf4299ef4cb028e90562c8afb5661479af2d', 'func_00534C04', 'main_menu_exit'),
+        ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
+        ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
+    ))
+# WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
+WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('cd94ce4b39826ee24dd1f6683ba87bbbb690ef44da2f2a55a61c3eb1032dc30b', 'func_002E3BB4', 'wreck_menu_items'),
+        ('a551e49f29af3215819c79cabace88d8b8e5d5d914e8ad93bcf954c472874336', 'func_002E3AAC', 'wreck_item_selected'),
+        ('551f9a15fe13103f74d966b4ce45da1694d811dba23e85e47081c3f4a693f225', 'func_002E3B18', 'wreck_cancel_selected'),
+        ('aac8e4d9e591f1e5ed3c2bc1032305e36bddfe1ba5ce4c2a2e0b2fd321765e76', 'func_002E3628', 'wreck_page_event'),
+        ('18efc5a167932be425b69557f01f5dcfc1403cce3da85dc174138933d7391f38', 'func_002C5890', 'page_render'),
+        ('357a5b0725cb268082b23ad85f1a0678e3e27e1fc278928de6c3eecde3d11c1d', 'func_00515B74', 'race_info'),
+        ('5bdbd62160bf076a2c67c1b03fd7917ff2a0d6920fe9ac0a827398b0627682b8', 'func_00357C44', 'race_grid'),
+        ('514d72b3678fa1f85793556c9d60e85fd4749513030f58f3da49afed89f0a2fa', 'func_0011E4C0', 'event_file'),
+        ('8f7920c227293090bcc57fddd7963c6a91ea3e926489c57b16a6439bf112bd75', 'func_002DC3DC', 'loading_picture'),
+        ('fe7a757bc048f6835787770ebdcc21dd569d9d564c876fad7901823577e8789f', 'func_0035F0B0', 'vehicle_liveries'),
+        ('871a5b5f2995da8e31601e8687b69499dbfb18af6573bda4fc5de124be23c6c2', 'func_00075D48', 'flocking_response'),
+        ('81a8ac216168b5abf01a8f9fb21feea7b1a1953ff6a1c71ef2f5e3025809bb66', 'func_00305338', 'trial_pause'),
+        ('c62792711d1de181c18ff8cf35ba473f06822a2ba103036c56ab88515c7d5424', 'func_0030B140', 'trial_ghosts'),
+        ('5ce2cacd04327c41fbf1d93294cff857c1b9d924f86210332a37e7c9e6709fae', 'func_00479A24', 'create_player'),
+        ('d619d6c95d8f3fcc69da225c5469e39b49209640fba82e07ebbefb579c70b2be', 'func_003083FC', 'trial_execute'),
+        ('5e120c6352db90f23f0abcb151d4cd47cb20269a25812246355d489b7275d115', 'func_008DFA20', 'draw_bitmap'),
+    ))
+# A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
+PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('bf187f8e1b8974b22e3ccfe4f004af29e132da8772204c40a46134fb7faf35a4', 'func_00676E84', 'sys_aspect_ratio'),
+        ('3de2268cf6f2147f413f31db6f5e0f842d07e6f78b369dd367c20f01fab04aaf', 'func_00754C84', 'prim2d_point'),
+        ('9f8ff943b517f38a98e338ba5b1a835a455fab852a2bed4810ff9cb7365cb74d', 'func_0075C6BC', 'prim2d_rect'),
+        ('d13cb8eadbc2afa05cd6c641c39158a7d249517d7da21819436916019155e14a', 'func_0075C220', 'prim2d_scissor'),
+        ('ac75110565afa0c03576549e6842b223d3f4ef44a209fc00fea1988f35815e1d', 'func_0075D078', 'prim2d_corners'),
+        ('3a630464ddd111a5c6274a61cde503dc88620daa8727d02ce539e41034d4dd3f', 'func_00858BD0', 'scene_object'),
+        ('8a61cf0f320ae5e84192b1f0b06e74c284c37fbf1484cddda7442545834d89e5', 'func_008521FC', 'scene_text'),
+        ('e2c35e71470aabf52688727f3d3efbae3f5d309f91a1c5a5721beffde4c30828', 'func_004C7520', 'hud_parts'),
+        ('fb22c6c83dfe94561790cfdc14c595dde7449f565b5bd2dad680e7b27a9015bd', 'func_00853310', 'hud_text'),
+        ('4b033a54815ceca77adf1078b321b5e436c215c3aa142e347fa73f4422953a69', 'func_00303794', 'trial_lists'),
+        ('9760ef1330dae721f96087a319a668cca93679095810ec88d2049b21d0596dcf', 'func_002C3958', 'mode_bar'),
+    ))
+# Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
+STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
+    'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
+    'func_00232BDC', 'game_original_steer_weights', 'motorstorm_steer_weights')
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# The waits inside a Havok step and the two places that end them (MS_HAVOK_WAIT, src/motorstorm/havok_wait.h).
+HAVOK_WAIT = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_havok_' + name, 'motorstorm_havok_' + name)
+    for digest, symbol, name in (
+        ('04aba1431d5f77ba9a2807afa749e4bd6a5305f84fdf3f5a191a76f131eb9d2f', 'func_00B15968', 'semaphore_acquire'),
+        ('1737cf7c7f8852424bc25834af06cc8bec1621020bad70982ed731b23f97931e', 'func_00B159D4', 'semaphore_release'))) + tuple(
+    Contract(PRODUCTION.elf_sha256, digest, 'spu_0001_at_00F06000_spu_func_' + address, 'game_original_havok_spu_' + name,
+             'motorstorm_havok_spu_' + name, context='spu_context', directory='spu/spu_0001_at_00F06000')
+    for digest, address, name in (
+        ('8c41a89e1fb4413d61c12ff81edb550e5efbd9ead9381bcd7eaabcd0cfacfb88', '0000AAE8', 'delay'),
+        ('874a04a3578426a5b7f171d9f7cfda6bf39b548487eef04945ba0eda11c05e4c', '0000AFD8', 'ticket'),
+        ('1169ef301da92382ca6c1af331e29345c775e29eb8ac3774adea3def274fb317', '0000AD3C', 'release')))
 # The end of a frame in libgcm. It links the command buffer of the frame into
 # the ring and stores `put`. The hook wakes the FIFO walker after the store
 # (GCM_PUT_KICK, src/motorstorm/frame_submit.cpp).
@@ -71,6 +130,23 @@ def share_frame_submit(selected):
         selected[selected.index(FRAME_SUBMIT)] = OBSERVED_SUBMIT
 
 
+# hkCamLocator::GetLocationAndOrientation 0x202404 in unit 000 (MS_CAMERA_PATH_TIME, src/motorstorm/camera_path.cpp).
+CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,
+    '160e86cc7bf1b887a96e28831d6c6d71541c146d079e4a8bc1a1729b0b6b062a',
+    'func_00202404', 'game_original_camera_location', 'motorstorm_camera_location')
+
+# The object lists of the renderer: SceneObjectList renders the shadow objects and the
+# world objects, AmbOccVolRenderManager::Render draws the occlusion volumes that they
+# registered. Helper threads can run them (MS_LIST_WORKER, src/motorstorm/list_worker.cpp).
+LIST_WORKER = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('e95066aead030041342504793c657d3b6372ca1794caaf542fd59ed36cd73d7c', 'func_006C379C', 'shadow_objects'),
+        ('0a7eedb815665d2c0a2ba1c0b76d4bce1876984e209d2f6cc7b74bb092fc85c6', 'func_006C6C5C', 'world_objects'),
+        ('246bdac387a4762780c2a3e94a9079a1e9cd0320f7e15df2f958d6e529ddabb7', 'func_0074ED74', 'occlusion_render')))
+# AllocateRegion 0xC909E8 in unit 006 hands out all graphics memory (MS_MEMORY_GIVEN, src/motorstorm/graphics_memory.cpp).
+GRAPHICS_MEMORY = Contract(PRODUCTION.elf_sha256,
+    'e2e9c33d1bd013373ca987ac1a41025cc185130d37ad13612e480d3e73703be0',
+    'func_00C909E8', 'game_original_allocate_region', 'motorstorm_allocate_region')
 # Observers of the vehicle step rate (docs/research/VEHICLE_STEP_RATE.md).
 # Each wrapper counts one call and then runs the lifted function.
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
@@ -95,6 +171,17 @@ VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
 VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
     VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
     VEHICLE_STEP_BIKE_ACTION)
+# FuzzyDriver_GetAction 0x72A20, DRIVER::GetAvoidanceForces 0x8265C and DRIVER::Update 0x85EEC in unit 000
+# (MS_AI_STEER_TIME, src/motorstorm/ai_steering.cpp).
+AI_ACTION = Contract(PRODUCTION.elf_sha256,
+    '2d9aba5a5ad18e86a5959d5dcd813ce93f36d596ddd8b922f59d181a5f8dbff6',
+    'func_00072A20', 'game_original_ai_action', 'motorstorm_ai_action')
+AI_AVOIDANCE = Contract(PRODUCTION.elf_sha256,
+    '51b825763c183a2950988988694c0773c1564f9701e38371c8141fd61a500169',
+    'func_0008265C', 'game_original_ai_avoidance', 'motorstorm_ai_avoidance')
+AI_DRIVER_UPDATE = Contract(PRODUCTION.elf_sha256,
+    'dc4ff45c55dd95d91a1d4da3141a9119fec17237b4afb6f13bf3cefa4f2f9957',
+    'func_00085EEC', 'game_original_ai_driver_update', 'motorstorm_ai_driver_update')
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
@@ -118,6 +205,10 @@ BIND_AUTO = Contract(PRODUCTION.elf_sha256,
         ('func_007B86AC', '66984d6b98cb24fa4a0d4a3a9dbf8c8fb55a606e614989625e7877bd4bdcf408'),
         ('func_007B869C', 'cb4247a3a8d55cbb9099d94261b467f2b396c99bc211102046e41b2522509b21'),
     ))
+# CameraShake::Update 0x1DDF7C in unit 000 (MS_CAMERA_SHAKE_TIME, src/motorstorm/camera_shake.cpp).
+CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
+    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
+    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
@@ -130,6 +221,8 @@ FRAME_TIME = Contract(PRODUCTION.elf_sha256,
 VIDEO_PACE = Contract(PRODUCTION.elf_sha256,
     '49d30b4ae342460005d0deba03809b3d1001205b38712776adc4dd2ad48f1416',
     'func_002644D0', 'game_original_video_render', 'motorstorm_video_pace')
+# CameraSystem::UpdateCameraVehicle 0x216F1C and UpdateFixedCamera 0x20E808 in unit 000
+# (MS_CAMERA_FOLLOW_TIME, src/motorstorm/camera_follow.cpp).
 # TimeMode::updateValues 0x672CC8 in unit 003 (src/motorstorm/chosen_step.cpp).
 TIME_MODE_VALUES = Contract(PRODUCTION.elf_sha256,
     'd1bb45036d059d2426220bd95944590579ac962b52a277c95ecaf25fde45a007',
@@ -151,12 +244,6 @@ BIKE_STEERING = Contract(PRODUCTION.elf_sha256,
 WEIGHT_SHIFT = Contract(PRODUCTION.elf_sha256,
     '21150cc8e9f53fbde4ec7b868120e65c155b665328560ac00c7fc0a432e504b8',
     'func_00656C00', 'game_original_weight_shift', 'motorstorm_weight_shift')
-STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
-    'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
-    'func_00232BDC', 'game_original_steer_weights', 'motorstorm_steer_weights')
-CAMERA_SHAKE = Contract(PRODUCTION.elf_sha256,
-    '87d9c191bd012901b3af99fa76a9b7518c84732502d8f6d32f14dcc0b223716a',
-    'func_001DDF7C', 'game_original_camera_shake', 'motorstorm_camera_shake')
 # AIRACEMANAGER::PreUpdate 0x157C8C and Update 0x15CDDC in unit 000: the AI drivers.
 AI_RACE_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
     '44cb7fee692f962a5001e834adf413525ec566a6d50701b3c9519344a2b1f7d9',
@@ -175,10 +262,35 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
-# hkCamLocator::GetLocationAndOrientation 0x202404 in unit 000.
-CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,
-    '160e86cc7bf1b887a96e28831d6c6d71541c146d079e4a8bc1a1729b0b6b062a',
-    'func_00202404', 'game_original_camera_location', 'motorstorm_camera_location')
+# The ticket page of the festival and the save for MS_REPLAY_TICKET (src/motorstorm/replay_ticket.cpp).
+REPLAY_TICKET = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        # Organiser::GetFirstUncompleteTicketIndex, FestivalMenuState::TicketChoice and HandleEvent
+        ('786658fee4cfc24013bce75f03b4a1b2618c11d60b47ddae045ff59110c19229', 'func_00357DEC', 'first_ticket'),
+        ('a520d16d79109df0505cbdbb4d93297504021e9c53f6123beb01c75427ff3e1f', 'func_00523AD0', 'ticket_choice'),
+        ('ddee426b48bdb6cbb15235d6a4751fede94304e29ce1aad2bf4f0e8e6a8dff67', 'func_00524C98', 'ticket_event'),
+        # FestivalMenuState::UpdateTicketInfo and UpdatePointsStatus
+        ('297230c869e201a76778ba9951d2fb08c222fd5409a1ec67e92a7411662a58f7', 'func_0051FB7C', 'ticket_races'),
+        ('d243439488bd7b98da5f33a5ab5cb3bb2df424ece96c864695174b5c523a9b1d', 'func_00522A60', 'ticket_points'),
+        # Organiser::ApplyRaceResult and PlayerProfile::Save
+        ('92e615e752e07b47ae744b0115fff8c32663790a4ce376e8d0cdf782fab81f29', 'func_0035E1B4', 'race_result'),
+        ('1e7784114c7ac80146ece83a3ef85f2dda93de4a907b17bf9a01ad6a81631237', 'func_00379450', 'profile_save'),
+    ))
+# The numbers of the text files that the game reads at a race start (src/motorstorm/text_numbers.cpp).
+TEXT_NUMBERS = (Contract(PRODUCTION.elf_sha256,
+    '477a52a43beb769ba7926882f55af9e48bf985316f5d9a448f2401a91b6f5ac1',
+    'func_00631284', 'game_original_text_float', 'motorstorm_text_float'),
+    Contract(PRODUCTION.elf_sha256,
+    '29b2aefc02ff5d07128ca4624bb308ef4f5703dcef44be50cdabb111a9756d63',
+    'func_0062DD68', 'game_original_text_int', 'motorstorm_text_int'))
+# evo::Unpack 0x701D54: the packed blocks of the game's files (src/motorstorm/unpack.cpp).
+UNPACK = Contract(PRODUCTION.elf_sha256,
+    '3edd4aac4666d113276b47d1a814ef2f2776e0c87307e72ddb999a40cebaeda2',
+    'func_00701D54', 'game_original_unpack', 'motorstorm_unpack')
+# The shader loader hands fragment programs to the renderer before their first draw.
+PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
+    'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
+    'func_007A8B58', 'game_original_program_read', 'motorstorm_program_read')
 # GameVehicleAction::applyActionPhase3 0x65495C and applyActionPhase7 0x656ACC in unit 003.
 VEHICLE_PHASE3 = Contract(PRODUCTION.elf_sha256,
     '40933b4ad6ad7fc0b49fdccdfb03a9f6b346e184c748f3875c58b3b25412d169',
@@ -186,26 +298,74 @@ VEHICLE_PHASE3 = Contract(PRODUCTION.elf_sha256,
 VEHICLE_PHASE7 = Contract(PRODUCTION.elf_sha256,
     '1078745bb42af2ab889ab8f23c373978f0b4fa81d30ff13044549c6717f94ab3',
     'func_00656ACC', 'game_original_vehicle_phase7', 'motorstorm_vehicle_phase7')
-SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT, STEER_WEIGHTS, CAMERA_SHAKE,
+SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT,
                VEHICLE_PHASE3, VEHICLE_PHASE7, AI_RACE_PRE_UPDATE, AI_RACE_UPDATE, TIME_SECONDS,
-               VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION)
-# The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
-HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
-    '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
-    'func_00B13210', 'game_original_job_add', 'motorstorm_job_add')
+               VEHICLE_CAMERA, FIXED_CAMERA)
 # Each update of the race lets the game's AI take the player's vehicle (MS_AI_DRIVE).
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
-# The shader loader hands fragment programs to the renderer before their first draw.
-PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
-    'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
-    'func_007A8B58', 'game_original_program_read', 'motorstorm_program_read')
+# Held directions and rows without an end in the menus (MS_MENU_TRAVEL, src/motorstorm/menu_travel.cpp).
+MENU_TRAVEL = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('4916c485f43a306d08e08ec6345ce8c0ace6d8b519ae9a07c12935728727a305', 'func_0045BAA0', 'gui_event'),
+        ('31d0326ed5750d9bc3cd7884ee749c71558ee41617620859e4a65930964cf2f2', 'func_00596B10', 'row_right'),
+        ('3aae1f87e22ef0866f72cd22e2cf11db9d0854d502430a20149b7121aa7f5eb8', 'func_00596FBC', 'row_left'),
+        ('2813fa7527e180bc4256657fd01c30c2c09fb417740848c28403c1ca929c9f1a', 'func_002ED28C', 'page_row_input'),
+        ('822a94fd4631a49ff0b834e62f7f370166b89bb7b3fbb4db1dbf7ddb2a9fb0c7', 'func_0054ED90', 'setup_event'),
+    ))
+# The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
+HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
+    '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
+    'func_00B13210', 'game_original_job_add', 'motorstorm_job_add')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
     'func_0029C684', 'game_original_deformation_depth', 'motorstorm_observe_deformation_depth',
     byte_observer='motorstorm_observe_depth_byte')
+# The mud on the camera lens takes 30 steps per second, not one per frame (MS_SCREEN_MUD).
+SCREEN_MUD = Contract(PRODUCTION.elf_sha256,
+    '534d9b43c7fcff5fe80c965b1b1aa3cf89ec3d09fd3ea21c996f6b9030a4f736',
+    'func_001E1B28', 'game_original_camera_splats_update', 'motorstorm_camera_splats_update')
+# Parts of the game that count their calls as time (MS_CONSOLE_FRAMES, src/motorstorm/console_frames.cpp).
+CONSOLE_FRAMES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('1a64039f242f199c4761b0780aa11b70417cac761600a6d3add42e46cfacc222', 'func_00320780', 'ambient_splat'),
+        ('1208ab19350daa521c76b21e0421776a259ea96a7647fdd4004deb466f078b69', 'func_006E3474', 'vehicle_mud_render'),
+        ('702230b5c0a7c9c84ccfda9f9ba7bb0a52fe71f750c43881eaf89883705c2048', 'func_003373CC', 'vehicle_update'),
+        ('99401ac4b4096b1c5f85f0d2fc41d01e403280104e51b34d34d2137e9b91e8a6', 'func_00198A90', 'gag_damage_update'),
+        ('193d67269a9f9d0b6a722f9bdd7a26a97756a37bf004cffb5bbbcb6abeb13984', 'func_00651E04', 'vehicle_logic_update'),
+        ('6eaad4ff20fc686353cc0788d795aa34b2793c9f7245414419ffb971ae769ffc', 'func_00321438', 'ghosted_flash'),
+        ('0b27ea31d3899d56b794047de1a0a3d25c435383945dbfd8ea923d05b130727a', 'func_004BFA60', 'temperature_gauge'),
+        ('50dcbfcbcc9ff31747c14ca279f47ee25229d4557d7d03110ac19d983d4ef865', 'func_004BFCB8', 'bloom_flash'),
+        ('659871abc8fa795b7ef8cceb14d44f64d581acd0d4523e80ce5aeb1a364b4496', 'func_001AF474', 'gag_rev_engine'),
+        ('ab1804b542abe77349143742f513f90332800bff9117c29997c87d5b9d40a7a0', 'func_001AF7CC', 'gag_start_line_update'),
+        ('8438c436c26bb28d81d028b8008379de3156db25fa4056032ca78cd1ec2009c7', 'func_001A83F0', 'gag_lock_wheels_update'),
+        ('ad4febf9300d066265596654e8222bb586afab8170a0007515cdb8a8ecf74dcb', 'func_001A6B50', 'gag_indecision_time'),
+        ('737403a989bf2a3209ebf6e6fc19a1503a97d6aab4c89f6ab93d9e5c5eb7ec25', 'func_001D13C8', 'gag_stay_inverted_update'),
+        ('ef1ab7fca325b7bde14267c6a729cf7e2dc260d923a962fe8365cbd659a48b0d', 'func_004C5790', 'race_position'),
+        ('1984debf04f9f6e99c7fd1f92ffd9c5faa61ac42049511ebf7e57dea8a1f85be', 'func_004C5F54', 'race_position_of'),
+        ('219244059ccd10d64ecb24473668f82eaa5f4864f84180b96453757277662e08', 'func_004D32DC', 'osd_script_event'),
+        ('b2ba9cc46fd381b4530d90488574cdd2fbbe692645e2e87f7410aeae94151764', 'func_00325358', 'bulb_state'),
+        ('40c3c9cc014dcbceb8ce9ab642d65d386ae5383fbae46d656cd68a838116afdb', 'func_0014DAE8', 'boost_sound_fade'),
+        ('3c0d5ca7f5a419584a6186fa47fc871a6d30b824c8c43bbe53764e2327f5c812', 'func_00317BCC', 'exhaust_flame'),
+    ))
+# Functions that use a number once per frame: they get it for the time of the frame
+# (MS_CONSOLE_FRAMES, src/motorstorm/console_rates.cpp).
+CONSOLE_RATES = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('72f18ba7de403d3e79cdaf056bc3a64e14cb01c8d05831c148e2895439378098', 'func_004C1D50', 'osd_entity_update'),
+        ('3fc62699a2ac7947195a04561f4da1b0d8011b3266922c51ae15f645d09f4428', 'func_004875F0', 'gui_anims_update'),
+        ('37506da9f7cf81b6e5a133b77bb95d072b3a0ebf59dd9a7afdaddaf15e88b06f', 'func_001F1A30', 'pivot_camera'),
+        ('487d521b03a6665da2c1bb1aa4e4a669b7546475993bc1179d586a52cdd53b62', 'func_0020447C', 'vehicle_viewer_camera'),
+        ('7cf808de2b1f5a5aa1bdf5662defe740df0159f290fa7661263f5e4d8858348c', 'func_007400B0', 'tone_map_setup'),
+        ('a95decaf4e75ecd8bc6ce044ead8b9b2c68accb3b50fd24ce8938b0dbefc763e', 'func_002328EC', 'driving_state'),
+        ('3e541103971e0f4f9d7bfe658222b59f77b35259f4abc3a84ef4b7b7005f093c', 'func_0032BA58', 'continual_effects'),
+        ('d5fb6adc7b25e426aece574fbfa10172d85e36ac221a18bce1c9e1ea7ccd2933', 'func_00271168', 'audio_update'),
+        ('12204c13caf74ebe7641b259631a255e5bbcedb862219722a5f1e8bcac231442', 'func_008B4318', 'vehicle_sound'),
+        ('f912fe1583b3e08d7ae08ccfc512e2a65746d4b01b42e41cb6ededb2435c24bf', 'func_003EE708', 'particle_generate'),
+        ('b1e18c58055bbd553f86243e23aa5c28edc46493cdf3e7a65bff79284255d3b7', 'func_0070EB78', 'particle_source'),
+    ))
 VISIBILITY = Contract(PRODUCTION.elf_sha256,
     '035be34da5f4b00d47d7c7c0637aeaf93635b53ef209e4033f2ada6f918f7bbf',
     'jobmod_056ac0eea1a6_e12270_spu_func_000083A0',
@@ -220,6 +380,20 @@ VISIBILITY_BATCH = Contract(PRODUCTION.elf_sha256,
     'motorstorm_visibility_batch', context='spu_context',
     directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_batch_code_matches',
     windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
+# The occluder stage of the same job, 0x4C80 to 0x5957, with its three shuffle patterns.
+VISIBILITY_OCCLUDERS = Contract(PRODUCTION.elf_sha256,
+    'd0bd70f3a9c33c152cbc91a6dc772badb2319903171f6cb77440693b0fdf3d6f',
+    'jobmod_056ac0eea1a6_e12270_spu_func_00004C80', 'game_original_visibility_occluders',
+    'motorstorm_visibility_occluders', context='spu_context',
+    directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_occluders_code_matches',
+    windows=((0xf77c00, 0x4c80, 0xcd8), (0xf89330, 0x163b0, 0x30)))
+# The test of each occluder behind each other one, 0xF084 to 0xF337. It stores nothing.
+VISIBILITY_HIDDEN = Contract(PRODUCTION.elf_sha256,
+    '15b4e4335693f3706e4afc3346edf9c7b6294209bc709dacac92b6b9eded331d',
+    'jobmod_056ac0eea1a6_e12270_spu_func_0000F084', 'game_original_visibility_hidden',
+    'motorstorm_visibility_hidden', context='spu_context',
+    directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_hidden_code_matches',
+    windows=((0xf81fe0, 0xf060, 0x540),))
 PCM_CUBIC = Contract(PRODUCTION.elf_sha256,
     'b05fee5d4213b0ff372550313a07ad170788714135bbe979fbecfa86f4999d4f',
     'spu_0000_at_00EDE500_spu_func_00009D5C',
@@ -227,6 +401,71 @@ PCM_CUBIC = Contract(PRODUCTION.elf_sha256,
     context='spu_context', directory='spu/spu_0000_at_00EDE500',
     matcher='game_pcm_cubic_code_matches',
     windows=((0xee535c, 0x9d5c, 1140), (0xeeafc0, 0xf9c0, 368)))
+# The two Fourier transforms of the same program (src/motorstorm/mixer_transform.cpp). The windows
+# hold the code of both and their constants, so one matcher serves the two entries.
+MIXER_FORWARD = Contract(PRODUCTION.elf_sha256,
+    '9e5466e0f65113ff1b1038aa8ba36fa18c4929506aa5c40da505eae193ac091e',
+    'spu_0000_at_00EDE500_spu_func_00006E40',
+    'game_original_mixer_forward', 'motorstorm_mixer_forward',
+    context='spu_context', directory='spu/spu_0000_at_00EDE500',
+    matcher='game_mixer_transform_code_matches',
+    windows=((0xee05f0, 0x4ff0, 0x180), (0xee1518, 0x5f18, 0x1110), (0xeea6a0, 0xf0a0, 0x110)))
+MIXER_INVERSE = Contract(PRODUCTION.elf_sha256,
+    '48e63e4d3fd744d30e6081e31a0776d5aca7dbd5b8baa7a5fd3ca73c37cc7f0f',
+    'spu_0000_at_00EDE500_spu_func_00006450',
+    'game_original_mixer_inverse', 'motorstorm_mixer_inverse',
+    context='spu_context', directory='spu/spu_0000_at_00EDE500')
+# What --pcm-cubic binds: the native work of the sound mixer.
+MIXER = (PCM_CUBIC, MIXER_FORWARD, MIXER_INVERSE)
+# The small loops of the sound mixer (MS_NATIVE_MIXER_LOOPS, src/motorstorm/mixer_loops_adapter.cpp),
+# by their address in the SPU program.
+MIXER_LOOPS = tuple(Contract(PRODUCTION.elf_sha256, digest, 'spu_0000_at_00EDE500_spu_func_0000' + address,
+                             'game_original_mixer_' + address.lower(), 'motorstorm_mixer_' + address.lower(),
+                             context='spu_context', directory='spu/spu_0000_at_00EDE500')
+    for digest, address in (
+        ('e0cabe0efe2427af7cdb89fadbe264554d8194abd23e1fa2fb7739dcc5e86d46', 'B3C8'),
+        ('2711c8ac44c50b942d084deb8128e8f30c910299477df1fa3042b453627b4323', 'B230'),
+        ('e63424e1b72529e44b0d637ba75fc770117e6694e1979917e518c1fc1a374af9', 'B6A8'),
+        ('2a05c146ab4e5d54f718b6c3e74c6e39fe684a7e0ad63005419f7e2e188a31dd', 'B9E0'),
+        ('c1d9b87041d9eb0ab6f0c68aeb66240f3ca2902d06aca99e0eee954c6f5fc113', 'BD18'),
+        ('a52f2dcfc05c931852b02038f71aba167b62c385f3524c5ce0327816450f6f72', 'CBD0'),
+        ('2ffb63f3fb8f4874a1b23be005889f5b695c4268bc416a1599fec56137b47d5c', 'CF18'),
+        ('3262188e7a5183d35becbf9204ee1038fbf6eb2bb4ff9da65a7df25f9d1706f3', 'AFB0'),
+        ('1622792a7dc92687b3deb0844f61efc0ea1e0bef7e08f44f91545f36bcd74145', 'CB28'),
+        ('a036f55d74963c38b30cbc22b8d98eef8eecd57b70ba8bd45e3278472cb6c4cb', 'AEE8'),
+        ('5dc26a74bdbfc10d92ccc8c91a05df2a6076cecdea6c5904f866cbe60264b70d', 'C8A8'),
+        ('ff40b2572b43b5fa88613b423438415cffe6c23fd58281ac27786a3d25a61f27', 'C93C'),
+        ('98f84667988e3a5c05cda7ff076ac7e23f0918dfc0e87b9750ca5006efed4ed4', 'C9D0'),
+        ('274c0cad0b0bccce184e5815d5dd279dd12c6c4d12108e798cd3ce15049e1a07', 'CA6C'),
+        ('641d3948bc4f2b6e34179d495cff34c23d8597516aab789df424018c6c582f94', '40E0'),
+        ('a65a0fab95e71991dd7414b5380c1483b1d1a085380e8972d1c9cea5339080ed', '425C'),
+        ('b12da84ffb7d7673beaa459a1945227ae7b6d0f9364e81bbac0c17ab9ca7c286', '7E48'),
+        ('aeac94f4a73a45b0e1a6b72ba4d976da06dbe9d9b995b4c4737bef8206f54159', 'B918'),
+        ('3a8d3c06bf1be0d92993aa76331060dffb3de6062854c1a7defe5cd66e4e2e8b', 'BC58'),
+    ))
+# The volume of a voice. The native part hands over at 0x4450, inside the loops of the function,
+# so the other parts of the function belong to the contract too.
+MIXER_ENVELOPE = Contract(PRODUCTION.elf_sha256,
+    'ca73a0bfce83215e9c54b6edd49f5586a824e2cd4070721c4aa0e2bf6d218de6',
+    'spu_0000_at_00EDE500_spu_func_00004400', 'game_original_mixer_4400', 'motorstorm_mixer_4400',
+    context='spu_context', directory='spu/spu_0000_at_00EDE500',
+    companions=(
+        ('spu_0000_at_00EDE500_spu_func_00004430', 'c5f6a1dcbae29765caf5781b6fa9db8633882a56e4a9d95b7da9d51b267609a2'),
+        ('spu_0000_at_00EDE500_spu_func_00004438', '0d0d687fbaacea44ef42a26de41093b3da31aca3ed52963fd0a5e9724a11c1bc'),
+        ('spu_0000_at_00EDE500_spu_func_00004450', '5f1ad3b4ad02f4611f7f3a0a3ea426220d35edaad57db1ca92f4ad66dce5dbbd'),
+        ('spu_0000_at_00EDE500_spu_func_00004464', '4c57750bb7dc44382f77e233a1db8d00c2981eaefefc57ada0a82cad7b3abb1b'),
+        ('spu_0000_at_00EDE500_spu_func_000044D4', 'bcdb2f55ac7fa0fb44b0f488248e283b4f6f27691e6a4020cfa9b70f95b23aae'),
+    ))
+# The two loops of the race filter, an effect of the mixer. Three effects share its address, so
+# mixer_loops_adapter.cpp tests the fingerprint of the loaded module. The module is a capture:
+# not every generated tree has it.
+RACE_FILTER = tuple(Contract(PRODUCTION.elf_sha256, digest, 'mstream_dsp_dbg_race_b2EF80_spu_func_000' + address,
+                             'game_original_race_filter_' + address.lower(), 'motorstorm_race_filter_' + address.lower(),
+                             context='spu_context', directory='spu/mstream_dsp_dbg_race_b2EF80')
+    for digest, address in (
+        ('90f81319fcc81b2b6f445068916e63922acca71b4aedea71fef42aef7016edfe', '2F210'),
+        ('3c7f27fad6b14074d6bed74883551fc55fa27c7c960fd38e26b7f2a7ca506ba6', '2F4F0'),
+    ))
 # Particle ports of SPU image 213 (jobmod_556b30b5e654_e12e20).
 PARTICLE_RANDOM = Contract(PRODUCTION.elf_sha256,
     '84dc7ff8a5a43c9eafed59de63a9e0a61a96fab485ec6a054b7159d0811e99aa',
@@ -369,6 +608,25 @@ def definition(source, symbol, context='ppu_context'):
     raise ValueError('Unterminated reference body')
 
 
+def _observer_prefix(contract):
+    reader = contract.original + '_read8'
+    return (f'\nuint8_t {contract.byte_observer}(uint64_t, uint8_t (*)(uint64_t));\n'
+            f'static uint8_t {reader}(uint64_t address) {{ return vm_read8(address); }}\n'
+            '#pragma push_macro("vm_read8")\n#undef vm_read8\n'
+            f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
+
+
+def _entry_wrapper(contract):
+    wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
+               f'void {contract.native}({contract.context}*);\n'
+               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
+    if contract == OBSERVED_SUBMIT:
+        # The submit hook calls the observer. Only the observer calls the game.
+        wrapper += (f'void {FIFO_PUBLISH.native}(ppu_context*);\n'
+                    f'void {FRAME_SUBMIT.original}(ppu_context* ctx) {{ {FIFO_PUBLISH.native}(ctx); }}\n').encode()
+    return wrapper
+
+
 def transform(source, contract, windows=()):
     for symbol in (contract.symbol, contract.original, contract.native, contract.context):
         if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
@@ -387,20 +645,9 @@ def transform(source, contract, windows=()):
             raise ValueError('Invalid PPU byte observer')
         # Preserve this TU's actual fast/slow memory policy before temporarily
         # observing calls inside the exact verified function body only.
-        reader = contract.original + '_read8'
-        prefix = (f'\nuint8_t {contract.byte_observer}(uint64_t, uint8_t (*)(uint64_t));\n'
-                  f'static uint8_t {reader}(uint64_t address) {{ return vm_read8(address); }}\n'
-                  '#pragma push_macro("vm_read8")\n#undef vm_read8\n'
-                  f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
-        renamed_body = prefix + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
+        renamed_body = _observer_prefix(contract) + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
     renamed = source[:match.start()] + renamed_body + source[end:]
-    wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
-               f'void {contract.native}({contract.context}*);\n'
-               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
-    if contract == OBSERVED_SUBMIT:
-        # The submit hook calls the observer. Only the observer calls the game.
-        wrapper += (f'void {FIFO_PUBLISH.native}(ppu_context*);\n'
-                    f'void {FRAME_SUBMIT.original}(ppu_context* ctx) {{ {FIFO_PUBLISH.native}(ctx); }}\n').encode()
+    wrapper = _entry_wrapper(contract)
     if contract.matcher:
         if not re.fullmatch(r'[A-Za-z_]\w*', contract.matcher) or contract.context != 'spu_context':
             raise ValueError('Invalid local-store matcher')
@@ -433,6 +680,41 @@ def read_windows(elf, contract):
     return result
 
 
+def known_copy(source, copied, symbols, elf):
+    """Rebuild only the selection in the old copy. Never trust its contents."""
+    def specificity(recipe):
+        # The combined submit starts with the plain submit wrapper.
+        # A byte observer uses the same wrapper as its older form.
+        # A plain SPU wrapper is also a prefix of the guarded wrapper.
+        return bool(recipe.byte_observer), recipe == OBSERVED_SUBMIT, bool(recipe.matcher)
+
+    def added(block):
+        # Ignore copies of the emitted text already present in comments.
+        count = copied.count(block)
+        return count > 0 and count > source.count(block)
+
+    for recipes in symbols.values():
+        for entry in sorted(recipes, key=specificity, reverse=True):
+            wrapper = _entry_wrapper(entry)
+            if not added(wrapper) or (entry.byte_observer and not added(_observer_prefix(entry))):
+                continue
+            # Two names for the saved body can share the same wrapper.
+            if len(recipes) > 1 and not _definitions(copied, entry.original, entry.context):
+                continue
+            try:
+                candidate = transform(source, entry, read_windows(elf, entry))
+            except ValueError:
+                # A different recipe can still match this wrapper.
+                continue
+            if entry.matcher and len(recipes) > 1:
+                # The SPU wrapper ends with the guard for the selected windows.
+                if not added(candidate[candidate.rindex(wrapper):]):
+                    continue
+            source = candidate
+            break
+    return source == copied
+
+
 def source_root(roots, relative):
     """The generated tree that owns one relative path.
 
@@ -461,17 +743,53 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, TIME_MODE_VALUES, *SHORT_STEPS, VIDEO_PACE, HAVOK_ISLANDS, AI_DRIVE, PROGRAM_READ, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN, *MIXER, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+         VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+        + MENU_TRAVEL
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        + TEXT_NUMBERS
+        + (UNPACK,)
+        + (PROGRAM_READ,)
+        + WRECKREATION
+        + PC_OPTIONS
+        + PICTURE_SHAPE
+        + (GRAPHICS_MEMORY,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
+    known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
         *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and STEER_WEIGHTS not in known:
+        known = (*known, STEER_WEIGHTS)
+    # The object lists are known for the production ELF with and without the option.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and LIST_WORKER[0] not in known:
+        known = (*known, *LIST_WORKER)
+    # The console frame pace is known for the production ELF with and without its option.
+    # It is added here and not in the tuple, so that the tuple line does not change.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CONSOLE_FRAMES[0] not in known:
+        known = (*known, *CONSOLE_FRAMES)
+    # The same holds for the numbers per frame.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CONSOLE_RATES[0] not in known:
+        known = (*known, *CONSOLE_RATES)
+    # The waits of a Havok step too. They have a directory of their own.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_WAIT[0] not in known:
+        known = (*known, *HAVOK_WAIT)
+    # The loops of the sound mixer are known too, with and without their option.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, *MIXER_LOOPS, MIXER_ENVELOPE, *RACE_FILTER)))
     directories = {Path(entry.directory) for entry in known}
+    # The camera shake is known for the production ELF with and without its option. Its
+    # directory is the one of the frame time contracts, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CAMERA_SHAKE not in known:
+        known = (*known, CAMERA_SHAKE)
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
+    # The island order is known for the production ELF with and without its option. Its
+    # directory is the one of the AI drive contract, so the check above covers it.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_ISLANDS not in known:
+        known = (*known, HAVOK_ISLANDS)
     files = {}
     for root in roots:
         for path in sorted(root.rglob('*')):
@@ -483,6 +801,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 relative = path.relative_to(root)
                 if source_root(roots, relative) is root:
                     files[relative] = digest(path)
+    # The steering of the AI is known for the production ELF with and without its option.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE)))
     if not files or not (generated/'ppu/ppu_recomp.h').is_file():
         raise ValueError('Expected the selected generated tree with ppu/ppu_recomp.h')
     companion_targets = {(Path(entry.directory), entry.context, symbol)
@@ -490,6 +811,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     for _, _, symbol in companion_targets:
         if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
             raise ValueError('Invalid companion symbol')
+    # The ticket page is known for the production ELF with and without the menu boot.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, *REPLAY_TICKET)))
     definitions = {}
     companion_hashes = {}
     for relative in files:
@@ -506,7 +830,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                     except ValueError as error:
                         body_sha = error
                     companion_hashes.setdefault((directory, context, symbol), []).append((relative, body_sha))
-    changes, allowed, bindings, grouped = {}, {}, [], {}
+    recipe_count = Counter(entry.symbol for entry in known)
+    originals, grouped = {}, {}
     for entry in known:
         candidates = definitions.get(entry, [])
         if len(candidates) != 1:
@@ -531,63 +856,42 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 raise companion_error
             continue
         relative, source = candidates[0]
-        try:
-            changed = transform(source, entry, read_windows(elf, entry))
-        except ValueError:
-            if entry in selected:
-                raise
-            continue
-        grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
-    selected_symbols = {entry.symbol: entry for entry in selected}
-    # The copy of a unit may hold three texts: the wanted text, the original,
-    # or the text that the manifest of the run before recorded for the unit
-    # (`copied_tu_sha256`). So a feature switch builds on the same copy, and
-    # the walk is one transform per selected binding, in the order of the
-    # contract list. It does not enumerate the combinations of the recipes
-    # (2^(n+1) - 2 texts for n functions).
-    previous = {}
-    if manifest.exists():
-        try:
-            recorded = json.loads(manifest.read_text())
-            items = recorded['bindings']
-            for item in items:
-                previous.setdefault(Path(item['original_tu']), set()).add(item['copied_tu_sha256'])
-        except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
-            raise ValueError(f'Binding manifest is not valid: {manifest}. '
-                             'Remove it and configure again.') from error
-    for relative, symbols in grouped.items():
-        if len(symbols) > 64:
-            raise ValueError('Too many bindings in one translation unit')
-        original = source_root(roots, relative)/relative
-        source = original.read_bytes()
-        # Legacy and current recipes for the same symbol are alternatives; the
-        # selected contract of a function is the one recipe that is applied.
-        text = source
-        applied = []
-        for symbol in symbols:
-            entry = selected_symbols.get(symbol)
-            if entry is None:
+        # The first valid recipe sets the wrapper order in older copies.
+        # Check an unused alias now only if it can set that order.
+        if (recipe_count[entry.symbol] > 1 and entry.symbol not in grouped.get(relative, ())
+                and entry not in selected):
+            try:
+                transform(source, entry, read_windows(elf, entry))
+            except ValueError:
                 continue
-            text = transform(text, entry, read_windows(elf, entry))
+        originals[relative] = source
+        grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
+    changes, bindings = {}, []
+    for relative, symbols in grouped.items():
+        # Apply the requested functions in catalog order. Do not generate every
+        # possible switch combination to recognize one previous selection.
+        wanted = [entry for recipes in symbols.values() for entry in recipes if entry in selected]
+        if not wanted:
+            continue
+        original = source_root(roots, relative)/relative
+        changed = originals[relative]
+        for entry in wanted:
+            changed = transform(changed, entry, read_windows(elf, entry))
+        sha = hashlib.sha256(changed).hexdigest()
+        changes[relative] = (sha, changed)
+        for entry in wanted:
             binding = dict(symbol=entry.symbol,
                 original_tu=original.as_posix(),
                 copied_tu=(output/relative).as_posix(),
                 reference_body_sha256=entry.body_sha256,
-                copied_tu_sha256=None, context=entry.context)
+                copied_tu_sha256=sha, context=entry.context)
             if entry.byte_observer:
                 binding['byte_observer'] = entry.byte_observer
             if entry.companions:
                 binding['companions'] = [
                     {'symbol': symbol, 'body_sha256': body_sha}
                     for symbol, body_sha in entry.companions]
-            applied.append(binding)
-        sha = hashlib.sha256(text).hexdigest()
-        for binding in applied:
-            binding['copied_tu_sha256'] = sha
             bindings.append(binding)
-        if applied:
-            changes[relative] = text
-        allowed[relative] = {sha, *previous.get(original, ())}
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
     if not output.exists():
@@ -603,23 +907,22 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         if not (output/entry).exists():
             (output/entry).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_root(roots, entry)/entry, output/entry)
+    updates = {}
     for entry, sha in files.items():
         destination = output/entry
-        expected = hashlib.sha256(changes[entry]).hexdigest() if entry in changes else sha
+        expected = changes[entry][0] if entry in changes else sha
         actual = digest(destination)
-        if actual not in {expected, sha, *allowed.get(entry, ())}:
+        if actual == expected:
+            continue
+        if actual != sha and not (entry in grouped and known_copy(
+                originals[entry], destination.read_bytes(), grouped[entry], elf)):
             raise ValueError(f'Prepared input copy changed or stale: {entry}. '
                              'The generated tree changed, or an edit touched the copy. '
                              f'Move {output} away and configure again.')
-    # Feature changes may restore only a known, identity-verified transform.
-    # Unknown edits still fail before any copy is written.
-    for entry in allowed:
-        destination = output/entry
-        expected = changes.get(entry)
-        if expected is None:
-            expected = (source_root(roots, entry)/entry).read_bytes()
-        if destination.read_bytes() != expected:
-            destination.write_bytes(expected)
+        updates[destination] = changes[entry][1] if entry in changes else originals[entry]
+    # Check all copies before replacing any of them.
+    for destination, content in updates.items():
+        destination.write_bytes(content)
     if any(digest(source_root(roots, entry)/entry) != sha for entry, sha in files.items()):
         raise ValueError('Original inputs changed during preparation')
     result = dict(bindings[0], elf_sha256=elf_sha, bindings=bindings,
@@ -639,11 +942,14 @@ def main():
     parser.add_argument('--job-wait', action='store_true')
     parser.add_argument('--visibility', action='store_true')
     parser.add_argument('--visibility-batch', action='store_true')
-    parser.add_argument('--pcm-cubic', action='store_true')
+    parser.add_argument('--pcm-cubic', action='store_true',
+                        help='Bind the resampler and the Fourier transforms of the sound mixer')
     parser.add_argument('--depth-observer', action='store_true')
     parser.add_argument('--menu-boot', action='store_true')
     parser.add_argument('--frame-time', action='store_true',
                         help='Bind the measured game step, race countdown and UI step')
+    parser.add_argument('--list-worker', action='store_true',
+                        help='Bind the object lists that helper threads can run (needs --frame-time)')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--native-bind-auto', action='store_true',
@@ -667,23 +973,52 @@ def main():
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
-    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
+    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + (list(MIXER) if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
+    if args.pcm_cubic:
+        selected.extend((*MIXER_LOOPS, MIXER_ENVELOPE))
+        if ((args.spu_generated or args.generated)/RACE_FILTER[0].directory).is_dir():
+            selected.extend(RACE_FILTER)
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *PICTURE_SHAPE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, PROGRAM_READ, HAVOK_ISLANDS, FRAME_SUBMIT))
-        selected.extend((TIME_MODE_VALUES, *SHORT_STEPS))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
+        selected.extend((SCREEN_MUD,))
         selected.append(VIDEO_PACE)
+    if args.list_worker:
+        selected.extend(LIST_WORKER)
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
+    if args.frame_time:
+        selected.extend((*CONSOLE_FRAMES, *CONSOLE_RATES))
+    if args.frame_time:
+        selected.extend(TEXT_NUMBERS)
+        selected.append(UNPACK)
+    if args.frame_time:
+        selected.append(PROGRAM_READ)
     if args.vehicle_step_log:
         selected.extend(VEHICLE_STEP_OBSERVERS)
+    if args.frame_time:
+        selected.append(CAMERA_SHAKE)
+    if args.menu_boot:
+        selected.extend((*MENU_TRAVEL,))
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.frame_time:
+        selected.append(GRAPHICS_MEMORY)
+    if args.frame_time:
+        selected.append(STEER_WEIGHTS)
     if args.native_bind_auto:
         selected.append(BIND_AUTO)
+    if args.frame_time:
+        selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
+    if args.menu_boot:
+        selected.extend(REPLAY_TICKET)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
+    if args.frame_time:
+        selected.extend((AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE))
+    if args.frame_time:
+        selected.extend(HAVOK_WAIT)
     if args.queue_call_observation:
         selected.extend((QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB))
     if args.particle_random:

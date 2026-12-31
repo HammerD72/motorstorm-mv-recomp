@@ -1,5 +1,5 @@
 """Muted native run with unique output ownership and resource guards."""
-import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, threading, time
+import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, sys, threading, time
 from pathlib import Path
 import psutil
 from project import ROOT, config
@@ -30,6 +30,7 @@ def require_worktree_private_replay(profile_path, profile):
 
 # MotorStorm race surfaces whose CPU reads --surface-prefetch 1 serves from copies queued ahead.
 SURFACE_PREFETCH='01A80500,00A80500,02A30480'
+TICKET_RACES=(1,3,4,4,2,1,4,2,3,4,3,4,4,4,4,4,2,4,2,3,4)   # the races of the tickets 1 to 21 of the festival (table in docs/OPERATIONS.md)
 
 def job_dump_directory(value):
     """Directory of <image>:<entry>[:<max jobs>[:<every n-th job>]]:<directory>, the value of SPU_JOB_DUMP.
@@ -70,6 +71,8 @@ def main():
     ap.add_argument('--capture-burst-frames',type=int,default=0,help='Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm')
     ap.add_argument('--capture-on-pad',type=lambda value:int(value,0),default=0,help='Arm capture burst in native code when PAD_FILE consumes a matching button mask')
     ap.add_argument('--menu-replay',type=Path,help='Private observed-screen profile; normal PAD_FILE input, not a scene jump')
+    ap.add_argument('--replay-ticket',type=int,metavar='N',help='MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)')
+    ap.add_argument('--replay-race',type=int,metavar='M',help='MS_REPLAY_RACE=M with --replay-ticket: the ticket opens with its race M selected (1 to 4: upper left, upper right, lower left, lower right), so the next CROSS starts it (default: off, the first race)')
     ap.add_argument('--original-intro',action='store_true',help='Use original language/video startup for reference diagnostics')
     ap.add_argument('--capture-jobs',action='store_true',help='Arm bounded job capture in an owned run-local directory; requires matching build')
     ap.add_argument('--job-capture-seconds',type=float,help='Open capture for 0.05..5 seconds after the independently observed replay target')
@@ -85,10 +88,14 @@ def main():
     ap.add_argument('--native-particle-thresholds',choices=('0','shadow','1'),default='0',help='Explicit verified particle threshold scan mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility',choices=('0','shadow','1'),default='0',help='Explicit verified visibility mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility-batch',choices=('0','shadow','1'),default='0',help='Explicit visibility batch mode; requires matching native-enabled build')
+    ap.add_argument('--native-occluders',choices=('0','shadow','1'),default='0',help='Occluder stage of the visibility jobs in native code; requires a --native-visibility-batch build')
+    ap.add_argument('--rider-lean-time',choices=('0','1'),default='0',help='1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
-    ap.add_argument('--vsync',choices=('0','1'),default='1',help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
+    ap.add_argument('--pc-options',choices=('0','1'),default='0',help='1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0|1 and --fps-limit N win over them (default 0)')
+    ap.add_argument('--wreckreation',choices=('0','1'),default='0',help='1: WRECKREATION in the main menu of the game, a race of the own choice against the AI; wreckreation.txt in the userdata folder keeps the choices')
+    ap.add_argument('--vsync',choices=('0','1'),default=None,help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
     ap.add_argument('--headless',action='store_true',help='Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)')
     ap.add_argument('--profile-textures',action='store_true',help='Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead')
     ap.add_argument('--profile-job-waits',action='store_true',help='Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support')
@@ -104,13 +111,23 @@ def main():
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spu-lockline-wait',choices=('0','1'),default='1',help='1: a host thread that waits for the SPU lock-line lock or for a cellSync mutex parks on WaitOnAddress after its spin budget, the default; 0: SPU_LOCKLINE_WAIT=0 keeps the spin and yield')
-    ap.add_argument('--spu-getllar-wait',choices=('0','1'),default='1',help='1: an SPU task thread that reads one unchanged guest line 1024 times again parks until a writer wakes it, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop')
+    ap.add_argument('--spu-getllar-wait',choices=('0','1'),default='1',help='1: an SPU task can wait after 1024 repeat reads at one address with the same first 16 bytes, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-substeps',choices=('0','8','all'),default=None,help='all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
+    ap.add_argument('--menu-travel',choices=('0','1'),default='0',help='1: MS_MENU_TRAVEL=1: a direction that stays pressed goes on through the menus, and a new press at the end of a row goes on at its other end; needs a build with the native menu boot; 0: one step per press, and the rows end (default 0)')
+    ap.add_argument('--camera-path-time',choices=('0','1'),default='0',help='1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
+    ap.add_argument('--camera-follow-time',choices=('0','1'),default='0',help='1: MS_CAMERA_FOLLOW_TIME=1 shortens camera steps above 30 FPS. The 1/30 s limit can leave the camera farther back (peak weave gap vs 30 FPS: 1.088 m at 15 FPS, 0.654 m at 20 FPS). 0: one step per frame (default)')
+    ap.add_argument('--camera-log',choices=('0','1'),default='0',help='1: MS_CAMERA_LOG=1 writes a line [camera] to native.err for each picture of a race: number, clock, step of the race, place of the vehicle and of the camera. scripts/analysis/camera_report.py measures the jumps of the view. Not for speed tests (default 0)')
+    ap.add_argument('--log-thread',choices=('0','1'),default='0',help='1: LOG_THREAD=1 lets a thread write native.log and native.err, so the threads of the title do not wait for a line of the log; a kill can lose the lines of the last 20 ms (default 0)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
+    ap.add_argument('--camera-shake-time',choices=('0','1'),default='0',help='1: MS_CAMERA_SHAKE_TIME=1 lets the camera shake at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--ai-drive',choices=('0','1'),default='0',help='1: MS_AI_DRIVE=1 lets the AI of the game drive the vehicle of the player in each offline race, for unattended test runs; needs a build with the native frame time (default 0)')
+    ap.add_argument('--screen-mud',choices=('0','1'),default='1',help='1: the mud and dust on the camera lens take 30 steps per second, as on the console (default 1); 0: MS_SCREEN_MUD=0 gives them one step per frame, so they go away sooner at a higher frame rate; needs a build with the native frame time')
+    ap.add_argument('--console-frames',choices=('0','1'),default='1',help='1: the parts of the game that count their calls as time (AI actions, the revving at the start, the strong start of a boost, blinking, flashes, the mud on the vehicles, the animations of the HUD, the look to the side, light and dark, explosions, some sounds) keep the pace of the console (default 1); 0: MS_CONSOLE_FRAMES=0 counts each frame; needs a build with the native frame time')
+    ap.add_argument('--disc-shaders',choices=('0','1'),default='0',help='1: MS_DISC_SHADERS=1 compiles the shaders of the whole disc in the background at the start, not only those that the game loads; it needs --rsx-switch RSX_SHADER_PREPARE=1 and the disk cache (docs/SHADER_PIPELINE_CACHE.md) (default 0)')
+    ap.add_argument('--ai-steer-time',choices=('0','1'),default='0',help='1: MS_AI_STEER_TIME=1 scales AI steering by the last race step, up to one console frame per call. Longer steps do not catch up. 0: one step per call (default)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
@@ -121,16 +138,21 @@ def main():
     ap.add_argument('--spu-fingerprint-cache',choices=('0','1'),default='0',help='1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off')
     ap.add_argument('--cpu-surface-prompt',choices=('default','0','1'),default='default',help='Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service')
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
+    ap.add_argument('--list-worker',choices=('0','compare','wait','parallel','verify'),default='0',help='Object lists of the renderer on helper threads (MS_LIST_WORKER): parallel runs them there, verify also runs each list on the main thread and compares the command words, compare and wait are for fault isolation; needs a --native-list-worker build and sets GCM_PUT_KICK=1 and GCM_FLIP_KICK=1')
+    ap.add_argument('--list-worker-threads',type=int,default=2,help='Helper threads of --list-worker, 1..8 (MS_LIST_WORKER_THREADS)')
     ap.add_argument('--put-kick',action='store_true',help='Wake the FIFO walker when the title submits a frame (GCM_PUT_KICK=1); requires a build with --frame-time')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
     ap.add_argument('--profile-flip',action='store_true',help='Record flip wait, vblank and guest delivery latency in groups of 64 waits')
     ap.add_argument('--fps-limit',type=int,default=0,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
     ap.add_argument('--fps-limit-grid',action='store_true',help='With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)')
+    ap.add_argument('--fps-limit-reserve',type=int,default=0,help='With --fps-limit and vsync, on a screen with 1 to 4 times that refresh rate: 1..3 finished frames wait for their turn, so a slow frame does not show (0 = off, the default)')
     ap.add_argument('--flip-min-interval-us',type=int,default=None,help='With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)')
+    ap.add_argument('--flip-kick',action='store_true',help='With --prompt-flip or --fps-limit: wake the present thread when the title waits for its flip (GCM_FLIP_KICK=1)')
     ap.add_argument('--drain-overlap',choices=('default','0','1'),default='default',help='Overlap recording with a submitted capacity batch; default preserves backend policy')
     ap.add_argument('--texture-retention',choices=('0','1'),default='0',help='Explicit reference or bounded persistent DX12 texture cache')
     ap.add_argument('--texture-watch',choices=('0','1','verify'),default='0',help='With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held texture)')
     ap.add_argument('--vertex-cache',choices=('0','1','verify'),default='0',help='Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)')
+    ap.add_argument('--watch-compare',type=int,default=0,help='With --texture-watch or --vertex-cache: a guest page that faults this many times within two seconds stays writable and is compared with a copy (PS3RECOMP_VM_WATCH_COMPARE; 0 = off, the default; 8 is the tested value)')
     ap.add_argument('--texture-cache-mib',type=int,default=512,help='Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it')
     ap.add_argument('--texture-mips',choices=('0','1'),default='0',help='Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)')
     ap.add_argument('--profile-renderer',action='store_true',help='CPU renderer phases and per-batch GPU timestamps, without broad asset/Havok probes')
@@ -190,9 +212,12 @@ def main():
     if args.submit_draws and args.submit_draws<16: raise SystemExit("Submit draw cap must be 0 (off) or at least 16")
     if not 0<=args.fps_limit<=240: raise SystemExit('Frame limit must be 0 (off) or 1..240; no process launched')
     if args.fps_limit_grid and not args.fps_limit: raise SystemExit('--fps-limit-grid needs --fps-limit; no process launched')
+    if not 0<=args.fps_limit_reserve<=3: raise SystemExit('The reserve must be 0 (off) or 1..3 frames; no process launched')
     if args.flip_min_interval_us is not None and not 0<=args.flip_min_interval_us<=100000: raise SystemExit('Flip minimum interval must be 0..100000 us; no process launched')
     if args.flip_min_interval_us is not None and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-min-interval-us needs --prompt-flip or --fps-limit; no process launched')
+    if args.flip_kick and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-kick needs --prompt-flip or --fps-limit; no process launched')
     if args.texture_watch!='0' and args.texture_retention!='1': raise SystemExit('Texture watch needs --texture-retention 1')
+    if args.watch_compare<0: raise SystemExit('--watch-compare must be 0 (off) or the number of faults that makes a page hot')
     resource_policy=limits(args.min_free_commit_gib, args.min_free_physical_gib)
     if not 0<=args.capture_burst_frames<=120: raise SystemExit('Capture burst must be 0 (disabled) or 1..120 frames')
     if not 0<=args.capture_on_pad<=0xffff: raise SystemExit('Capture event mask must be 0 (disabled) or 1..0xffff')
@@ -218,10 +243,16 @@ def main():
     if not 1<=args.seconds<=600: raise SystemExit('Bounded run must be 1..600 seconds')
     if not 1<=args.replay_observe_seconds<=600: raise SystemExit('Replay observation must be 1..600 seconds')
     if args.replay_observe_seconds!=5 and not args.menu_replay: raise SystemExit('Replay observation requires --menu-replay')
+    if args.replay_ticket is not None and not 1<=args.replay_ticket<=21: raise SystemExit('Replay ticket must be 1..21; no process launched')
+    if args.replay_race is not None and (args.replay_ticket is None or not 1<=args.replay_race<=TICKET_RACES[args.replay_ticket-1]):
+        raise SystemExit('--replay-race needs --replay-ticket and must be one of the races of that ticket; no process launched')
     if not 1<=args.replay_screen_stride<=120 or (args.replay_screen_stride!=120 and not args.menu_replay):
         raise SystemExit('Replay screen stride must be 1..120 and requires --menu-replay when changed')
     if not 0<=args.trace_task_lifecycle<=4096: raise SystemExit('Task lifecycle trace must be 0..4096 events')
     if args.trace_task_image is not None and (args.trace_task_image<0 or not args.trace_task_lifecycle): raise SystemExit('Task image filter requires an enabled trace and nonnegative image ID')
+    if not 1<=args.list_worker_threads<=8: raise SystemExit('--list-worker-threads must be 1..8; no process launched')
+    # With the lists on helper threads the present thread sleeps when the title needs it.
+    if args.list_worker != '0': args.put_kick=args.flip_kick=True
     if not 0<=args.havok_threads<=6: raise SystemExit('Havok thread count must be 0 (game count) or 1..6; no process launched')
     # The preset selects the 240 Hz grid only when MS_FIXED_STEP is unset: the
     # wrapper gives an inherited value priority over the preset.
@@ -237,6 +268,8 @@ def main():
     preset_skipped=[]
     if args.preset:
         preset_skipped=apply_preset(args,preset_given,admitted['build_identity'],args.preset)
+    if args.fps_limit_reserve and not (args.fps_limit and args.vsync!='0'):   # after the preset: `race` turns vsync off
+        raise SystemExit('--fps-limit-reserve needs --fps-limit and vsync (--vsync 1 with --preset race); no process launched')
     if args.native_owned_image is not None:
         identity = admitted['build_identity']
         if identity['runtime_capabilities'].get('native_owned_image') is not True or identity.get('job_capture'):
@@ -261,6 +294,13 @@ def main():
             identity=admitted['build_identity']
             if not identity.get(flag) or identity.get('sha256') != admitted['exe_sha256']:
                 raise SystemExit(f'{description} mode requires a matching --{flag.replace("_","-")} build; no process launched')
+    if args.native_occluders != '0':
+        identity=admitted['build_identity']
+        if not identity.get('native_visibility_batch'):
+            print('[native-occluders] this build has no native visibility batch; the lever does nothing',file=sys.stderr)
+            raise SystemExit(2)
+        if not identity.get('native_occluders') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Native occluder mode requires a --native-visibility-batch build that holds it; no process launched')
     if args.particle_box_reject != '0':
         # The pre-test lives in the wrapper that the particle-box collision build puts around the lifted loop.
         if args.native_particle_collisions != '0':
@@ -282,6 +322,38 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('frame_submit') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--put-kick requires a matching --frame-time build; no process launched')
+    if args.camera_follow_time=='1' or args.camera_path_time=='1' or args.camera_shake_time=='1' or args.rider_lean_time=='1' or args.ai_steer_time=='1' or args.camera_log=='1':
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, CAMERA_SHAKE, STEER_WEIGHTS, AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE
+        identity=admitted['build_identity']
+        manifest=identity.get('native_world_binding')
+        bindings=manifest.get('bindings') if isinstance(manifest,dict) else None
+        def bound(contract):
+            return (identity.get('frame_time') is True and isinstance(bindings,list) and
+                    any(isinstance(entry,dict) and entry.get('symbol')==contract.symbol and
+                        entry.get('reference_body_sha256')==contract.body_sha256 for entry in bindings))
+        if args.rider_lean_time=='1' and not bound(STEER_WEIGHTS):
+            raise SystemExit('--rider-lean-time 1 requires a matching --frame-time build with the rider lean binding; no process launched')
+        if args.camera_follow_time=='1' and not (bound(VEHICLE_CAMERA) and bound(FIXED_CAMERA)):
+            raise SystemExit('--camera-follow-time 1 requires a matching --frame-time build with both camera bindings; no process launched')
+        if args.camera_log=='1' and not (bound(VEHICLE_CAMERA) and bound(FIXED_CAMERA)):
+            raise SystemExit('--camera-log 1 requires a matching --frame-time build with both camera bindings; no process launched')
+        if args.camera_path_time=='1' and not bound(CAMERA_LOCATION):
+            raise SystemExit('--camera-path-time 1 requires a matching --frame-time build with the camera path binding; no process launched')
+        if args.camera_shake_time=='1' and not bound(CAMERA_SHAKE):
+            raise SystemExit('--camera-shake-time 1 requires a matching --frame-time build with the camera shake binding; no process launched')
+        if args.ai_steer_time=='1' and not (bound(AI_ACTION) and bound(AI_AVOIDANCE) and bound(AI_DRIVER_UPDATE)):
+            raise SystemExit('--ai-steer-time 1 requires a matching --frame-time build with all three AI steering bindings; no process launched')
+    if args.list_worker != '0':
+        identity=admitted['build_identity']
+        if not identity.get('list_worker') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('--list-worker requires a matching --native-list-worker build; no process launched')
+    if args.replay_ticket is not None:
+        from native_game_binding import REPLAY_TICKET
+        manifest=admitted['build_identity'].get('native_world_binding')
+        entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+        hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+        if not all((contract.symbol,contract.body_sha256) in hooks for contract in REPLAY_TICKET):
+            raise SystemExit('--replay-ticket requires a menu boot build with all ticket page bindings; no process launched')
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
@@ -334,7 +406,10 @@ def main():
     env['MS_NATIVE_PARTICLE_RANDOM']=args.native_particle_random
     env['MS_NATIVE_VISIBILITY']=args.native_visibility
     env['MS_NATIVE_VISIBILITY_BATCH']=args.native_visibility_batch
+    env['MS_NATIVE_OCCLUDERS']=args.native_occluders
     env['MS_NATIVE_COMPRESSOR_BLOCK']=args.native_compressor_block
+    env.pop('MS_RIDER_LEAN_TIME',None)
+    if args.rider_lean_time=='1':env['MS_RIDER_LEAN_TIME']=args.rider_lean_time
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
@@ -349,6 +424,7 @@ def main():
     env.pop('D3D12_DBG',None)
     env.pop('PERF',None)
     for key in ('PS3RECOMP_VM_WRITE_WATCH','PS3RECOMP_VM_WRITE_WATCH_STRICT'):env.pop(key,None)
+    env.pop('PS3RECOMP_VM_WATCH_COMPARE',None)
     if args.d3d12_debug != 'default':env['D3D12_DBG']=args.d3d12_debug
     # Clear inherited diagnostics before applying the documented booting configuration.
     for key in list(env):
@@ -438,14 +514,38 @@ def main():
     if args.spurs_lanes!='0':env['SPURS_LANES']=args.spurs_lanes
     env.pop('MS_VEHICLE_SUBSTEPS',None)
     if args.vehicle_substeps is not None:env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
+    env.pop('MS_CAMERA_PATH_TIME',None)
+    if args.camera_path_time=='1':env['MS_CAMERA_PATH_TIME']=args.camera_path_time
     env.pop('MS_VEHICLE_BATCH',None)
     if args.vehicle_batch!='0':env['MS_VEHICLE_BATCH']=args.vehicle_batch
     env.pop('MS_DYNAMIC_FPS',None)
     if args.dynamic_fps is not None:env['MS_DYNAMIC_FPS']=args.dynamic_fps
+    env.pop('MS_CAMERA_FOLLOW_TIME',None)
+    if args.camera_follow_time=='1':env['MS_CAMERA_FOLLOW_TIME']=args.camera_follow_time
+    env.pop('MS_MENU_TRAVEL',None)
+    if args.menu_travel=='1':env['MS_MENU_TRAVEL']='1'
+    env.pop('LOG_THREAD',None)
+    if args.log_thread=='1':env['LOG_THREAD']='1'
+    env.pop('MS_CAMERA_LOG',None)
+    if args.camera_log=='1':env['MS_CAMERA_LOG']=args.camera_log
     env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
     if args.vehicle_substep_uncap is not None:env['MS_VEHICLE_SUBSTEP_UNCAP']=args.vehicle_substep_uncap
+    env.pop('MS_CAMERA_SHAKE_TIME',None)
+    if args.camera_shake_time=='1':env['MS_CAMERA_SHAKE_TIME']=args.camera_shake_time
     env.pop('MS_AI_DRIVE',None)
     if args.ai_drive=='1':env['MS_AI_DRIVE']='1'
+    env.pop('MS_REPLAY_TICKET',None)
+    if args.replay_ticket is not None:env['MS_REPLAY_TICKET']=str(args.replay_ticket)
+    env.pop('MS_REPLAY_RACE',None)
+    if args.replay_race is not None:env['MS_REPLAY_RACE']=str(args.replay_race)
+    env.pop('MS_SCREEN_MUD',None)
+    if args.screen_mud=='0':env['MS_SCREEN_MUD']='0'
+    env.pop('MS_CONSOLE_FRAMES',None)
+    if args.console_frames=='0':env['MS_CONSOLE_FRAMES']='0'
+    env.pop('MS_DISC_SHADERS',None)
+    if args.disc_shaders=='1':env['MS_DISC_SHADERS']='1'
+    env.pop('MS_AI_STEER_TIME',None)
+    if args.ai_steer_time=='1':env['MS_AI_STEER_TIME']=args.ai_steer_time
     env.pop('PPU_WAIT_PROFILE',None)
     if args.profile_ppu_waits:env['PPU_WAIT_PROFILE']='1'
     env.pop('PPU_FM_SPINDET',None)
@@ -459,19 +559,30 @@ def main():
     if args.texture_watch=='verify':env.update(RSX_TEX_WATCH_VERIFY='1',PS3RECOMP_VM_WRITE_WATCH_STRICT='1')
     if args.vertex_cache!='0':env.update(PS3RECOMP_VM_WRITE_WATCH='1',RSX_VC_CACHE='1')
     if args.vertex_cache=='verify':env['RSX_VC_CACHE_VERIFY']='1'
+    if args.watch_compare:env['PS3RECOMP_VM_WATCH_COMPARE']=str(args.watch_compare)
     if args.cpu_surface_flush != 'default':env['RSX_CPU_SURFACE_FLUSH']=args.cpu_surface_flush
     if args.profile_flip:
         env['FLIP_LAT'] = '1'
+    env['MS_LIST_WORKER']=str(('0','compare','wait','parallel','verify').index(args.list_worker))
+    env['MS_LIST_WORKER_THREADS']=str(args.list_worker_threads)
     env.pop('GCM_PUT_KICK',None)
     if args.put_kick:env['GCM_PUT_KICK']='1'
     if args.prompt_flip:
         env.update(GCM_FLIP_PROMPT='1', GCM_FLIP_AT_TAKE='1')
     if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)
     if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'
+    if args.fps_limit_reserve:env['GCM_FLIP_LIMIT_RESERVE']=str(args.fps_limit_reserve)
     if args.flip_min_interval_us is not None:env['GCM_FLIP_MIN_INTERVAL_US']=str(args.flip_min_interval_us)
+    env.pop('GCM_FLIP_KICK',None)
+    if args.flip_kick:env['GCM_FLIP_KICK']='1'
     if args.drain_overlap != 'default':env['RSX_DRAIN_OVERLAP']=args.drain_overlap
     env.update(RSX_TEXTURE_RETENTION=args.texture_retention,RSX_TEXTURE_CACHE_MIB=str(args.texture_cache_mib),RSX_TEX_MIPS=args.texture_mips)
-    env['RSX_VSYNC']=args.vsync
+    env.pop('MS_PC_OPTIONS',None)
+    if args.pc_options=='1':env['MS_PC_OPTIONS']=str(c['userdata']/'pc_options.txt')
+    env.pop('MS_WRECKREATION',None)
+    if args.wreckreation=='1':env['MS_WRECKREATION']=str(c['userdata']/'wreckreation.txt')
+    if args.vsync or args.pc_options=='0':env['RSX_VSYNC']=args.vsync or '1'
+    else:env.pop('RSX_VSYNC',None)   # the choice of the player
     if args.headless:env['RSX_HEADLESS']='1'
     (out/'pad.txt').write_text('0\n')
     if args.capture_menu or args.menu_replay:
@@ -511,6 +622,7 @@ def main():
         try: budget=target_profile.DeckBudget(proc,cores=args.target_cores,memory_bytes=round(args.target_memory_gib*(1<<30)),clock_scale=args.target_cpu_scale)
         except BaseException: p.terminate(); p.wait(timeout=10); log.close(); err.close(); raise
     record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_NATIVE_POLICY_PASS','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
+    if 'MS_RIDER_LEAN_TIME' in env:record['environment']['MS_RIDER_LEAN_TIME']=env['MS_RIDER_LEAN_TIME']
     if 'SPURS_KERNEL_NOTIFY' in env:record['environment']['SPURS_KERNEL_NOTIFY']=env['SPURS_KERNEL_NOTIFY']
     if 'SPU_INTERP_STATS' in env:record['environment']['SPU_INTERP_STATS']=env['SPU_INTERP_STATS']
     if 'PS3_TITLE' in env:record['environment']['PS3_TITLE']=env['PS3_TITLE']
@@ -519,12 +631,23 @@ def main():
     record['environment'].update({k:env[k] for k in ('SPU_LOCKLINE_WAIT','SPU_GETLLAR_WAIT') if k in env})
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
     if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
+    if 'MS_CAMERA_PATH_TIME' in env:record['environment']['MS_CAMERA_PATH_TIME']=env['MS_CAMERA_PATH_TIME']
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
+    if 'MS_CAMERA_FOLLOW_TIME' in env:record['environment']['MS_CAMERA_FOLLOW_TIME']=env['MS_CAMERA_FOLLOW_TIME']
+    if 'LOG_THREAD' in env:record['environment']['LOG_THREAD']=env['LOG_THREAD']
+    if 'MS_CAMERA_LOG' in env:record['environment']['MS_CAMERA_LOG']=env['MS_CAMERA_LOG']
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     for name in ('MS_SHORT_STEPS','MS_STEP_SMOOTH','MS_RIDER_NEXT_STEP','MS_RIDER_FALL_TIME','MS_RIDER_FALL_LOG','MS_BIKE_FILTER_TIME','MS_RIDER_LEAN_TIME','MS_CAMERA_SHAKE_TIME','MS_VEHICLE_GRAVITY_TIME','MS_AI_TICK','MS_CAMERA_FOLLOW_TIME','MS_CAMERA_PATH_TIME'):
         if name in env:record['environment'][name]=env[name]
+    if 'MS_MENU_TRAVEL' in env:record['environment']['MS_MENU_TRAVEL']=env['MS_MENU_TRAVEL']
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
+    if 'MS_REPLAY_TICKET' in env:record['environment']['MS_REPLAY_TICKET']=env['MS_REPLAY_TICKET']
+    if 'MS_REPLAY_RACE' in env:record['environment']['MS_REPLAY_RACE']=env['MS_REPLAY_RACE']
+    if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
+    if 'MS_CONSOLE_FRAMES' in env:record['environment']['MS_CONSOLE_FRAMES']=env['MS_CONSOLE_FRAMES']
+    if 'MS_DISC_SHADERS' in env:record['environment']['MS_DISC_SHADERS']=env['MS_DISC_SHADERS']
+    if 'MS_AI_STEER_TIME' in env:record['environment']['MS_AI_STEER_TIME']=env['MS_AI_STEER_TIME']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']
     if 'PPU_FM_SPINDET' in env:record['environment']['PPU_FM_SPINDET']=env['PPU_FM_SPINDET']
@@ -569,12 +692,15 @@ def main():
     record['profile_renderer']=args.profile_renderer
     record['profile_textures']=args.profile_textures
     record['d3d12_debug']=args.d3d12_debug
-    record['vsync']=args.vsync
+    record['vsync']=args.vsync or ('player' if args.pc_options=='1' else '1')
+    record['pc_options']=args.pc_options
+    record['wreckreation']=args.wreckreation
     record['headless']=args.headless
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
-    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_PUT_KICK','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER','GCM_FLIP_MIN_INTERVAL_US') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
+    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_PUT_KICK','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','GCM_FLIP_LIMIT_RESERVE','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER','GCM_FLIP_MIN_INTERVAL_US','GCM_FLIP_KICK') or k.startswith(('MS_NATIVE_','MS_LIST_WORKER','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES','SPU_DMA_FAST') if k in env})
+    if 'PS3RECOMP_VM_WATCH_COMPARE' in env:record['environment']['PS3RECOMP_VM_WATCH_COMPARE']=env['PS3RECOMP_VM_WATCH_COMPARE']
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False
     job_capture_armed = not args.capture_jobs

@@ -37,6 +37,9 @@ MUTANTS = [
     ('room-of-the-old-arena', '        s_vca_bytes = s_vca[s_vca_active].bytes;\n', ''),
     ('growth-without-asking', '(!larger || vc_arena_ready(want))', '1'),
     ('growth-asked-twice', '        s_vc_over = 0;\n', ''),
+    ('size-below-the-least', 'mib >= 16ul && mib <= 1024ul', 'mib <= 1024ul'),
+    ('size-above-the-most', 'mib >= 16ul && mib <= 1024ul', 'mib >= 16ul'),
+    ('size-with-a-unit', ' && !*end && mib >= 16ul', ' && mib >= 16ul'),
     ('verify-into-ring', 's_vc_io.dst = scratch; s_vc_io.room = vneed;', ''),
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
     ('array-span-unchecked', 'if (ent->nspan) {', 'if (0 && ent->nspan) {'),
@@ -82,6 +85,8 @@ def source_checks(text):
     assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = 0;') == 1, 'quad array records name the ring'
     assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;') == 2, 'indexed and array triangle/strip records carry their buffer'
     assert text.count('s_vcs.full++;') == text.count('s_vcs.full++; s_vc_over = 1;') == 2, 'both fills report an arena without room'
+    assert 'vc_fixed_mib(getenv("RSX_VC_CACHE_MB"))' in function(text, 'static int vc_enabled(void)\n{'), 'the size of the arenas is checked'
+    assert 'and no more growth in this run' in function(text, 'static void vc_arena_grow(vc_arena* a)\n{'), 'a refused growth names its consequence'
     view = function(text, 'static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)\n{')
     assert '*size = s_vca[arena & 1].bytes;' in view, 'a record binds the size of its own arena'
     present = text.index('rsx_fps_stats_on_present();')
@@ -92,11 +97,14 @@ def build_run(out, name, text, env, fixture='rsx_vertex_cache.c.in', case=0):
     t = text.replace('\r\n', '\n')
     first = t.index('enum { VC_N')
     decls = t[first:t.index('static void vc_arena_view(', first)]
+    # The uploaders of the fixture copy raw bytes, so the fills stay on this thread. The helper threads
+    # (vc_fill_queue) have check_rsx_vertex_worker.py and check_rsx_vertex_continuation.py.
+    decls = decls.replace('#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H\n#define VC_DRAIN', '#if 0\n#define VC_DRAIN')
     template = (ROOT / 'scripts/fixtures' / fixture).read_text(encoding='utf-8')
     if case:
         template = f'#define VC_PROBE_CASE {case}\n' + template
     c = template.replace('@VC_DECLS@', decls).replace('@VC_FRAME@', function(t, 'static void vc_frame(void)\n{', first)) \
-        .replace('@VC_RING@', function(t, 'static u32 vc_ring(', first)).replace('@VC_UPLOAD@', function(t, 'static u32 vc_upload(', first)) \
+        .replace('@VC_SIZE@', function(t, 'static u32 vc_fixed_mib(', first)).replace('@VC_RING@', function(t, 'static u32 vc_ring(', first)).replace('@VC_UPLOAD@', function(t, 'static u32 vc_upload(', first)) \
         .replace('@VC_RING_ARRAYS@', function(t, 'static u32 vc_ring_arrays(', first)).replace('@VC_UPLOAD_ARRAYS@', function(t, 'static u32 vc_upload_arrays(', first))
     d = out / name
     d.mkdir()

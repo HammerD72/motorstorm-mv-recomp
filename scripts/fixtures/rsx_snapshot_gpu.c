@@ -38,6 +38,7 @@ typedef struct {
   ID3D12Resource *res, *cpu_readback;
   u32 cpu_address, cpu_pitch, cpu_format, w, h, dxgi, off;
   u64 replay_writes, gpu_generation, cpu_generation;
+  const ID3D12Resource *snap_of;
   u64 gpu_fence;
   D3D12_RESOURCE_STATES st;
 } OffRT;
@@ -48,7 +49,7 @@ typedef struct {
   u32 surface_format, surface_clip_x, surface_clip_y, surface_clip_w, surface_clip_h;
 } rsx_state;
 typedef struct {
-  u32 cpu_address[4], cpu_pitch[4], rt_fmt, rt_h;
+  u32 cpu_address[4], cpu_pitch[4], rt_fmt, rt_w, rt_h;
   u32 rt_off, rt_mrt[3];
 } D3D12DrawRecord;
 static rsx_state state;
@@ -61,6 +62,13 @@ static struct {
   ID3D12Fence *fence;
   u64 fence_values[2];
   u32 frame_index;
+  struct {
+    struct {
+      u32 offset;
+      int initialized;
+    } surfaces[1];
+    u32 count;
+  } depth_cache;
 } s_d3d;
 static uint8_t *memory;
 uint8_t *vm_base;
@@ -98,6 +106,18 @@ static void gpu_scale_drained_all(void) {}
 /* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
 #define replay_join() ((void)0)
 #define replay_in_flight() 0
+/* The names of the backend that end the targets of memory with a new owner
+ * (cpu_surface_forget). No allocator gives memory away here. */
+static void wait_for_gpu_required(void);
+static void rt_cube_forget(u32 address, u64 end) {
+  (void)address;
+  (void)end;
+  CHECK(!"a cube of a target ends");
+}
+static void off_rt_drop(int slot) {
+  (void)slot;
+  CHECK(!"a target ends");
+}
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 
@@ -155,6 +175,7 @@ static void make_target(void) {
   draw.cpu_address[0] = target_address;
   draw.cpu_pitch[0] = pitch;
   draw.rt_fmt = 9;
+  draw.rt_w = width;
   draw.rt_h = height;
   cpu_surface_bind(0, &draw, 0);
 }
