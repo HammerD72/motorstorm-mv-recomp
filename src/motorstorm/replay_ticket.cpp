@@ -20,9 +20,11 @@
 //
 // All of this runs on the main thread. Guest addresses are those of the debug ELF.
 #include "ppu_recomp.h"
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -52,10 +54,13 @@ unsigned number() {
     static const unsigned value = [] {
         const char* const text = std::getenv("MS_REPLAY_TICKET");
         if (!text) return 0u;
-        char* end = nullptr;
-        const unsigned long ticket = std::strtoul(text, &end, 10);
-        if (*end || ticket < 1 || ticket > kLast) throw std::runtime_error("MS_REPLAY_TICKET must be 1 to 21");
-        return static_cast<unsigned>(ticket);
+        // Digits only, up to the end. A number that is too large leaves the 0. strtoul takes a sign, and with the 32 bits
+        // of a long on Windows it reads -4294967295 as 1.
+        unsigned ticket = 0;
+        const char* const end = text + std::strlen(text);
+        if (std::from_chars(text, end, ticket).ptr != end || ticket < 1 || ticket > kLast)
+            throw std::runtime_error("MS_REPLAY_TICKET must be 1 to 21");
+        return ticket;
     }();
     return value;
 }

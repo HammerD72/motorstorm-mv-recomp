@@ -32,7 +32,7 @@ std::uint8_t vm_read8(std::uint64_t address);
 std::uint32_t vm_read32(std::uint64_t address);
 void vm_write8(std::uint64_t address, std::uint8_t value);
 """
-WRONG = ("0", "22", "-1", "4294967303", "7x", "x", " ", "7 ")
+WRONG = ("0", "22", "-1", "-4294967295", "+7", "4294967303", "7x", "x", " ", "7 ")
 CASES = (  # state of the fixture, value of the switch
     ("off", None),
     *(("new", str(ticket)) for ticket in range(1, 22)),
@@ -45,7 +45,10 @@ OPEN = "    const Open open;\n    "
 MUTANTS = (  # original, replacement, state and value that must fail, start of the CHECK or of the line on stderr
     ("ticket < 1 || ", "", "new", "0", "wrong value accepted"),
     ("ticket > kLast", "ticket > kLast + 1", "new", "22", "wrong value accepted"),
-    ("*end || ", "", "new", "7x", "wrong value accepted"),
+    ("std::from_chars(text, end, ticket).ptr != end || ", "(std::from_chars(text, end, ticket), false) || ", "new", "7x",
+     "wrong value accepted"),
+    ("std::from_chars(text, end, ticket).ptr != end || ",
+     "(ticket = unsigned(int(std::strtoll(text, nullptr, 10))), false) || ", "new", "-4294967295", "wrong value accepted"),
     ("!organiser || ", "", "modes", "5", "page != pages.end()"),
     ("!settings || ", "", "modes", "5", "page != pages.end()"),
     ("vm_read32(organiser + kMode) != kFestival || ", "", "modes", "5", "call(motorstorm_first_ticket"),
