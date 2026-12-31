@@ -1658,6 +1658,10 @@ static int cpu_surface_near_scan(CpuSurfaceNear *out,u32 address,u32 bytes) {
  * 0 when the renderer has to answer. -1 when it changed a view or a recorded
  * draw during the scan: that scan has no answer. */
 static int cpu_surface_snapshot_clear(const VmReadSnapshotRange *ranges,u32 count,u64 *seen) {
+    /* Before the views and again after the list of the draws: a draw that was recorded before this scan can be
+     * submitted during it. Its surface was still current when its view was read, and its list is empty after that. */
+    u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+    if(pending&1)return -1;
     u64 table=cpu_surface_view_load(&s_cpu_surface_views),extents=cpu_surface_view_load(&s_cpu_surface_extents),sequences=0,matched=0;
     if(s_cpu_surface_deform.sequence)
         for(u32 j=0;j<count;j++)if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return -1;
@@ -1678,8 +1682,6 @@ static int cpu_surface_snapshot_clear(const VmReadSnapshotRange *ranges,u32 coun
         }
         if(holds){sequences+=sequence;matched++;}
     }
-    u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
-    if(pending&1)return -1;
     int targeted=0;
     for(u32 j=0;j<count;j++)targeted|=cpu_surface_pending_overlaps(ranges[j].address,ranges[j].bytes);
     if(cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=pending || cpu_surface_view_load(&s_cpu_surface_views)!=table ||
