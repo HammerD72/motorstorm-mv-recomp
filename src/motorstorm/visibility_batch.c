@@ -797,11 +797,11 @@ static __attribute__((noinline, cold)) __m128i scope_vector_fix(int operation, _
                                                                 __m128i a, __m128i b, __m128i c) {
     VIS_COUNT(0);
     switch (operation) {
-        case VIS_ADD_LANES: return spu__fa_fix(value, bad, a, b);
-        case VIS_SUBTRACT_LANES: return spu__fs_fix(value, bad, a, b);
-        case VIS_MULTIPLY_LANES: return spu__fm_fix(value, bad, a, b);
-        case VIS_FUSED_LANES: return spu__fma_fix(value, bad, a, b, c);
-        default: return spu__fnms_fix(value, bad, a, b, c);
+        case VIS_ADD_LANES: return spu__fa_fix(a, b);
+        case VIS_SUBTRACT_LANES: return spu__fs_fix(a, b);
+        case VIS_MULTIPLY_LANES: return spu__fm_fix(a, b);
+        case VIS_FUSED_LANES: return spu__fma_fix(a, b, c);
+        default: return spu__fnms_fix(a, b, c);
     }
 }
 
