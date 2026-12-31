@@ -447,7 +447,7 @@ back button brings the menu back. A change acts on the running game at once.
 | FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
 | RESOLUTION | 720, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 1.5, 2, 3 |
 | SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
-| ANTI-ALIASING | OFF, FXAA | `RSX_POST_AA` = 0, fxaa |
+| ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, FXAA | `RSX_POST_AA` = none, 0, fxaa, fxaa-only |
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
 | ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
 
@@ -529,13 +529,24 @@ of the picture". Checks: `scripts/check_picture_shape.py` and
 
 ### Smooth edges
 
-`RSX_POST_AA=fxaa` (off by default) smooths the edges of the finished picture on
-its way to the display. The game draws its HUD after that, so text and dials
-stay sharp. It costs one short compute pass per frame and works at each
-`RSX_RES_SCALE`. The game has two samples per pixel in one direction already;
-the filter helps most with the edges that lie across it. Details:
-[VENDOR.md](VENDOR.md), "Smooth edges in the finished picture". Check:
-`scripts/check_rsx_post_aa.py`.
+The game draws its scene with two samples for each pixel, side by side, and joins
+them itself (MSAA). `RSX_POST_AA` chooses between that and a filter over the finished
+picture (FXAA):
+
+| `RSX_POST_AA` | PC OPTIONS | Samples of the scene | Filter |
+|---|---|---|---|
+| `none` | NONE | one | no |
+| `0`, or not set | MSAA | two, as the game has it | no |
+| `fxaa` | MSAA + FXAA | two | yes |
+| `fxaa-only` | FXAA | one | yes |
+
+With one sample the targets of the scene have half the width, so the graphics chip has
+about half of the pixels to draw. The page starts with NONE; without the page the switch
+that is not set keeps the picture of the game. The game draws its HUD after the filter, so
+text and dials stay sharp. The filter costs one short compute pass per frame. Both work at
+each `RSX_RES_SCALE`, and a change in the menu acts at once. Details: [VENDOR.md](VENDOR.md),
+"Smooth edges in the finished picture". Checks: `scripts/check_rsx_post_aa.py` and
+`scripts/check_rsx_res_scale.py`.
 
 ### The AI drives your vehicle (test runs)
 

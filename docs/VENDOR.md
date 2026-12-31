@@ -6960,7 +6960,7 @@ modes. The monitor itself never changes there: stand-ins of `SetFullscreenState`
 The idea of a picture that keeps its shape in a resizable window is
 sp00nznet#614 (Metal and Vulkan); no code of it is used.
 
-## Smooth edges in the finished picture (`RSX_POST_AA=fxaa`)
+## Smooth edges in the finished picture (`RSX_POST_AA`)
 
 New file `rsx_post_aa.inc`. A draw to the display buffer that reads an RGBA8
 target of the size of the display (also on its side) reads a smoothed copy of it.
@@ -6976,6 +6976,11 @@ target of the size of the display (also on its side) reads a smoothed copy of it
   `post_aa_forget` before it releases a target, because the views of the copy
   name that resource.
 - `rsx_d3d12_set_post_aa` changes the switch while the title runs.
+- `none` and `fxaa-only` leave one sample per pixel (`s_d3d.single_sample`). The title draws its
+  scene twice as wide as the display and joins two neighbours itself. `rsx_res_scale_single`
+  halves the ratio of the x axis for such a target, on top of `RSX_RES_SCALE`, so the pass of the
+  title that joins them reads the same pixel twice. A change takes the same way as a change of the
+  resolution: `scale_apply` between two batches, and all targets are made again.
 
 The filter is adapted from sp00nznet/ps3recomp#938 (`rsx_vk_post_aa.comp`, MIT
 License): the same steps in HLSL; the neighbours of a pixel are loaded instead of
