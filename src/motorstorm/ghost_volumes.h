@@ -1,5 +1,5 @@
 // The ghosts of a time trial throw no shadow, so they also get no dark patch on the ground: an occlusion volume, which the
-// game draws for each vehicle (AmbOccVolRenderManager). wreckreation_race.cpp names their scene object instances before
+// game draws for each vehicle and for the rider of a bike (AmbOccVolRenderManager). wreckreation_race.cpp names their scene object instances before
 // each picture, and list_worker.cpp takes these out of the table of the volumes, also on its own thread.
 #pragma once
 #include <array>
@@ -8,7 +8,7 @@
 
 namespace ghost_volumes {
 
-inline std::array<std::atomic<std::uint32_t>, 7> instances{};   // 0: none
+inline std::array<std::atomic<std::uint32_t>, 21> instances{};   // 0: none. Seven ghosts, then their riders
 
 inline bool left_out(std::uint32_t instance) {
     for (const auto& one : instances)
