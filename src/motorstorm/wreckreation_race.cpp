@@ -83,6 +83,8 @@ constexpr std::uint32_t kFirstList = 2, kDrawnCount = 16;                       
 constexpr std::uint32_t kBoostsAtOnce = 0xE6;                                                 // a byte of a vehicle: no wait for the boost at the start
 constexpr std::uint32_t kFirstVehicle = 0xF0C0FF;                                            // the sound systems count the vehicles of GameVehicleSystem from this number
 constexpr std::uint32_t kDrivenNumber = 0xEC, kShape = 0x130, kInstance = 0x314;             // a vehicle: its number there; its evo::motorstorm::Vehicle, and the SceneObjectInstance in that
+constexpr std::uint32_t kCharacters = 0x10138E78, kAllCharacters = 0x18;                      // evo::game::CharacterSystem; its vector of characters
+constexpr std::uint32_t kCharacterVehicle = 0x310, kCharacterInstance = 0x90;                // a character: the number of its vehicle; its SceneObjectInstance
 constexpr std::uint32_t kEffectVehicles = 0x15C, kBoosts = 0x438;                             // MotorStormRender: vector of numbers; a byte of a vehicle
 constexpr std::uint32_t kShadowRender = 0x4;                                                  // ShadowScene: its MotorStormRender
 constexpr std::uint32_t kListViews = 0x80, kViewNumber = 0x410;                              // SceneObjectList: one view of it for each View
@@ -209,6 +211,16 @@ void know_ghosts(const ppu_context* context) {
         now.push_back(number);
         sounds.push_back(load(vehicle + kDrivenNumber));
     }
+    std::size_t rider = kGhostCount;
+    if (const std::uint32_t characters = now.empty() ? 0 : load(kCharacters)) {
+        const std::uint32_t end = load(characters + kAllCharacters + 4);
+        for (std::uint32_t at = load(characters + kAllCharacters); at && at < end && rider < ghost_volumes::instances.size(); at += 4) {
+            const std::uint32_t one = load(at);
+            if (one && std::find(now.begin(), now.end(), load(one + kCharacterVehicle)) != now.end())
+                ghost_volumes::instances[rider++] = load(one + kCharacterInstance);
+        }
+    }
+    while (rider < ghost_volumes::instances.size()) ghost_volumes::instances[rider++] = 0;
     if (now != known) {   // new vehicles have the old numbers of the sound systems
         quiet_engines.clear();
         quiet_tyres.clear();
