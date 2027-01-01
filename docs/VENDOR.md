@@ -6864,12 +6864,13 @@ Measured result: none. No game frame time is measured yet.
 
 Game source commit: this branch. Not in the fork. The parts come from two draft pull
 requests of this repository, whose commits are not on `main`: the decode table, the packets
-in blocks and the packets of vertex constants and programs from #535, and `RSX_FIFO_RUN`
-from #614. Changed files in `libs/video/`, with their blob ids (`git hash-object`):
+in blocks and the packets of vertex constants and programs from #535 (branch `perf/direct-vehicle-batches`,
+commit `ff5d63e1`), and `RSX_FIFO_RUN` from #614 (branch `claude/draw-repeat`, commit
+`61c3a88d`). Changed files in `libs/video/`, with their blob ids (`git hash-object`):
 
 - `rsx_commands.c`: `80b813d419e14c30b49a5e1e8c58e534901b8714`
 - `rsx_commands.h`: `28ebfb6c75c61a6ed904d000d2ef512b9470e351`
-- `cellGcmSys.c`: `22eab485dbb590466c5bf4b5c451f21c2e256a0a`
+- `cellGcmSys.c`: `ed8e41eabbf20de6eb072343492349a64ae98572`
 - `rsx_fifo_block.h`: `985e536cfc63dac23f68a5fb77a77d44fc1a8c18`
 - `rsx_fifo_run.inc`: `2d25c3d12403804f8b8a663b9ef73ae6d231126d`
 
@@ -6885,7 +6886,9 @@ What changed:
 - With `RSX_FIFO_RUN=1` the packets of a page run in one loop, and a packet that writes
   what the registers hold is dropped. The write counters and dirty flags do not move then,
   so the readers of the state skip their compares too. Writes of fragment textures are
-  never dropped: a bind sets flags in the backend, and it looks at the texels again.
+  never dropped: a bind sets flags in the backend, and it looks at the texels again. The
+  register file empties at a flip, at a change of the IO map and when the title registers a
+  display buffer, because a surface packet can then mean another target.
 - Each switch (`RSX_DECODE_TABLE`, `RSX_FIFO_BLOCK`, `RSX_FIFO_RUN`) prints one `[rsxdec]`
   line with its value at the first read. Another value than those in
   [OPERATIONS.md](OPERATIONS.md) ends the program.
@@ -6900,8 +6903,12 @@ Share of dropped packets, from the last `[fiforun]` lines of two races with
 [fiforun] flips=13200 packets=244918400 dropped=69121286 wrong=0
 ```
 
-That is 28.8 %. The build still dropped repeated writes of fragment textures, so the share
-is lower now; it has not been measured again.
+That is 28.8 %. That build still dropped repeated writes of fragment textures. A build of the
+fork without this (1 Jan, same PC, run `20270101T031028.197079Z`) has 25.4 %:
+
+```text
+[fiforun] flips=11400 packets=218190467 dropped=55396353 wrong=0
+```
 
 The native shadow pass of #535 is not part of this, so its compare producer is left out.
 

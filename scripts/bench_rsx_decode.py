@@ -72,35 +72,54 @@ DRAIN = re.compile(r'drain_word_ns=([0-9.]+) drain_word_ms=([0-9.]+)'
                    r'(?: drain_block_ns=([0-9.]+) drain_block_ms=([0-9.]+) block_calls=([0-9]+) block_none=([0-9]+))?')
 
 
-def source_of(revision):
+def file_of(revision, name):
+    """A file of libs/video at a revision, or of the worktree. None when it is not there."""
+    path = SOURCE.parent / name
     if revision is None:
-        return SOURCE.read_bytes()
-    name = SOURCE.relative_to(ROOT).as_posix()
-    return subprocess.run(['git', 'show', revision + ':' + name], cwd=ROOT, check=True,
-                          capture_output=True).stdout
+        return path.read_bytes() if path.is_file() else None
+    shown = subprocess.run(['git', 'show', revision + ':' + path.relative_to(ROOT).as_posix()], cwd=ROOT, capture_output=True)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def sources_of(revision):
+    """rsx_commands.c and what it includes from its own folder, all of one revision."""
+    files, open_names = {}, [SOURCE.name]
+    while open_names:
+        name = open_names.pop()
+        text = file_of(revision, name)
+        if name in files or text is None:
+            continue   # a header of another folder
+        files[name] = text
+        open_names += [found.decode() for found in re.findall(rb'^[ \t]*#[ \t]*include[ \t]+"([^"/]+)"', text, re.M)]
+    assert SOURCE.name in files, f'{revision}: no {SOURCE.name}'
+    return files
 
 
 def without_stats(text):
-    """The source without the histogram test of each word."""
+    """The source without the histogram test of each word. A revision before that test stays as it is."""
     lines = text.replace(b'\r\n', b'\n').splitlines(keepends=True)
     forms = [form.encode() for form in STATS]
     hits = [i for i, line in enumerate(lines) if line.strip() in forms]
+    if not hits and b'rsx_method_stats' not in text:
+        return text
     assert len(hits) == 1, 'the histogram test of each word: %d lines' % len(hits)
     lines[hits[0]] = b'    ' + REMOVED.encode() + b'\n'
     return b''.join(lines)
 
 
-def build(env, out, name, text):
+def build(env, out, name, files):
     folder = out / name
     folder.mkdir()
-    (folder / 'rsx_commands.c').write_bytes(text)
+    for file, data in files.items():
+        (folder / file).write_bytes(data)
+    text = files[SOURCE.name]
     # A decoder without rsx_process_block (a revision before issue 333) has no block path.
     defines = [] if b'rsx_process_block' in text else ['/DBENCH_NO_BLOCK']
     objects = []
     for label, source in (('commands', folder / 'rsx_commands.c'), ('bench', FIXTURE)):
         obj = folder / (label + '.obj')
         command = ([env['MV_CLANG'], '/nologo', *FLAGS, *(defines if label == 'bench' else []),
-                    *['-I' + str(path) for path in INCLUDES],
+                    *['-I' + str(path) for path in (folder, *INCLUDES)],
                     '/c', str(source), '/Fo' + str(obj)])
         result = subprocess.run(command, capture_output=True, text=True, errors='replace')
         # The MSVC tools print their errors on stdout.
@@ -146,13 +165,13 @@ def main():
     out = (args.output or ROOT / 'temp/checks' / ('bench-rsx-decode-' + stamp)).resolve()
     out.mkdir(parents=True, exist_ok=False)
 
-    sources = {'A': source_of(args.against) if args.against else None, 'B': SOURCE.read_bytes()}
+    sources = {'A': sources_of(args.against) if args.against else None, 'B': sources_of(None)}
     exes = {}
-    for side, text in sources.items():
-        if text is None:
+    for side, files in sources.items():
+        if files is None:
             continue
-        exes[side] = build(env, out, side, text)
-        exes[side + '-nostats'] = build(env, out, side + '-nostats', without_stats(text))
+        exes[side] = build(env, out, side, files)
+        exes[side + '-nostats'] = build(env, out, side + '-nostats', {**files, SOURCE.name: without_stats(files[SOURCE.name])})
 
     # (build, run, case) -> the best of the repetitions
     best = {}
@@ -166,7 +185,7 @@ def main():
                         best[key] = got
 
     result = {'game_inputs': False, 'against': args.against, 'reps': args.reps, 'flags': FLAGS, 'cases': CASES,
-              'sources': {side: hashlib.sha256(text).hexdigest() for side, text in sources.items() if text},
+              'sources': {side: {name: hashlib.sha256(data).hexdigest() for name, data in files.items()} for side, files in sources.items() if files},
               'builds': {name: str(exe.relative_to(ROOT)) for name, exe in exes.items()}, 'rows': [], 'failed': []}
     columns = ['A', 'B', 'cut', 'table', 'stats call form', 'stats flag form']
     print('| case | ' + ' | '.join(columns) + ' | sink |')

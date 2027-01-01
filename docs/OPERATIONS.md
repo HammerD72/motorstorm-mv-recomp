@@ -2159,8 +2159,8 @@ and without the block decode.
 with one address translation. A register file holds the last word of each register whose
 handler only stores it, and a packet that writes the same words again is dropped. Draws,
 begin/end, clears, semaphores, reports, fragment textures, the cursor of the vertex program
-and inline vertex data are never dropped. The file empties at a flip and at a change of the
-IO map, before the next page. `GCM_FIFO_COUNT`, `GCM_FIFO_SNAP` and the switches that print
+and inline vertex data are never dropped. The file empties at a flip, at a change of the
+IO map and at a registration of a display buffer. `GCM_FIFO_COUNT`, `GCM_FIFO_SNAP` and the switches that print
 each word turn the run off; a `[fiforun] off` line names the switch.
 `RSX_FIFO_RUN=2` runs each packet that 1 drops and compares the state:
 `[fiforun] flips=<n> packets=<n> dropped=<n> wrong=<n>`, every 600 flips.

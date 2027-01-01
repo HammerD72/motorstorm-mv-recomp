@@ -130,7 +130,7 @@ int main(int argc, char** argv)
     backend.bind_texture = stub_bind;
     rsx_set_backend(&backend);
 
-    g_words = (word*)malloc(2000000u * sizeof(word));
+    g_words = (word*)malloc(8u * (WORDS_PER_FRAME + 64u) * sizeof(word));   /* eight frames, or 2,000,000 words of "one" */
     if (!g_words) return 3;
     u32 frames = 8;
     if (!strcmp(argv[1], "mix")) {
