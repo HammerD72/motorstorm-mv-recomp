@@ -67,6 +67,13 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
         ('bce19a93f0e46852817649c3188018a8e0d904ee9ff0a1d6e5abe7ae2f2561e1', 'func_00390800', 'race_made'),
         ('5b3e9e135f041a5e772dd1a739017d65880470b53a65fad2192fdb5ee9195b22', 'func_0038E9E4', 'race_gone'),
     ))
+# MOTION BLUR and SCREEN SHAKE in SETTINGS (MS_MOTION_BLUR, MS_SCREEN_SHAKE, src/motorstorm/camera_motion.cpp).
+CAMERA_MOTION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('90de11a66fd2ba372e3ed0835c25d84522f1381e0c6f47111d2bb50196bb7502', 'func_00794744', 'blur_view'),
+        ('a0d3734d68e14f3119f60dd0fc19c7cc7ae3dec345cd542e8f5f535d9fd2afe4', 'func_0073FA5C', 'blur_object'),
+        ('48f0396d2c78c14213d6f5e67ff46293d1790bfa78afc0931ae5e6c7731b2413', 'func_001DDE3C', 'camera_shaken'),
+    ))
 # WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
 WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
@@ -681,6 +688,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         + (PROGRAM_READ,)
         + (*WRECKREATION, GHOST_TURN)
         + PC_OPTIONS
+        + CAMERA_MOTION
         + PICTURE_SHAPE
         + (GRAPHICS_MEMORY,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
@@ -891,7 +899,7 @@ def main():
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *PICTURE_SHAPE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, *PICTURE_SHAPE))
         if not args.frame_time:
             selected.append(GHOST_TURN)
     if args.frame_time:

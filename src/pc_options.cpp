@@ -1,6 +1,7 @@
 #include "pc_options.h"
 
 #include "choice_file.h"
+#include "motorstorm/camera_motion.h"
 #include "motorstorm/hud_place.h"
 
 #include <cstdio>
@@ -95,6 +96,10 @@ const Option kOptions[] = {
      [](const char* value) { return rsx_d3d12_set_aspect(value) == 0; }},
     {kPicture, "HUD", "hud", "MS_HUD_PLACE", kPlaceNames, kPlaceValues, 2, 0,
      [](const char* value) { hud_place::choose(value); return true; }},
+    {kPicture, "MOTION BLUR", "motion_blur", "MS_MOTION_BLUR", kSwitchNames, kSwitchValues, 2, 1,
+     [](const char* value) { camera_motion::blur.choose(value); return true; }},
+    {kPicture, "SCREEN SHAKE", "screen_shake", "MS_SCREEN_SHAKE", kSwitchNames, kSwitchValues, 2, 1,
+     [](const char* value) { camera_motion::shake.choose(value); return true; }},
     // 25 %: next to the 24 % that Windows recommends for the left stick, and that both sticks had before.
     {kControls, "LEFT STICK DEADZONE", "deadzone_left", "PAD_DEADZONE_LEFT", kPartNames, kPartValues, 21, 5,
      [](const char* value) { cellPad_set_stick_deadzone(0, std::atoi(value)); return true; }},
