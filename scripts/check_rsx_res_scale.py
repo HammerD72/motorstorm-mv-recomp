@@ -180,10 +180,10 @@ FRAME_MUTANTS = {
     'one pipeline for both window positions': ('rsx_d3d12_backend.c', 'if (wpos) alpha_key |= rsx_res_scale_quarters(wpos_scale) << 8;', ''),
     'depth without the scale': ('rsx_d3d12_backend.c', 'const rsx_res_scale scale = dr_scale(dr);\n        if', 'const rsx_res_scale scale = rsx_res_scale_one();\n        if'),
     'a depth buffer that keeps its old size': ('rsx_d3d12_depth.h', '        surface->width = surface->height = 0;', '        ;'),
-    'shadow map without the scale': ('rsx_d3d12_backend.c', 'return s_d3d.shadow_scale;', 'return rsx_res_scale_one();'),
+    'shadow map without the scale': ('rsx_d3d12_backend.c', 'if (dr->scale_group == SCALE_SHADOW) return s_d3d.shadow_scale;', ''),
     'a shadow map wherever colour and depth have one address': ('rsx_res_scale.h', 'return colour == depth && w == h && w >= 512u && (format & 31u) == 8u;', 'return colour == depth;'),
     'the address decides before the size': ('rsx_d3d12_backend.c', 'if (!dr->rt_off || (rsx_res_scale_on(s_d3d.res_scale) &&', 'if (!dr->rt_off || (dr->rt_off != dr->zeta_off && rsx_res_scale_on(s_d3d.res_scale) &&'),
-    'another program for each scale of the shadow map': ('rsx_d3d12_backend.c', 'if (!rsx_res_scale_on(scale) || dr_shadow_map(dr)) {', 'if (!rsx_res_scale_on(scale)) {'),
+    'another program for each scale of the shadow map': ('rsx_d3d12_backend.c', 'if (!rsx_res_scale_on(scale) || dr->scale_group == SCALE_SHADOW) {', 'if (!rsx_res_scale_on(scale)) {'),
     'packed depth from the wrong pixel': ('rsx_d3d12_native_depth.inc', 'uint2 at=(p.xy*2+1)*scale.x/(scale.y*2);', 'uint2 at=p.xy;'),
     'first fill without the scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, scale))',
                                      'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, rsx_res_scale_one()))'),
@@ -191,7 +191,12 @@ FRAME_MUTANTS = {
     'read-back of the first pixels': ('rsx_cpu_surface.inc', 'rsx_res_scale_pick_rows(one,row,mapped,pitch,width,r->h,bpp,scale)',
                                       'rsx_res_scale_pick_rows(one,row,mapped,pitch,width,r->h,bpp,rsx_res_scale_one())'),
     'a new scale without new display buffers': ('rsx_d3d12_backend.c', '        display_resize();\n', ''),
-    'every target in the scale of the picture': ('rsx_d3d12_backend.c', '    return rsx_res_scale_one();\n}\n', '    return s_d3d.res_scale;\n}\n'),
+    'every target in the scale of the picture': ('rsx_d3d12_backend.c', '    if (dr->scale_group == SCALE_PICTURE) return', '    if (1) return'),
+    'the draws of a colour target not together': ('rsx_d3d12_backend.c', 'of[n++] = scale_surface(&count, dr->rt_off, dr->rt_off ? dr->rt_w', 'of[n++] = scale_surface(&count, dr->rt_off ? dr->rt_off + d + 1u : 0u, dr->rt_off ? dr->rt_w'),
+    'the draws of a depth buffer not together': ('rsx_d3d12_backend.c', 'if (depth) of[n++] =', 'if (0) of[n++] ='),
+    'the last kind decides': ('rsx_d3d12_backend.c', 'if (s_scale_surface[other].kind > kind) kind = s_scale_surface[other].kind;', ''),
+    'a change that the start refuses': ('rsx_d3d12_backend.c', ' && rsx_res_scale_on(scale) && !res_scale_allowed()) return -1;', ' && 0) return -1;'),
+    'no way back to the size of the title': ('rsx_d3d12_backend.c', ' >= 0 && rsx_res_scale_on(scale) && !res_scale_allowed()', ' >= 0 && !res_scale_allowed()'),
 }
 
 

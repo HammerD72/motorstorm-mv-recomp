@@ -6870,8 +6870,8 @@ values at the start, as before.
   and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
   limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
   and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
-- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
-  next Present. Only a new swap chain can allow tearing, so the host calls
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` leaves a request
+  that the frame clock takes at the next Present, so one thread writes the value. Only a new swap chain can allow tearing, so the host calls
   `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
   these calls gets the same swap chain as before.
 
@@ -6890,6 +6890,15 @@ give the size of the host resource.
   display buffer and for a target of the picture (`rsx_res_scale_picture`: both
   sides are sides of the display or twice that, and the target is no square),
   `RSX_SHADOW_SCALE` for a shadow map (`rsx_res_scale_shadow`), else 1.
+- One surface has one scale in a batch. By size and depth buffer alone, one
+  colour target could be a shadow map for one draw and not for the next, and one
+  depth buffer could serve a target of the picture and a small one. The second
+  scale would then replace the resource that the first draws are recorded for.
+  So `scale_groups` joins the draws of a batch that share a colour target or a
+  depth buffer, also by way of a third draw, before any resource is made. The
+  group has the scale of the picture if one of its draws has it, else the scale
+  of the shadow map, else 1. A target of another size or format is another
+  resource at each scale and joins nothing.
 - One address for the colour target and the depth buffer does not make a shadow
   map. In a race of MotorStorm the depth passes before and after the main scene
   have it too (0x01480000, the depth buffer of the scene), and so have the
@@ -6897,6 +6906,9 @@ give the size of the host resource.
   the mud (B8, up to 4096 x 4096), which use no depth buffer. The size of the
   picture decides first, and a shadow map is also a square of at least 512
   pixels with four bytes a pixel: 0x02B90000, 1024 x 1024.
+- The polygon offset of a draw into a shadow map: its factor counts the change of
+  depth from pixel to pixel, which is smaller in a larger map, so
+  `dr_shadow_offset_key` multiplies it with the scale. The units stay.
 - A colour target and its depth buffer always have the same scale. A depth
   buffer that is used with another scale is made again, in the size asked for,
   and logged: `[D3D12DEPTH] ... scale 1/1 becomes 2/1`. That happens after a
@@ -6920,7 +6932,8 @@ give the size of the host resource.
   it waits for the GPU and resizes the display buffers; each other target is
   made again at its next use and keeps its picture by way of guest memory.
 - Not for a title that shows its picture with `GCM_COMPOSITE_RT` or
-  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line. Lines
+  `GCM_GUEST_FB`: the scale of the picture is then off, with a log line, and
+  `rsx_d3d12_set_res_scale` returns -1 for every other one. Lines
   and points stay one host pixel wide.
 
 `scripts/check_rsx_res_scale.py` draws authored frames with the complete backend
@@ -6940,6 +6953,10 @@ target of the size of the display (also on its side) reads a smoothed copy of it
   views of a draw are resolved; `D3D12DrawRecord.aa_mask` names the units.
   `srv_draw_tex_equal` keeps the tables of such a draw apart from those of a draw
   to another target with the same textures.
+- The host can change the switch on any thread. `post_aa_batch_begin` takes it once
+  for a batch (`s_post_aa_batch`), and every decision of the batch uses that value.
+- A draw with a second colour output reads no smoothed copy: one of the targets
+  that it reads may be that output, and an output stays a render target.
 - `post_aa_take` runs the compute pass just before the draw, when the
   `gpu_generation` of the target moved since the last pass: one pass for each
   state of the picture. It puts the pipeline of the draw back.

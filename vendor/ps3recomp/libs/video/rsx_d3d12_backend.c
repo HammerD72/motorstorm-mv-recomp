@@ -256,6 +256,7 @@ typedef struct {
     u8    clear_s;
     u32 cpu_address[4],cpu_pitch[4];
     u32 sampler_id;     /* equal ids other than 0: equal sampler[] bytes (guest_sampler_record) */
+    u32 scale_group;    /* RSX_RES_SCALE: whose scale its targets have (scale_groups, in render_frame) */
 } D3D12DrawRecord;
 
 /* Offscreen render target (render-to-texture). Persistent across frames --
@@ -585,18 +586,92 @@ typedef struct {
 } D3D12State;
 
 static D3D12State s_d3d;
-static int dr_shadow_map(const D3D12DrawRecord* dr)
-{ return rsx_res_scale_shadow(dr->rt_w, dr->rt_h, dr->rt_fmt, dr->rt_off, dr->zeta_off); }
-/* The scale of the targets of a draw or a clear. */
-static rsx_res_scale dr_scale(const D3D12DrawRecord* dr)
+/* What the targets of a draw or a clear are, by themselves. */
+enum { SCALE_TITLE, SCALE_SHADOW, SCALE_PICTURE };
+static u32 dr_target_kind(const D3D12DrawRecord* dr)
 {
     if (!dr->rt_off || (rsx_res_scale_on(s_d3d.res_scale) &&
         rsx_res_scale_picture(dr->rt_w ? dr->rt_w : s_d3d.width, dr->rt_h ? dr->rt_h : s_d3d.height,
                               s_d3d.width, s_d3d.height)))
-        return s_d3d.res_scale;
-    if (dr_shadow_map(dr)) return s_d3d.shadow_scale;
+        return SCALE_PICTURE;
+    if (rsx_res_scale_shadow(dr->rt_w, dr->rt_h, dr->rt_fmt, dr->rt_off, dr->zeta_off)) return SCALE_SHADOW;
+    return SCALE_TITLE;
+}
+static int dr_needs_depth(const D3D12DrawRecord* dr)
+{ return rsx_d3d12_depth_required(dr->is_clear, dr->clear_flags, (uint32_t)dr->ds_key); }
+
+/* One surface has one scale in a batch: a second one would take the resource
+ * away that the draws before it are recorded for. So the draws that share a
+ * colour target or a depth buffer form a group, also by way of a third draw,
+ * and the group has the scale of its picture, or of its shadow map. A target of
+ * another size or format is another resource at each scale. */
+#define SCALE_SURFACES 512
+static struct { u32 off, w, h, fmt, parent, kind; } s_scale_surface[SCALE_SURFACES];
+static u32 scale_root(u32 i)
+{
+    while (s_scale_surface[i].parent != i) i = s_scale_surface[i].parent = s_scale_surface[s_scale_surface[i].parent].parent;
+    return i;
+}
+static u32 scale_surface(u32* count, u32 off, u32 w, u32 h, u32 fmt)
+{
+    u32 i = 0;
+    while (i < *count && (s_scale_surface[i].off != off || s_scale_surface[i].w != w ||
+                          s_scale_surface[i].h != h || s_scale_surface[i].fmt != fmt)) i++;
+    if (i == SCALE_SURFACES) {
+        fprintf(stderr, "[RESSCALE] more than %u surfaces in a batch\n", SCALE_SURFACES);
+        abort();
+    }
+    if (i == *count) {
+        s_scale_surface[i].off = off; s_scale_surface[i].w = w; s_scale_surface[i].h = h; s_scale_surface[i].fmt = fmt;
+        s_scale_surface[i].parent = i; s_scale_surface[i].kind = SCALE_TITLE;
+        (*count)++;
+    }
+    return i;
+}
+static void scale_groups(void)
+{
+    u32 count = 0;   /* and scale_group holds a surface of the draw until the groups are complete */
+    const D3D12DrawRecord* last = NULL;
+    if (!rsx_res_scale_on(s_d3d.res_scale) && !rsx_res_scale_on(s_d3d.shadow_scale)) return;   /* dr_scale is one */
+    for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
+        D3D12DrawRecord* dr = &s_d3d.draws[d];
+        if (!dr->is_vp) continue;
+        const int depth = dr_needs_depth(dr);
+        if (last && last->rt_off == dr->rt_off && !memcmp(last->rt_mrt, dr->rt_mrt, sizeof dr->rt_mrt) &&
+            last->rt_w == dr->rt_w && last->rt_h == dr->rt_h && last->rt_fmt == dr->rt_fmt &&
+            last->zeta_off == dr->zeta_off && dr_needs_depth(last) == depth) {
+            dr->scale_group = last->scale_group;
+            continue;
+        }
+        last = dr;
+        u32 of[5], n = 0;
+        of[n++] = scale_surface(&count, dr->rt_off, dr->rt_off ? dr->rt_w : 0, dr->rt_off ? dr->rt_h : 0, dr->rt_off ? dr->rt_fmt : 0);
+        for (int m = 0; m < 3; m++)
+            if (dr->rt_mrt[m]) of[n++] = scale_surface(&count, dr->rt_mrt[m], dr->rt_w, dr->rt_h, dr->rt_fmt);
+        if (depth) of[n++] = scale_surface(&count, dr->zeta_off, 0, 0, ~0u);   /* no colour format */
+        const u32 root = scale_root(of[0]);
+        u32 kind = dr_target_kind(dr);
+        for (u32 i = 0; i < n; i++) {
+            const u32 other = scale_root(of[i]);
+            if (s_scale_surface[other].kind > kind) kind = s_scale_surface[other].kind;
+            s_scale_surface[other].parent = root;
+        }
+        s_scale_surface[root].kind = kind;
+        dr->scale_group = of[0];
+    }
+    for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++)
+        if (s_d3d.draws[d].is_vp) s_d3d.draws[d].scale_group = s_scale_surface[scale_root(s_d3d.draws[d].scale_group)].kind;
+}
+/* The scale of the targets of a draw or a clear, after scale_groups. */
+static rsx_res_scale dr_scale(const D3D12DrawRecord* dr)
+{
+    if (!rsx_res_scale_on(s_d3d.res_scale) && !rsx_res_scale_on(s_d3d.shadow_scale)) return rsx_res_scale_one();
+    if (dr->scale_group == SCALE_PICTURE) return s_d3d.res_scale;
+    if (dr->scale_group == SCALE_SHADOW) return s_d3d.shadow_scale;
     return rsx_res_scale_one();
 }
+/* These two copy pixels of the title straight into the display buffer. */
+static int res_scale_allowed(void) { return !getenv("GCM_COMPOSITE_RT") && !getenv("GCM_GUEST_FB"); }
 static int texture_retention_on(void);
 static u64 texture_retention_budget(void);
 static u64 texture_pinned_bytes(void);
@@ -1252,11 +1327,19 @@ static HWND create_window(u32 width, u32 height, const char* title)
 
 /* The host can change vsync while the title runs. It says so before the
  * backend starts, because only a new swap chain can allow tearing; the flag
- * changes nothing while vsync is on. rsx_d3d12_set_vsync takes effect at the
- * next Present. */
+ * changes nothing while vsync is on. rsx_d3d12_set_vsync runs on a thread of
+ * the title and leaves a request, which the frame clock takes at the next
+ * Present: only that thread writes s_d3d.vsync. */
 static int s_vsync_can_change;
 void rsx_d3d12_allow_vsync_change(void) { s_vsync_can_change = 1; }
-void rsx_d3d12_set_vsync(int on) { s_d3d.vsync = on != 0; }
+static volatile LONG s_vsync_request = -1;
+void rsx_d3d12_set_vsync(int on) { InterlockedExchange(&s_vsync_request, on != 0); }
+static int rsx_vsync_now(void)
+{
+    const LONG request = InterlockedExchange(&s_vsync_request, -1);
+    if (request >= 0) s_d3d.vsync = (int)request;
+    return s_d3d.vsync;
+}
 
 /* RSX_HEADLESS: offscreen rendering without a Win32 window or DXGI swap chain.
  * Unset, empty, or "0" keeps the windowed default; exact "1" selects headless
@@ -3571,6 +3654,21 @@ static void rsx_polygon_depth_bias(u64 key, D3D12_RASTERIZER_DESC* rd)
     rd->DepthBiasClamp = 0.0f;
 }
 
+/* The offset of a draw into a shadow map of another size (RSX_SHADOW_SCALE). The
+ * factor counts the change of depth from one pixel of the map to the next, and
+ * that is smaller in a larger map. The program that reads the map keeps its
+ * distances, which are fractions of the map, so the offset has to stay too. */
+static u64 dr_shadow_offset_key(const D3D12DrawRecord* dr, u64 key)
+{
+    if (!key || !rsx_res_scale_on(s_d3d.shadow_scale) || dr->scale_group != SCALE_SHADOW) return key;
+    u32 bits = (u32)(key >> 32);
+    float factor;
+    memcpy(&factor, &bits, sizeof factor);
+    factor *= rsx_res_scale_factor(s_d3d.shadow_scale);
+    memcpy(&bits, &factor, sizeof bits);
+    return ((u64)bits << 32) | (u32)key;
+}
+
 static u32 rsx_blend_key(const rsx_state* st, int enable)
 {
     { static int _bd = -1; if (_bd < 0) _bd = getenv("BLENDDBG") ? 1 : 0;
@@ -4044,6 +4142,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     s_pso_sampler_mask = 0;
     s_pso_last_pso = NULL;
     s_pso_resolved = 0;
+    bias_key = dr_shadow_offset_key(dr, bias_key);
     u32 alias_mask = 0, alias_remap[16] = {0};
     for (unsigned u = 0; u < sizeof dr->tex / sizeof dr->tex[0]; ++u) {
         int rt = dr->tex_rt[u];
@@ -6924,9 +7023,14 @@ static void srv_draw_memo_begin_batch(void)
 }
 
 /* RSX_POST_AA: a draw to the display reads smoothed copies, another draw with
- * the same textures reads the targets, so the two have different tables. */
-static int post_aa_on(void);
-static int srv_draw_smooths(const D3D12DrawRecord* dr) { return !dr->rt_off && post_aa_on(); }
+ * the same textures reads the targets, so the two have different tables. A draw
+ * with a second colour output may read that one, so it smooths nothing. The
+ * host can change the switch at any moment: a batch takes it once. */
+static int s_post_aa_batch;
+static int srv_draw_smooths(const D3D12DrawRecord* dr)
+{
+    return s_post_aa_batch && !dr->rt_off && !dr->rt_mrt[0] && !dr->rt_mrt[1] && !dr->rt_mrt[2];
+}
 
 static int srv_draw_tex_equal(const D3D12DrawRecord* a, const D3D12DrawRecord* b, u32 set_mask)
 {
@@ -7842,7 +7946,13 @@ static int scale_request(volatile LONG* next, const char* text)
     InterlockedExchange(next, (LONG)rsx_res_scale_quarters(scale));
     return 0;
 }
-int rsx_d3d12_set_res_scale(const char* text) { return scale_request(&s_res_scale_next, text); }
+/* -1: no scale, or one that the start would refuse too. */
+int rsx_d3d12_set_res_scale(const char* text)
+{
+    rsx_res_scale scale;
+    if (rsx_res_scale_parse(text, &scale) >= 0 && rsx_res_scale_on(scale) && !res_scale_allowed()) return -1;
+    return scale_request(&s_res_scale_next, text);
+}
 int rsx_d3d12_set_shadow_scale(const char* text) { return scale_request(&s_shadow_scale_next, text); }
 
 static void display_resize(void)
@@ -7950,6 +8060,7 @@ static void render_frame(void)
     if (phase_on()) s_phase.drain = perf_now() - ph0;
     phase_gpu_collect();
 
+    scale_groups();
     int atlas_sampled = 0;   /* a record of this batch samples the legacy atlas */
     /* Resolve depth resources before recording. No color-target change
      * discards an existing guest depth surface. Only records that test or
@@ -7965,7 +8076,7 @@ static void render_frame(void)
         D3D12DrawRecord* dr = &s_d3d.draws[d];
         atlas_sampled |= rsx_atlas_sampled(dr->is_vp, dr->is_clear, dr->textured);
         if (!dr->is_vp) continue;
-        if (!rsx_d3d12_depth_required(dr->is_clear, dr->clear_flags, (uint32_t)dr->ds_key)) {
+        if (!dr_needs_depth(dr)) {
             dr->depth_slot = 0;
             continue;
         }
@@ -7977,7 +8088,7 @@ static void render_frame(void)
          * (rsx_depth_sample.h), and another one would be compiled at the first
          * draw. */
         const rsx_res_scale scale = dr_scale(dr);
-        if (!rsx_res_scale_on(scale) || dr_shadow_map(dr)) {
+        if (!rsx_res_scale_on(scale) || dr->scale_group == SCALE_SHADOW) {
             if (w < 2048) w = 2048;
             if (h < 2048) h = 2048;
         }
@@ -9903,7 +10014,7 @@ skip_dump_consider: ;
             UINT sync_interval = 1;
             UINT present_flags = 0;
             HRESULT present_hr = rsx_present_params(
-                s_d3d.swap_chain, s_d3d.vsync, s_d3d.swap_chain_flags,
+                s_d3d.swap_chain, rsx_vsync_now(), s_d3d.swap_chain_flags,
                 &sync_interval, &present_flags);
             if (SUCCEEDED(present_hr)) {
                 present_hr = s_d3d.swap_chain->lpVtbl->Present(
@@ -12543,8 +12654,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
         fprintf(stderr, "[D3D12] ERROR: RSX_RES_SCALE and RSX_SHADOW_SCALE take a multiple of 0.25 from 0.5 to 4\n");
         return -1;
     }
-    /* These two copy pixels of the title straight into the display buffer. */
-    if (rsx_res_scale_on(s_d3d.res_scale) && (getenv("GCM_COMPOSITE_RT") || getenv("GCM_GUEST_FB"))) {
+    if (rsx_res_scale_on(s_d3d.res_scale) && !res_scale_allowed()) {
         fprintf(stderr, "[D3D12] RSX_RES_SCALE is off with GCM_COMPOSITE_RT or GCM_GUEST_FB\n");
         s_d3d.res_scale = rsx_res_scale_one();
     }

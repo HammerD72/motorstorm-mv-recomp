@@ -451,7 +451,7 @@ back button brings the menu back. A change acts on the running game at once.
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
-`--vsync 0` or `--fps-limit 60` does not depend on the choices of the player;
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
 a change in the menu still acts in that run. The value of the launcher is never
 written to the file, so the next normal start has the choices of the player again.
 
@@ -460,7 +460,8 @@ written to the file, so the next normal start has the choices of the player agai
 `evo::HorizontalSlideMenu`, for everything on the screen. The state machine of
 the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
 one is one line of the table. Both belong to the menu boot group, so
-`--no-menu-boot` builds do not have the menu. Check: `scripts/check_pc_options.py`.
+`--no-menu-boot` builds do not have the menu, and the launcher refuses the option
+for them. Check: `scripts/check_pc_options.py`.
 
 ### Internal resolution and shadow maps
 
@@ -479,6 +480,10 @@ maps of the vehicles keep their size. When the game reads a scaled target on
 the CPU, it gets one pixel out of each block. The window shows the display
 buffer fitted to its size, so a larger picture needs a larger window to show all
 of its pixels; in a small window it still smooths edges.
+
+`GCM_COMPOSITE_RT` and `GCM_GUEST_FB` copy pixels of the game to the display, so
+RESOLUTION stays at 720 with them: PC OPTIONS neither shows nor keeps a choice
+that the run cannot have.
 
 Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
 drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
