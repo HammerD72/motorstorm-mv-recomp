@@ -445,7 +445,8 @@ static void publications(void) {
         require(publish_scene(seed, 0, &plain) == 1, "batch with a nearly full list accepted");
         memcpy(original, ls, sizeof(ls));
         const unsigned long long scopes_before = vis_scope_batches;
-        require(publish_scene(seed, 1, &fast) == form_since(scopes_before), "batch with a nearly full list accepted inside the float scope");
+        const int form = publish_scene(seed, 1, &fast);   /* before form_since, which reads its counter */
+        require(form == form_since(scopes_before), "batch with a nearly full list accepted inside the float scope");
         require(fast.calls == plain.calls && fast.flush.local_address == plain.flush.local_address &&
                 fast.flush.high_address == plain.flush.high_address &&
                 fast.flush.low_address == plain.flush.low_address && fast.flush.tag == plain.flush.tag &&

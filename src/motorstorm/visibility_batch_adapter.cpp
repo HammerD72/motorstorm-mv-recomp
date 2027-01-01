@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 extern "C" {
@@ -41,7 +42,10 @@ Mode batch_mode() {
 
 struct State {
     const Mode mode = batch_mode();
-    std::atomic<unsigned long long> completed{0}, fallbacks{0}, compared{0}, fast{0};
+    std::atomic<unsigned long long> fallbacks{0}, compared{0};
+    // Under the lock: several lanes run batches, and completed - fast is the number of plain ones.
+    std::mutex lock;
+    unsigned long long completed = 0, fast = 0;
 };
 State& batch_state() { static State value; return value; }
 
@@ -370,7 +374,10 @@ struct Register {
 extern "C" void motorstorm_visibility_batch_counts(unsigned long long* completed,
                                                     unsigned long long* compared,
                                                     unsigned long long* fallbacks) {
-    *completed = batch_state().completed.load();
+    {
+        const std::lock_guard<std::mutex> held(batch_state().lock);
+        *completed = batch_state().completed;
+    }
     *compared = batch_state().compared.load();
     *fallbacks = batch_state().fallbacks.load();
 }
@@ -391,9 +398,14 @@ extern "C" void motorstorm_visibility_batch(spu_context* ctx) {
         return;
     }
     // One native execution for one call of the original code.
-    if (execute(ctx, count)) ++config.fast;
-    const auto completed = ++config.completed;
+    const bool took_fast = execute(ctx, count);
+    unsigned long long completed, fast;
+    {
+        const std::lock_guard<std::mutex> held(config.lock);
+        completed = ++config.completed;
+        fast = config.fast += took_fast;
+    }
     if (completed == 1 || completed % 1024 == 0)
         std::fprintf(stderr, "[native-visibility-batch] completed=%llu compared=%llu fallbacks=%llu fast=%llu\n",
-                     completed, config.compared.load(), config.fallbacks.load(), config.fast.load());
+                     completed, config.compared.load(), config.fallbacks.load(), fast);
 }
