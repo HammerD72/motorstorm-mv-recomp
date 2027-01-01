@@ -3,15 +3,12 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
-#ifndef _WIN32
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 using namespace wreckreation;
 
@@ -192,24 +189,27 @@ int file(const char* path) {
     CHECK(same(choice(), 6, "3Dsky_sidewinder_afternoon", 4, 0x60, 9, 9, false));
     return 0;
 }
-// Something stands in the way of the new file: the old one stays as it is, and the next choice is saved again.
+// The new file is written, but it cannot take the place of the old one: nothing is left over, and the next choice is saved again.
 int blocked(const char* path) {
-    const std::string old = content(path);
+    const std::string old = content(path), fresh = path + std::string(".new");
     CHECK(old == "laps=2\n" && choice().laps == 2);
 #ifdef _WIN32
     std::FILE* const reader = std::fopen(path, "rb");         // Windows replaces no file that is open like this
     CHECK(reader != nullptr);
 #else
-    const std::string folder = path + std::string(".new");    // no file can be written over a folder
-    CHECK(!mkdir(folder.c_str(), 0700));
+    const std::string aside = path + std::string(".old");
+    std::filesystem::rename(path, aside);
+    std::filesystem::create_directory(path);                  // elsewhere no file takes the place of a folder
 #endif
-    CHECK(change(kLaps, 1, false) && choice().laps == 3 && content(path) == old);
+    CHECK(change(kLaps, 1, false) && choice().laps == 3);
+    CHECK(!std::filesystem::exists(fresh));
 #ifdef _WIN32
     std::fclose(reader);
-    CHECK(content((path + std::string(".new")).c_str()).empty());   // nothing is left over
 #else
-    CHECK(rmdir(folder.c_str()) != 0);                        // the failed write cleared the place
+    CHECK(std::filesystem::remove(path));                     // the folder is still there
+    std::filesystem::rename(aside, path);
 #endif
+    CHECK(content(path) == old);
     CHECK(change(kLaps, 1, false) && content(path).find("\nlaps=4\n") != std::string::npos);
     return 0;
 }
