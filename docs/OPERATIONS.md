@@ -459,6 +459,16 @@ the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
 one is one line of the table. Both belong to the menu boot group, so
 `--no-menu-boot` builds do not have the menu. Check: `scripts/check_pc_options.py`.
 
+### Start without the launcher
+
+A shortcut can start the program without `scripts/run.py`, for example as a non-Steam game
+on a Steam Deck. The program then sets the switches of the runtime whose default is wrong
+for this title (`title_defaults` in `src/main.cpp`). Today that is one: `SCREEN_AS_TEX=0`.
+With the default of the renderer, `1`, each texture of the size of the display is replaced
+by a copy of the last picture. The game plays its intro and the background of its menus as
+such textures, so they showed the copy with wrong colours instead of the video. A value
+that is set stays. Check: `scripts/check_title_defaults.py`.
+
 ### The AI drives your vehicle (test runs)
 
 `python scripts/run.py --ai-drive 1` (`MS_AI_DRIVE=1`) lets the AI of the game
@@ -478,6 +488,77 @@ wall gives a much lower load than one that drives in the pack.
 - Runs differ more than runs with a standing vehicle, because each race
   develops in its own way. Compare several runs of each arm.
 - The build needs the native frame time, which is on by default.
+
+### Start on a chosen ticket (test runs)
+
+`python scripts/run.py --replay-ticket N` (`MS_REPLAY_TICKET=N`) lets the ticket page of the
+festival start on ticket N and opens this ticket with all its races for this run. It is off by
+default. Use it for a track that the save does not offer yet: a new save has the tickets 1 to 3 with
+the first race of each, and none of these three is on The Mudpool. N is the number that is printed
+on the ticket, `#01/21` to `#21/21`:
+
+| N | Ticket | Tracks of its races |
+| --- | --- | --- |
+| 1 | In At The Deep End | The Grizzly |
+| 2 | Plain Dirty | Coyote Rage, Rain God Mesa, The Mudpool |
+| 3 | Speed Kills | Coyote Rage, Rockhopper, Coyote Rage, Rain God Mesa |
+| 4 | Deliverance | Rain God Mesa, Dust Devil, Rockhopper, The Tenderizer |
+| 5 | Juggernaut | Coyote Rage, The Tenderizer |
+| 6 | GrindStorm | The Grizzly |
+| 7 | Rolling Thunder | Dust Devil, Rockhopper, The Mudpool, The Tenderizer |
+| 8 | Down 'n' Dirty | The Mudpool, Sidewinder Gulch |
+| 9 | The Blender | Dust Devil, Coyote Rage, Rockhopper |
+| 10 | Colossus | Rain God Mesa, The Tenderizer, Sidewinder Gulch, The Grizzly |
+| 11 | Tenderloin | Dust Devil, The Mudpool, Rain God Mesa |
+| 12 | Four-by-Force | Sidewinder Gulch, Rain God Mesa, The Grizzly, The Mudpool |
+| 13 | Rushin' Roulette | Sidewinder Gulch, Rockhopper, Sidewinder Gulch, Dust Devil |
+| 14 | Deep In The Hole | The Mudpool, Dust Devil, The Tenderizer, The Grizzly |
+| 15 | Rattler | Sidewinder Gulch, The Tenderizer, Coyote Rage, Rockhopper |
+| 16 | Cattle Drive | Sidewinder Gulch, Rockhopper, Dust Devil, The Tenderizer |
+| 17 | Breakback Mountain | Rain God Mesa, Rockhopper |
+| 18 | Stampede | The Grizzly, Sidewinder Gulch, Rain God Mesa, Coyote Rage |
+| 19 | Guided Muscle | The Mudpool, The Grizzly |
+| 20 | Mud 'n' Mayhem | The Mudpool, Coyote Rage, Sidewinder Gulch |
+| 21 | Apocalypse | Dust Devil, The Mudpool, The Tenderizer, The Grizzly |
+
+The open ticket shows its races in this order: upper left, upper right, lower left, lower right.
+CROSS opens the ticket with the first race selected. LEFT and RIGHT change the column, UP and DOWN
+the row. `Mucked Up` on The Mudpool is `--replay-ticket 2`, then CROSS, DOWN, CROSS on the ticket
+page. A ride there without a driver:
+
+```powershell
+python scripts/run.py --replay-ticket 2 --ai-drive 1 --menu-replay PRIVATE_PROFILE.json
+```
+
+- When the page stands on the ticket, the log names it:
+  `[replay-ticket] ticket 7 "Rolling Thunder" chosen, open for this run only`. `launch.json` holds
+  `MS_REPLAY_TICKET`. Neither of them names the race that was started: keep a frame for that.
+- Only the first visit of the page in a process starts there. After it the player or the replay
+  moves as always, and the ticket stays open. With a new save the help card is there again after a
+  race, and it leads to ticket 1.
+- Nothing else opens. The other tickets and the vehicles are as the save has them. A new save has
+  two vehicles of each class, so there is one for each race.
+- The save stays as it is. While the festival runs, the game keeps no race result, also not on
+  another ticket, and writes no save file. A finished race writes
+  `[replay-ticket] the result of this race is not kept`. Settings that are changed after PLAY are not
+  saved either. The save at the start of the game, before PLAY, is there as in each run.
+- In the other modes and in the public demo the option does nothing. The save works there as always.
+
+A `--menu-replay` profile for ticket 1 needs few changes. A save without a finished race shows the
+help card first, as always, and the page then goes from the card to ticket N in place of ticket 1.
+
+- The step on the ticket page: the page shows the art and the points of ticket N. Take a reference
+  frame of this ticket, or set the `roi` to the line `TOTAL POINTS`, which is the same on each
+  ticket. With that line, give the step a `min_delay_s`: it is there before the ticket has stopped,
+  and the page takes no press while the ticket moves.
+- One more step for each move to another race on the open ticket.
+- After the ticket, only a race on The Grizzly asks for the class of the vehicle. All others go
+  to the vehicles of their class at once.
+
+The build needs the menu boot, which is the default. The launcher checks its seven bindings of this
+option. `src/motorstorm/replay_ticket.cpp` says what the game does at each of them.
+`scripts/check_replay_ticket.py` plays each ticket in an authored festival, with a new save and with
+some progress, and compares the tickets and the save file with those before PLAY.
 
 ### Steering of the AI by the time of the race
 
@@ -2472,6 +2553,54 @@ input DMA. It preserves the original next-object DMA, sorting and completion.
 Unsupported geometry retains the interpreter. Set
 `MS_NATIVE_VISIBILITY_OCCLUDERS=0` to retain this stage for a same-executable
 comparison; the inherited selector is recorded with the other native options.
+
+`--native-occluders 1` (`MS_NATIVE_OCCLUDERS`, default `0`) runs two parts of
+each visibility job of a `--native-visibility-batch` build in native code. It is
+for builds that run the lifted jobs. The two leaves above serve the interpreter.
+
+- The occluder stage, `0x4C80` of SPU image 210. The lifted stage gets four
+  tables for each body with DMA commands and computes one value at a time. The
+  native stage reads them from main memory, computes four values at a time and
+  leaves the same bytes in the local store.
+- The test of each chosen occluder behind each other one, `0xF084` to `0xF337`.
+  The job does nothing with its result, so the native form goes past it.
+
+The first entry of the adapter prints one line,
+`[native-occluders] mode=0`, `mode=1` or `mode=shadow`. It prints also with the
+switch off: the line is the proof that the wrapper is bound. At a normal exit
+of the process the adapter prints one line with the totals,
+`[native-occluders] exit completed=N fallbacks=N tests_skipped=N`, then
+` shadow_compared=N` in shadow mode only, then one line
+`[native-occluders] exit fallbacks=N reason=<reason>` for each reason with a
+count. `completed` counts the runs of the native stage. `tests_skipped` counts
+the lifted tests that mode 1 does not run. A ride that the guard of `run.py`
+ends (`--seconds`, a stop marker) terminates the process and prints no exit
+line.
+
+The first native run and each 65536th print
+`[native-occluders] completed=N fallbacks=N`. A run that the native stage does
+not take prints `[native-occluders] ORIGINAL fallback=N reason=<reason>` (the
+first 8 of each reason, then each 4096) and runs lifted. Each reason is one
+line. The adapter refuses with `local-store ownership`, `interrupt state`,
+`run state`, `pending event`, `local-store watch`, `caller`, `stack`,
+`allocator` and `code`. The native stage refuses with `float mode` (no FMA3
+or no held SPU float mode), `body list` (no body, more than 144 bodies, or
+another plane table), `buffer address` (the allocator gives no buffer inside
+the local store), `body counts` (a body without a face, an edge or a corner,
+or with more than 45 corners), `face or edge index` (a face names an edge, or
+an edge a corner, that is not there) and `memory page` (a table of main memory
+is unknown to the DMA code so far). `--native-occluders shadow` runs the lifted
+parts, compares the whole local store with the native result and stops the
+process at a difference (`NATIVE_OCCLUDERS_SHADOW_MISMATCH`). A lifted stage
+that does not return to its caller (an interrupt handler or a stop inside it)
+counts as a fallback with the reason `lifted stage did not return`.
+
+`scripts/check_native_occluders.py` checks both parts with authored bodies and
+the guard of `run.py`. It exits with code 3 on a host without FMA3: the stage
+fixture did not run there. `scripts/run.py` refuses `--native-occluders 1` or
+`shadow` on a build without `--native-visibility-batch` with the line
+`[native-occluders] this build has no native visibility batch; the lever does
+nothing` and exit code 2.
 
 A profile may use a `kind: luminance_occupancy` secondary check for an animated
 preview, with explicit `luma_below`, `min_fraction` and `max_fraction` bounds.
