@@ -19,6 +19,7 @@ void motorstorm_scene_object(ppu_context*);
 void motorstorm_scene_text(ppu_context*);
 void motorstorm_hud_parts(ppu_context*);
 void motorstorm_hud_text(ppu_context*);
+void motorstorm_hud_lines(ppu_context*);
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
@@ -349,7 +350,11 @@ const std::vector<Part> parts = {
 int text_of(std::size_t part) { return int(part * 3 % 10); }   // the entities of the texts name them in another order
 double hud_shift;                            // of the picture against the page, for the right side; 0 when the HUD stays in the middle
 int lines;
-bool hud_leaves;
+bool hud_leaves, text_leaves;
+int pushes;                                  // texts since a line of the HUD began
+double left_at;                              // where the picture was that a jump left
+std::size_t jump_from;
+void (*jump_way)(ppu_context*);               // the text jump_from of the HUD is drawn with this one, and jumps out
 std::uint32_t string_of(int text) {
     const std::uint32_t at = TEXTS + 0x70u * std::uint32_t(text);
     const bool is_long = text % 2 != 0;
@@ -439,6 +444,38 @@ void hud(double k, bool edges) {
         collect();
         ++picture;
     }
+    // A jump out of a picture, and out of a text on each way: the matrix has the words of the game again.
+    for (std::size_t i = 0, number = 0; i < parts.size(); ++i) {
+        if (parts[i].kind) continue;
+        for (int j = 0; j < 9; ++j) put(LIST + 4 * std::uint32_t(j), j == int(number) ? std::uint32_t(OBJECT) : ELSEWHERE + 0x100u * std::uint32_t(j));
+        ++number;
+        lines = -1;
+        collect();
+        object({at(0.52, 0.9, -1)}, 1, 0.25f, -1);
+        std::copy_n(memory.begin() + OBJECT + 0x10, 0x40, memory.begin() + SYSTEM + 0x30);
+        std::vector<std::uint8_t> before(&memory[SYSTEM + 0x30], &memory[SYSTEM + 0x70]);
+        bool left = false;
+        leaves = true;
+        ppu_context c = context(OBJECT, EXECUTOR);
+        try { motorstorm_scene_object(&c); } catch (int) { left = true; }
+        leaves = false;
+        CHECK(left && std::fabs(left_at - (0.25f + parts[i].side * page(hud_shift, -1))) < 2e-5);
+        CHECK(!std::memcmp(before.data(), &memory[SYSTEM + 0x30], before.size()));
+    }
+    for (std::size_t i = 0; i < parts.size(); ++i)
+        for (const auto way : {motorstorm_hud_text, motorstorm_hud_lines}) {
+            if (parts[i].kind != 1) continue;
+            bool left = false;
+            text_leaves = true;
+            jump_from = i;
+            jump_way = way;
+            ppu_context c = context(HUD);
+            try { motorstorm_hud_parts(&c); } catch (int) { left = true; }
+            text_leaves = false;
+            jump_way = nullptr;
+            CHECK(left && std::fabs(text_place - (0.5f + parts[i].side * page(hud_shift, -1))) < 2e-5 && getf(WORLD + 0x30) == 0.5f);
+            CHECK(text(-40, 40, 0.01f) && text_place == 0.5f);   // the next text is no part of the HUD
+        }
     // One that ends with a jump.
     hud_leaves = true;
     bool out = false;
@@ -474,7 +511,10 @@ static void object_end(void*);
 void game_original_scene_object(ppu_context* c) {
     CHECK(c->gpr[1] == STACK && c->gpr[3] == OBJECT && c->gpr[4] == EXECUTOR);
     ++objects;
-    if (leaves) throw 1;
+    if (leaves) {
+        left_at = getf(SYSTEM + 0x60);
+        throw 1;
+    }
     g_trampoline_fn = object_end;            // the last part of it reads the matrices
 }
 void object_end(void* context) {
@@ -511,18 +551,31 @@ void object_end(void* context) {
 void game_original_scene_text(ppu_context* c) {
     CHECK(c->gpr[1] == STACK && c->gpr[3] == FONT && c->gpr[8] == WORLD);
     ++texts;
+    ++pushes;
+    if (text_leaves) {
+        text_place = getf(WORLD + 0x30);
+        throw 1;
+    }
     g_trampoline_fn = [](void*) { text_place = getf(WORLD + 0x30); };   // the last part of it reads the matrix
 }
 // Draws all texts of its scene, with a matrix of its own for each.
 void game_original_hud_parts(ppu_context* c) {
     CHECK(c->gpr[1] == STACK && c->gpr[3] == HUD);
     g_trampoline_fn = [](void*) {
+        if (jump_way) {
+            place(WORLD, 1, 0.5f, 0.5f, -1);
+            ppu_context line = context(FONT, string_of(text_of(jump_from)));
+            jump_way(&line);
+        }
         for (std::size_t i = 0; i < parts.size() && lines >= 0; ++i) {
             if (parts[i].kind != 1) continue;
             const float z = i % 2 ? -1.0f : 1.5f, x = float(i) * 0.1f;
             place(WORLD, 1, x, 0.5f, z);
             ppu_context line = context(FONT, string_of(text_of(i)));
-            motorstorm_hud_text(&line);
+            pushes = 0;
+            const bool several = i % 3 == 1;          // the left ones and the right ones come on both ways
+            (several ? motorstorm_hud_lines : motorstorm_hud_text)(&line);
+            CHECK(pushes == (several ? 2 : 1));
             CHECK(!g_trampoline_fn && std::fabs(text_place - (x + parts[i].side * page(hud_shift, z))) < 2e-5 && getf(WORLD + 0x30) == x);
             ++lines;
         }
@@ -533,6 +586,11 @@ void game_original_hud_parts(ppu_context* c) {
 }
 void game_original_hud_text(ppu_context* c) {
     CHECK(c->gpr[3] == FONT);
+    g_trampoline_fn = [](void*) { CHECK(text(-40, 40, 0.01f)); };
+}
+void game_original_hud_lines(ppu_context* c) {
+    CHECK(c->gpr[3] == FONT);
+    CHECK(text(-40, 40, 0.01f));
     g_trampoline_fn = [](void*) { CHECK(text(-40, 40, 0.01f)); };
 }
 

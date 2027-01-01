@@ -142,8 +142,12 @@ MUTANTS = (
     ("if (middle() < 1.0f && hud_place::edges()) hud", "if (middle() < 1.0f) hud"),
     ("    else hud.clear();\n", ""),
     ("    game_original_hud_parts(context);\n    complete_calls(context);\n", "    game_original_hud_parts(context);\n"),
-    ("    game_original_hud_text(context);\n    complete_calls(context);\n", "    game_original_hud_text(context);\n"),
-    ("~Line() { text_side = 0; }", "~Line() {}"),
+    ("    original(context);\n    complete_calls(context);\n}\nvoid motorstorm_hud_text", "    original(context);\n}\nvoid motorstorm_hud_text"),
+    ("{ text_of_hud(context, game_original_hud_lines); }", "{ game_original_hud_lines(context); }"),
+    ("{ text_of_hud(context, game_original_hud_text); }", "{ game_original_hud_text(context); }"),
+    ("~AtEdge() { store(place_, before_); }", "~AtEdge() { if (!std::uncaught_exceptions()) store(place_, before_); }"),
+    ("~Text() { text_side = 0; }", "~Text() { if (!std::uncaught_exceptions()) text_side = 0; }"),
+    ("~Text() { text_side = 0; }", "~Text() {}"),
 )
 HEADER = ROOT / "src/motorstorm/hud_place.h"
 HEADER_MUTANTS = (

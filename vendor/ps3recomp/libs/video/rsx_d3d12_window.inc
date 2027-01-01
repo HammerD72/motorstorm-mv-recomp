@@ -48,17 +48,18 @@ static struct {
 } s_window;
 
 void rsx_d3d12_allow_window_change(void) { s_window.fit = 1; }
+/* -1: no mode or shape, or the start turned the fitted window off. */
 int rsx_d3d12_set_display_mode(const char* text)
 {
     rsx_window_mode mode;
-    if (rsx_window_mode_parse(text, &mode) < 1) return -1;
+    if (!s_window.fit || rsx_window_mode_parse(text, &mode) < 1) return -1;
     InterlockedExchange(&s_window.mode_next, (LONG)mode + 1);
     return 0;
 }
 int rsx_d3d12_set_aspect(const char* text)
 {
     rsx_window_shape shape;
-    if (rsx_window_shape_parse(text, &shape) < 1) return -1;
+    if (!s_window.fit || rsx_window_shape_parse(text, &shape) < 1) return -1;
     InterlockedExchange(&s_window.shape_next, (LONG)(shape.w << 16 | shape.h));
     return 0;
 }

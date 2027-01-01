@@ -58,6 +58,7 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
         ('b536c45a8a954b0d31986101ac4fcf4299ef4cb028e90562c8afb5661479af2d', 'func_00534C04', 'main_menu_exit'),
         ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
         ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
+        ('35ebf61f7e01b127dfae6353b613bb01f89bc2ac0facc9a6a83a2e742f38ddea', 'func_00534ED8', 'main_menu_accept'),
     ))
 # WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
 WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
@@ -86,6 +87,7 @@ PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('8a61cf0f320ae5e84192b1f0b06e74c284c37fbf1484cddda7442545834d89e5', 'func_008521FC', 'scene_text'),
         ('e2c35e71470aabf52688727f3d3efbae3f5d309f91a1c5a5721beffde4c30828', 'func_004C7520', 'hud_parts'),
         ('fb22c6c83dfe94561790cfdc14c595dde7449f565b5bd2dad680e7b27a9015bd', 'func_00853310', 'hud_text'),
+        ('18a0f54793916a81b638d21bdd2b5e91560f48257f3952e35d8fcd3d037018fc', 'func_00852F64', 'hud_lines'),
     ))
 # Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
 STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,

@@ -150,7 +150,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--harness` | flag | scripts/check_spurs_wait_priority.py |  |  |
 | `--havok-threads` | flag | scripts/native_game_binding.py |  | `docs/BUILDING.md` |
 | `--header` | flag | scripts/check_bike_observer.py | `Observer header; use a private old copy to demonstrate the original failure` |  |
-| `--headless` | flag | scripts/run.py | `Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)` | `docs/VENDOR.md` |
+| `--headless` | flag | scripts/run.py | `Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)` | `docs/OPERATIONS.md` |
 | `--help` | flag | argparse (automatic option) | `show this help message and exit` | `docs/BUILDING.md` |
 | `--historical-backend` | flag | scripts/check_rsx_texture_gpu.py |  |  |
 | `--historical-discovery` | flag | scripts/check_spu_load_bias.py |  |  |
@@ -463,7 +463,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
-| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/VENDOR.md` |
+| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
@@ -477,7 +477,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
-| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
+| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_PUT_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
@@ -1270,6 +1270,7 @@ switches of the game.
 | `CXX` | env host | scripts/check_ai_drive.py |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_fp_console.py |  |  |
 | `LIB` | env host | scripts/check_ppu_fp_console.py |  |  |
+| `MS_HUD_PLACE` | env host | scripts/run.py |  | `docs/OPERATIONS.md` |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py |  | `docs/NATIVE_GAME.md` |
 | `MV_CLANGXX` | env host | scripts/check_cpu_surface_display_rows.py |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py |  | `docs/NATIVE_GAME.md` |

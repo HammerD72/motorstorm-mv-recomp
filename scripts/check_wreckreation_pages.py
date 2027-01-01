@@ -26,7 +26,7 @@ PAGE = ROOT / "src/motorstorm/wreckreation_page.cpp"
 RACE = ROOT / "src/motorstorm/wreckreation_race.cpp"
 CORE = ROOT / "src/wreckreation.cpp"
 CALL = ROOT / "src/motorstorm/guest_call.h"
-HEADERS = (ROOT / "src/wreckreation.h", ROOT / "src/motorstorm/wreckreation_menu.h")
+HEADERS = (ROOT / "src/wreckreation.h", ROOT / "src/choice_file.h", ROOT / "src/motorstorm/wreckreation_menu.h")
 FIXTURE = ROOT / "scripts/fixtures/wreckreation_pages.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
