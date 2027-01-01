@@ -486,7 +486,7 @@ opened does nothing until the pad was let go. The launcher refuses `--headless` 
 | VSYNC | ON, OFF | `RSX_VSYNC` |
 | FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
 | RESOLUTION | 720, 800, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 10/9, 1.5, 2, 3 |
-| SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
+| SHADOWS | OFF, NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = off, 1, 2, 4 |
 | TEXTURE FILTER | NORMAL, 4X, 8X, 16X | `RSX_ANISO` = 1, 4, 8, 16 |
 | ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, MSAA + SMAA, FXAA, SMAA | `RSX_POST_AA` = none, 0, fxaa, smaa, fxaa-only, smaa-only |
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
@@ -502,6 +502,11 @@ makes the picture of the screens beside the track. SCREEN SHAKE OFF
 leaves out `CameraShake::ShakeCam`, the function that turns the camera for hits, crashes
 and the boost. The effects of a crash on the picture itself stay. Both are in
 `src/motorstorm/camera_motion.cpp`; check: `scripts/check_camera_motion.py`.
+
+With SHADOWS OFF the game treats each track as one without a shadow map: it clears the map and
+draws no object into it. The soft dark spot below a vehicle is no part of this map and stays.
+`RSX_SHADOW_SCALE=off` works in a build with the menus; the module is
+`src/motorstorm/shadow_switch.cpp`; check: `scripts/check_shadow_switch.py`.
 
 TEXTURE FILTER sets the anisotropic filter of the textures. NORMAL is the filter that the
 game asks for. With 4X, 8X and 16X the ground stays sharp farther away, where it is seen at a

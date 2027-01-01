@@ -29,7 +29,7 @@ PAGES = ROOT / "src/motorstorm/options_pages.cpp"
 OPTIONS = ROOT / "src/pc_options.cpp"
 HEADER = ROOT / "src/pc_options.h"
 SHARED = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/guest_call.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/options_pages.h",
-                                    "src/motorstorm/hud_place.h", "src/motorstorm/camera_motion.h"))
+                                    "src/motorstorm/hud_place.h", "src/motorstorm/camera_motion.h", "src/motorstorm/shadow_switch.h"))
 CALL = SHARED[1]
 FIXTURE = ROOT / "scripts/fixtures/pc_options.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
@@ -75,7 +75,10 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "kOptions[i].apply(kOptions[i].values[value])", "kOptions[i].apply(kOptions[i].names[value])", "options"),
     (OPTIONS, "if (!kOptions[i].apply(kOptions[i].values[value])) {", "if (kOptions[i].apply(kOptions[i].values[value]), false) {", "launcher"),
     (OPTIONS, "return rsx_d3d12_set_anisotropy(value)", "return rsx_d3d12_set_shadow_scale(value)", "options"),
-    (OPTIONS, "return rsx_d3d12_set_shadow_scale(value)", "return rsx_d3d12_set_res_scale(value)", "options"),
+    (OPTIONS, "if (rsx_d3d12_set_shadow_scale(value)) return false;", "if (rsx_d3d12_set_res_scale(value)) return false;", "options"),
+    (OPTIONS, "if (rsx_d3d12_set_shadow_scale(value)) return false;", "(void)rsx_d3d12_set_shadow_scale;", "options"),
+    (OPTIONS, "shadow_switch::choose(value);", "", "options"),
+    (OPTIONS, "kShadowNames, kShadowValues, 4, 1,", "kShadowNames, kShadowValues, 4, 0,", "options"),
     (OPTIONS, "cellPad_set_stick_deadzone(1, ", "cellPad_set_stick_deadzone(0, ", "options"),
     (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),
     (OPTIONS, "    if (!enabled()) return;\n    rsx_d3d12_allow_vsync_change();\n", "    rsx_d3d12_allow_vsync_change();\n", "off"),
