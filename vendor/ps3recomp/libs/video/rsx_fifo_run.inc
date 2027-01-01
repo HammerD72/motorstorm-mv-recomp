@@ -174,9 +174,11 @@ static RSX_COLD_NOINLINE void rsx_run_check(rsx_state* state, u32 method, const 
     static rsx_state before, after;
     static u32 turn;
     const size_t bytes = (turn++ & 63u) ? offsetof(rsx_state, vertex_constants) : sizeof *state;
+    const u32 generation = g_rsx_state_generation;
     memcpy(&before, state, bytes);
     for (u32 i = 0; i < count; i++) rsx_process_method(state, method + i * 4u, rsx_fifo_block_word(p + i * 4u));
     memcpy(&after, state, bytes);
+    g_rsx_state_generation = generation;
     if (bytes != sizeof *state) {
         memcpy((char*)&before + bytes, (char*)&after + bytes, sizeof before - bytes);
     }

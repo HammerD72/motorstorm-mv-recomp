@@ -53,6 +53,8 @@ u32 rsx_fifo_run(rsx_state* state, const unsigned char* p, u32 off, u32 end, u32
 /* The register file of the run forgets these registers, or all of them. */
 void rsx_fifo_run_forget(u32 method, u32 words);
 void rsx_fifo_run_reset(int flip);
+/* See rsx_commands.c. */
+extern u32 g_rsx_state_generation, g_rsx_transfer_generation;
 /* A switch of the decoder, 0 to most: one line at the first read, and the end
  * of the program for any other text. */
 int rsx_decoder_switch(const char* name, int def, int most);

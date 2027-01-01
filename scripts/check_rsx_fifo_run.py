@@ -43,6 +43,10 @@ MUTANTS = {
     'a constant packet one word short': (RUN, 'if (n && !rsx_transform_constant_packet(state, method, words, n))', 'if (n > 1 && !rsx_transform_constant_packet(state, method, words, n - 1u))'),
     'a program packet without its cursor': (COMMANDS, '        state->vp_ucode_write = w + bytes;\n        return 1;', '        return 1;'),
     'other program words count as stored': (COMMANDS, '        diff |= v ^ words[i];', '        diff |= 0u * v;'),
+    'the state counter sleeps': (COMMANDS, '} else if (kind == K_LADDER && method - NV4097_SET_INDEX_ARRAY_ADDRESS > 4u) g_rsx_state_generation++;', '}'),
+    'the state counter sleeps for textures': (COMMANDS, 'if (rsx_texture_word_is_new(state, method, data)) g_rsx_state_generation++;', '(void)rsx_texture_word_is_new(state, method, data);'),
+    'the textures share one register': (COMMANDS, 'const u32 slot = (method >> 2) & 0x7FFu;', 'const u32 slot = 0x7FFu & (method & 0u);'),
+    'an equal texture word counts': (COMMANDS, 'if (have[slot] && word[slot] == data) return 0;', ''),
     'a repeated texture bind dropped': (RUN, '    rsx_run_plain_range(0x0280u, 4u);\n', '    rsx_run_plain_range(0x0280u, 4u);\n    rsx_run_plain_range(NV4097_SET_TEXTURE_OFFSET, RSX_MAX_TEXTURES * 8u);\n'),
     'a repeated texture pitch dropped': (RUN, '    rsx_run_plain_range(0x0280u, 4u);\n', '    rsx_run_plain_range(0x0280u, 4u);\n    rsx_run_plain_range(NV4097_SET_TEXTURE_CONTROL3, RSX_MAX_TEXTURES);\n'),
 }

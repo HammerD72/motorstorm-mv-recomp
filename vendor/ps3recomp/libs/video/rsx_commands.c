@@ -54,6 +54,13 @@ rsx_backend* rsx_get_backend(void)
     return s_backend;
 }
 
+/* Raised by each word that can change a part of the state that a draw record
+ * keeps, other than the vertex constants, the vertex microcode, the vertex
+ * arrays and the index array. Two draws with one value have equal parts. */
+u32 g_rsx_state_generation = 1;
+/* Raised by the drain for each packet of another class (transfers): guest
+ * memory can hold other bytes after it. */
+u32 g_rsx_transfer_generation;
 /* RSX_FIFO_RUN (rsx_fifo_run.inc): -1 until the drain asks, then the mode. */
 static int s_run_mode = -1;
 
@@ -494,6 +501,28 @@ int rsx_decoder_switch(const char* name, int def, int most)
     return value;
 }
 
+/* A word of a fragment texture. Every bind reaches the backend, also an equal
+ * one, but only another value changes the record of a draw. */
+static int rsx_texture_word_is_new(const rsx_state* state, u32 method, u32 data)
+{
+    static const rsx_state* of;
+    static u32 word[0x800];
+    static unsigned char have[0x800];
+    const u32 slot = (method >> 2) & 0x7FFu;
+    if (of != state) { of = state; memset(have, 0, sizeof have); }
+    if (have[slot] && word[slot] == data) return 0;
+    have[slot] = 1;
+    word[slot] = data;
+    return 1;
+}
+
+static inline void rsx_count_state_word(const rsx_state* state, unsigned char kind, u32 method, u32 data)
+{
+    if (kind == K_TEX || kind == K_TEX_CONTROL3) {
+        if (rsx_texture_word_is_new(state, method, data)) g_rsx_state_generation++;
+    } else if (kind == K_LADDER && method - NV4097_SET_INDEX_ARRAY_ADDRESS > 4u) g_rsx_state_generation++;
+}
+
 /* Runs in rsx_state_init, before the thread of the FIFO starts. Every caller
  * passes a method of at most 15 bits, so the index stays inside the table. */
 static void rsx_dispatch_init(void)
@@ -705,6 +734,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
      * other method: K_NONE returns at once, a hot kind jumps to its handler. */
     { const unsigned char kind = s_kind[method >> 2];
       if (kind == K_NONE) return -1;
+      rsx_count_state_word(state, kind, method, data);
       switch (kind) {
       case K_VP_LOAD: goto lab_transform_program_load;
       case K_VP_START: goto lab_transform_program_start;

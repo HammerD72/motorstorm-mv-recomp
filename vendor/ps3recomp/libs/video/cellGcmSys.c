@@ -2391,6 +2391,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
             u32 count  = (w >> 18) & 0x7FF;
             u32 method = w & 0x1FFCu;
             u32 subch  = (w >> 13) & 7;
+            if (subch) g_rsx_transfer_generation++;
             if (run_on && subch < 2u) rsx_fifo_run_forget(method, type == 0 ? count : 1u);
             /* TCONST_FIFO=1: how the title actually streams vertex constants.
              * NV4097_SET_TRANSFORM_CONSTANT is a 32-register window; if a block

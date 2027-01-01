@@ -13191,6 +13191,7 @@ static void d3d12_bind_texture(void* ud, u32 unit, const rsx_texture_state* tex)
                     }
                 }
             } }
+          if (s_d3d.cur_texs[unit].off != _r) g_rsx_state_generation++;   /* rsx_draw_repeat.inc */
           s_d3d.cur_texs[unit].off = _r; }
         s_d3d.cur_texs[unit].raw = offset;
         s_d3d.cur_texs[unit].w = width; s_d3d.cur_texs[unit].h = height;

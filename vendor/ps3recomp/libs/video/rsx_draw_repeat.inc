@@ -7,7 +7,10 @@
  * The test is one counter: g_rsx_state_generation (rsx_commands.c) rises with
  * each word that can change such a field. With RSX_FIFO_RUN the words that
  * write an equal value do not reach it; without it nearly every draw raises
- * it, and nothing is reused.
+ * it, and nothing is reused. The words of the fragment textures always reach
+ * the decoder, and raise it only with another value. A bind of an equal value
+ * can still choose other memory (the IO map), and one of another unit sets
+ * tex_bound: d3d12_bind_texture and the test below see to these.
  *
  * What is reused:
  *   - the record fields from the state: program, keys, targets, viewport,
@@ -68,7 +71,7 @@ static int draw_repeat_take(D3D12DrawRecord* dr, int vs_idx)
     if (!draw_repeat_mode() || !st) return 0;
     s_repeat_records++;
     if (s_repeat.st != st || s_repeat.generation != g_rsx_state_generation ||
-        s_repeat.batch != s_repeat_batches) return 0;
+        s_repeat.batch != s_repeat_batches || s_repeat.r.textured != s_d3d.tex_bound) return 0;
     if (s_repeat.transfers != g_rsx_transfer_generation) {
         const u32 snap = vp_fp_snap_for(s_repeat.r.fp_addr);
         s_repeat.transfers = g_rsx_transfer_generation;

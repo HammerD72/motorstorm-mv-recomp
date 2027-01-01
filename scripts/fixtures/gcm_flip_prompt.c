@@ -102,6 +102,7 @@ u32 rsx_process_block(rsx_state* state, u32 method, u32 step, const unsigned cha
 }
 /* RSX_FIFO_RUN is off here: each packet takes the path of the drain. */
 int rsx_decoder_switch(const char* name, int def, int most) { (void)name; (void)most; return def; }
+u32 g_rsx_transfer_generation;
 int rsx_fifo_run_on(void) { return 0; }
 void rsx_fifo_run_reset(int flip) { (void)flip; }
 void rsx_fifo_run_forget(u32 method, u32 words) { (void)method; (void)words; }
