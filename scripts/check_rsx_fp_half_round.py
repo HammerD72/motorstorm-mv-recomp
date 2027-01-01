@@ -10,7 +10,8 @@ read, and no other operation does.
 A position in a flat or a volume picture rounds with 0 too, and with it all that
 it is made of: the fixture follows it through every operation, through full
 registers and packed halves, through other pictures and writes under a
-condition. Programs with few half lanes, with branches, or with more than 1024
+condition. In a program that drops pixels (KIL) the lanes that its condition
+codes are made of round as well. Programs with few half lanes, with branches, or with more than 1024
 instructions keep the rounding. The alpha of a half export rounds where the
 alpha test of the draw reads it.
 
@@ -60,9 +61,14 @@ MUTANTS = {
     "the depth of a shadow map is flat": ("vol_mask | native_mask, rounded_lanes", "vol_mask, rounded_lanes"),
     "a volume picture is flat": ("vol_mask | native_mask, rounded_lanes", "native_mask, rounded_lanes"),
     "cube maps are not known": ("max_bytes, tex_cube_mask, vol_mask |", "max_bytes, 0u, vol_mask |"),
+    "dropped pixels are not known": ("== OP_KIL) drops = 1;", "== OP_KIL) drops = 0;"),
+    "every condition code rounds its chain": ("if (drops && (w[0]", "if ((w[0]"),
+    "each result of a program that drops pixels": ("if (drops && (w[0] & FP_COND_WRITE) &&", "if (drops &&"),
+    "a condition code that is never written": ("(w[0] & FP_COND_WRITE) && (w[1] & always)) {", "(w[0] & FP_COND_WRITE)) {"),
+    "a condition code of one lane": ("strchr(mask, \"xyzw\"[c])) to |= 1u << c;\n        }", "c == 0) to |= 1u << c;\n        }"),
     "a condition ends the chain": ("if ((w[1] & always) == always) *r &=", "*r &="),
     "nothing ends the chain": ("if ((w[1] & always) == always) *r &=", "if (0) *r &="),
-    "a write that never happens": ("&& (w[1] & always)) {", ") {"),
+    "a write that never happens": ("if (!(w[0] & FP_OUT_NONE) && (w[1] & always)) {", "if (!(w[0] & FP_OUT_NONE)) {"),
     "a full register is not followed": ("1u << ((index & 1u) * 4 + c) : 3u << (2 * c));", "1u << ((index & 1u) * 4 + c) : 0u);"),
     "a full register gives its low halves": ("1u << ((index & 1u) * 4 + c) : 3u << (2 * c));",
                                              "1u << ((index & 1u) * 4 + c) : 1u << (2 * c));"),

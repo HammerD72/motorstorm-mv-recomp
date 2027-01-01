@@ -5,6 +5,8 @@
  *
  * With 0 most writes of a half register keep the extra bits. These round:
  *   - what a position in a flat or a volume picture is made of (positions);
+ *   - what the condition codes of a program that drops pixels are made of
+ *     (dropped_pixels);
  *   - a program that writes few half lanes, one with branches, and one with
  *     more than 1024 instructions (whole_programs);
  *   - the alpha of a half export where the alpha test of the draw reads it
@@ -21,6 +23,8 @@
 #define NO_DEST (1u << 30)
 #define XYZW (0xFu << 9)
 #define X (1u << 9)
+#define Y (2u << 9)
+#define W (8u << 9)
 #define SWZ (0xE4u << 9)
 #define LANES(x, y, z, w) (SWZ ^ ((x) << 9 | (y) << 11 | (z) << 13 | (w) << 15))   /* a source with another swizzle */
 #define UNIT(n) ((n) << 17)              /* texture unit */
@@ -40,7 +44,7 @@
 #define COL0 1u                          /* source: COL0 */
 #define INPUT_COL0 (1u << 13)
 
-enum { MOV = 1, MUL, ADD, MAD, DP3, DP4, MIN = 8, MAX, SLT, SGE, SLE, SGT, SNE, SEQ, FRC, FLR,
+enum { MOV = 1, MUL, ADD, MAD, DP3, DP4, MIN = 8, MAX, SLT, SGE, SLE, SGT, SNE, SEQ, FRC, FLR, KIL,
        TEX = 0x17, RCP = 0x1A, RSQ, EX2, LG2, LRP = 0x1F, COS = 0x22, SIN, PK2H, POW = 0x26,
        TXP = 0x18, UP4UB = 0x28, TXL = 0x2F, TXB = 0x31, DP2 = 0x38, NRM, DIV, DIVSQ, LIF, IFE = 2 };
 
@@ -330,6 +334,28 @@ static void positions(void) {
     check("a constant is not an instruction", rounding(1, "xyzw", "xy") && rounding(2, "xyzw", "xy") && rounding(3, "xyzw", ""));
 }
 
+/* KIL drops the pixel by a condition code. What the codes are made of rounds, back to the inputs. */
+static void dropped_pixels(void) {
+    for (unsigned drops = 0; drops < 2; ++drops) {
+        u8 code[512], *p = code;
+        fill(&p);
+        op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, MOV, HD(2) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, MOV, HD(3) | XYZW, COL0, 0, 0, EXEC);
+        op(&p, MAD, HD(4) | XYZW, HS(1), HS(2) | LANES(3, 3, 3, 3), HS(1), EXEC);
+        op(&p, SLT, Y | CC | NO_DEST, HS(4), HS(3) | LANES(2, 2, 2, 2), 0, EXEC);
+        op(&p, MUL, HD(5) | W | CC, HS(3), HS(3), 0, WHEN_GT);
+        op(&p, MOV, HD(6) | XYZW | CC, HS(2), 0, 0, NEVER);
+        op(&p, drops ? KIL : 0, NO_DEST, 0, 0, 0, WHEN_GT);
+        op(&p, ADD, HD(0) | XYZW | END, HS(4), HS(5), 0, EXEC);
+        decompile(code, p);
+        check(drops ? "a program that drops pixels: its condition codes are made of rounded lanes" : "a program that drops none",
+              count("discard;") == drops &&
+              rounding(1, "xyzw", drops ? "y" : "") && rounding(2, "xyzw", drops ? "w" : "") && rounding(3, "xyzw", drops ? "zw" : "") &&
+              rounding(4, "xyzw", drops ? "y" : "") && rounding(5, "w", drops ? "w" : "") && rounding(0, "xyzw", "") && rounding(30, "xyzw", ""));
+    }
+}
+
 /* Programs that round every write. */
 static void whole_programs(void) {
     static u8 code[1100 * 16];
@@ -442,6 +468,7 @@ int main(int argc, char **argv) {
     writes();
     reads();
     positions();
+    dropped_pixels();
     whole_programs();
     alpha_tests();
     printf("checks=%u failures=%u\n", checks, failures);

@@ -7329,12 +7329,20 @@ each lane, and a host has no cheaper way to write them.
   view of the register (`emit_alias_lane`) has the 16 bits as before.
 - `fp_rounded_lanes` goes through the program from its end to its start and finds
   the lanes that a position in a flat or a volume picture is made of. These round
-  at the write, as before. A program with branches, one with at most 8 written half
+  at the write, as before. In a program that drops pixels (`KIL`) the lanes that its
+  condition codes are made of round too. A program with branches, one with at most 8 written half
   lanes and one with more than 1024 instructions keep every rounding.
 - `rsx_fp_apply_alpha_test` and `rsx_fp_apply_alpha_test_buffered`: the alpha of a
   half export rounds for the comparison (`fp_alpha_rounds`).
 - Unset or 1, the text of each program is the text of before, so the names in the
   shader cache stay valid. The switch changes the text, and with it the name.
+
+An earlier half lane of that exported alpha does not round, so the alpha test of a draw
+could see another value. MotorStorm does not use it: of 3,796 fragment programs that the
+shader caches of our races hold (each alpha test of a draw is in the text of its program),
+none has one (1 Jan, i7-12700K + RTX 4070 SUPER). The game cuts out with `KIL`, in 58 of the
+262 fragment programs on its disc. Their chain raises the share of half lanes that round
+from 22.2 % to 22.8 %.
 
 The check is `check_rsx_fp_half_round.py` (both CI jobs).
 
