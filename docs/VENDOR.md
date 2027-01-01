@@ -6870,8 +6870,8 @@ values at the start, as before.
   and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
   limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
   and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
-- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` takes effect at the
-  next Present. Only a new swap chain can allow tearing, so the host calls
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` leaves a request
+  that the frame clock takes at the next Present, so one thread writes the value. Only a new swap chain can allow tearing, so the host calls
   `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
   these calls gets the same swap chain as before.
 

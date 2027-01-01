@@ -448,7 +448,7 @@ back button brings the menu back. A change acts on the running game at once.
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
-`--vsync 0` or `--fps-limit 60` does not depend on the choices of the player;
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
 a change in the menu still acts in that run. The value of the launcher is never
 written to the file, so the next normal start has the choices of the player again.
 
@@ -457,7 +457,8 @@ written to the file, so the next normal start has the choices of the player agai
 `evo::HorizontalSlideMenu`, for everything on the screen. The state machine of
 the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
 one is one line of the table. Both belong to the menu boot group, so
-`--no-menu-boot` builds do not have the menu. Check: `scripts/check_pc_options.py`.
+`--no-menu-boot` builds do not have the menu, and the launcher refuses the option
+for them. Check: `scripts/check_pc_options.py`.
 
 ### Start without the launcher
 

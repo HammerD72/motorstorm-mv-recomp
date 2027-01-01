@@ -4,6 +4,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 extern "C" void cellGcm_set_flip_limit_fps(unsigned fps);   // GCM_FLIP_LIMIT_FPS while the game runs
 #if defined(_WIN32) || defined(PC_OPTIONS_CHECK)
@@ -66,7 +70,15 @@ void read_file() {
     std::fclose(in);
 }
 
-// A new file takes the place of the old one, so a crash never leaves half of it.
+// In one step: after a failure, or a crash at any moment, the old file is still there.
+bool replace(const char* from, const char* to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return std::rename(from, to) == 0;
+#endif
+}
+
 void write_file() {
     const std::string fresh = file + ".new";
     std::FILE* out = std::fopen(fresh.c_str(), "wb");
@@ -74,11 +86,9 @@ void write_file() {
     for (int i = 0; good && i < kCount; ++i)
         good = std::fprintf(out, "%s=%s\n", kOptions[i].key, kOptions[i].values[saved[i]]) > 0;
     if (out) good = std::fclose(out) == 0 && good;
-#ifdef _WIN32
-    if (good) std::remove(file.c_str());   // rename does not replace a file on Windows
-#endif
-    if (!good || std::rename(fresh.c_str(), file.c_str()))
-        std::fprintf(stderr, "[pc-options] cannot write %s; the choice holds for this run\n", file.c_str());
+    if (good && replace(fresh.c_str(), file.c_str())) return;
+    std::remove(fresh.c_str());
+    std::fprintf(stderr, "[pc-options] cannot write %s; the choice holds for this run\n", file.c_str());
 }
 
 }  // namespace
