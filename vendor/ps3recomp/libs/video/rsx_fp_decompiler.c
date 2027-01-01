@@ -494,7 +494,7 @@ static int fp_depth_export_enabled(void)
  *     reads an R register from its halves gets the same value;
  *   - where a small difference can become a large one, the read rounds as the
  *     write did: a comparison, a fraction, a floor, a packed word, a condition
- *     code;
+ *     code, the alpha test of the draw (fp_alpha_pass_expr);
  *   - all that a position in a picture is made of rounds as before
  *     (fp_rounded_lanes).
  * A lane past 65504 stays as it is, and a value below the smallest half does
@@ -570,13 +570,14 @@ static u32 fp_lanes_read(u32 opcode, u32 from, u32 to, u32 position)
  * a step, and the direction comes from the normal vector, a fifth of all that a
  * material program writes.
  *
- * Two kinds of program keep every rounding. In one with branches the order of
- * the text is not the order of the writes. One that writes few half lanes has
+ * Three kinds of program keep every rounding. In one with branches the order of
+ * the text is not the order of the writes. One with more instructions than
+ * FP_ROUNDED_MAX is not followed. One that writes few half lanes has
  * nothing to win, and the painter of the wheel ruts is of this kind: its
  * picture is its own next input, so the differences of all paints would add up,
  * and rsx_deform_surface.inc paints the same picture on the CPU with the
  * rounding. */
-#define FP_ROUNDED_MAX 1024u    /* instructions; what comes after them rounds */
+#define FP_ROUNDED_MAX 1024u    /* instructions */
 #define FP_FEW_HALF_LANES 8u
 static void fp_rounded_lanes(const u8* ucode, u32 max_bytes, u32 cube_mask, u32 deep_mask,
                              u8 rounded[FP_ROUNDED_MAX])
@@ -587,21 +588,21 @@ static void fp_rounded_lanes(const u8* ucode, u32 max_bytes, u32 cube_mask, u32 
                                  * bits 0..3 of byte n, H(2n+1) the bits 4..7, and lane c of
                                  * R(n) the bits 2c and 2c+1 (emit_alias_lane) */
     u32 n = 0, off = 0, lanes = 0;
-    int branches = 0;
-    while (n < FP_ROUNDED_MAX && off + 16 <= max_bytes) {
+    int branches = 0, ended = 0;
+    while (!ended && n < FP_ROUNDED_MAX && off + 16 <= max_bytes) {
         const u32 w0 = fp_read_word_fast(ucode + off), w1 = fp_read_word_fast(ucode + off + 4);
         const u32 w2 = fp_read_word_fast(ucode + off + 8), w3 = fp_read_word_fast(ucode + off + 12);
         at[n++] = (u16)(off / 16u);
         off += fp_instruction_has_constant(w1, w2, w3) ? 32u : 16u;
         if (w2 & FP_BRANCH) branches = 1;
-        if ((w0 & FP_OUT_HALF) && !(w0 & FP_OUT_NONE)) {
+        if ((w0 & FP_OUT_HALF) && !(w0 & FP_OUT_NONE) && (w1 & always)) {
             char mask[5];
             dest_mask(w0, mask);
             lanes += (u32)strlen(mask);
         }
-        if (w0 & FP_END) break;
+        ended = (w0 & FP_END) != 0;
     }
-    if (branches || lanes <= FP_FEW_HALF_LANES) {
+    if (branches || (!ended && off + 16 <= max_bytes) || lanes <= FP_FEW_HALF_LANES) {
         memset(rounded, 15, FP_ROUNDED_MAX);
         return;
     }
@@ -1472,14 +1473,23 @@ float rsx_fp_alpha_ref(u32 raw, u32 surface_color_format)
  * and for an MRT one is the returned struct's first member -- the NV40 alpha
  * test has one input however many targets the program feeds. `cmp` is the
  * CELL_GCM function minus 0x200, with NEVER (0) spelled out and ALWAYS (7)
- * already handled by the caller. */
-static void fp_alpha_pass_expr(u32 cmp, const char* alpha, char* out, u32 out_size)
+ * already handled by the caller. With `round` the alpha is that of a half
+ * register (fp_alpha_rounds). */
+static void fp_alpha_pass_expr(u32 cmp, const char* alpha, int round, char* out, u32 out_size)
 {
     static const char* op[8] = { NULL, "<", "==", "<=", ">", "!=", ">=", NULL };
     if (cmp == 0 || cmp >= 7 || !op[cmp])
         snprintf(out, out_size, "false");
     else
-        snprintf(out, out_size, "%s.a %s _rsx_alpha_ref", alpha, op[cmp]);
+        snprintf(out, out_size, round ? "f16tof32(f32tof16(%s.a)) %s _rsx_alpha_ref" : "%s.a %s _rsx_alpha_ref",
+                 alpha, op[cmp]);
+}
+
+/* RSX_FP_HALF_ROUND=0 leaves the extra bits in the exported colour. The test is
+ * a comparison too, so the alpha of a half export rounds for it. */
+static int fp_alpha_rounds(const char* hlsl)
+{
+    return !fp_half_round_enabled() && (strstr(hlsl, "float4 _o = h[0];") || strstr(hlsl, "float4 _o0 = h[0];"));
 }
 
 /* Where that alpha lives, and what type the value being returned has. */
@@ -1514,7 +1524,7 @@ int rsx_fp_apply_alpha_test(char* hlsl, u32 out_size, u32 func, float ref)
 
     const int mrt = fp_returns_struct(hlsl);
     char pass[96];
-    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", pass, sizeof(pass));
+    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", fp_alpha_rounds(hlsl), pass, sizeof(pass));
     char suffix[512];
     const int n = snprintf(suffix, sizeof(suffix),
         "    %s _rsx_out = %s;\n"
@@ -1559,7 +1569,7 @@ int rsx_fp_apply_alpha_test_buffered(
 
     const int mrt = fp_returns_struct(hlsl);
     char pass[96];
-    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", pass, sizeof(pass));
+    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", fp_alpha_rounds(hlsl), pass, sizeof(pass));
     char suffix[512];
     const int n = snprintf(
         suffix, sizeof(suffix),
