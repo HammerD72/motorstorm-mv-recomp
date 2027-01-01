@@ -306,16 +306,17 @@ Word word() {
 bool page_open() { return menu.open; }
 
 void draw_page(ppu_context* context, std::uint32_t gui) {
-    constexpr int kLeft = 240, kWidth = 800, kPitch = 42, kTop = 110, kHead = 70, kValue = 690, kValueWidth = 330;
-    const int rows = static_cast<int>(menu.rows.size());
+    constexpr int kLeft = 240, kWidth = 800, kPitch = 42, kHead = 70, kValue = 690, kValueWidth = 330;
+    const int rows = static_cast<int>(menu.rows.size()), height = kHead + rows * kPitch + 24;
+    const int top = std::min(110, (720 - height) / 2);   // a long page goes up
     const Painter paint{context, gui};
-    paint.fill(kLeft, kTop, kWidth, kHead + rows * kPitch + 24, kPanel);
+    paint.fill(kLeft, top, kWidth, height, kPanel);
     paint.size(0.6, -8.0);
-    paint.text(kLeft, kTop, kWidth, kHead, menu.page < 0 ? "SETTINGS" : kPages[menu.page], kYellow, kMiddle);
+    paint.text(kLeft, top, kWidth, kHead, menu.page < 0 ? "SETTINGS" : kPages[menu.page], kYellow, kMiddle);
     paint.size(0.45, -6.0);
     for (int i = 0; i < rows; ++i) {
         const Row& row = menu.rows[static_cast<std::size_t>(i)];
-        const int y = kTop + kHead + i * kPitch;
+        const int y = top + kHead + i * kPitch;
         const bool here = i == menu.row;
         if (here) paint.fill(kLeft + 20, y, kWidth - 40, kPitch, kYellow);
         const std::uint32_t colour = here ? kWhite : kGrey;

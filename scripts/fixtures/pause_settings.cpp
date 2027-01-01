@@ -266,6 +266,23 @@ static void trial() {
     trial_brushes::age = 2;
 }
 
+// A page of twelve options stays in the 720 lines of the picture, and a short one stands where it did.
+static void long_page() {
+    const auto before = options[0];
+    for (const int rows : {3, 12}) {
+        options[0].assign(std::size_t(rows), {"ONE", {"OFF", "ON"}, 1});
+        race(2); press("up"); press("cross"); press("cross");
+        picture();
+        CHECK(pause_settings::page_open() && !drawn.empty());
+        if (drawn.empty()) return;
+        const Drawn& panel = drawn[0];
+        CHECK(panel.what == "box" && panel.y >= 36 && panel.y + panel.height <= 684 && (rows > 3 || panel.y == 110));
+        for (const Drawn& d : drawn) CHECK(d.y >= panel.y && d.y + d.height <= panel.y + panel.height);
+        press("start");
+    }
+    options[0] = before;
+}
+
 // Where nobody has asked for it, nothing of it is there.
 static void away() {
     for (const std::uint32_t screen : {0u, 1u, 3u, 4u, 5u}) {
@@ -318,7 +335,7 @@ int main() {
     page();
     held_button();
     trial();
-    away();
+    long_page(); away();
     if (bad) return 1;
     std::puts("pause settings: passed");
     return 0;

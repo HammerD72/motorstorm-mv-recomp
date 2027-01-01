@@ -850,6 +850,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_A010_SURFACE_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_A010_SURFACE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_ACCUM_FRAME` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `RSX_ANISO` | env | vendor/ps3recomp/libs/video/rsx_d3d12_sampler_tables.inc |  | `docs/OPERATIONS.md` |
 | `RSX_ASPECT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_window.inc |  | `docs/OPERATIONS.md` |
 | `RSX_ATLAS_ALWAYS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_BATCHES_IN_FLIGHT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
