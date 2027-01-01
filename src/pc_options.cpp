@@ -1,5 +1,6 @@
 #include "pc_options.h"
 
+#include "choice_file.h"
 #include "motorstorm/hud_place.h"
 
 #include <cstdio>
@@ -53,21 +54,21 @@ const char* const kPlaceValues[] = {"middle", "edges"};
 
 const Option kOptions[] = {
     {"VSYNC", "vsync", "RSX_VSYNC", kSwitchNames, kSwitchValues, 2, 1,
-     [](const char* value) { rsx_d3d12_set_vsync(*value == '1'); }},
+     [](const char* value) { rsx_d3d12_set_vsync(*value == '1'); return true; }},
     {"FPS LIMIT", "fps_limit", "GCM_FLIP_LIMIT_FPS", kLimitNames, kLimitValues, 7, 0,
-     [](const char* value) { cellGcm_set_flip_limit_fps(static_cast<unsigned>(std::atoi(value))); }},
+     [](const char* value) { cellGcm_set_flip_limit_fps(static_cast<unsigned>(std::atoi(value))); return true; }},
     {"RESOLUTION", "resolution", "RSX_RES_SCALE", kLinesNames, kLinesValues, 5, 0,
-     [](const char* value) { rsx_d3d12_set_res_scale(value); }},
+     [](const char* value) { return rsx_d3d12_set_res_scale(value) == 0; }},
     {"SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
-     [](const char* value) { rsx_d3d12_set_shadow_scale(value); }},
+     [](const char* value) { return rsx_d3d12_set_shadow_scale(value) == 0; }},
     {"ANTI-ALIASING", "anti_aliasing", "RSX_POST_AA", kEdgeNames, kEdgeValues, 4, 0,
-     [](const char* value) { rsx_d3d12_set_post_aa(value); }},
+     [](const char* value) { return rsx_d3d12_set_post_aa(value) == 0; }},
     {"DISPLAY MODE", "display_mode", "RSX_DISPLAY_MODE", kModeNames, kModeValues, 3, 0,
-     [](const char* value) { rsx_d3d12_set_display_mode(value); }},
+     [](const char* value) { return rsx_d3d12_set_display_mode(value) == 0; }},
     {"ASPECT RATIO", "aspect_ratio", "RSX_ASPECT", kShapes, kShapes, 5, 2,
-     [](const char* value) { rsx_d3d12_set_aspect(value); }},
+     [](const char* value) { return rsx_d3d12_set_aspect(value) == 0; }},
     {"HUD", "hud", "MS_HUD_PLACE", kPlaceNames, kPlaceValues, 2, 0,
-     [](const char* value) { hud_place::choose(value); }},
+     [](const char* value) { hud_place::choose(value); return true; }},
 };
 constexpr int kCount = static_cast<int>(sizeof kOptions / sizeof *kOptions);
 
@@ -91,23 +92,21 @@ void set_variable(const char* name, const char* value) {
 void read_file() {
     std::FILE* in = std::fopen(file.c_str(), "rb");
     if (!in) return;   // the first start
-    char line[128];
-    while (std::fgets(line, sizeof line, in)) {
-        line[std::strcspn(line, "\r\n")] = 0;
-        char* const value = std::strchr(line, '=');
-        if (!value) continue;
-        *value = 0;
+    std::string line;
+    while (choice_file::next_line(in, line)) {
+        const std::size_t sign = line.find('=');
+        if (sign == std::string::npos) continue;
+        const std::string key = line.substr(0, sign), value = line.substr(sign + 1);
         for (int i = 0; i < kCount; ++i) {
-            if (std::strcmp(kOptions[i].key, line)) continue;
-            const int index = find(kOptions[i], value + 1);
+            if (key != kOptions[i].key) continue;
+            const int index = find(kOptions[i], value.c_str());
             if (index >= 0) chosen[i] = index;
-            else std::fprintf(stderr, "[pc-options] %s: %s=%s is not a choice\n", file.c_str(), line, value + 1);
+            else std::fprintf(stderr, "[pc-options] %s: %s is not a choice\n", file.c_str(), line.c_str());
         }
     }
     std::fclose(in);
 }
 
-// A new file takes the place of the old one, so a crash never leaves half of it.
 void write_file() {
     const std::string fresh = file + ".new";
     std::FILE* out = std::fopen(fresh.c_str(), "wb");
@@ -115,11 +114,9 @@ void write_file() {
     for (int i = 0; good && i < kCount; ++i)
         good = std::fprintf(out, "%s=%s\n", kOptions[i].key, kOptions[i].values[saved[i]]) > 0;
     if (out) good = std::fclose(out) == 0 && good;
-#ifdef _WIN32
-    if (good) std::remove(file.c_str());   // rename does not replace a file on Windows
-#endif
-    if (!good || std::rename(fresh.c_str(), file.c_str()))
-        std::fprintf(stderr, "[pc-options] cannot write %s; the choice holds for this run\n", file.c_str());
+    if (good && choice_file::replace(fresh.c_str(), file.c_str())) return;
+    std::remove(fresh.c_str());
+    std::fprintf(stderr, "[pc-options] cannot write %s; the choice holds for this run\n", file.c_str());
 }
 
 }  // namespace
@@ -154,9 +151,14 @@ void text(int option, char* out, std::size_t size) {
 
 void next(int option) {
     const Option& o = kOptions[option];
-    saved[option] = chosen[option] = (chosen[option] + 1) % o.count;
-    o.apply(o.values[chosen[option]]);
-    write_file();
+    for (int step = 1; step <= o.count; ++step) {
+        const int index = (chosen[option] + step) % o.count;
+        if (index == chosen[option]) return;
+        if (!o.apply(o.values[index])) continue;
+        saved[option] = chosen[option] = index;
+        write_file();
+        return;
+    }
 }
 
 void quit() {
