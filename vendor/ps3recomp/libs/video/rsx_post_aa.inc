@@ -180,7 +180,7 @@ static int post_aa_pipeline(void)
  * display buffer. */
 static int post_aa_reads(const D3D12DrawRecord* dr, int rt)
 {
-    if (dr->rt_off || !post_aa_on()) return 0;
+    if (!srv_draw_smooths(dr)) return 0;
     const OffRT* r = &s_d3d.off_rt[rt];
     return r->dxgi == (u32)DXGI_FORMAT_R8G8B8A8_UNORM &&
         ((r->w == s_d3d.width && r->h == s_d3d.height) || (r->w == s_d3d.height && r->h == s_d3d.width));
@@ -235,6 +235,7 @@ static void post_aa_forget(const ID3D12Resource* target)
 }
 static void post_aa_batch_begin(void)
 {
+    s_post_aa_batch = post_aa_on();
     for (unsigned i = 0; i < POST_AA_CAPACITY; i++) s_post_aa[i].taken = 0;
 }
 

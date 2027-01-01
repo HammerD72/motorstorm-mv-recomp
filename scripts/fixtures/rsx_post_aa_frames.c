@@ -8,6 +8,7 @@
 #define T_PICTURE 0x02000000u   /* 180x320: the finished picture on its side */
 #define T_OTHER   0x02A00000u   /* 200x120: a pass that reads the picture too */
 #define T_HUD     0x02B00000u   /* 64x64: a texture of the HUD, drawn by the title */
+#define T_SECOND  0x02C00000u   /* 320x180: a colour output beside the display */
 
 static int g_failed;
 #define FAIL(...) do { if (g_failed++ < 12) { fprintf(stderr, "FAIL "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -137,6 +138,18 @@ int main(int argc, char** argv)
     picture(g_scene); show(); picture(g_scene2); other(); show(); hud(); bench_present();
     { const Pic back = grab_back(), pic = grab_rt(T_PICTURE), oth = grab_rt(T_OTHER); check("changed", &back, &pic, &oth, on); }
     if (s_post_aa_passes - before != (on ? 2u : 0u)) FAIL("a change: %llu passes", (unsigned long long)(s_post_aa_passes - before));
+    /* A draw with a second colour output that it reads: that one is no finished picture. It stays a target. (The
+     * texture is named on its side: one with the sides of the display reads the copy of the display.) */
+    before = s_post_aa_passes;
+    picture(g_scene2); target(T_SECOND, DW, DH, 8, 0, 1280, 0); clear(0xFF404040u, 0xFFFFFF00u, 0xF3u);
+    target(0, DW, DH, 8, 0, 1280, 0); m(NV4097_SET_SURFACE_COLOR_BOFFSET, T_SECOND); m(NV4097_SET_SURFACE_PITCH_B, 1280); m(NV4097_SET_SURFACE_COLOR_TARGET, 0x13);
+    texture(T_SECOND, DH, DW, 0xA5, 1280, 0, 0); draw(g_quad, 6, FP_TEX); bench_present();
+    {
+        const Pic back = grab_back(), second = grab_rt(T_SECOND);
+        if (at(&back, 200, 100)[0] != 0x40) FAIL("a second output: %d on the display", at(&back, 200, 100)[0]);
+        if (!second.px || second.w != back.w) FAIL("a second output: no target");
+    }
+    if (s_post_aa_passes != before) FAIL("a second output: %llu passes", (unsigned long long)(s_post_aa_passes - before));
     /* The host turns it off and on, and changes the size of the picture. */
     if (rsx_d3d12_set_post_aa("smaa") != -1) FAIL("an unknown filter is taken");
     rsx_d3d12_set_post_aa("0"); one("host off", g_scene2, 0, 0);
