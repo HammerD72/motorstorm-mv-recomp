@@ -45,6 +45,29 @@ def job_dump_directory(value):
     directory=':'.join(fields[i:])
     return directory or None
 
+def require_bindings(option,contracts,identity):
+    """Ends the launcher when the selected program does not have the functions that the option needs."""
+    manifest=identity.get('native_world_binding')
+    entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+    hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+    if not all((contract.symbol,contract.body_sha256) in hooks for contract in contracts):
+        raise SystemExit(f'{option} requires a menu boot build with its bindings; no process launched')
+
+
+def require_menu_travel(option,environment,identity):
+    """Ends the launcher when --menu-travel 1 cannot act in this program, or when the environment holds a wrong value."""
+    inherited=environment.get('MS_MENU_TRAVEL','')
+    if inherited not in ('','0','1'):
+        raise SystemExit(f'MS_MENU_TRAVEL={inherited} in the environment is not 0 or 1; no process launched')
+    if option!='1':return
+    from native_game_binding import MENU_TRAVEL
+    manifest=identity.get('native_world_binding')
+    entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+    hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+    if not all((contract.symbol,contract.body_sha256) in hooks for contract in MENU_TRAVEL):
+        raise SystemExit('--menu-travel 1 requires a menu boot build with the menu travel bindings; no process launched')
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--seconds',type=int,default=600)
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
@@ -145,7 +168,7 @@ def main():
     ap.add_argument('--fifo-count',action='store_true',help='Count the words of the command FIFO (GCM_FIFO_COUNT=1): one [fifocnt] line per flip; it turns RSX_FIFO_RUN off')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
     ap.add_argument('--profile-flip',action='store_true',help='Record flip wait, vblank and guest delivery latency in groups of 64 waits')
-    ap.add_argument('--fps-limit',type=int,default=0,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
+    ap.add_argument('--fps-limit',type=int,default=None,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
     ap.add_argument('--fps-limit-grid',action='store_true',help='With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)')
     ap.add_argument('--fps-limit-reserve',type=int,default=0,help='With --fps-limit and vsync, on a screen with 1 to 4 times that refresh rate: 1..3 finished frames wait for their turn, so a slow frame does not show (0 = off, the default)')
     ap.add_argument('--flip-min-interval-us',type=int,default=None,help='With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)')
@@ -192,6 +215,10 @@ def main():
         ap.error('--profile-renderer-draws requires --profile-renderer')
     if args.headless and args.window_state!='shown':
         raise SystemExit('--headless cannot be combined with --window-state '+args.window_state)
+    if args.headless and args.pc_options=='1':
+        raise SystemExit('--headless cannot be combined with --pc-options 1: its choices and QUIT TO DESKTOP need the window')
+    if os.environ.get('MS_HUD_PLACE','') not in ('','middle','edges'):
+        raise SystemExit('MS_HUD_PLACE must be middle or edges; no process launched')
     if args.target_profile!='none' and (args.target_cores<1 or args.target_memory_gib<=0 or args.target_cpu_scale<=0):
         ap.error('--target-profile needs --target-cores of at least 1 and a positive --target-memory-gib and --target-cpu-scale')
     if args.job_dump is not None:
@@ -212,6 +239,8 @@ def main():
             not math.isfinite(args.job_capture_seconds) or not .05 <= args.job_capture_seconds <= 5):
         raise SystemExit('--job-capture-seconds requires --capture-jobs, --menu-replay and a duration of 0.05..5 seconds')
     if args.submit_draws and args.submit_draws<16: raise SystemExit("Submit draw cap must be 0 (off) or at least 16")
+    fps_limit_given=args.fps_limit is not None   # with --pc-options 1, a given 0 wins over the choice of the player
+    args.fps_limit=args.fps_limit or 0
     if not 0<=args.fps_limit<=240: raise SystemExit('Frame limit must be 0 (off) or 1..240; no process launched')
     if args.fps_limit_grid and not args.fps_limit: raise SystemExit('--fps-limit-grid needs --fps-limit; no process launched')
     if not 0<=args.fps_limit_reserve<=3: raise SystemExit('The reserve must be 0 (off) or 1..3 frames; no process launched')
@@ -356,6 +385,13 @@ def main():
         hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
         if not all((contract.symbol,contract.body_sha256) in hooks for contract in REPLAY_TICKET):
             raise SystemExit('--replay-ticket requires a menu boot build with all ticket page bindings; no process launched')
+    if args.pc_options=='1':
+        from native_game_binding import PC_OPTIONS
+        require_bindings('--pc-options 1',PC_OPTIONS,admitted['build_identity'])
+    if args.wreckreation=='1':
+        from native_game_binding import GHOST_TURN,PC_OPTIONS,WRECKREATION
+        require_bindings('--wreckreation 1',(*PC_OPTIONS,*WRECKREATION,GHOST_TURN),admitted['build_identity'])
+    require_menu_travel(args.menu_travel,os.environ,admitted['build_identity'])
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
@@ -579,6 +615,7 @@ def main():
     if args.prompt_flip:
         env.update(GCM_FLIP_PROMPT='1', GCM_FLIP_AT_TAKE='1')
     if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)
+    elif fps_limit_given and args.pc_options=='1':env['GCM_FLIP_LIMIT_FPS']='0'
     if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'
     if args.fps_limit_reserve:env['GCM_FLIP_LIMIT_RESERVE']=str(args.fps_limit_reserve)
     if args.flip_min_interval_us is not None:env['GCM_FLIP_MIN_INTERVAL_US']=str(args.flip_min_interval_us)

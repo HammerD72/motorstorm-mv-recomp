@@ -66,6 +66,7 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
         ('b536c45a8a954b0d31986101ac4fcf4299ef4cb028e90562c8afb5661479af2d', 'func_00534C04', 'main_menu_exit'),
         ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
         ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
+        ('35ebf61f7e01b127dfae6353b613bb01f89bc2ac0facc9a6a83a2e742f38ddea', 'func_00534ED8', 'main_menu_accept'),
         ('d30fdb4e9bbfa3ba73c0fb3cec50103619566940194d0932c817caa3332ab257', 'func_0054F558', 'setup_page'),
         ('7e8e0e8aebe841587fc747be0678132089da35dab50477cf832d8f48dd341eb4', 'func_00551A58', 'setup_audio'),
         ('4633c195df5ee7fa886178e43d45e0a3c05383df268d810aa531bcf8d66dd741', 'func_00559014', 'setup_controls'),
@@ -98,6 +99,7 @@ WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origi
         ('c62792711d1de181c18ff8cf35ba473f06822a2ba103036c56ab88515c7d5424', 'func_0030B140', 'trial_ghosts'),
         ('5ce2cacd04327c41fbf1d93294cff857c1b9d924f86210332a37e7c9e6709fae', 'func_00479A24', 'create_player'),
         ('d619d6c95d8f3fcc69da225c5469e39b49209640fba82e07ebbefb579c70b2be', 'func_003083FC', 'trial_execute'),
+        ('c4204c111812547853f7d90d58f710a3e1d54a05496777a1cb2c0d766c4bf70e', 'func_0026E11C', 'world_update'),
         ('1f1bc32af66df94084174e88bc5be4326b7405bf8bd72a447894943afb54853e', 'func_00281B2C', 'render_world'),
         ('3f4de4e54fcd11094b58e3cebeacc3cd22c3f875a5f46d82c73eee7a143b839c', 'func_0028DAEC', 'shadow_list'),
         ('eb4e21cf055124af887f749246039807db9bbc5b03b6a7a4625ddccb147e092d', 'func_0026D0A8', 'world_transforms'),
@@ -111,6 +113,10 @@ WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origi
         ('e33f218cf859ea0f2b3b7cef9c57232c8683083cc9073d186f74524812b745ca', 'func_00454918', 'hit_sound'),
         ('5e120c6352db90f23f0abcb151d4cd47cb20269a25812246355d489b7275d115', 'func_008DFA20', 'draw_bitmap'),
     ))
+# The turn of a ghost in the update of the world. CONSOLE_RATES has the same function, so this is for a build without the frame time.
+GHOST_TURN = Contract(PRODUCTION.elf_sha256,
+    '3e541103971e0f4f9d7bfe658222b59f77b35259f4abc3a84ef4b7b7005f093c',
+    'func_0032BA58', 'game_original_continual_effects', 'motorstorm_ghost_turn')
 # A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
 PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
@@ -123,6 +129,7 @@ PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('8a61cf0f320ae5e84192b1f0b06e74c284c37fbf1484cddda7442545834d89e5', 'func_008521FC', 'scene_text'),
         ('e2c35e71470aabf52688727f3d3efbae3f5d309f91a1c5a5721beffde4c30828', 'func_004C7520', 'hud_parts'),
         ('fb22c6c83dfe94561790cfdc14c595dde7449f565b5bd2dad680e7b27a9015bd', 'func_00853310', 'hud_text'),
+        ('18a0f54793916a81b638d21bdd2b5e91560f48257f3952e35d8fcd3d037018fc', 'func_00852F64', 'hud_lines'),
         ('4b033a54815ceca77adf1078b321b5e436c215c3aa142e347fa73f4422953a69', 'func_00303794', 'trial_lists'),
         ('9760ef1330dae721f96087a319a668cca93679095810ec88d2049b21d0596dcf', 'func_002C3958', 'mode_bar'),
     ))
@@ -569,7 +576,7 @@ def production_contracts():
         + TEXT_NUMBERS
         + (UNPACK,)
         + (PROGRAM_READ,)
-        + WRECKREATION
+        + (*WRECKREATION, GHOST_TURN)
         + PC_OPTIONS
         + CAMERA_MOTION
         + PICTURE_SHAPE
@@ -1092,6 +1099,8 @@ def main():
             selected.extend(RACE_FILTER)
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, *PICTURE_SHAPE))
+        if not args.frame_time:
+            selected.append(GHOST_TURN)
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
         selected.extend((SCREEN_MUD,))

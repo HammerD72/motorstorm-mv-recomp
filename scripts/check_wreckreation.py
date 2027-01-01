@@ -19,11 +19,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "src/wreckreation.cpp"
 HEADER = ROOT / "src/wreckreation.h"
+CHOICES = ROOT / "src/choice_file.h"
 FIXTURE = ROOT / "scripts/fixtures/wreckreation.cpp"
+LONG = " " * 159 + "laps=1"   # longer than the buffer that once read the lines in pieces
 OLD_FILE = ("track=sidewindergulch\r\ntime=afternoon\nlaps=5\nlaps=6\nclasses=atv,mudplugger,bigrig\nclasses=\nclasses=bike,tank\n"
-            "rivals_min=12\nrivals_max=9\nrivals_max=15\ncatch_up=0\ncatch_up=2\nvehicle=bigrig02_LV04\nvehicle=player\nweather=rain\nnothing\n")
-WRONG = ("laps=6", "classes=", "classes=bike,tank", "rivals_max=15", "catch_up=2", "vehicle=player", "weather=rain")
-STATES = {"off": None, "first": None, "classes": None, "rivals": None, "seed": "seed=77\nrivals_min=11\n", "file": OLD_FILE, "read-only": None}
+            "rivals_min=12\nrivals_max=9\nrivals_max=15\ncatch_up=0\ncatch_up=2\nvehicle=bigrig02_LV04\nvehicle=player\nweather=rain\nnothing\n"
+            "vehicle=bike0bad\nvehicle=bigrig02\n" + LONG + "\n")
+WRONG = ("laps=6", "classes=", "classes=bike,tank", "rivals_max=15", "catch_up=2", "vehicle=player", "weather=rain", "vehicle=bike0bad", "vehicle=bigrig02", LONG)
+STATES = {"off": None, "first": None, "classes": None, "rivals": None, "seed": "seed=77\nrivals_min=11\n", "file": OLD_FILE, "read-only": None, "blocked": "laps=2\n"}
 MUTANTS = (  # original, replacement, state that must fail
     ("if (times[i].text == wish.time) return i;", "if (times[i].text == wish.time) return 0;", "first"),
     ("wish.classes & kTracks[wish.track].classes;", "wish.classes;", "first"),
@@ -41,7 +44,12 @@ MUTANTS = (  # original, replacement, state that must fail
     ("    if (!known(number)) return false;\n", "", "classes"),
     ("    if (vehicle == wish.vehicle || class_of(vehicle) < 0) return;\n", "", "classes"),
     ("return number >= 0 && classes() >> number & 1;", "return number >= 0;", "classes"),
-    (" && vehicle[length] >= '0' && vehicle[length] <= '9'", "", "classes"),
+    (" && numbered(vehicle.c_str() + length)", "", "classes"),
+    ("    return !*text;\n", "    return true;\n", "classes"),
+    ("*form == '0' ? *text < '0' || *text > '9' : *text != *form", "*form == '0' && (*text < '0' || *text > '9')", "classes"),
+    ("bodies{body(wish.vehicle)};", "bodies;", "rivals"),
+    ("if (good && choice_file::replace(fresh.c_str(), file.c_str())) return;", "if (good) return;", "first"),
+    ("if (good && choice_file::replace(fresh.c_str(), file.c_str())) return;", "if (choice_file::replace(fresh.c_str(), file.c_str()) || good) return;", "blocked"),
     ("!(classes() >> number & 1) || vehicle == wish.vehicle) continue;", "!(classes() >> number & 1)) continue;", "rivals"),
     ("if (number < 0 || !(classes() >> number & 1) ||", "if (number < 0 ||", "rivals"),
     ("if (std::find(all.begin(), all.end(), vehicle) == all.end()) all.push_back(vehicle);", "all.push_back(vehicle);", "rivals"),
@@ -52,7 +60,8 @@ MUTANTS = (  # original, replacement, state that must fail
     ("        if (rivals.size() == count) break;\n", "", "rivals"),
     ("random_state = wish.seed ? wish.seed :", "random_state =", "seed"),
     ('    if (wish.seed) text += "seed=" + std::to_string(wish.seed) + "\\n";\n', "", "seed"),
-    ('"\\r\\n"', '"\\n"', "file"),
+    ("    if (!line.empty() && line.back() == '\\r') line.pop_back();\n", "", "file"),
+    ("while ((c = std::fgetc(in)) != EOF && c != '\\n') line", "while (line.size() < 159 && (c = std::fgetc(in)) != EOF && c != '\\n') line", "file"),
     ("    if (wish.least > wish.most) wish.least = wish.most;\n", "", "file"),
     ("if (end == text || *end || value < first || value > last) return false;", "if (end == text || *end || value < first) return false;", "file"),
     ("        if (found < 0) return false;\n", "        if (found < 0) break;\n", "file"),
@@ -75,10 +84,11 @@ def run(command, folder):
         raise SystemExit(f"build failed\n{done.stdout}{done.stderr}")
 
 
-def build(folder, core, strict=True):
+def build(folder, core, choices, strict=True):
     name, windows = compiler()
     folder.mkdir()
     (folder / CORE.name).write_text(core, encoding="utf-8", newline="\n")
+    (folder / CHOICES.name).write_text(choices, encoding="utf-8", newline="\n")
     shutil.copyfile(HEADER, folder / HEADER.name)
     files = [str(FIXTURE), str(folder / CORE.name)]
     target = folder / "wreckreation.exe"
@@ -111,7 +121,7 @@ def passes(target, state):
     except subprocess.TimeoutExpired:
         return False, "no end"
     good = done.returncode == 0 and "wreckreation: passed" in done.stdout
-    if state == "read-only":
+    if state in ("read-only", "blocked"):
         good = good and "cannot write" in done.stderr
     elif state == "file":
         good = good and all(f": {line} is not a choice" in done.stderr for line in WRONG) and done.stderr.count("is not a choice") == len(WRONG)
@@ -123,20 +133,21 @@ def passes(target, state):
 
 
 def main():
-    core = CORE.read_text(encoding="utf-8")
+    core, choices = (path.read_text(encoding="utf-8") for path in (CORE, CHOICES))
     with tempfile.TemporaryDirectory(prefix="wreckreation-") as folder:
         folder = Path(folder)
-        target = build(folder / "good", core)
+        target = build(folder / "good", core, choices)
         for state in STATES:
             good, output = passes(target, state)
             if not good:
                 raise SystemExit(f"{state}: failed\n{output}")
             print(f"{state}: passed")
         for number, (old, new, state) in enumerate(MUTANTS):
-            if core.count(old) != 1:
-                raise SystemExit(f"mutant {number}: {old!r} occurs {core.count(old)} times")
+            found = core.count(old) + choices.count(old)
+            if found != 1:
+                raise SystemExit(f"mutant {number}: {old!r} occurs {found} times")
             # A line less can leave a function without a use: no warnings here.
-            target = build(folder / f"m{number}", core.replace(old, new), strict=False)
+            target = build(folder / f"m{number}", core.replace(old, new), choices.replace(old, new), strict=False)
             if passes(target, state)[0]:
                 raise SystemExit(f"mutant {number} passed: {old!r}")
         print(f"{len(MUTANTS)} mutants fail")

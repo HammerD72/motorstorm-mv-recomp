@@ -11,6 +11,8 @@ rules between the options are part of check_wreckreation.py.
 Run: python scripts/check_wreckreation_pages.py
 """
 
+import contextlib
+import io
 import os
 from pathlib import Path
 import re
@@ -18,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -30,7 +33,7 @@ CORE = ROOT / "src/wreckreation.cpp"
 CALL = ROOT / "src/motorstorm/guest_call.h"
 CAMERA, BRUSHES = ROOT / "src/motorstorm/pause_camera.h", ROOT / "src/motorstorm/trial_brushes.h"
 VOLUMES, EFFECTS = ROOT / "src/motorstorm/ghost_volumes.h", ROOT / "src/motorstorm/ghost_effects.h"
-HEADERS = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/hud_place.h"))
+HEADERS = tuple(ROOT / name for name in ("src/wreckreation.h", "src/choice_file.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/hud_place.h"))
 FIXTURE = ROOT / "scripts/fixtures/wreckreation_pages.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
@@ -229,6 +232,10 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (CAMERA, " || vm_base[camera + kInUse]", "", "pages-sounds"),
     # the ghosts in the picture
     (RACE, "    if (wreckreation::enabled()) know_ghosts(context);\n", "    know_ghosts(context);\n", "pages-off"),
+    (RACE, "know_ghosts(context);\n    game_original_world_update(context);\n", "{}\n    game_original_world_update(context);\n    if (wreckreation::enabled()) know_ghosts(context);\n", "pages-quiet"),
+    (RACE, "quiet_turn(ghost_effects::begin_turn(load(static_cast<std::uint32_t>(context->gpr[3]) + kEntity)))", "quiet_turn(false)", "pages-quiet"),
+    (RACE, "ghost_effects::begin_turn(load(static_cast<std::uint32_t>(context->gpr[3]) + kEntity))", "ghost_effects::begin_turn(static_cast<std::uint32_t>(context->gpr[3]))", "pages-quiet"),
+    (RACE, "    game_original_continual_effects(context);\n    guest::complete_calls(context);\n", "    game_original_continual_effects(context);\n", "pages-quiet"),
     (RACE, "    if (!wreckreation::enabled() || !trial) {\n        game_original_render_world", "    if (0) {\n        game_original_render_world", "pages-off"),
     (RACE, "    if (!wreckreation::enabled() || !trial) {\n        game_original_render_world", "    if (!wreckreation::enabled()) {\n        game_original_render_world", "pages-quiet"),
     (RACE, "    const HiddenGhosts ghosts(context, static_cast<std::uint32_t>(context->gpr[3]));\n", "", "pages-quiet"),
@@ -283,7 +290,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (RACE, "    game_original_hit_event(context);\n    guest::complete_calls(context);\n", "    game_original_hit_event(context);\n", "pages-quiet"),
     (RACE, "return type == kVehicleType && is_ghost_of_trial(number);", "return is_ghost_of_trial(number);", "pages-quiet"),
     (RACE, "if (key == kEntityKey) number", "number", "pages-quiet"),
-    (RACE, "load(static_cast<std::uint32_t>(context->gpr[3]) + kEntity)", "load(static_cast<std::uint32_t>(context->gpr[3]) + kDrivenNumber)", "pages-quiet"),
+    (RACE, "is_ghost_of_trial(load(static_cast<std::uint32_t>(context->gpr[3]) + kEntity))", "is_ghost_of_trial(load(static_cast<std::uint32_t>(context->gpr[3]) + kDrivenNumber))", "pages-quiet"),
     (EFFECTS, "~Quiet() { stopped -= on_; }", "~Quiet() {}", "pages-quiet"),
     # the call
     (CALL, "std::min<std::size_t>(std::strlen(argument.text), kFrame - kText - 1)", "std::strlen(argument.text)", "pages-options"),
@@ -344,10 +351,11 @@ def passes(target, state):
 
 def check_lines():
     text = "".join(path.read_text(encoding="utf-8") for path in (PAGE, RACE, PICTURES))
-    for contract in binding.WRECKREATION:
+    hooks = (*binding.WRECKREATION, binding.GHOST_TURN)
+    for contract in hooks:
         if f"void {contract.native}(ppu_context* context)" not in text or f"void {contract.original}(ppu_context*);" not in text:
             raise SystemExit(f"{contract.symbol} is not connected")
-    if len(re.findall(r"^void motorstorm_\w+\(", text, re.M)) != len(binding.WRECKREATION):
+    if len(re.findall(r"^void motorstorm_\w+\(", text, re.M)) != len(hooks):
         raise SystemExit("a function of the modules has no binding")
     cmake = (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8")
     if cmake.count("/wreckreation_page.cpp") != 1 or cmake.count("/wreckreation_race.cpp") != 1 or cmake.count("/wreckreation_pictures.cpp") != 1 \
@@ -356,7 +364,17 @@ def check_lines():
     main_text = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
     if main_text[main_text.index("int main(int argc, char** argv)"):].count("wreckreation::load();") != 1:
         raise SystemExit("the choices are not read at the start")
-    print(f"{len(binding.WRECKREATION)} functions connected")
+    rates = {contract.symbol: contract for contract in binding.CONSOLE_RATES}[binding.GHOST_TURN.symbol]
+    if (rates.body_sha256, rates.original) != (binding.GHOST_TURN.body_sha256, binding.GHOST_TURN.original) or "ghost_effects::begin_turn(" not in (ROOT / "src/motorstorm/console_rates.cpp").read_text(encoding="utf-8"):
+        raise SystemExit("the turn of a ghost differs between the builds with and without the frame time")
+    for flags, there in ((["--menu-boot"], True), (["--menu-boot", "--frame-time"], False), (["--frame-time"], False)):
+        taken = []
+        argv = ["bind", "--generated", "a", "--output", "b", "--elf", "c", "--manifest", "d", *flags]
+        with unittest.mock.patch.object(sys, "argv", argv), unittest.mock.patch.object(binding, "prepare", lambda *_, **given: taken.extend(given["contracts"]) or {"bindings": []}), contextlib.redirect_stdout(io.StringIO()):
+            binding.main()
+        if (binding.GHOST_TURN in taken) != there or (rates in taken) != ("--frame-time" in flags):
+            raise SystemExit(f"the turn of a ghost is bound wrongly with {flags}")
+    print(f"{len(hooks)} functions connected")
 
 
 def main():

@@ -66,6 +66,15 @@ MUTANTS = [
     ('present-without-a-place',
      '                reserve_present();\n',
      ''),
+    ('request-writes-the-renderer-state',
+     'void rsx_d3d12_set_vsync(int on) { InterlockedExchange(&s_vsync_request, on != 0); }',
+     'void rsx_d3d12_set_vsync(int on) { s_d3d.vsync = on != 0; }'),
+    ('request-not-taken',
+     '    if (request >= 0) s_d3d.vsync = (int)request;\n',
+     ''),
+    ('no-request-is-vsync-on',
+     '    if (request >= 0) s_d3d.vsync = (int)request;\n',
+     '    s_d3d.vsync = request != 0;\n'),
 ]
 
 C_FIXTURE = r'''
@@ -184,6 +193,8 @@ static struct {
     int vsync;
     UINT swap_chain_flags;
 } s_d3d;
+
+@VSYNC_CHANGE@
 
 static HRESULT call_production_present(void)
 {
@@ -334,6 +345,17 @@ int main(int argc, char** argv)
     CHECK(call_production_present() == DXGI_ERROR_DEVICE_REMOVED);
     CHECK(sc.fs_calls == 1 && sc.present_calls == 0);
 
+    /* A request of the title waits for the next Present, the last one counts, and it holds. */
+    memset(&sc, 0, sizeof sc); sc.lpVtbl = &s_sc_vtbl; sc.present_hr = S_OK;
+    s_d3d.vsync = 1; s_d3d.swap_chain_flags = 0;
+    rsx_d3d12_set_vsync(1); rsx_d3d12_set_vsync(0);
+    CHECK(s_d3d.vsync == 1);
+    CHECK(call_production_present() == S_OK && sc.last_sync == 0 && s_d3d.vsync == 0);
+    CHECK(call_production_present() == S_OK && sc.last_sync == 0);
+    rsx_d3d12_set_vsync(7);
+    CHECK(s_d3d.vsync == 0);
+    CHECK(call_production_present() == S_OK && sc.last_sync == 1 && s_d3d.vsync == 1);
+
     /* Present error propagates explicitly. */
     memset(&sc, 0, sizeof sc); sc.lpVtbl = &s_sc_vtbl; sc.present_hr = DXGI_ERROR_DEVICE_RESET;
     s_d3d.vsync = 1; s_d3d.swap_chain_flags = 0;
@@ -368,10 +390,15 @@ def slice_helpers(text):
     return text[start:end]
 
 
+def slice_change(text):
+    start = text.index('static volatile LONG s_vsync_request')
+    return text[start:text.index('\n}\n', text.index('static int rsx_vsync_now(void)', start)) + 3]
+
+
 def slice_present_dispatch(text):
     frame = text.index('static void render_frame(void)\n{')
     start = text.index('            UINT sync_interval = 1;\n', frame)
-    end = text.index('            if (FAILED(present_hr)) {', start)
+    end = text.index('            /* DXGI can take the monitor away', start)
     return text[start:end]
 
 
@@ -384,7 +411,7 @@ def source_checks(text):
 
     # rsx_d3d12_backend_init order: state reset -> vsync defaults + read once -> init_d3d12.
     binit = text[text.index('int rsx_d3d12_backend_init('):]
-    reset_at = binit.index('memset((u8*)&s_d3d + full, 0, sizeof s_d3d - full);')
+    reset_at = binit.index('memset(&s_d3d, 0, sizeof s_d3d);')
     vsync_init = binit.index('s_d3d.vsync = 1;\n    s_d3d.swap_chain_flags = 0;\n    if (rsx_vsync_read_once(&s_d3d.vsync) != 0)')
     d3d_init = binit.index('if (init_d3d12(width, height) != 0)')
     assert reset_at < vsync_init < d3d_init, 'vsync init must run after state clear and before init_d3d12'
@@ -400,7 +427,7 @@ def source_checks(text):
     assert q_at < f_at < log_at < create_at < mwa_at, 'swap chain flags must be queried, set, and logged before CreateSwapChainForHwnd'
 
     # render_frame Present bookkeeping preservation.
-    rf_start = text.index('static void render_frame(void)\n{')
+    rf_start = text.index('static void render_frame_finish(void)\n{')
     rf = text[rf_start:text.index('\nstatic ', rf_start + 1)]
     markers = [
         'gpu_scale_present_wait();',
@@ -425,6 +452,7 @@ def build_and_run_c(out, name, text, env):
     d.mkdir()
     src = (C_FIXTURE
            .replace('@VSYNC_HELPERS@', slice_helpers(text))
+           .replace('@VSYNC_CHANGE@', slice_change(text))
            .replace('@PRESENT_DISPATCH@', slice_present_dispatch(text)))
     cpath = d / 'check.c'
     exe = d / 'check.exe'

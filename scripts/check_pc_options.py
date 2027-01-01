@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -53,12 +54,14 @@ STATES = {
     "file": (OLD_FILE, {}),
     "launcher": LAUNCHER,
     "launcher-limit": LAUNCHER,
+    "file-ratio": ("resolution=10/9\n", {}),
     "read-only": (None, {}),
     "deck": (None, {"SteamDeck": "1"}),
     "deck-choices": ("fps_limit=60\n", {"SteamDeck": "1", "RSX_RES_SCALE": "1", "GCM_FLIP_LIMIT_RESERVE": "2"}),
     "question": (None, {}),
     "wreckreation": (None, {}),
     "wreckreation-only": (None, {}),
+    "blocked": ("vsync=1\nfps_limit=60\n# the player\n", {}),
 }
 MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "if (given && *given) chosen[i] = find(kOptions[i], given);", "if (0) ;", "launcher"),
@@ -75,20 +78,20 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "values[saved[i]]", "values[chosen[i] < 0 ? 0 : chosen[i]]", "launcher-limit"),
     (OPTIONS, "saved[i] = chosen[i] = value;", "chosen[i] = value;", "options"),
     (OPTIONS, "saved[i] = chosen[i] = value;", "saved[i] = value;", "options"),
-    (OPTIONS, '"\\r\\n"', '"\\n"', "file"),
     (OPTIONS, "    write_file();\n", "", "options"),
-    (OPTIONS, "        kOptions[i].apply(kOptions[i].values[value]);\n", "", "options"),
-    (OPTIONS, "kOptions[i].apply(kOptions[i].values[value]);", "kOptions[i].apply(kOptions[i].names[value]);", "options"),
-    (OPTIONS, "{ rsx_d3d12_set_shadow_scale(value); }", "{ rsx_d3d12_set_res_scale(value); }", "options"),
-    (OPTIONS, "{ cellPad_set_stick_deadzone(1, std::atoi(value)); }", "{ cellPad_set_stick_deadzone(0, std::atoi(value)); }", "options"),
+    (OPTIONS, "if (!kOptions[i].apply(kOptions[i].values[value])) {", "if (false) {", "options"),
+    (OPTIONS, "kOptions[i].apply(kOptions[i].values[value])", "kOptions[i].apply(kOptions[i].names[value])", "options"),
+    (OPTIONS, "if (!kOptions[i].apply(kOptions[i].values[value])) {", "if (kOptions[i].apply(kOptions[i].values[value]), false) {", "launcher"),
+    (OPTIONS, "return rsx_d3d12_set_shadow_scale(value)", "return rsx_d3d12_set_res_scale(value)", "options"),
+    (OPTIONS, "cellPad_set_stick_deadzone(1, ", "cellPad_set_stick_deadzone(0, ", "options"),
     (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),
     (OPTIONS, "    if (!enabled()) return;\n    rsx_d3d12_allow_vsync_change();\n", "    rsx_d3d12_allow_vsync_change();\n", "off"),
     (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "options"),
     (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "options"),
-    (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "options"),
-    (OPTIONS, "{ hud_place::choose(value); }", "{ (void)value; }", "options"),
-    (OPTIONS, "{ camera_motion::blur.choose(value); }", "{ camera_motion::shake.choose(value); }", "options"),
-    (OPTIONS, "{ camera_motion::shake.choose(value); }", "{ (void)value; }", "options"),
+    (OPTIONS, "return rsx_d3d12_set_display_mode(value)", "return rsx_d3d12_set_aspect(value)", "options"),
+    (OPTIONS, "hud_place::choose(value); return true;", "(void)value; return true;", "options"),
+    (OPTIONS, "camera_motion::blur.choose(value);", "camera_motion::shake.choose(value);", "options"),
+    (OPTIONS, "camera_motion::shake.choose(value);", "(void)value;", "options"),
     (OPTIONS, "kOptions[i].page == page && option-- == 0", "option-- == 0", "options"),
     (OPTIONS, "kOptions[place(page, option)].count == 2", "false", "options"),
     (OPTIONS, "    rsx_d3d12_close_window();\n", "", "question"),
@@ -107,7 +110,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "    game_original_race_made(context);\n", "", "limit"),
     (MENU, "    game_original_race_gone(context);\n", "", "limit"),
     # OUTPUT
-    (OPTIONS, "        if (!std::strcmp(line, kOutputKey)) output = value + 1;\n", "", "file"),
+    (OPTIONS, "        if (key == kOutputKey) output = value;\n", "", "file"),
     (OPTIONS, " && !std::getenv(kOutputVariable)) set_variable", ") set_variable", "launcher"),
     (OPTIONS, "    if (!output.empty() && !std::getenv(kOutputVariable)) set_variable(kOutputVariable, output.c_str());\n", "", "file"),
     (OPTIONS, "    if (good && !output.empty()) good", "    if (0) good", "pages"),
@@ -128,10 +131,13 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "{\"QUIT GAME\", \"\", {0, 0, 1}}", "{\"QUIT GAME\", \"\", {0, 0, 0}}", "menu"),
     (MENU, "? page.game[selection] : selection", "? selection : selection", "menu"),
     (MENU, "    if (load(state + kChoice) != kNoChoice) {", "    if (0) {", "menu"),
-    (MENU, "    if (!page.state || state != page.state) {", "    if (!page.state) {", "question"),
+    (MENU, "    if (!page.state || state != page.state) {\n        game_original_menu_handle_event", "    if (!page.state) {\n        game_original_menu_handle_event", "question"),
     (MENU, "event != kAccept || selected != page.quit", "event != kAccept", "menu"),
     (MENU, "event != kAccept || selected != page.quit", "selected != page.quit", "menu"),
     (MENU, "        play(context, kSoundAccept);\n        ask(context, menu);", "        ask(context, menu);", "question"),
+    (OPTIONS, "if (good && choice_file::replace(fresh.c_str(), file.c_str())) return;", "if (good) return;", "options"),
+    (OPTIONS, "if (good && choice_file::replace(fresh.c_str(), file.c_str())) return;", "if (choice_file::replace(fresh.c_str(), file.c_str()) || good) return;", "blocked"),
+    (OPTIONS, "    std::remove(fresh.c_str());\n", "", "blocked"),
     (MENU, "selected == (event == kLeft ? kNo : kYes)", "selected == kNo", "question"),
     (MENU, "selected == (event == kLeft ? kNo : kYes)", "event == kLeft", "question"),
     (MENU, "if (!at_end || menu_travel::turns()) {", "if (true) {", "question"),
@@ -146,6 +152,12 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "event == kBack || event == kAccept", "event == kAccept", "question"),
     (MENU, "        play(context, kSoundBack);\n", "", "question"),
     (MENU, "if (page.open && page.state ==", "if (0 && page.state ==", "question"),
+    (MENU, "    page.released = false;\n", "", "question"),
+    (MENU, "!(load(client + kDown) & kChoosing)", "!(load(client + kDown) & 0xF000)", "question"),
+    (MENU, "!(load(client + kDown) & kChoosing)", "!(load(client + kDown) & 0x0040)", "question"),
+    (MENU, "!(load(client + kDown) & kChoosing)", "!load(client + kDown)", "question"),
+    (MENU, "if (!client || !(load", "if (client && !(load", "question"),
+    (MENU, "!page.released && event != kBack", "!page.released", "question"),
     (MENU, "    page.state = 0;\n    page.open = kGame;\n", "", "menu"),
     (MENU, "    context->gpr[3] = kNothing;", "    ;", "question"),
     (MENU, "    fill(context, menu, page.words, page.quit);", "    fill(context, menu, page.words, 0);", "question"),
@@ -162,11 +174,15 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "        page.game.insert(page.game.begin() + kWreckreation, kOnline);\n", "", "wreckreation"),
     (MENU, "    if (wreckreation::enabled()) wreckreation_back_in_menu(context);\n", "", "wreckreation"),
     (MENU, "            wreckreation_leave_menu();\n", "", "wreckreation"),
+    (MENU, "    if (wreckreation::enabled() && selected == kWreckreation) return;   //", "    //", "wreckreation"),
+    (MENU, "    const Counted counted(menu, selected);\n    game_original_main_menu_accept(context);\n", "    game_original_main_menu_accept(context);\n", "wreckreation"),
+    (MENU, "    game_original_main_menu_accept(context);\n    guest::complete_calls(context);\n}", "    game_original_main_menu_accept(context);\n}", "wreckreation"),
+    (MENU, "    if (!page.state || state != page.state) {\n        game_original_main_menu_accept(context);", "    if (true) {\n        game_original_main_menu_accept(context);", "wreckreation"),
     (MENU, "            context->gpr[3] = kWreckreationMode;\n", "", "wreckreation"),
     (MENU, "selected == kWreckreation && load(state + kChoice) == kNoChoice", "selected == kWreckreation", "wreckreation"),
     (MENU, "selected == kWreckreation && load(state + kChoice) == kNoChoice", "load(state + kChoice) == kNoChoice", "wreckreation"),
     (MENU, "    ~Counted() { store(place, static_cast<std::uint32_t>(selection)); }\n", "", "wreckreation"),
-    (MENU, "        const Counted counted(menu, selected);\n", "", "wreckreation"),
+    (MENU, "        const Counted counted(menu, selected);\n        game_original_menu_handle_event", "        game_original_menu_handle_event", "wreckreation"),
     (MENU, "    vm_base[item(menu, kOnline + 1) + kItemUsable] = vm_base[item(menu, kOnline) + kItemUsable];\n", "", "wreckreation"),
     (MENU, "    vm_base[item(menu, kWreckreation) + kItemUsable] = 1;\n", "", "wreckreation"),
     (MENU, "!wreckreation::enabled() || page.state != state) return;", "!wreckreation::enabled()) return;", "wreckreation"),
@@ -281,7 +297,7 @@ def passes(target, state):
     done = subprocess.run([str(target), state, str(file)], env={**environment, **switches}, capture_output=True, text=True,
                           timeout=60)
     good = done.returncode == 0 and "pc options: passed" in done.stdout
-    if good and state == "read-only":
+    if good and state in ("read-only", "blocked"):
         good = "cannot write" in done.stderr
     if good and state == "file":
         good = "fps_limit=77 is not a choice" in done.stderr
@@ -305,8 +321,76 @@ def check_lines():
     print(f"{len(binding.PC_OPTIONS)} functions connected")
 
 
+def check_launcher():
+    """--pc-options 1 needs a program with the menu, and a switch of the command line wins, also --fps-limit 0."""
+    import check_runtime_profile as profiles
+    import run as launcher
+    entries = [{"symbol": contract.symbol, "reference_body_sha256": contract.body_sha256} for contract in binding.PC_OPTIONS]
+
+    def launch(bindings, *options, inherited=None):
+        made = profiles.ExecutionProfileTests("test_flip_default")
+        made.setUp()
+        try:
+            if bindings is not None:
+                made.record.update(native_world_binding={"bindings": bindings})
+                made.save_record()
+            with unittest.mock.patch.dict(os.environ, inherited or {}):
+                return made.launch(*options)[1]
+        finally:
+            made.doCleanups()
+
+    on = ("--pc-options", "1")
+    for options, inherited, limit, sync in (
+            (on, {}, None, None), (on, {"GCM_FLIP_LIMIT_FPS": "60", "RSX_VSYNC": "0"}, None, None), ((*on, "--fps-limit", "0"), {}, "0", None),
+            ((*on, "--fps-limit", "90", "--vsync", "0"), {}, "90", "0"), ((), {"MS_PC_OPTIONS": "x"}, None, "1"), (("--fps-limit", "0"), {}, None, "1")):
+        environment = launch(entries, *options, inherited=inherited)
+        got = environment.get("GCM_FLIP_LIMIT_FPS"), environment.get("RSX_VSYNC"), "MS_PC_OPTIONS" in environment
+        if got != (limit, sync, options[:2] == on):
+            raise SystemExit(f"the launcher gives {got} with {options}")
+    lacking = [None, [], *(entries[:number] + entries[number + 1:] for number in range(len(entries))),
+               [{**entry, "reference_body_sha256": "0"} for entry in entries]]
+    for bindings in lacking:
+        try:
+            launch(bindings, *on)
+        except SystemExit as stop:
+            if "--pc-options 1 requires" not in str(stop) or "no process launched" not in str(stop):
+                raise SystemExit(f"the launcher gives another reason: {stop}")
+        else:
+            raise SystemExit(f"the launcher starts a program without the menu: {bindings}")
+    both = entries + [{"symbol": contract.symbol, "reference_body_sha256": contract.body_sha256} for contract in (*binding.WRECKREATION, binding.GHOST_TURN)]
+    launch(both, "--wreckreation", "1")
+    for bindings in (None, [], entries, both[len(entries):], *(both[:number] + both[number + 1:] for number in range(len(both)))):
+        try:
+            launch(bindings, "--wreckreation", "1")
+        except SystemExit as stop:
+            if "--wreckreation 1 requires" not in str(stop) or "no process launched" not in str(stop):
+                raise SystemExit(f"the launcher gives another reason: {stop}")
+        else:
+            raise SystemExit(f"the launcher starts a program without WRECKREATION: {bindings}")
+    launcher.require_bindings("--anything 1", (), {})
+    try:
+        launch(entries, *on, "--headless")
+    except SystemExit as stop:
+        if "--headless cannot be combined with --pc-options 1" not in str(stop):
+            raise
+    else:
+        raise SystemExit("the launcher starts PC OPTIONS without a window")
+    for place in ("", "middle", "edges"):
+        launch(entries, *on, inherited={"MS_HUD_PLACE": place})
+    for place in ("left", "EDGES", "edges "):
+        try:
+            launch(entries, inherited={"MS_HUD_PLACE": place})
+        except SystemExit as stop:
+            if "MS_HUD_PLACE must be middle or edges" not in str(stop):
+                raise
+        else:
+            raise SystemExit(f"the launcher takes MS_HUD_PLACE={place}")
+    print(f"launcher: {len(lacking)} programs without the menu refused")
+
+
 def main():
     check_lines()
+    check_launcher()
     texts = {path: path.read_text(encoding="utf-8") for path in (MENU, PAGES, OPTIONS, HEADER, CALL)}
     with tempfile.TemporaryDirectory(prefix="pc-options-") as folder:
         folder = Path(folder)

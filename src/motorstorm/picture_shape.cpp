@@ -50,6 +50,7 @@ void game_original_scene_object(ppu_context*);       // GuiSceneMeshRenderable::
 void game_original_scene_text(ppu_context*);         // FontRenderable::pushCommands(technique, glyphs, font, scale, matrix)
 void game_original_hud_parts(ppu_context*);          // OsdSystemComponent::RenderOSD(list, view): collects what the HUD shows
 void game_original_hud_text(ppu_context*);           // FontRenderable::Draw3D(string, font, scale, matrix, ...): one line
+void game_original_hud_lines(ppu_context*);         // FontRenderable::DrawMultiline3D(const char*, ...): several lines
 void game_original_trial_lists(ppu_context*);        // TimeAttack::osdRender(RenderCallbackInfo&): the two lists, and the next one from inside
 void game_original_mode_bar(ppu_context*);           // DlcMode::osdRender(RenderCallbackInfo&): the bar with the places on the track
 void func_0079F320(ppu_context*);                    // RenderSystemATG::CurrentViewSet(intrusive_ptr<View>)
@@ -210,7 +211,7 @@ private:
     std::vector<Part> pictures_, texts_;
 };
 thread_local HudParts hud;       // the main thread draws the scenes
-thread_local int text_side;      // of the line that Draw3D draws
+thread_local int text_side;      // of the text that Draw3D or DrawMultiline3D draws
 
 // A part of the HUD stands at its edge of the picture until this ends. world is the matrix that the drawing takes.
 class AtEdge {
@@ -470,14 +471,17 @@ void motorstorm_hud_parts(ppu_context* context) {
     complete_calls(context);
 }
 
-void motorstorm_hud_text(ppu_context* context) {
-    struct Line {
-        explicit Line(int side) { text_side = side; }
-        ~Line() { text_side = 0; }
-    } const line(hud.side_of_text(static_cast<std::uint32_t>(context->gpr[4])));
-    game_original_hud_text(context);
+// A text of a scene is one line, or several ones with a width of their own (its byte +0x44). Each way is a function.
+static void text_of_hud(ppu_context* context, void (*original)(ppu_context*)) {
+    struct Text {
+        explicit Text(int side) { text_side = side; }
+        ~Text() { text_side = 0; }
+    } const text(hud.side_of_text(static_cast<std::uint32_t>(context->gpr[4])));
+    original(context);
     complete_calls(context);
 }
+void motorstorm_hud_text(ppu_context* context) { text_of_hud(context, game_original_hud_text); }
+void motorstorm_hud_lines(ppu_context* context) { text_of_hud(context, game_original_hud_lines); }
 
 void motorstorm_trial_lists(ppu_context* context) {
     const hud_place::FlatAtEdges lists(hud_place::edges());

@@ -1,6 +1,7 @@
 // The ghosts of a time trial leave nothing behind: no dust, no dirt of the wheels, no lumps. wreckreation_race.cpp names them
-// before each picture and stops their effects. MotorStormRender::worldUpdate goes through the vehicles and calls
-// VehicleComponent::UpdateContinualEffects() first for each of them; console_rates.cpp has that function and begins the turn.
+// before each update of the world and stops their effects. MotorStormRender::worldUpdate goes through the vehicles and calls
+// VehicleComponent::UpdateContinualEffects() first for each of them; console_rates.cpp has that function and begins the turn, or, in a build without
+// the frame time, motorstorm_ghost_turn in wreckreation_race.cpp.
 #pragma once
 #include <algorithm>
 #include <array>

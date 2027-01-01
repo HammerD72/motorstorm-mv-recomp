@@ -36,6 +36,8 @@ void motorstorm_trial_ghosts(ppu_context*);
 void motorstorm_draw_bitmap(ppu_context*);
 void motorstorm_create_player(ppu_context*);
 void motorstorm_trial_execute(ppu_context*);
+void motorstorm_world_update(ppu_context*);
+void motorstorm_ghost_turn(ppu_context*);
 void motorstorm_render_world(ppu_context*);
 void motorstorm_shadow_list(ppu_context*);
 void motorstorm_world_transforms(ppu_context*);
@@ -280,6 +282,8 @@ void frame_part(const char* name, ppu_context* c) {                  // it ends 
     if (throws_inside) throw 1;
     if (meanwhile) g_trampoline_fn = late;
 }
+void game_original_world_update(ppu_context* c) { frame_part("update", c); CHECK(c->gpr[3] == RENDER); }
+void game_original_continual_effects(ppu_context* c) { frame_part("turn", c); }
 void game_original_render_world(ppu_context* c) { frame_part("world", c); CHECK(c->gpr[3] == RENDER); }
 void game_original_shadow_list(ppu_context* c) { frame_part("shadows", c); CHECK(c->gpr[3] == SHADOWS); }
 void game_original_world_transforms(ppu_context* c) { frame_part("transforms", c); CHECK(c->gpr[3] == RENDER); }
@@ -474,6 +478,7 @@ Frame frame() {
         if (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&c); }
         after();
     };
+    pass(motorstorm_world_update, RENDER);
     meanwhile = [&f] { f.cars = drawn_cars(); }; pass(motorstorm_render_world, RENDER);
     meanwhile = [&f] { f.shadows = places(); }; pass(motorstorm_shadow_list, SHADOWS);
     meanwhile = [&f] { f.effects = effect_cars(); f.boosts = boosts(); }; pass(motorstorm_world_transforms, RENDER);
@@ -861,6 +866,26 @@ void quiet_ghosts() {
     frames_of_game();                                                // the switch alone changes nothing
     make_race();
     begin_trial();
+    // The very first update: the game comes to the sounds and the effects of each vehicle in it, before it draws anything.
+    const std::uint32_t who = take(4);
+    const auto sounds_of = [who](std::uint32_t i) { put(who, i); return at_once(motorstorm_engine_sound, SOUNDS, who) + "; " + at_once(motorstorm_tyre_sound, SOUNDS, 0xF0C0FF + i); };
+    std::string first;
+    const auto turn_of = [&first](std::uint32_t number) {             // the effects of a build without the frame time
+        const auto before = meanwhile;
+        std::string effects;
+        meanwhile = [&effects] { effects = at_once(motorstorm_effect, 0); };
+        ppu_context turn = context(car(number)); motorstorm_ghost_turn(&turn); after();
+        meanwhile = before;
+        return effects + at_once(motorstorm_wheel_effect, 0);
+    };
+    std::function<void()> update = [&] { first = sounds_of(1) + "; " + sounds_of(0); };
+    meanwhile = [&update] { update(); };
+    ppu_context u = context(RENDER); motorstorm_world_update(&u);
+    if (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&u); }
+    after();
+    meanwhile = nullptr;
+    CHECK(first == "engine rests 1; tyres rest 1; engine 0; tyres 0");
+    CHECK(turn_of(0x20005).empty() && turn_of(0x20001) == "effectwheel" && turn_of(0x20006).empty() && turn_of(0x20009) == "effectwheel");
     // The first frame takes the flames of both ghosts away, and after that they are not in the list at all.
     Frame f = frame();
     CHECK(f.cars == "2222" && f.boosts == "1001" && f.effects == kAll && (f.shadows == std::vector<std::uint32_t>{0x20001, 0xFFFFFFFF, 0xFFFFFFFF, 0x20009}));
@@ -879,9 +904,7 @@ void quiet_ghosts() {
     CHECK(frame().cars == "2002");
     put(car(0x20005) + 0x51C, 0x3E19999A); put(car(0x20006) + 0x51C, 0x3E19999A);
     // Sounds: a ghost is put to rest once. The sound systems count the vehicles in their own way.
-    const std::uint32_t who = take(4);
-    const auto sounds_of = [who](std::uint32_t i) { put(who, i); return at_once(motorstorm_engine_sound, SOUNDS, who) + "; " + at_once(motorstorm_tyre_sound, SOUNDS, 0xF0C0FF + i); };
-    CHECK(sounds_of(1) == "engine rests 1; tyres rest 1" && sounds_of(1) == "; " && sounds_of(2) == "engine rests 2; tyres rest 2" && sounds_of(2) == "; ");
+    CHECK(sounds_of(1) == "; " && sounds_of(2) == "engine rests 2; tyres rest 2" && sounds_of(2) == "; ");
     CHECK(sounds_of(0) == "engine 0; tyres 0" && sounds_of(3) == "engine 3; tyres 3" && frame().cars == "2222" && sounds_of(1) == "; ");
     // Effects: the wheels in the turn of a ghost, the hits of its body, and the parts that it loses.
     CHECK(ghost_effects::begin_turn(0x20005) && at_once(motorstorm_wheel_effect, 0).empty());
@@ -909,7 +932,7 @@ void quiet_ghosts() {
     // A ghost whose vehicle is gone, and no vehicles at all.
     const Car gone = cars[2];
     cars.erase(cars.begin() + 2);
-    ppu_context c = context(RENDER); motorstorm_render_world(&c); after();
+    ppu_context c = context(RENDER); motorstorm_world_update(&c); after();
     CHECK(!ghost_volumes::instances[1].load() && ghost_volumes::instances[7].load() == 0x6001 && !ghost_volumes::instances[8].load() && !ghost_effects::numbers[1]);
     std::vector<std::uint32_t> kept;
     meanwhile = [&kept] { kept = effect_cars(); };
@@ -918,11 +941,12 @@ void quiet_ghosts() {
     meanwhile = nullptr;
     cars.insert(cars.begin() + 2, gone);
     put(0x10138EF0, 0);
+    c = context(RENDER); motorstorm_world_update(&c); after();
     for (const auto& part : parts) { c = context(part.second, hit); part.first(&c); after(); }
     for (const auto& one : ghost_volumes::instances) CHECK(!one.load());
     put(0x10138EF0, CARS); put(car(0x20006) + 0x51C, 0x3E19999A);
     // The same numbers with new vehicles are put to rest again.
-    c = context(RENDER); motorstorm_render_world(&c); after();
+    c = context(RENDER); motorstorm_world_update(&c); after();
     CHECK(sounds_of(1) == "engine rests 1; tyres rest 1" && sounds_of(1) == "; ");
     // The next race against the AI is one of the game.
     open_page(); go(START_RACE); event(CROSS);

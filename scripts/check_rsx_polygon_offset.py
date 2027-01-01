@@ -33,10 +33,9 @@ typedef struct {
     float poly_offset_factor, poly_offset_units;
 } rsx_state;
 #include "rsx_res_scale.h"
-/* The maps of the shadows: these two functions of the renderer have a check of their own. */
-typedef struct { int shadow_map; rsx_res_scale scale; } D3D12DrawRecord;
-static int dr_shadow_map(const D3D12DrawRecord *dr) { return dr->shadow_map; }
-static rsx_res_scale dr_scale(const D3D12DrawRecord *dr) { return dr->scale; }
+/* What the targets of a draw are: scale_groups of the renderer, which has a check of its own. */
+enum { SCALE_TITLE, SCALE_SHADOW, SCALE_TURNED, SCALE_PICTURE = SCALE_TURNED + 4, SCALE_DISPLAY = SCALE_PICTURE + 4 };
+typedef struct { u32 scale_group; } D3D12DrawRecord;
 typedef struct {
     u64 bias_key;
     u32 vs_idx, vs_hash, gen, blend, nrt, rtfmt, exp32, ucode_hash, cmask, cull, cube_mask;
@@ -124,24 +123,19 @@ int main(void) {
     /* A shadow map of another size: the factor follows the size, the units stay. */
     struct {
         u32 num, den;
-        int map;
+        u32 group;
         float factor, units, expected;
-    } maps[] = {{2, 1, 1, 2, 8, 4}, {1, 2, 1, 2, 8, 1}, {4, 1, 1, -1.5f, -4, -6}, {2, 1, 0, 2, 8, 2}, {1, 1, 1, 2, 8, 2}, {2, 1, 1, 0, 8, 0}};
+    } maps[] = {{2, 1, SCALE_SHADOW, 2, 8, 4}, {1, 2, SCALE_SHADOW, 2, 8, 1}, {4, 1, SCALE_SHADOW, -1.5f, -4, -6}, {2, 1, SCALE_TITLE, 2, 8, 2},
+                {2, 1, SCALE_PICTURE, 2, 8, 2}, {1, 1, SCALE_SHADOW, 2, 8, 2}, {2, 1, SCALE_SHADOW, 0, 8, 0}};
     for (unsigned i = 0; i < sizeof(maps) / sizeof(maps[0]); ++i) {
-        rsx_res_ratio ratio = {maps[i].num, maps[i].den}, one = {1, 1};
-        D3D12DrawRecord dr = {maps[i].map, {ratio, one}};
-        s_d3d.shadow_scale = ratio;
+        D3D12DrawRecord dr = {maps[i].group};
+        s_d3d.shadow_scale = (rsx_res_ratio){maps[i].num, maps[i].den};
         state.poly_offset_factor = maps[i].factor;
         state.poly_offset_units = maps[i].units;
         u64 key = dr_shadow_offset_key(&dr, rsx_polygon_offset_key(&state));
         CHECK((u32)(key >> 32) == bits(maps[i].expected) && (u32)key == bits(maps[i].units));
         CHECK(dr_shadow_offset_key(&dr, 0) == 0);
     }
-    /* The scale of this draw counts: it is rounded to whole pixels of its map. */
-    s_d3d.shadow_scale = (rsx_res_ratio){3, 1};
-    D3D12DrawRecord rounded = {1, {{2, 1}, {1, 1}}};
-    state.poly_offset_factor = 2;
-    CHECK((u32)(dr_shadow_offset_key(&rounded, rsx_polygon_offset_key(&state)) >> 32) == bits(4));
     puts("PASS 12 decode/API cases, exact float identity, winding, disabled state and actual cache "
          "predicate, and the offset in shadow maps of other sizes");
     return 0;
@@ -272,11 +266,11 @@ def main():
             commands,
         ),
         "map-offset-omitted": (
-            backend.replace("    factor *= rsx_res_scale_factor(dr_scale(dr).x);\n", ""),
+            backend.replace("    factor *= rsx_res_scale_factor(s_d3d.shadow_scale);\n", ""),
             commands,
         ),
         "every-target-scaled": (
-            backend.replace(" || !dr_shadow_map(dr)) return key;", ") return key;"),
+            backend.replace(" || dr->scale_group != SCALE_SHADOW) return key;", ") return key;"),
             commands,
         ),
         "units-scaled": (
