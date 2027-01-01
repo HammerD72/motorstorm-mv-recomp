@@ -283,7 +283,7 @@ struct Painter {
     void done() const { call(context, func_008C5490, {gui}); }
 };
 
-constexpr std::uint32_t kWhite = 0xFFFFFFFF, kGrey = 0xB0B0B0FF, kYellow = 0xE0A818FF, kPanel = 0x000000C0;
+constexpr std::uint32_t kWhite = 0xFFFFFFFF, kGrey = 0xB0B0B0FF, kYellow = 0xE0A818FF;
 
 void draw_word(ppu_context* context, std::uint32_t gui, int line) {
     const Painter paint{context, gui};
@@ -292,6 +292,13 @@ void draw_word(ppu_context* context, std::uint32_t gui, int line) {
     paint.done();
 }
 
+// How wide the bar of the cursor is: as short as the texts allow, so that it hides little of the race. Names of audio
+// devices are long.
+int bar_width() {
+    if (menu.page < 0) return 380;
+    for (const Row& row : menu.rows) for (const std::string& value : row.values) if (value.size() > 12) return 760;
+    return 560;
+}
 std::string short_of(const std::string& text) { return text.size() > 24 ? text.substr(0, 22) + ".." : text; }
 
 }  // namespace
@@ -305,29 +312,31 @@ Word word() {
 }
 bool page_open() { return menu.open; }
 
+// No panel behind it: a choice acts at once, and the player sees what it does.
 void draw_page(ppu_context* context, std::uint32_t gui) {
-    constexpr int kLeft = 240, kWidth = 800, kPitch = 42, kTop = 110, kHead = 70, kValue = 690, kValueWidth = 330;
-    const int rows = static_cast<int>(menu.rows.size());
+    constexpr int kLeft = 240, kWidth = 800, kPitch = 42, kHead = 70, kArrow = 30;
+    const int bar = bar_width(), left = kLeft + (kWidth - bar) / 2, value_width = bar == 760 ? 330 : 230, value = left + bar - value_width;
+    const int rows = static_cast<int>(menu.rows.size()), height = kHead + rows * kPitch + 24;
+    const int top = std::min(110, (720 - height) / 2);   // a long page goes up
     const Painter paint{context, gui};
-    paint.fill(kLeft, kTop, kWidth, kHead + rows * kPitch + 24, kPanel);
     paint.size(0.6, -8.0);
-    paint.text(kLeft, kTop, kWidth, kHead, menu.page < 0 ? "SETTINGS" : kPages[menu.page], kYellow, kMiddle);
+    paint.text(kLeft, top, kWidth, kHead, menu.page < 0 ? "SETTINGS" : kPages[menu.page], kYellow, kMiddle);
     paint.size(0.45, -6.0);
     for (int i = 0; i < rows; ++i) {
         const Row& row = menu.rows[static_cast<std::size_t>(i)];
-        const int y = kTop + kHead + i * kPitch;
+        const int y = top + kHead + i * kPitch;
         const bool here = i == menu.row;
-        if (here) paint.fill(kLeft + 20, y, kWidth - 40, kPitch, kYellow);
+        if (here) paint.fill(left, y, bar, kPitch, kYellow);
         const std::uint32_t colour = here ? kWhite : kGrey;
         if (row.kind == Row::kPage) {
             paint.text(kLeft, y, kWidth, kPitch, row.label, colour, kMiddle);
             continue;
         }
-        paint.text(kLeft + 40, y, kValue - kLeft - 40, kPitch, row.label, colour, kLeftEdge);
+        paint.text(left + 20, y, value - left - 20, kPitch, row.label, colour, kLeftEdge);
         const int last = static_cast<int>(row.values.size()) - 1, current = std::clamp(row.current, 0, std::max(last, 0));
-        paint.text(kValue, y, kValueWidth, kPitch, last < 0 ? "" : short_of(row.values[static_cast<std::size_t>(current)]), colour, kMiddle);
-        if (here && current > 0) paint.text(kValue, y, 30, kPitch, "<", colour, kMiddle);
-        if (here && current < last) paint.text(kValue + kValueWidth - 30, y, 30, kPitch, ">", colour, kMiddle);
+        paint.text(value, y, value_width, kPitch, last < 0 ? "" : short_of(row.values[static_cast<std::size_t>(current)]), colour, kMiddle);
+        if (here && current > 0) paint.text(value, y, kArrow, kPitch, "<", colour, kMiddle);
+        if (here && current < last) paint.text(value + value_width - kArrow, y, kArrow, kPitch, ">", colour, kMiddle);
     }
     paint.done();
 }

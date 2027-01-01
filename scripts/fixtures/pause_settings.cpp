@@ -169,13 +169,15 @@ static void page() {
     race(2); press("up");
     CHECK(press("cross") == "none" && sounds == "1" && pause_settings::page_open() && shown() == "101 110" && pause_settings::word() == pause_settings::Word::kAway);
     picture();
-    CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|");
+    CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[1].what == "box" && drawn[1].width == 380 && drawn[1].x == 450);
     CHECK(press("none") == "none" && shown() == "101 110" && sounds.empty() && press("right") == "none" && chosen.empty());
     CHECK(press("cross") == "none" && sounds == "1" && get(CURSOR) == 0);
     picture();
     CHECK(words() == "PICTURE|VSYNC|ON|<|FPS LIMIT|OFF|RESOLUTION|1080|");
-    for (const Drawn& d : drawn) CHECK(d.x >= drawn[0].x && d.y >= drawn[0].y && d.x + d.width <= drawn[0].x + drawn[0].width && d.y + d.height <= drawn[0].y + drawn[0].height);
-    CHECK(drawn[0].what == "box" && drawn[0].y >= 0 && drawn[0].y + drawn[0].height <= 720 && drawn[2].what == "box" && drawn[2].y == drawn[3].y);
+    for (const Drawn& d : drawn) CHECK(d.x >= drawn[0].x && d.y >= drawn[0].y && d.x + d.width <= drawn[0].x + drawn[0].width && d.y + d.height <= 720);
+    CHECK(drawn[0].what == "PICTURE" && drawn[0].y >= 0 && drawn[1].what == "box" && drawn[1].y == drawn[2].y);   // no panel: only the row of the cursor has a bar
+    CHECK(drawn[1].width == 560 && drawn[1].x == 360);
+    for (std::size_t i = 2; i < drawn.size(); ++i) CHECK(drawn[i].x >= drawn[1].x && drawn[i].x + drawn[i].width <= drawn[1].x + drawn[1].width);
     CHECK(press("cross") == "none" && sounds == "1" && chosen == std::vector<std::string>{"VSYNC=OFF"});     // a choice of two
     picture(); CHECK(words() == "PICTURE|VSYNC|OFF|>|FPS LIMIT|OFF|RESOLUTION|1080|");
     chosen.clear();
@@ -192,12 +194,12 @@ static void page() {
     press("down"); press("down"); press("right"); CHECK(chosen == std::vector<std::string>{"FPS LIMIT=30"});
     chosen.clear();
     CHECK(press("circle") == "none" && sounds == "2" && pause_settings::page_open());
-    picture(); CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[2].what == "box" && drawn[2].y == drawn[3].y);   // the cursor on PICTURE
+    picture(); CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[1].what == "box" && drawn[1].y == drawn[2].y);   // the cursor on PICTURE
     press("down"); press("cross");
     picture(); CHECK(words() == "AUDIO|EFFECTS|80%|<|>|MUSIC|30%|OUTPUT|A DEVICE WITH A NAME T..|");
     press("right"); CHECK(std::fabs(getf(PLAYER + 0xC) - 0.9f) < 1e-6f && getf(PLAYER + 8) == 0.3f && chosen.empty());
     press("down"); press("left"); CHECK(std::fabs(getf(PLAYER + 8) - 0.2f) < 1e-6f && std::fabs(getf(PLAYER + 0xC) - 0.9f) < 1e-6f);
-    press("circle"); picture(); CHECK(drawn[3].what == "box" && drawn[4].what == "AUDIO" && drawn[3].y == drawn[4].y);
+    press("circle"); picture(); CHECK(drawn[2].what == "box" && drawn[3].what == "AUDIO" && drawn[2].y == drawn[3].y);
     press("down"); press("cross");
     picture(); CHECK(words() == "CONTROLS|DEADZONE|25%|<|>|INVERT CAMERA CONTROL|ON|");
     press("up"); press("cross"); CHECK(memory[PLAYER + 0x18] == 0); press("right"); CHECK(memory[PLAYER + 0x18] == 1 && chosen.empty());
@@ -266,6 +268,30 @@ static void trial() {
     trial_brushes::age = 2;
 }
 
+// A page of twelve options stays in the 720 lines of the picture, and a short one stands where it did.
+static void long_page() {
+    const auto before = options[0];
+    for (const int rows : {3, 12}) {
+        options[0].assign(std::size_t(rows), {"ONE", {"OFF", "ON"}, 1});
+        race(2); press("up"); press("cross"); press("cross");
+        picture();
+        CHECK(pause_settings::page_open() && !drawn.empty());
+        if (drawn.empty()) return;
+        CHECK(drawn[0].y >= 36 && (rows > 3 || drawn[0].y == 110));
+        for (const Drawn& d : drawn) CHECK(d.y >= drawn[0].y && d.y + d.height <= 684 - 24);
+        press("start");
+    }
+    for (const char* const name : {"12 LETTERS..", "THE NAME OF A DEVICE"}) {   // a long value gets a longer bar
+        options[0] = {{"OUTPUT", {"OFF", name}, 1}};
+        race(2); press("up"); press("cross"); press("cross");
+        picture();
+        CHECK(drawn.size() == 5 && drawn[1].width == (std::strlen(name) > 12 ? 760 : 560) && drawn[1].x + drawn[1].width / 2 == 640);
+        for (std::size_t i = 2; i < drawn.size(); ++i) CHECK(drawn[i].x >= drawn[1].x && drawn[i].x + drawn[i].width <= drawn[1].x + drawn[1].width);
+        press("start");
+    }
+    options[0] = before;
+}
+
 // Where nobody has asked for it, nothing of it is there.
 static void away() {
     for (const std::uint32_t screen : {0u, 1u, 3u, 4u, 5u}) {
@@ -318,7 +344,7 @@ int main() {
     page();
     held_button();
     trial();
-    away();
+    long_page(); away();
     if (bad) return 1;
     std::puts("pause settings: passed");
     return 0;
