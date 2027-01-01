@@ -322,6 +322,8 @@ jobs:
         run: python scripts/check_rsx_render_lookups.py
       - name: The 2026 Steam Controller as the pad of port 0
         run: python scripts/check_pad_steam_controller.py
+      - name: Dead zones of the two sticks
+        run: python scripts/check_pad_deadzone.py
       - name: XInput poll backs off disconnected ports
         run: python scripts/check_pad_xinput_backoff.py
       - name: Full render-target pool keeps the targets of the running frame
@@ -584,6 +586,8 @@ jobs:
         run: python scripts/check_rsx_render_lookups.py
       - name: The 2026 Steam Controller as the pad of port 0
         run: python scripts/check_pad_steam_controller.py
+      - name: Dead zones of the two sticks
+        run: python scripts/check_pad_deadzone.py
       - name: XInput poll backs off disconnected ports
         run: python scripts/check_pad_xinput_backoff.py
       - name: Full render-target pool keeps the targets of the running frame
