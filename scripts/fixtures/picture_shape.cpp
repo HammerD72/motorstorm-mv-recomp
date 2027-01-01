@@ -678,14 +678,17 @@ void brushes() {
     memory[ENTITIES + 0x94u * 13 + 0xC] = 0;
     menu({{290, true}});
     trial_brushes::age = 2;
-    // SETTINGS in the regular menu takes a brush that no word needs: brown, of the word with the cursor.
+    // SETTINGS in the regular menu has the brown brush of the second word, wherever the cursor is.
     settings = pause_settings::Word::kThere;
+    const std::uint32_t shown = ENTITIES + 0xC;
+    std::uint32_t second = 0;
+    for (std::size_t i = 0, n = 0; i < parts.size(); ++i) if (!parts[i].kind && n++ == 2) second = shown + 0x94u * std::uint32_t(i);
     const auto at = [&](std::uint32_t cursor) { put(HUD + 0x690, cursor); const std::string pictures = collect(); return pictures + " " + wanted(); };
-    CHECK(at(0) == "100000010 0:196 ");
-    CHECK(at(1) == "001000010 2:146 ");
-    CHECK(at(2) == "000010010 4:97 ");
-    CHECK(at(3) == "000000110 6:47 ");
-    CHECK(at(9) == "100000010 0:196 ");                                 // not a word of the menu
+    CHECK(at(1) == "001000010 2:146 ");                                // the game does not show it behind the word with the cursor
+    CHECK(memory[second] == 0);
+    memory[second] = 1;                                                // a brush of its own word too
+    for (const std::uint32_t cursor : {0u, 2u, 3u, 9u}) CHECK(at(cursor) == "001000010 2:0 2:146 " && memory[second] == 1);
+    memory[second] = 0;
     settings = pause_settings::Word::kChosen;                         // yellow, of the first word, and that one has its brown brush
     CHECK(at(0) == "110000010 1:196 ");
     for (std::size_t i = 0, n = 0; i < parts.size(); ++i) if (!parts[i].kind) CHECK(memory[ENTITIES + 0x94u * std::uint32_t(i) + 0xC] == (n++ == 7));
