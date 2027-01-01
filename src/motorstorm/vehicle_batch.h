@@ -76,6 +76,13 @@ int motorstorm_vehicle_patch_spu_vtables(uint8_t* ls, uint32_t vehicle_ls,
 void motorstorm_vehicle_restore_ppu_words(uint8_t* vehicle_bytes,
                                           const MotorstormVehicleSavedWords* saved);
 
+/* Writes the internal pointers of the 0x1E20-byte Vehicle at vehicle_ea as
+   Vehicle::patchVTable (func_0089F3E4) does in the original wait: the engine
+   pointer (+0xEF0), the engine link (+0xF58) and the component links. They come
+   from the address and from the kinds and indices in the vehicle, so a vehicle
+   whose pointers were not set before the batch has them after it. */
+void motorstorm_vehicle_patch_ppu_pointers(uint8_t* vehicle_bytes, uint32_t vehicle_ea);
+
 /* Reads the current batch verification and direct counters (used by checks and fixtures). */
 void motorstorm_vehicle_batch_stats(MotorstormVehicleBatchStats* out);
 

@@ -8064,6 +8064,16 @@ The check is `check_shader_pipeline.py` (Windows job): a path through a junction
 is refused, and with the answer of Wine the same path stores the programs and the
 next start reads them.
 
+## SPU warning counter per thread
+
+Game source commit: this branch. Not in the fork. `runtime/spu/spu_helpers.h`, blob id
+`git hash-object`: `d2138971896aed9d1ac6be89772328a1c9e4d9af`.
+
+`spu_unsupported` counts its warning lines in a static variable. With
+`--vehicle-batch direct` several host threads run lifted SPU code at the same time, so
+two of them could change the count at once. The count is thread-local now: up to 64 lines
+for each thread and source file. Nothing else changed.
+
 ### Finished frames wait for their turn (GCM_FLIP_LIMIT_RESERVE)
 
 Game source commit: this branch. The limit of the frame rate

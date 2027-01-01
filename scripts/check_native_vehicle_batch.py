@@ -6,9 +6,10 @@ Parts:
    vehicle_batch_adapter.cpp, and vehicle_update_adapter.cpp + mutants.
 3. Authored C++ unit, verification and direct-execution fixture compiled against
    src/motorstorm/vehicle_batch_adapter.cpp in both PPU_FM4=1 and PPU_FM4=0
-   builds, plus 4 concrete adapter mutants (wrong mask, wrong num_substeps,
-   omitted vtable restore, truncated 0x1E20 copy). Each mutant must fail in
-   verify mode and in direct mode.
+   builds, plus concrete adapter mutants. Those of the shared job code must
+   fail in verify mode and in direct mode, those of the direct path (input
+   compare, order of the count reset, overlap refusals, a batch without its
+   wait) in direct mode.
 No game runs.
 """
 
@@ -56,14 +57,27 @@ GUARD_DIRECT = (
 GUARD = GUARD_BUILD + GUARD_DIRECT
 POP = "    env.pop('MS_VEHICLE_BATCH',None)"
 SET = "    if args.vehicle_batch!='0':env['MS_VEHICLE_BATCH']=args.vehicle_batch"
+WORKERS_ARG = "    ap.add_argument('--vehicle-workers',type=int,choices=range(12),default=None,"
+WORKERS_GUARD = (
+    "    if args.vehicle_workers is not None and args.vehicle_batch != 'direct':\n"
+    "        raise SystemExit('--vehicle-workers needs --vehicle-batch direct; no process launched')"
+)
+WORKERS_POP = "    env.pop('MS_VEHICLE_WORKERS',None)"
+WORKERS_SET = "    if args.vehicle_workers is not None:env['MS_VEHICLE_WORKERS']=str(args.vehicle_workers)"
+WORKERS_RECORD = "    if 'MS_VEHICLE_WORKERS' in env:record['environment']['MS_VEHICLE_WORKERS']=env['MS_VEHICLE_WORKERS']"
 RECORD = "    if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']"
 
 LAUNCHER_LINES = (
     ("argument", ARG),
+    ("workers argument", WORKERS_ARG),
     ("build guard", GUARD),
+    ("workers guard", WORKERS_GUARD),
     ("clear inherited", POP),
     ("set", SET),
+    ("workers clear inherited", WORKERS_POP),
+    ("workers set", WORKERS_SET),
     ("record", RECORD),
+    ("workers record", WORKERS_RECORD),
 )
 
 LAUNCHER_MUTANTS = {
@@ -79,6 +93,11 @@ LAUNCHER_MUTANTS = {
     "no-pop": (POP, ""),
     "no-set": (SET, ""),
     "no-record": (RECORD, ""),
+    "no-workers-argument": (WORKERS_ARG, "    # removed\n"),
+    "workers-in-each-mode": (WORKERS_GUARD, "    pass"),
+    "no-workers-pop": (WORKERS_POP, ""),
+    "no-workers-set": (WORKERS_SET, ""),
+    "no-workers-record": (WORKERS_RECORD, ""),
 }
 
 
@@ -114,7 +133,7 @@ REG_CHECKS = (
     (BUILD, "project option", "b.add_argument('--native-vehicle-batch',action='store_true'"),
     (BUILD, "project define", "f'-DPORT_NATIVE_VEHICLE_BATCH={\"ON\" if vehicle_batch else \"OFF\"}',"),
     (BUILD, "project identity flag", "identity['vehicle_batch']=vehicle_batch"),
-    (BUILD, "project identity direct flag", "identity['vehicle_batch_direct']=vehicle_batch"),
+    (BUILD, "project identity direct flag", "identity['vehicle_batch_direct']=vehicle_batch and args.ppu_fastmem3=='1'"),
     (ADAPTER, "adapter process entry", f"void {PROCESS_NATIVE}(ppu_context* ctx) {{"),
     (ADAPTER, "adapter wait entry", f"void {WAIT_NATIVE}(ppu_context* ctx) {{"),
     (UPDATE_ADAPTER, "template export",
@@ -146,6 +165,38 @@ ADAPTER_MUTANTS = {
         "std::memcpy(slot.output, store.ls + tmpl->vehicle_ls, MOTORSTORM_VEHICLE_BYTES);",
         "std::memcpy(slot.output, store.ls + tmpl->vehicle_ls, MOTORSTORM_VEHICLE_BYTES - 16u);",
     ),
+}
+
+SHARED_MUTANTS = {
+    "pointers-of-the-input-kept": (
+        "        motorstorm_vehicle_patch_ppu_pointers(slot.output, slot.vehicle_ea);\n", ""),
+    "engine-link-not-written": (
+        "    patch_link(kEngineLinkPtrOffset, load_be32(v + kEngineLinkKindOffset), load_be32(v + kEngineLinkIdxOffset));\n", ""),
+    "component-links-not-written": (
+        "            patch_link(entry_off, load_be32(v + entry_off + 4u), load_be32(v + entry_off + 8u));\n",
+        "            (void)entry_off;\n"),
+}
+COPY_RESULTS = (
+    "    for (uint32_t i = 0u; i < batch->count; ++i) {\n"
+    "        std::memcpy(vm_base + batch->slots[i].vehicle_backing, batch->slots[i].output,\n"
+    "                    MOTORSTORM_VEHICLE_BYTES);\n"
+    "    }\n")
+RESET_COUNT = (
+    "    std::atomic_thread_fence(std::memory_order_release);\n"
+    "    vm_write32(sys + kSysCountOffset, 0u);\n")
+DIRECT_MUTANTS = {
+    "stale-input-published": (
+        "            if (std::memcmp(vm_base + backing, slot.input,\n"
+        "                            MOTORSTORM_VEHICLE_BYTES) != 0) {",
+        "            if (batch->count == 0u) {"),
+    "count-reset-before-the-results": (COPY_RESULTS + RESET_COUNT, RESET_COUNT + COPY_RESULTS),
+    "overlapping-vehicles-admitted": (
+        "        for (uint32_t j = 0u; j < i; ++j) {\n            if (ranges_overlap_u64(slot.vehicle_ea",
+        "        for (uint32_t j = i; j < i; ++j) {\n            if (ranges_overlap_u64(slot.vehicle_ea"),
+    "tail-of-the-system-struct-ignored": (
+        "constexpr uint32_t kSysMinBytes = 0x40u;", "constexpr uint32_t kSysMinBytes = 0x34u;"),
+    "batch-without-a-wait-stays": (
+        "    // A batch of this system that the game never waited for is void now.\n    discard_pending_owner(sys);\n", ""),
 }
 
 # (MS_VEHICLE_BATCH, fixture argument). The fixture rejects a value outside 0, verify and direct.
@@ -194,7 +245,7 @@ def build_fixture(compiler, adapter_src, out_exe, ppu_fm4):
             str(adapter_src),
             "-o", str(out_exe),
         ]
-    res = subprocess.run(cmd, cwd=out_exe.parent, capture_output=True, text=True)
+    res = subprocess.run(cmd, cwd=out_exe.parent, capture_output=True, text=True, timeout=300)
     if res.returncode != 0:
         raise AssertionError(
             f"Compile failed ({compiler}, PPU_FM4={ppu_fm4}):\n{res.stdout}\n{res.stderr}"
@@ -214,7 +265,11 @@ def run_case(exe, mode_env, arg, cwd, workers=None):
         env.pop("MS_VEHICLE_BATCH", None)
     else:
         env["MS_VEHICLE_BATCH"] = mode_env
-    return subprocess.run([str(exe), arg], env=env, cwd=cwd, capture_output=True, text=True)
+    # A pool that never completes a wave must end the check, not hang it.
+    try:
+        return subprocess.run([str(exe), arg], env=env, cwd=cwd, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess([str(exe), arg], 124, "", "no end after 120 s")
 
 
 def main():
@@ -262,23 +317,26 @@ def main():
                 )
 
             if ppu_fm4:
+                threads = int(run_case(exe, None, "threads", tmp_dir).stdout)   # 0: not known
                 for workers, wanted in WORKER_RUNS:
                     res = run_case(exe, "direct", "direct", tmp_dir, workers)
-                    count = min(wanted, max((os.cpu_count() or 1) - 1, 0))
+                    count = min(wanted, threads - 1) if threads else wanted
                     invalid = workers in ("12", "5x", "-1")
                     assert (res.returncode == 0
                             and f"[vehicle-batch] direct workers={count}\n" in res.stderr
                             and ("invalid MS_VEHICLE_WORKERS=" in res.stderr) == invalid), (
                         f"MS_VEHICLE_WORKERS={workers}: expected {count} workers\n{res.stdout}\n{res.stderr}")
 
-        # Each concrete adapter mutant must fail in verify mode and in direct mode.
-        for name, (old, new) in ADAPTER_MUTANTS.items():
-            assert old in adapter_text, f"adapter mutant anchor missing: {name}"
+        # A mutant of the shared code must fail in verify mode and in direct mode.
+        mutants = [(name, edit, ("verify", "direct")) for name, edit in {**ADAPTER_MUTANTS, **SHARED_MUTANTS}.items()]
+        mutants += [(name, edit, ("direct",)) for name, edit in DIRECT_MUTANTS.items()]
+        for name, (old, new), modes in mutants:
+            assert adapter_text.count(old) == 1, f"adapter mutant anchor: {name}: {adapter_text.count(old)}"
             mut_src = tmp_dir / f"mut_{name}.cpp"
             mut_src.write_text(adapter_text.replace(old, new, 1), encoding="utf-8")
             mut_exe = tmp_dir / f"mut_{name}{exe_suffix}"
             build_fixture(compiler, mut_src, mut_exe, 1)
-            for mode in ("verify", "direct"):
+            for mode in modes:
                 res = run_case(mut_exe, mode, mode, tmp_dir)
                 assert res.returncode != 0, f"adapter mutant survived in {mode} mode: {name}"
 
@@ -286,7 +344,8 @@ def main():
         f"PASS native vehicle batch: {len(LAUNCHER_MUTANTS)} launcher mutants, "
         f"{len(REG_CHECKS)} registration checks, PPU_FM4=1/0 fixtures "
         f"({'/'.join(arg for _, arg in FIXTURE_RUNS)}), {len(WORKER_RUNS)} worker counts, "
-        f"{len(ADAPTER_MUTANTS)} adapter mutants in verify and direct"
+        f"{len(ADAPTER_MUTANTS) + len(SHARED_MUTANTS)} adapter mutants in verify and direct, "
+        f"{len(DIRECT_MUTANTS)} in direct"
     )
 
 
