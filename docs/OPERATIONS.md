@@ -495,6 +495,7 @@ opened does nothing until the pad was let go. The launcher refuses `--headless` 
 | FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
 | RESOLUTION | 720, 800, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 10/9, 1.5, 2, 3 |
 | SHADOWS | OFF, NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = off, 1, 2, 4 |
+| SHADOW DISTANCE | 100%, 200%, 400%, 1000% | `MS_SHADOW_DISTANCE` = 100, 200, 400, 1000 |
 | TEXTURE FILTER | NORMAL, 4X, 8X, 16X | `RSX_ANISO` = 1, 4, 8, 16 |
 | ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, MSAA + SMAA, FXAA, SMAA | `RSX_POST_AA` = none, 0, fxaa, smaa, fxaa-only, smaa-only |
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
@@ -515,6 +516,12 @@ With SHADOWS OFF the game treats each track as one without a shadow map: it clea
 draws no object into it. The soft dark spot below a vehicle is no part of this map and stays.
 `RSX_SHADOW_SCALE=off` works in a build with the menus; the module is
 `src/motorstorm/shadow_switch.cpp`; check: `scripts/check_shadow_switch.py`.
+
+SHADOW DISTANCE is in percent of the distance of the game. The game leaves an object out of the
+shadow map when it is small there, so the shadow of a pile of tires comes only when the player is
+close. At 200% an object throws its shadow from twice as far. The map itself stays as it is. More
+objects go into it, which costs time, so the default is 100%. The module is
+`src/motorstorm/shadow_distance.cpp`; check: `scripts/check_shadow_distance.py`.
 
 TEXTURE FILTER sets the anisotropic filter of the textures. NORMAL is the filter that the
 game asks for. With 4X, 8X and 16X the ground stays sharp farther away, where it is seen at a
