@@ -502,24 +502,33 @@ static ULONG STDMETHODCALLTYPE device_unref(IMMNotificationClient* self)
     (void)self;
     return InterlockedDecrement(&s_notify_refs);
 }
+/* A notification must not block. The exclusive owner is starting or
+ * stopping the worker, so there is no change to deliver in that case. */
+static HRESULT device_news(void)
+{
+    HRESULT hr = S_OK;
+    if (TryAcquireSRWLockShared(&s_notify_lock)) {
+        if (s_notify_wake && !SetEvent(s_notify_wake)) hr = HRESULT_FROM_WIN32(GetLastError());
+        ReleaseSRWLockShared(&s_notify_lock);
+    }
+    return hr;
+}
+/* The output that the player chose comes or goes. */
 static HRESULT STDMETHODCALLTYPE device_state(IMMNotificationClient* self, LPCWSTR id, DWORD state)
 {
-    (void)self; (void)id; (void)state;
-    SetEvent(s_device_wake);   /* the chosen device may have come back */
-    return S_OK;
+    (void)self; (void)state;
+    int chosen = 1;   /* while another thread has the lock the choice changes: look */
+    if (TryAcquireSRWLockShared(&s_wanted_lock)) {
+        chosen = id && s_wanted[0] && wcscmp(id, s_wanted) == 0;
+        ReleaseSRWLockShared(&s_wanted_lock);
+    }
+    return chosen ? device_news() : S_OK;
 }
 static HRESULT STDMETHODCALLTYPE device_listed(IMMNotificationClient* self, LPCWSTR id) { (void)self; (void)id; return S_OK; }
 static HRESULT STDMETHODCALLTYPE device_default(IMMNotificationClient* self, EDataFlow flow, ERole role, LPCWSTR id)
 {
     (void)self; (void)role; (void)id;
-    /* A notification must not block. The exclusive owner is starting or
-     * stopping the worker, so there is no change to deliver in that case. */
-    HRESULT hr = S_OK;
-    if (flow == eRender && TryAcquireSRWLockShared(&s_notify_lock)) {
-        if (s_notify_wake && !SetEvent(s_notify_wake)) hr = HRESULT_FROM_WIN32(GetLastError());
-        ReleaseSRWLockShared(&s_notify_lock);
-    }
-    return hr;
+    return flow == eRender ? device_news() : S_OK;
 }
 static HRESULT STDMETHODCALLTYPE device_property(IMMNotificationClient* self, LPCWSTR id, const PROPERTYKEY key)
 {
