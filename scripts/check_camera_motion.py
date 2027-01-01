@@ -1,6 +1,6 @@
 """Check MOTION BLUR and SCREEN SHAKE (MS_MOTION_BLUR, MS_SCREEN_SHAKE, src/motorstorm/camera_motion.cpp)
 
-An authored camera gets the byte of the blur and the matrix of the shake, with each value of the two switches at the start
+An authored frame gets the strength of the blur and the matrix of the shake, with each value of the two switches at the start
 and with the choices of the menu after it. Each mutant changes one line, and the check must fail with it. No game runs and
 no game file is read.
 
@@ -24,17 +24,17 @@ FIXTURE = ROOT / "scripts/fixtures/camera_motion.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
 #include <cstdint>
-struct ppu_context { std::uint64_t gpr[32]; };
+struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; };
 """
 STARTS = ((None, None), ("", ""), ("1", "0"), ("0", "1"), ("0", "0"), ("yes", "no"))
 MUTANTS = (
-    (SOURCE, "    game_original_camera_blur(context);\n", ""),
-    (SOURCE, "if (!camera_motion::blur.on()) vm_base", "vm_base"),
-    (SOURCE, "if (!camera_motion::blur.on()) vm_base", "if (camera_motion::blur.on()) vm_base"),
-    (SOURCE, "if (!camera_motion::blur.on()) vm_base", "if (!camera_motion::shake.on()) vm_base"),
-    (SOURCE, "kBlurs = 0xD0;", "kBlurs = 0xD4;"),
-    (SOURCE, "    const auto camera = static_cast<std::uint32_t>(context->gpr[3]);\n    game_original_camera_blur(context);\n",
-     "    game_original_camera_blur(context);\n    const auto camera = static_cast<std::uint32_t>(context->gpr[3]) & 0xFFFFu;\n"),
+    (SOURCE, "    game_original_blur_strength(context);\n", ""),
+    (SOURCE, "if (!camera_motion::blur.on()) context", "context"),
+    (SOURCE, "if (!camera_motion::blur.on()) context", "if (camera_motion::blur.on()) context"),
+    (SOURCE, "if (!camera_motion::blur.on()) context", "if (!camera_motion::shake.on()) context"),
+    (SOURCE, "if (!camera_motion::blur.on()) context->fpr[1] = 0.0;\n", "if (!camera_motion::blur.on()) return;\n"),
+    (SOURCE, "context->fpr[1] = 0.0;", "context->fpr[1] = 0.5;"),
+    (SOURCE, "context->fpr[1] = 0.0;", "context->fpr[2] = 0.0;"),
     (SOURCE, "if (camera_motion::shake.on()) game", "game"),
     (SOURCE, "if (camera_motion::shake.on()) game", "if (camera_motion::blur.on()) game"),
     (SOURCE, "if (camera_motion::shake.on()) game", "if (!camera_motion::shake.on()) game"),
