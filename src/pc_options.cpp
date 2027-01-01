@@ -3,6 +3,7 @@
 #include "choice_file.h"
 #include "motorstorm/camera_motion.h"
 #include "motorstorm/hud_place.h"
+#include "motorstorm/shadow_switch.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -62,8 +63,8 @@ const char* const kLimitValues[] = {"0", "30", "60", "90", "120", "144", "165"};
 // The lines of the picture, and its scale: the game draws 1280 x 720.
 const char* const kLinesNames[] = {"720", "800", "1080", "1440", "2160"};   // 800: the Steam Deck
 const char* const kLinesValues[] = {"1", "10/9", "1.5", "2", "3"};
-const char* const kShadowNames[] = {"NORMAL", "HIGH", "ULTRA"};
-const char* const kShadowValues[] = {"1", "2", "4"};
+const char* const kShadowNames[] = {"OFF", "NORMAL", "HIGH", "ULTRA"};
+const char* const kShadowValues[] = {"off", "1", "2", "4"};
 const char* const kFilterNames[] = {"NORMAL", "4X", "8X", "16X"};   // NORMAL: the filters of the game
 const char* const kFilterValues[] = {"1", "4", "8", "16"};
 // MSAA: the two samples a pixel of the game itself. The words 0 and fxaa keep their meaning in older files.
@@ -90,8 +91,12 @@ const Option kOptions[] = {
      }},
     {kPicture, "RESOLUTION", "resolution", "RSX_RES_SCALE", kLinesNames, kLinesValues, 5, 0,
      [](const char* value) { return rsx_d3d12_set_res_scale(value) == 0; }},
-    {kPicture, "SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
-     [](const char* value) { return rsx_d3d12_set_shadow_scale(value) == 0; }},
+    {kPicture, "SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 4, 1,
+     [](const char* value) {
+         if (rsx_d3d12_set_shadow_scale(value)) return false;
+         shadow_switch::choose(value);
+         return true;
+     }},
     {kPicture, "TEXTURE FILTER", "texture_filter", "RSX_ANISO", kFilterNames, kFilterValues, 4, 0,
      [](const char* value) { return rsx_d3d12_set_anisotropy(value) == 0; }},
     {kPicture, "ANTI-ALIASING", "anti_aliasing", "RSX_POST_AA", kEdgeNames, kEdgeValues, 6, 0,

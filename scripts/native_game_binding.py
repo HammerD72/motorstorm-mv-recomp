@@ -82,6 +82,10 @@ CAMERA_MOTION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('a0d3734d68e14f3119f60dd0fc19c7cc7ae3dec345cd542e8f5f535d9fd2afe4', 'func_0073FA5C', 'blur_object'),
         ('48f0396d2c78c14213d6f5e67ff46293d1790bfa78afc0931ae5e6c7731b2413', 'func_001DDE3C', 'camera_shaken'),
     ))
+# SHADOWS OFF in SETTINGS (RSX_SHADOW_SCALE=off, src/motorstorm/shadow_switch.cpp).
+SHADOW_SWITCH = Contract(PRODUCTION.elf_sha256,
+    '2a9a98a13191c734db296611d97d957c81fc6508bfa7a5c045060e53585df51d',
+    'func_00259880', 'game_original_shadow_map', 'motorstorm_shadow_map')
 # SETTINGS in the pause menu of a race (MS_PC_OPTIONS, src/motorstorm/pause_settings.cpp).
 RACE_RENDER = Contract(PRODUCTION.elf_sha256,
     'ec888f68c1cde1a563863996f47897e3054f708e62b413150f6b0823a767ac40',
@@ -588,6 +592,7 @@ def production_contracts():
         + (*WRECKREATION, GHOST_TURN)
         + PC_OPTIONS
         + CAMERA_MOTION
+        + (SHADOW_SWITCH,)
         + (RACE_RENDER, PAUSE_EVENT)
         + PICTURE_SHAPE
         + (GRAPHICS_MEMORY,)
@@ -1108,7 +1113,7 @@ def main():
         if ((args.spu_generated or args.generated)/RACE_FILTER[0].directory).is_dir():
             selected.extend(RACE_FILTER)
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, RACE_RENDER, *PICTURE_SHAPE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, SHADOW_SWITCH, RACE_RENDER, *PICTURE_SHAPE))
         if not args.frame_time:
             selected.extend((GHOST_TURN, PAUSE_EVENT))
     if args.frame_time:

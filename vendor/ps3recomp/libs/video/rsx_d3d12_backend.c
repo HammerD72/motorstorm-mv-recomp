@@ -8744,7 +8744,7 @@ int rsx_d3d12_set_res_scale(const char* text)
     if (rsx_res_scale_parse(text, &scale) >= 0 && scale.num != scale.den && !res_scale_allowed()) return -1;
     return scale_request(&s_res_scale_next, text);
 }
-int rsx_d3d12_set_shadow_scale(const char* text) { return scale_request(&s_shadow_scale_next, text); }
+int rsx_d3d12_set_shadow_scale(const char* text) { return scale_request(&s_shadow_scale_next, rsx_res_scale_shadow_text(text)); }
 
 /* The display buffers in their new size. They are the buffers of the swap
  * chain, or textures without a window and beside black parts of one. */
@@ -13519,8 +13519,8 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
         return -1;
     }
     if (rsx_res_scale_parse(getenv("RSX_RES_SCALE"), &s_d3d.res_scale) < 0 ||
-        rsx_res_scale_parse(getenv("RSX_SHADOW_SCALE"), &s_d3d.shadow_scale) < 0) {
-        fprintf(stderr, "[D3D12] ERROR: RSX_RES_SCALE and RSX_SHADOW_SCALE take a multiple of 0.25 from 0.5 to 4, or a ratio such as 10/9\n");
+        rsx_res_scale_parse(rsx_res_scale_shadow_text(getenv("RSX_SHADOW_SCALE")), &s_d3d.shadow_scale) < 0) {
+        fprintf(stderr, "[D3D12] ERROR: RSX_RES_SCALE and RSX_SHADOW_SCALE take a multiple of 0.25 from 0.5 to 4, or a ratio such as 10/9; RSX_SHADOW_SCALE takes off too\n");
         return -1;
     }
     rsx_window_mode mode;

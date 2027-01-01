@@ -85,6 +85,10 @@ static inline int rsx_res_scale_parse(const char* text, rsx_res_ratio* out)
     return 1;
 }
 
+/* RSX_SHADOW_SCALE takes "off" too: the title draws nothing into its shadow maps, which its own module looks after. They
+ * keep their size then. */
+static inline const char* rsx_res_scale_shadow_text(const char* text) { return text && !strcmp(text, "off") ? "1" : text; }
+
 /* A size of the title in host pixels: to the nearest pixel, at least one. */
 static inline uint32_t rsx_res_scale_px(rsx_res_ratio r, uint32_t v)
 {

@@ -965,7 +965,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_SHADER_PRELOAD` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_PREPARE` | env | src/motorstorm/fragment_prepare.cpp |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_PREPARE_DRIVER` | env | vendor/ps3recomp/libs/video/rsx_shader_prepare_driver.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
-| `RSX_SHADOW_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
+| `RSX_SHADOW_SCALE` | env | src/motorstorm/shadow_switch.h |  | `docs/OPERATIONS.md` |
 | `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_STRIP_NATIVE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |

@@ -8250,3 +8250,11 @@ bind, so a change takes effect with the next draw.
 Files: `rsx_d3d12_guest_sampler.h` (`rsx_guest_sampler_sharpen`) and
 `rsx_d3d12_sampler_tables.inc`. The check is
 [check_rsx_sampler_tables.py](../scripts/check_rsx_sampler_tables.py).
+
+## `RSX_SHADOW_SCALE=off`
+
+Game source commit: this branch. The renderer takes `off` as the scale 1
+(`rsx_res_scale_shadow_text` in `rsx_res_scale.h`), at the start and while the title runs. That
+the title draws nothing into its shadow map is the work of its own module
+(`src/motorstorm/shadow_switch.cpp`). `RSX_RES_SCALE` does not take the word. The check is
+[check_rsx_res_scale.py](../scripts/check_rsx_res_scale.py).

@@ -5,6 +5,7 @@
 #include "ppu_recomp.h"
 #include "motorstorm/camera_motion.h"
 #include "motorstorm/hud_place.h"
+#include "motorstorm/shadow_switch.h"
 #include "motorstorm/menu_travel.h"
 #include "motorstorm/options_pages.h"
 #include "motorstorm/wreckreation_menu.h"
@@ -579,7 +580,7 @@ static void options(const char* file) {
     // Each value of the others, as the menu and as the file name it.
     const struct { pc_options::Page page; int option; const char *key, *call; std::vector<std::pair<std::string, std::string>> values; } all[] = {
         {kPicture, RESOLUTION, "resolution", "picture ", {{"720", "1"}, {"800", "10/9"}, {"1080", "1.5"}, {"1440", "2"}, {"2160", "3"}}},
-        {kPicture, SHADOWS, "shadows", "shadows ", {{"NORMAL", "1"}, {"HIGH", "2"}, {"ULTRA", "4"}}},
+        {kPicture, SHADOWS, "shadows", "shadows ", {{"OFF", "off"}, {"NORMAL", "1"}, {"HIGH", "2"}, {"ULTRA", "4"}}},
         {kPicture, FILTER, "texture_filter", "filter ", {{"NORMAL", "1"}, {"4X", "4"}, {"8X", "8"}, {"16X", "16"}}},
         {kPicture, SMOOTH, "anti_aliasing", "edges ", {{"NONE", "none"}, {"MSAA", "0"}, {"MSAA + FXAA", "fxaa"}, {"MSAA + SMAA", "smaa"}, {"FXAA", "fxaa-only"}, {"SMAA", "smaa-only"}}},
         {kPicture, MODE, "display_mode", "mode ", {{"WINDOWED", "windowed"}, {"BORDERLESS", "borderless"}, {"EXCLUSIVE", "exclusive"}}},
@@ -591,7 +592,7 @@ static void options(const char* file) {
         CHECK(names.size() == one.values.size());
         for (std::size_t i = 0; i < names.size(); ++i) {
             pc_options::choose(one.page, one.option, int(i));
-            CHECK(names[i] == one.values[i].first && now(one.page, one.option) == names[i] && scales.back() == one.call + one.values[i].second);
+            CHECK(names[i] == one.values[i].first && now(one.page, one.option) == names[i] && shadow_switch::on() == (names[i] != "OFF") && scales.back() == one.call + one.values[i].second);
             CHECK(content(file) == file_of({{one.key, one.values[i].second}}));
         }
         pc_options::choose(one.page, one.option, preset);
@@ -685,7 +686,7 @@ static void pages(const char* file) {
     const std::size_t heard = sounds.size();
     CHECK(setup(FIRST, 0) == 0x30 && setup(FIRST, 8) == 0x30 && memory[values + GONE] && scales.size() == 1 && sounds.size() == heard + 1 && sounds.back() == 2);
     setup(FIRST, 0); setup(FIRST, 4);
-    CHECK(words(values) == "NORMAL|HIGH|ULTRA" && get(values + SELECTED) == 0);
+    CHECK(words(values) == "OFF|NORMAL|HIGH|ULTRA" && get(values + SELECTED) == 1);
     setup(FIRST, 8);
     CHECK(setup(FIRST, 8) == 0x30 && memory[list + GONE] && get(first + LOOK) == 0 && sounds.back() == 2);
     // The words of the game: it counts without ours.

@@ -440,7 +440,7 @@ static int wanted(char** a)
 {
     B = P.w ? P : B;
     W = (Size){0};
-    H = (u32)(512 * atof(a[1]) + .5);
+    H = (u32)(512 * (strcmp(a[1], "off") ? atof(a[1]) : 1) + .5);
     if (sscanf(a[4], "%ux%u", &P.w, &P.h) != 2 || sscanf(a[5], "%ux%u+%u+%u", &R.w, &R.h, &R.x, &R.y) != 4) return 0;
     if (!strcmp(a[2], "-")) W = R;   /* DXGI fits the picture into the window */
     else if (sscanf(a[2], "%ux%u", &W.w, &W.h) != 2) return 0;
@@ -611,7 +611,7 @@ int main(int argc, char** argv)
     if (strcmp(now[2], "-")) client(W.w, W.h);
     round_of("start");
     shared_surfaces();
-    if (rsx_d3d12_set_res_scale("1.3") != -1 || rsx_d3d12_set_shadow_scale("0") != -1 || rsx_d3d12_set_aspect("1:1") != -1) FAIL("a bad value is taken");
+    if (rsx_d3d12_set_res_scale("1.3") != -1 || rsx_d3d12_set_res_scale("off") != -1 || rsx_d3d12_set_shadow_scale("0") != -1 || rsx_d3d12_set_aspect("1:1") != -1) FAIL("a bad value is taken");
     /* These two switches copy pixels of the title to the display: the start refuses a scale, and so does the change. */
     static const char* const copies[] = {"GCM_COMPOSITE_RT", "GCM_GUEST_FB"};
     for (int i = 0; i < 2; i++) {

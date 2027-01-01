@@ -33,6 +33,8 @@ SCALES = (
     (('1.5', '2', None, None, '480x270', '480x270+0+0'), ('3', '0.5', None, None, '960x540', '960x540+0+0')),
     (('3', '0.5', None, None, '960x540', '960x540+0+0'), ('1', '1', None, None, '320x180', '320x180+0+0')),
     (('0.5', '4', None, None, '160x90', '160x90+0+0'), ('1.25', '1.5', None, None, '400x225', '400x225+0+0')),
+    (('2', 'off', None, None, '640x360', '640x360+0+0'), ('1', '2', None, None, '320x180', '320x180+0+0')),   # no shadows: the map keeps its size
+    (('1', '2', None, None, '320x180', '320x180+0+0'), ('1.5', 'off', None, None, '480x270', '480x270+0+0')),
 )
 WINDOWS = (
     (('1', '1', '480x270', None, '320x180', '480x270+0+0'), ('2', '1', '320x180', None, '640x360', '320x180+0+0')),
@@ -327,6 +329,9 @@ FRAME_MUTANTS = {
                                        'rsx_res_scale_px(from->scale.y, from->width), rsx_res_scale_px(from->scale.x, from->height)}', FITTED),
     'a shadow map wherever colour and depth have one address': ('rsx_res_scale.h', 'return colour == depth && w == h && w >= 512u && (format & 31u) == 8u;', 'return colour == depth;', SCALED),
     'the address decides before the size': ('rsx_d3d12_backend.c', '    if (rsx_res_scale_on(s_d3d.picture_scale) || s_d3d.single_sample) {', '    if (dr->rt_off != dr->zeta_off && rsx_res_scale_on(s_d3d.picture_scale)) {', SCALED),
+    'no shadows refused at the start': ('rsx_d3d12_backend.c', 'rsx_res_scale_shadow_text(getenv("RSX_SHADOW_SCALE"))', 'getenv("RSX_SHADOW_SCALE")', SCALES[5]),
+    'no shadows refused in the menu': ('rsx_d3d12_backend.c', 'scale_request(&s_shadow_scale_next, rsx_res_scale_shadow_text(text))', 'scale_request(&s_shadow_scale_next, text)', SCALES[6]),
+    'no shadows in another size': ('rsx_res_scale.h', '"off") ? "1" : text', '"off") ? "2" : text', SCALES[5]),
     'another program for each scale of the shadow map': ('rsx_d3d12_backend.c', 'if (!rsx_res_scale_on(scale) || dr->scale_group == SCALE_SHADOW) {', 'if (!rsx_res_scale_on(scale)) {', SCALED),
     'first fill without the scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, scale))',
                                      'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, rsx_res_scale_one()))', SCALED),
@@ -472,7 +477,7 @@ def main():
                 for scale in (*SCALES, FITTED, WIDE):
                     failure = run_frames(environment, exe, root / 'frames', scale, args.hardware, switches=choice)
                     assert not failure, f'{choice}, {scale}:\n{failure}'
-            for bad, why in (({'RSX_RES_SCALE': '1.3'}, 'take a multiple of 0.25 from 0.5 to 4'), ({'RSX_SHADOW_SCALE': '8'}, 'take a multiple of 0.25 from 0.5 to 4'),
+            for bad, why in (({'RSX_RES_SCALE': '1.3'}, 'take a multiple of 0.25 from 0.5 to 4'), ({'RSX_SHADOW_SCALE': '8'}, 'take a multiple of 0.25 from 0.5 to 4'), ({'RSX_RES_SCALE': 'off'}, 'take a multiple of 0.25 from 0.5 to 4'),
                              ({'RSX_ASPECT': '1:1'}, 'takes a shape from 5:4 to 4:1'), ({'RSX_DISPLAY_MODE': 'fullscreen'}, 'takes windowed, borderless or exclusive')):   # the backend refuses to start
                 failure = run_frames(environment, exe, root / 'frames', SCALES[0], switches=bad)
                 assert why in failure, (bad, failure)
