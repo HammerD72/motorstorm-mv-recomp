@@ -7531,3 +7531,16 @@ light flickered (MotorStorm, a ramp with the shadows HIGH and ULTRA).
 `dr_shadow_offset_key` multiplies the factor with the scale of the draw. The units stay.
 
 The check is [check_rsx_polygon_offset.py](../scripts/check_rsx_polygon_offset.py).
+
+## More anisotropy than the title asks for (`RSX_ANISO`)
+
+Game source commit: this branch. `RSX_ANISO=<2, 4, 8 or 16>` gives each texture that the title
+reads smoothly and that has mip levels at least this anisotropy, with smooth steps between the
+levels. `rsx_d3d12_set_anisotropy` changes it while the title runs. Not set or 1, every sampler is
+the one of the title. Point filters, textures without levels, depth comparisons and the units that
+the pixel shader does not read stay as they are. The value is part of the key of the previous
+bind, so a change takes effect with the next draw.
+
+Files: `rsx_d3d12_guest_sampler.h` (`rsx_guest_sampler_sharpen`) and
+`rsx_d3d12_sampler_tables.inc`. The check is
+[check_rsx_sampler_tables.py](../scripts/check_rsx_sampler_tables.py).

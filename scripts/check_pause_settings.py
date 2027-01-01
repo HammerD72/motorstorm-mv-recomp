@@ -27,6 +27,9 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; };
 """
 MUTANTS = (
+    ("std::min(110, (720 - height) / 2)", "110"),
+    ("std::min(110, (720 - height) / 2)", "(720 - height) / 2"),
+    ("kHead + rows * kPitch + 24;", "kHead + 24;"),
     ("if (next < 0 || next >= values) return;", "if (next < 0) return;"),
     ("if (next < 0 || next >= values) return;", "if (next >= values) return;"),
     ("row.current = pc_options::current(row.page, row.option);   // the run can refuse one", "row.current = value;"),

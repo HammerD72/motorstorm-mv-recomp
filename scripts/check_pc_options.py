@@ -37,10 +37,10 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA",
+SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_ANISO", "RSX_POST_AA",
             "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE", "MS_MOTION_BLUR", "MS_SCREEN_SHAKE",
             "PAD_DEADZONE_LEFT", "PAD_DEADZONE_RIGHT", "AUDIO_OUTPUT")
-OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nmotion_blur=0\ndeadzone_left=40\noutput=id-1\nnothing\n"
+OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nmotion_blur=0\ntexture_filter=8\ndeadzone_left=40\noutput=id-1\nnothing\n"
 LAUNCHER = ("vsync=1\nfps_limit=60\noutput=id-1\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25",
                                                       "MS_HUD_PLACE": "nowhere", "AUDIO_OUTPUT": "other"})
 # name, content of the file before the start, switches of the launcher
@@ -74,6 +74,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "if (!kOptions[i].apply(kOptions[i].values[value])) {", "if (false) {", "options"),
     (OPTIONS, "kOptions[i].apply(kOptions[i].values[value])", "kOptions[i].apply(kOptions[i].names[value])", "options"),
     (OPTIONS, "if (!kOptions[i].apply(kOptions[i].values[value])) {", "if (kOptions[i].apply(kOptions[i].values[value]), false) {", "launcher"),
+    (OPTIONS, "return rsx_d3d12_set_anisotropy(value)", "return rsx_d3d12_set_shadow_scale(value)", "options"),
     (OPTIONS, "return rsx_d3d12_set_shadow_scale(value)", "return rsx_d3d12_set_res_scale(value)", "options"),
     (OPTIONS, "cellPad_set_stick_deadzone(1, ", "cellPad_set_stick_deadzone(0, ", "options"),
     (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),

@@ -18,6 +18,7 @@ extern "C" void rsx_d3d12_allow_vsync_change(void);         // before the backen
 extern "C" void rsx_d3d12_set_vsync(int on);                // RSX_VSYNC while the game runs
 extern "C" int rsx_d3d12_set_res_scale(const char* text);   // RSX_RES_SCALE, the same
 extern "C" int rsx_d3d12_set_shadow_scale(const char* text);   // RSX_SHADOW_SCALE
+extern "C" int rsx_d3d12_set_anisotropy(const char* text);     // RSX_ANISO
 extern "C" int rsx_d3d12_set_post_aa(const char* text);     // RSX_POST_AA
 extern "C" void rsx_d3d12_allow_window_change(void);        // before the backend starts
 extern "C" int rsx_d3d12_set_display_mode(const char* text);   // RSX_DISPLAY_MODE
@@ -32,6 +33,7 @@ static void rsx_d3d12_allow_vsync_change() {}               // the D3D12 backend
 static void rsx_d3d12_set_vsync(int) {}
 static int rsx_d3d12_set_res_scale(const char*) { return 0; }
 static int rsx_d3d12_set_shadow_scale(const char*) { return 0; }
+static int rsx_d3d12_set_anisotropy(const char*) { return 0; }
 static int rsx_d3d12_set_post_aa(const char*) { return 0; }
 static void rsx_d3d12_allow_window_change() {}
 static int rsx_d3d12_set_display_mode(const char*) { return 0; }
@@ -62,6 +64,8 @@ const char* const kLinesNames[] = {"720", "800", "1080", "1440", "2160"};   // 8
 const char* const kLinesValues[] = {"1", "10/9", "1.5", "2", "3"};
 const char* const kShadowNames[] = {"NORMAL", "HIGH", "ULTRA"};
 const char* const kShadowValues[] = {"1", "2", "4"};
+const char* const kFilterNames[] = {"NORMAL", "4X", "8X", "16X"};   // NORMAL: the filters of the game
+const char* const kFilterValues[] = {"1", "4", "8", "16"};
 // MSAA: the two samples a pixel of the game itself. The words 0 and fxaa keep their meaning in older files.
 const char* const kEdgeNames[] = {"NONE", "MSAA", "MSAA + FXAA", "FXAA"};
 const char* const kEdgeValues[] = {"none", "0", "fxaa", "fxaa-only"};
@@ -88,6 +92,8 @@ const Option kOptions[] = {
      [](const char* value) { return rsx_d3d12_set_res_scale(value) == 0; }},
     {kPicture, "SHADOWS", "shadows", "RSX_SHADOW_SCALE", kShadowNames, kShadowValues, 3, 0,
      [](const char* value) { return rsx_d3d12_set_shadow_scale(value) == 0; }},
+    {kPicture, "TEXTURE FILTER", "texture_filter", "RSX_ANISO", kFilterNames, kFilterValues, 4, 0,
+     [](const char* value) { return rsx_d3d12_set_anisotropy(value) == 0; }},
     {kPicture, "ANTI-ALIASING", "anti_aliasing", "RSX_POST_AA", kEdgeNames, kEdgeValues, 4, 0,
      [](const char* value) { return rsx_d3d12_set_post_aa(value) == 0; }},
     {kPicture, "DISPLAY MODE", "display_mode", "RSX_DISPLAY_MODE", kModeNames, kModeValues, 3, 0,
