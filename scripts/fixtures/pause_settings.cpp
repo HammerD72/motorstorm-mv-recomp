@@ -169,7 +169,7 @@ static void page() {
     race(2); press("up");
     CHECK(press("cross") == "none" && sounds == "1" && pause_settings::page_open() && shown() == "101 110" && pause_settings::word() == pause_settings::Word::kAway);
     picture();
-    CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[1].what == "box" && drawn[1].width == 380 && drawn[1].x == 450);
+    CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[1].what == "box" && drawn[1].width == 190 && drawn[1].x == 545);
     CHECK(press("none") == "none" && shown() == "101 110" && sounds.empty() && press("right") == "none" && chosen.empty());
     CHECK(press("cross") == "none" && sounds == "1" && get(CURSOR) == 0);
     picture();

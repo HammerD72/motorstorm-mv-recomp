@@ -27,7 +27,7 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; };
 """
 MUTANTS = (
-    ("return 380;", "return 760;"),
+    ("return 190;", "return 380;"),
     ("return 560;", "return 760;"),
     ("if (value.size() > 12) return 760;", "(void)value;"),
     ("value = left + bar - value_width;", "value = left + bar;"),
