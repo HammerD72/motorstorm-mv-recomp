@@ -840,7 +840,11 @@ void motorstorm_shadow_objects(ppu_context* ctx) { list(ctx, 0); }
 void motorstorm_world_objects(ppu_context* ctx) { list(ctx, 1); }
 void motorstorm_occlusion_render(ppu_context* ctx) {
     State& s = state();
-    if (s.mode == 1 && s.opened && !s.failed && (s.lists & 4)) { compare(ctx, kOcclusionKind); return; }
+    if (s.mode == 1 && s.opened && !s.failed && (s.lists & 4)) {
+        leave_out_ghosts(vm_base + kOcclusion);
+        compare(ctx, kOcclusionKind);
+        return;
+    }
     if (s.mode > 1 && s.merged < s.count) {
         const uint32_t system = system_of(ctx, kOcclusionKind);
         if ((s.lists & 4) && start(ctx, kOcclusionKind)) {

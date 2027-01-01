@@ -4,6 +4,7 @@
  * scripts/gen_list_worker.py. The output has one line per draw with the state
  * that the reader had then, so it must not depend on MS_LIST_WORKER. */
 #include "ppu_recomp.h"
+#include "motorstorm/ghost_volumes.h"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -286,6 +287,12 @@ int main() {
         for (uint32_t p = 0; p < 4; p++) store(kTechniques + t * 0x1000u + 0x10 + 4 * p, 0x100u * t + p);
     store(kSystem + 0x360, 0x404);
     store(kOcclusionManager, kOcclusion);
+    /* The objects of ghosts of the Time Trial: their volumes are not drawn. 0x7772 is the volume of the game itself in the third frame. */
+    if (getenv("FIXTURE_GHOSTS")) {
+        size_t i = 0;
+        for (uint32_t instance : {0x30001040u, 0x3000D000u, 0x3000D020u, 0x7772u}) { ghost_volumes::instances[i].store(instance); i += 3; }
+        ghost_volumes::instances[20].store(0x30009020u);
+    }
     for (uint32_t frame = 0; frame < 4; frame++) {
         /* The command words of a frame start behind those of the frame before it. */
         const uint32_t begin = kBuffer + frame * 0x40000u;

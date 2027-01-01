@@ -10,6 +10,7 @@
    more lists than places, while the main thread changes the parameters that a
    waiting copy has still to read, with pages that hold a surface of the RSX, and
    when the game makes the table of the volumes anew in the middle of a frame.
+   The volumes of the ghosts of a Time Trial are missing in each mode, and only these.
    Mutants change one line; a run must fail.
 3. The lines that connect it: binding, build option, frame submit and launcher.
 No game runs.
@@ -124,6 +125,11 @@ MUTANTS = {
     'a new frame starts while a copy waits': ('    if (s.mode && s.count) finish_all();', '    (void)s;', {}),
     'a copy starts before its objects are known': ('i = 0; !job.visible.done(); i++', 'i = 0; false; i++', {}),
     'the objects are used while one lane still works': ('lane < 6; lane++', 'lane < 5; lane++', {}),
+    'the ghosts keep their volumes': ('    leave_out_ghosts(vm_base + kOcclusion);\n    game', '    game', {'FIXTURE_GHOSTS': '1'}),
+    'the ghosts keep their volumes in compare mode': ('        leave_out_ghosts(vm_base + kOcclusion);\n        compare', '        compare', {'FIXTURE_GHOSTS': '1'}),
+    'the ghosts keep their volumes for a copy': ('    leave_out_ghosts(table);\n}', '}', {'FIXTURE_GHOSTS': '1'}),
+    'the volumes behind a ghost stay in their places': ('table + to, table + from', 'table + from, table + from', {'FIXTURE_GHOSTS': '1'}),
+    'the number of the volumes stays': ('    if (kept != count) store(table, kOcclusionCount, kept);\n', '', {'FIXTURE_GHOSTS': '1'}),
     'the waiting reader is not woken': ('if (cellGcm_fifo_get() == job.offset) cellGcm_put_kick();', '', {}),
 }
 LINES = {
@@ -301,6 +307,16 @@ def check_game(work):
     assert reference.count('\n') > 200 and reference.count('volumes left 0\n') == 4, reference[-400:]
     wrong = problem(target, reference, {})
     assert not wrong, wrong
+    # Without the volumes of the ghosts: the others follow each other as before.
+    def volumes(text):
+        return [(draw[1], draw[2]) for draw in (re.search(r' 1348=4 .* 1F40=(\w+) 1F44=(\w+)', line) for line in text.splitlines()) if draw]
+    ghosts = {'30001040', '3000D000', '3000D020', '7772', '30009020'}
+    code, without, log = run(target, {'FIXTURE_GHOSTS': '1'})
+    assert code == 0 and ghosts <= {word for word, _ in volumes(reference)}, (code, sorted({word for word, _ in volumes(reference)}))
+    assert volumes(without) == [one for one in volumes(reference) if one[0] not in ghosts], 'other volumes than those of the ghosts are missing'
+    wrong = problem(target, without, {'FIXTURE_GHOSTS': '1'})
+    assert not wrong, wrong
+    print(f'PASS ghosts: {len(volumes(reference)) - len(volumes(without))} of {len(volumes(reference))} volumes are not drawn')
     print(f'PASS game: {reference.count(chr(10))} lines are the same in {len(MODES)} modes')
     code, _, log = run(target, {'MS_LIST_WORKER': '1', 'FIXTURE_COUNT': '1'})
     assert code == 0 and '[listw] WRONG world: command word' in log and not re.search(r'world runs=\d+ wrong=0 ', log), log
@@ -324,7 +340,9 @@ def check_game(work):
         link(objects.values(), mutant, work)
         environment = dict(environment)
         survives = environment.pop('expect', '') == 'pass'
-        wrong = problem(mutant, reference, environment, 30 if survives else 10)
+        ghosts = 'FIXTURE_GHOSTS' in environment
+        wrong = 'off: other draws' if ghosts and run(mutant, environment)[1] != without else \
+            problem(mutant, without if ghosts else reference, environment, 30 if survives else 10)
         assert survives == (wrong is None), f'mutant "{name}": {wrong}'
     print(f'PASS {len(MUTANTS)} mutants')
 
