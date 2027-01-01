@@ -442,7 +442,10 @@ with the options; the accept button on an option takes its next value, and the
 back button brings the menu back. A change acts on the running game at once.
 
 Behind it stands QUIT TO DESKTOP. It asks first: the row shows the question, NO and
-YES, and starts on NO. YES closes the window, as a click on its cross does.
+YES, and starts on NO. YES closes the window and ends the process on the same path as
+a click on its cross. A direction or an accept button that was down when the question
+opened does nothing until the pad was let go. The launcher refuses `--headless` with
+`--pc-options 1`, because that run has no window.
 
 | Option | Values | Switch at the start |
 |---|---|---|
@@ -456,7 +459,7 @@ YES, and starts on NO. YES closes the window, as a click on its cross does.
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
-`--vsync 0` or `--fps-limit 60` does not depend on the choices of the player;
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
 a change in the menu still acts in that run. The value of the launcher is never
 written to the file, so the next normal start has the choices of the player again.
 
@@ -465,7 +468,8 @@ written to the file, so the next normal start has the choices of the player agai
 `evo::HorizontalSlideMenu`, for everything on the screen. The state machine of
 the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
 one is one line of the table. Both belong to the menu boot group, so
-`--no-menu-boot` builds do not have the menu. Check: `scripts/check_pc_options.py`.
+`--no-menu-boot` builds do not have the menu, and the launcher refuses the option
+for them. Check: `scripts/check_pc_options.py`.
 
 ### Internal resolution and shadow maps
 
@@ -487,6 +491,10 @@ of its pixels; in a small window it still smooths edges. In a fitted window (nex
 part) the display buffer has the size of the window instead, so the HUD is always
 drawn with the pixels of the screen, at each resolution of the picture.
 
+`GCM_COMPOSITE_RT` and `GCM_GUEST_FB` copy pixels of the game to the display, so
+RESOLUTION stays at 720 with them: PC OPTIONS neither shows nor keeps a choice
+that the run cannot have.
+
 Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
 drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
 "Render targets with a scale". Check: `scripts/check_rsx_res_scale.py`.
@@ -495,7 +503,12 @@ drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
 
 `RSX_DISPLAY_MODE=windowed|borderless|exclusive` and `RSX_ASPECT=<w>:<h>` (from
 5:4 to 4:1) choose how the game covers the monitor and which shape its picture
-has. Both are unset by default, and the window then works as before. PC OPTIONS
+has. Both are unset by default, and the window then works as before. With
+`--pc-options 1` the window is always a fitted one, also at the first start and
+with the choices WINDOWED and 16:9: the picture is drawn in the size that the
+window shows, and it keeps its shape. With `GCM_COMPOSITE_RT` or `GCM_GUEST_FB`
+the window works as before in each case, and the menu takes no other mode and no
+other shape. PC OPTIONS
 has both, and a change there acts at once.
 
 - `borderless` is a window without a border over the whole monitor. Other

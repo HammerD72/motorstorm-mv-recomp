@@ -49,6 +49,12 @@ static BOOL bench_monitor(HMONITOR monitor, MONITORINFO* info)
 #define T_FILL    0x02D00000u   /* 320x180: guest memory, and a draw to a part of it */
 #define T_WPOS1   0x02E00000u   /* 200x120, four floats a pixel: the program of T_WPOS */
 #define Z_DISPLAY 0x02F00000u   /* the depth buffer of the display */
+#define T_SHARED  0x03400000u   /* 512x512: with two depth buffers in a frame */
+#define Z_OTHER   0x03500000u
+#define T_LARGE   0x03600000u   /* 320x180, and a target of 64x64 with the same depth buffer */
+#define Z_BOTH    0x03680000u
+#define T_LITTLE  0x036C0000u
+#define T_PAIRS   0x03700000u   /* 640x180, two samples a pixel: and with that depth buffer too */
 
 typedef struct { u32 w, h, x, y; } Size;
 static Size P;                  /* the pixels of a target with the size of the display */
@@ -368,6 +374,39 @@ static void stain(void)
     cl->lpVtbl->Release(cl); al->lpVtbl->Release(al);
 }
 
+/* One colour target with its own address as depth buffer, and then with another one: by itself the first
+ * draw is a shadow map and the second is not. And one depth buffer for a target of the picture and a small
+ * one. Each surface keeps one resource, and the draws before the second use stay. */
+static void shared_surfaces(void)
+{
+    for (int again = 0; again < 2; again++) {
+        target(T_SHARED, 512, 512, 8, 0, 2048, T_SHARED); clear(0xFF000000u, 0xFFFFFF00u, 0xF3u); depth(1, 1); draw(g_shade_at, 3, FP_COL);
+        target(T_SHARED, 512, 512, 8, 0, 2048, Z_OTHER); draw(g_first_at, 3, FP_COL);
+        target(T_LARGE, DW, DH, 8, 0, 1280, Z_BOTH); clear(0xFF000000u, 0xFFFFFF00u, 0xF3u); draw(g_shade_at, 3, FP_COL);
+        target(T_LITTLE, 64, 64, 8, 0, 256, Z_BOTH); clear_part(0xFF000000u, 0xF0u); draw(g_first_at, 3, FP_COL);
+        target(T_PAIRS, DW, DH, 8, 3, 2560, Z_BOTH); clear_part(0xFF000000u, 0xF0u); draw(g_first_at, 3, FP_COL);
+        depth(0, 0); bench_present();
+    }
+    const int shared = off_rt_find(T_SHARED), large = off_rt_find(T_LARGE), little = off_rt_find(T_LITTLE), pairs = off_rt_find(T_PAIRS);
+    if (shared < 0 || large < 0 || little < 0 || pairs < 0) { FAIL("shared surfaces: a target is missing"); return; }
+    const rsx_res_scale map = s_d3d.off_rt[shared].scale, all = s_d3d.off_rt[large].scale;
+    if (rsx_res_scale_px(map.x, 512) != H || rsx_res_scale_px(map.y, 512) != H || !rsx_res_scale_same(depth_buffer(T_SHARED)->scale, map) ||
+        !rsx_res_scale_same(depth_buffer(Z_OTHER)->scale, map)) FAIL("the target with two depth buffers has not the scale of the shadow map");
+    if (rsx_res_scale_px(all.x, DW) != P.w || rsx_res_scale_px(all.y, DH) != P.h || !rsx_res_scale_same(s_d3d.off_rt[little].scale, all) || !rsx_res_scale_same(s_d3d.off_rt[pairs].scale, all) ||
+        !rsx_res_scale_same(depth_buffer(Z_BOTH)->scale, all)) FAIL("the depth buffer of three targets has not the scale of the picture");
+    const Pic p = grab_rt(T_SHARED);
+    if (!size("shared", &p, H, H)) return;
+    u32 first = 0, second = 0;
+    for (u32 y = 0; y < p.h; y++) for (u32 x = 0; x < p.w; x++) {
+        const double u = (x + .5) / p.w * 2 - 1, v = 1 - (y + .5) / p.h * 2; const u8* c = at(&p, x, y);
+        const int a = side(g_shade, u, v), b = side(g_first, u, v), drawn = c[0] || c[1] || c[2];
+        if (a < 0 || b < 0) continue;
+        if (drawn != (a || b)) FAIL("shared (%u,%u) = %u %u %u", x, y, c[0], c[1], c[2]);
+        first += a && !b; second += b && !a;
+    }
+    if (first < 200 || second < 200) FAIL("shared: %u pixels of the first draw alone, %u of the second", first, second);
+}
+
 static void round_of(const char* name)
 {
     frame(); bench_present(); stain();
@@ -571,14 +610,27 @@ int main(int argc, char** argv)
     for (u32 y = 0; y < DH; y++) for (u32 x = 0; x < DW; x++) be32(LOCAL + T_FILL + y * 1280u + x * 4u, ramp(x, y));
     if (strcmp(now[2], "-")) client(W.w, W.h);
     round_of("start");
+    shared_surfaces();
     if (rsx_d3d12_set_res_scale("1.3") != -1 || rsx_d3d12_set_shadow_scale("0") != -1 || rsx_d3d12_set_aspect("1:1") != -1) FAIL("a bad value is taken");
+    /* These two switches copy pixels of the title to the display: the start refuses a scale, and so does the change. */
+    static const char* const copies[] = {"GCM_COMPOSITE_RT", "GCM_GUEST_FB"};
+    for (int i = 0; i < 2; i++) {
+        _putenv_s(copies[i], "0");
+        if (rsx_d3d12_set_res_scale("2") != -1 || rsx_d3d12_set_res_scale("1") != 0) FAIL("%s: the change does not follow the start", copies[i]);
+        _putenv_s(copies[i], "");
+    }
+    const int fit = s_window.fit;
+    s_window.fit = 0;                                     /* the start does this with the two switches */
+    if (rsx_d3d12_set_display_mode("borderless") != -1 || rsx_d3d12_set_aspect("21:9") != -1) FAIL("a window that the start refused");
+    s_window.fit = fit;
     if (rsx_d3d12_set_res_scale(later[0]) || rsx_d3d12_set_shadow_scale(later[1]) || !wanted(later)) return 2;
     if (strcmp(later[3], "-") && rsx_d3d12_set_aspect(later[3])) return 2;
     window_service();
     if (strcmp(later[2], "-")) client(W.w, W.h);
     if (choices) { if (rsx_d3d12_set_post_aa(aa[0])) return 2; samples(aa[0]); }
     round_of("changed");
-    if (choices) { if (rsx_d3d12_set_post_aa(aa[1])) return 2; samples(aa[1]); round_of("another smoothing"); }
+    shared_surfaces();
+    if (choices) { if (rsx_d3d12_set_post_aa(aa[1])) return 2; samples(aa[1]); round_of("another smoothing"); shared_surfaces(); }
     const float aspect = rsx_d3d12_picture_aspect(), want = P.w * DH == P.h * DW ? 0.0f : (float)R.w / (float)R.h;
     if (aspect != want) FAIL("the camera of the title gets %g, want %g", aspect, want);
     if (s_d3d.hwnd && s_window.fit) real_window();
