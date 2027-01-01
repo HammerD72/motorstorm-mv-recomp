@@ -74,6 +74,12 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
         ('bce19a93f0e46852817649c3188018a8e0d904ee9ff0a1d6e5abe7ae2f2561e1', 'func_00390800', 'race_made'),
         ('5b3e9e135f041a5e772dd1a739017d65880470b53a65fad2192fdb5ee9195b22', 'func_0038E9E4', 'race_gone'),
     ))
+# MOTION BLUR and SCREEN SHAKE in SETTINGS (MS_MOTION_BLUR, MS_SCREEN_SHAKE, src/motorstorm/camera_motion.cpp).
+CAMERA_MOTION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('85852a683e2ab5e70bd87b9c3d93814149c47f6ef4746ea99659d65f184e6c7c', 'func_001DD6F0', 'camera_blur'),
+        ('48f0396d2c78c14213d6f5e67ff46293d1790bfa78afc0931ae5e6c7731b2413', 'func_001DDE3C', 'camera_shaken'),
+    ))
 # WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
 WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
@@ -565,6 +571,7 @@ def production_contracts():
         + (PROGRAM_READ,)
         + WRECKREATION
         + PC_OPTIONS
+        + CAMERA_MOTION
         + PICTURE_SHAPE
         + (GRAPHICS_MEMORY,)
     )
@@ -1084,7 +1091,7 @@ def main():
         if ((args.spu_generated or args.generated)/RACE_FILTER[0].directory).is_dir():
             selected.extend(RACE_FILTER)
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *PICTURE_SHAPE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, *PICTURE_SHAPE))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
         selected.extend((SCREEN_MUD,))

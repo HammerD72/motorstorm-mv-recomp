@@ -3,6 +3,7 @@
 // evo::HorizontalSlideMenu, and the pages that of ToolboxState; each stand-in of a game function does what the function
 // does with them.
 #include "ppu_recomp.h"
+#include "motorstorm/camera_motion.h"
 #include "motorstorm/hud_place.h"
 #include "motorstorm/menu_travel.h"
 #include "motorstorm/options_pages.h"
@@ -155,7 +156,7 @@ const char* variable(const char* name) { const char* v = std::getenv(name); retu
 const char* const GAME = "PLAY(Race now)|ONLINE-|EXTRAS|SETUP(A help text of more than fifteen letters)";
 const char* const OURS = "PLAY(Race now)|ONLINE-|SETTINGS(A help text of more than fifteen letters)|EXTRAS|QUIT GAME";
 const char* const ASKS = "QUIT GAME?|NO|YES";
-enum { VSYNC, FPS_LIMIT, RESOLUTION, SHADOWS, SMOOTH, MODE, SHAPE, HUD };   // the page PICTURE
+enum { VSYNC, FPS_LIMIT, RESOLUTION, SHADOWS, SMOOTH, MODE, SHAPE, HUD, BLUR, SHAKE };   // the page PICTURE
 using pc_options::kAudio;
 using pc_options::kControls;
 using pc_options::kPicture;
@@ -164,7 +165,7 @@ std::string file_of(std::map<std::string, std::string> other = {}) {
     std::string all;
     for (const auto& [key, preset] : std::vector<std::pair<std::string, std::string>>{
              {"vsync", "1"}, {"fps_limit", "0"}, {"resolution", "1"}, {"shadows", "1"}, {"anti_aliasing", "none"}, {"display_mode", "windowed"},
-             {"aspect_ratio", "16:9"}, {"hud", "middle"}, {"deadzone_left", "25"}, {"deadzone_right", "25"}, {"output", ""}}) {
+             {"aspect_ratio", "16:9"}, {"hud", "middle"}, {"motion_blur", "1"}, {"screen_shake", "1"}, {"deadzone_left", "25"}, {"deadzone_right", "25"}, {"output", ""}}) {
         const auto found = other.find(key);
         const std::string value = found == other.end() ? preset : found->second;
         if (key != "output" || !value.empty()) all += key + "=" + value + "\n";
@@ -366,7 +367,7 @@ static std::string now(pc_options::Page page, int option) { return pc_options::v
 // Without MS_PC_OPTIONS the menu is the one of the game.
 static void off() {
     CHECK(!pc_options::enabled() && !allowed && !window_allowed && limits.empty());
-    for (const char* name : {"RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA", "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE",
+    for (const char* name : {"RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA", "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE", "MS_MOTION_BLUR", "MS_SCREEN_SHAKE",
                              "PAD_DEADZONE_LEFT", "PAD_DEADZONE_RIGHT", "AUDIO_OUTPUT"}) CHECK(!std::strcmp(variable(name), "unset"));
     enter(); update();
     CHECK(words(ROW) == GAME && original_updates == 1 && !appears);
@@ -519,11 +520,11 @@ static void wreckreation_word(bool alone) {
 static void options(const char* file) {
     CHECK(pc_options::enabled() && allowed == 1 && window_allowed == 1 && (limits == std::vector<int>{0}));
     const char* const presets[][2] = {{"RSX_VSYNC", "1"}, {"GCM_FLIP_LIMIT_FPS", "0"}, {"RSX_RES_SCALE", "1"}, {"RSX_SHADOW_SCALE", "1"}, {"RSX_POST_AA", "none"},
-        {"RSX_DISPLAY_MODE", "windowed"}, {"RSX_ASPECT", "16:9"}, {"MS_HUD_PLACE", "middle"}, {"PAD_DEADZONE_LEFT", "25"}, {"PAD_DEADZONE_RIGHT", "25"}, {"AUDIO_OUTPUT", "unset"}};
+        {"RSX_DISPLAY_MODE", "windowed"}, {"RSX_ASPECT", "16:9"}, {"MS_HUD_PLACE", "middle"}, {"MS_MOTION_BLUR", "1"}, {"MS_SCREEN_SHAKE", "1"}, {"PAD_DEADZONE_LEFT", "25"}, {"PAD_DEADZONE_RIGHT", "25"}, {"AUDIO_OUTPUT", "unset"}};
     for (const auto& preset : presets) CHECK(!std::strcmp(variable(preset[0]), preset[1]));
-    CHECK(pc_options::count(kPicture) == 8 && pc_options::count(kAudio) == 1 && pc_options::count(kControls) == 2 && !hud_place::edges());
-    const char* const labels[] = {"VSYNC ON", "FPS LIMIT", "RESOLUTION", "SHADOWS", "ANTI-ALIASING", "DISPLAY MODE", "ASPECT RATIO", "HUD MIDDLE"};
-    for (int i = 0; i < 8; ++i) CHECK(pc_options::word(kPicture, i) == labels[i] && pc_options::two(kPicture, i) == (i == VSYNC || i == HUD));
+    CHECK(pc_options::count(kPicture) == 10 && pc_options::count(kAudio) == 1 && pc_options::count(kControls) == 2 && !hud_place::edges());
+    const char* const labels[] = {"VSYNC ON", "FPS LIMIT", "RESOLUTION", "SHADOWS", "ANTI-ALIASING", "DISPLAY MODE", "ASPECT RATIO", "HUD MIDDLE", "MOTION BLUR ON", "SCREEN SHAKE ON"};
+    for (int i = 0; i < 10; ++i) CHECK(pc_options::word(kPicture, i) == labels[i] && pc_options::two(kPicture, i) == (i == VSYNC || i >= HUD));
     CHECK(pc_options::word(kControls, 0) == "LEFT STICK DEADZONE" && pc_options::word(kControls, 1) == "RIGHT STICK DEADZONE" && !pc_options::two(kControls, 0));
     CHECK(pc_options::word(kAudio, 0) == "OUTPUT" && !pc_options::two(kAudio, 0));
     pc_options::choose(kPicture, VSYNC, 0);
@@ -563,6 +564,14 @@ static void options(const char* file) {
     }
     pc_options::choose(kPicture, HUD, 1);
     CHECK(hud_place::edges() && pc_options::word(kPicture, HUD) == "HUD EDGES" && content(file) == file_of({{"hud", "edges"}}));
+    pc_options::choose(kPicture, BLUR, 0);
+    CHECK(!camera_motion::blur.on() && camera_motion::shake.on() && pc_options::word(kPicture, BLUR) == "MOTION BLUR OFF" &&
+          content(file) == file_of({{"hud", "edges"}, {"motion_blur", "0"}}));
+    pc_options::choose(kPicture, BLUR, 1);
+    pc_options::choose(kPicture, SHAKE, 0);
+    CHECK(camera_motion::blur.on() && !camera_motion::shake.on() && content(file) == file_of({{"hud", "edges"}, {"screen_shake", "0"}}));
+    pc_options::choose(kPicture, SHAKE, 1);
+    CHECK(camera_motion::shake.on());
     pc_options::choose(kPicture, HUD, 0);
     CHECK(!hud_place::edges() && (limits == std::vector<int>{0}) && syncs.size() == 2 && outputs.empty());
 }
@@ -608,7 +617,7 @@ static void pages(const char* file) {
     CHECK(setup(FIRST, 4) == 0x30 && !setup_events && (sounds == std::vector<int>{1}));
     const std::uint32_t list = above(FIRST, 1);
     CHECK(list && list != first && groups.size() == 2 && get(FIRST + OWN) == first && get_string(FIRST + NAME) == "the page of the first state");
-    CHECK(words(list) == "VSYNC ON|FPS LIMIT|RESOLUTION|SHADOWS|ANTI-ALIASING|DISPLAY MODE|ASPECT RATIO|HUD MIDDLE");
+    CHECK(words(list) == "VSYNC ON|FPS LIMIT|RESOLUTION|SHADOWS|ANTI-ALIASING|DISPLAY MODE|ASPECT RATIO|HUD MIDDLE|MOTION BLUR ON|SCREEN SHAKE ON");
     CHECK(get(list + LEVEL) == 1 && get(list + LOOK) == 0 && !memory[list + GONE] && get(list + SELECTED) == 0 && marked(list) == -1);
     CHECK(get(first + LOOK) == 2 && get(list + MIDDLE) == 0x1234 && get(list + BETWEEN) == 0x5678 && words(first) == "PICTURE|AUDIO|CONTROLS");
     CHECK((picture(FIRST) == std::vector<std::string>{"game", "process PC0000A0001", "render PC0000A0001"}) && (picture(SOUND) == std::vector<std::string>{"game"}));
@@ -722,6 +731,7 @@ static void file_state() {
     CHECK(!std::strcmp(variable("PAD_DEADZONE_LEFT"), "40") && !std::strcmp(variable("PAD_DEADZONE_RIGHT"), "25") && !std::strcmp(variable("AUDIO_OUTPUT"), "id-1"));
     CHECK(pc_options::word(kPicture, VSYNC) == "VSYNC OFF" && now(kPicture, FPS_LIMIT) == "120" && now(kPicture, RESOLUTION) == "1080");
     CHECK(now(kPicture, SHAPE) == "21:9" && pc_options::word(kPicture, HUD) == "HUD EDGES" && now(kControls, 0) == "40%" && now(kAudio, 0) == "SPEAKERS (CAF)");
+    CHECK(!camera_motion::blur.on() && camera_motion::shake.on());
     CHECK(syncs.empty() && scales.empty() && outputs.empty() && (limits == std::vector<int>{120}));
 }
 

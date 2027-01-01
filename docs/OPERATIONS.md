@@ -495,6 +495,14 @@ YES, and starts on NO. YES closes the window, as a click on its cross does.
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
 | ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
 | HUD | MIDDLE, EDGES | `MS_HUD_PLACE` = middle, edges |
+| MOTION BLUR | ON, OFF | `MS_MOTION_BLUR` |
+| SCREEN SHAKE | ON, OFF | `MS_SCREEN_SHAKE` |
+
+MOTION BLUR OFF clears the byte of the game that says whether the camera blurs
+(`Camera::SetupCameraMotionBlur`), so the game leaves the whole filter out. SCREEN SHAKE OFF
+leaves out `CameraShake::ShakeCam`, the function that turns the camera for hits, crashes
+and the boost. The effects of a crash on the picture itself stay. Both are in
+`src/motorstorm/camera_motion.cpp`; check: `scripts/check_camera_motion.py`.
 
 The FPS LIMIT is the one of the races. The menus move by frames, so at 30 they would be
 half as fast as at 60: outside of a race a limit below 60 counts as 60.

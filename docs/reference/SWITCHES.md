@@ -610,6 +610,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_LIST_WORKER_THREADS` | env | src/motorstorm/list_worker.cpp |  | `docs/OPERATIONS.md` |
 | `MS_MEMORY_GIVEN` | env | src/motorstorm/graphics_memory.cpp |  | `docs/OPERATIONS.md` |
 | `MS_MENU_TRAVEL` | env | src/motorstorm/menu_travel.cpp |  | `docs/OPERATIONS.md` |
+| `MS_MOTION_BLUR` | env | src/motorstorm/camera_motion.h |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp |  |  |
@@ -646,6 +647,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RIDER_NEXT_STEP` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD_LOG` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SCREEN_SHAKE` | env | src/motorstorm/camera_motion.h |  | `docs/OPERATIONS.md` |
 | `MS_SHORT_STEPS` | env | src/motorstorm/race_clock.h |  | `docs/OPERATIONS.md` |
 | `MS_STEP_SMOOTH` | env | src/motorstorm/step_smooth.h |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
