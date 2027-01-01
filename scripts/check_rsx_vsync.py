@@ -368,7 +368,7 @@ def slice_change(text):
 def slice_present_dispatch(text):
     frame = text.index('static void render_frame(void)\n{')
     start = text.index('            UINT sync_interval = 1;\n', frame)
-    end = text.index('            if (FAILED(present_hr)) {', start)
+    end = text.index('            /* DXGI can take the monitor away', start)
     return text[start:end]
 
 
