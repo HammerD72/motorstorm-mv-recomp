@@ -61,6 +61,7 @@ constexpr uint32_t kMinStackHeadroom = 0x1000u;
 constexpr uint32_t kCallerLinkSaveBytes = 0x20u;
 constexpr unsigned kMaxSavedMismatches = 4u;
 
+constexpr uint32_t kWheelStride = 0x220u;
 constexpr uint32_t kWheelOffsets[4] = {0x0000u, 0x0220u, 0x0440u, 0x0660u};
 constexpr uint32_t kEngineSelfPtrOffset = 0x0EF0u;
 constexpr uint32_t kEngineVtableOffset = 0x0F10u;
@@ -459,6 +460,7 @@ JobRunStatus execute_vehicle_job(ScratchStore& store,
     if (completed) {
         std::memcpy(slot.output, store.ls + tmpl->vehicle_ls, MOTORSTORM_VEHICLE_BYTES);
         motorstorm_vehicle_restore_ppu_words(slot.output, &saved);
+        motorstorm_vehicle_patch_ppu_pointers(slot.output, slot.vehicle_ea);
     }
     if (elapsed_ns) {
         const auto t1 = std::chrono::steady_clock::now();
@@ -550,8 +552,9 @@ struct PendingRegistry {
     std::unique_ptr<PendingDirectBatch> spare[kMaxDirectBatches];
 };
 
+// Like the worker pool: never destroyed.
 PendingRegistry& pending_registry() {
-    static PendingRegistry reg;
+    static PendingRegistry& reg = *new PendingRegistry();
     return reg;
 }
 
@@ -653,14 +656,29 @@ uint32_t direct_workers_wanted() noexcept {
     return value;
 }
 
+// The pool lives as long as the process. A static object would end at exit()
+// while the game thread can still start a wave.
 DirectPool& direct_worker_pool() {
-    static DirectPool pool(direct_workers_wanted());
+    static DirectPool& pool = *new DirectPool(direct_workers_wanted());
     static const bool logged = [] {
         std::fprintf(stderr, "[vehicle-batch] direct workers=%u\n", pool.worker_count());
         return true;
     }();
     (void)logged;
     return pool;
+}
+
+// The threads and the buffers of the first wave, made at the first batch that the
+// game submits. That batch has no template yet and runs in the original code, so
+// the start does not fall into the first direct wave of a race.
+void prepare_direct_mode() {
+    static const bool ready = [] {
+        (void)direct_worker_pool();
+        (void)caller_scratch();
+        release_pending_batch(acquire_pending_batch());
+        return true;
+    }();
+    (void)ready;
 }
 #endif
 
@@ -854,6 +872,7 @@ void direct_process(ppu_context* ctx) {
     record_fallback("ppu_fm4 unavailable");
     game_original_vehicle_batch_process(ctx);
 #else
+    prepare_direct_mode();
     const uint32_t sys = static_cast<uint32_t>(ctx->gpr[3]);
     if (!is_valid_guest_range(sys, kSysMinBytes)) {
         record_fallback("invalid sys");
@@ -907,6 +926,8 @@ void direct_process(ppu_context* ctx) {
         return;
     }
 
+    // A batch of this system that the game never waited for is void now.
+    discard_pending_owner(sys);
     std::unique_ptr<PendingDirectBatch> batch = acquire_pending_batch();
     if (!batch) {
         fallback_direct("batch allocation failed");
@@ -1223,6 +1244,30 @@ extern "C" void motorstorm_vehicle_restore_ppu_words(uint8_t* vehicle_bytes,
         const uint32_t off = saved->words[i].offset;
         if (off + 4u <= MOTORSTORM_VEHICLE_BYTES) {
             store_be32(vehicle_bytes + off, saved->words[i].value);
+        }
+    }
+}
+
+extern "C" void motorstorm_vehicle_patch_ppu_pointers(uint8_t* vehicle_bytes, uint32_t vehicle_ea) {
+    if (!vehicle_bytes) return;
+    uint8_t* const v = vehicle_bytes;
+    // Another kind than a component (1) or a wheel (2) keeps its pointer.
+    const auto patch_link = [v, vehicle_ea](uint32_t pointer_off, uint32_t kind, uint32_t idx) noexcept {
+        if (kind == 1u) {
+            store_be32(v + pointer_off, vehicle_ea + kComponentBaseOffset + kComponentStride * idx);
+        } else if (kind == 2u) {
+            store_be32(v + pointer_off, vehicle_ea + kWheelStride * idx);
+        }
+    };
+    store_be32(v + kEngineSelfPtrOffset, vehicle_ea + kEngineVtableOffset);
+    patch_link(kEngineLinkPtrOffset, load_be32(v + kEngineLinkKindOffset), load_be32(v + kEngineLinkIdxOffset));
+    const uint32_t comp_count = load_be32(v + kComponentCountOffset);
+    for (uint32_t i = 0; i < comp_count && i < kMaxComponents; ++i) {
+        const uint32_t comp_off = kComponentBaseOffset + kComponentStride * i;
+        const uint32_t link_count = load_be32(v + comp_off + kComponentLinkCountOffset);
+        for (uint32_t j = 0; j < link_count && j < kMaxComponentLinks; ++j) {
+            const uint32_t entry_off = comp_off + kComponentLinksOffset + kComponentLinkStride * j;
+            patch_link(entry_off, load_be32(v + entry_off + 4u), load_be32(v + entry_off + 8u));
         }
     }
 }

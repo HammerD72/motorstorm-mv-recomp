@@ -1365,10 +1365,12 @@ each vehicle against the host prediction and writes `[vehicle-batch]` summary
 lines (`batches`, `jobs`, `mask1`, `mask7`, `other`, `ok`, `mismatch`, `bails`,
 `fallbacks`, `mask1_us`, `mask7_us`) to `native.err`. The first four mismatches
 write `mismatch_<count>.bin` under `temp/vehicle-batch-shadow/`. See
-[Native vehicle batch shadow verification](NATIVE_GAME.md#native-vehicle-batch-shadow-verification).
+[Native vehicle batch: verification and direct execution](NATIVE_GAME.md#native-vehicle-batch-verification-and-direct-execution).
 
 Use `--vehicle-batch direct` only with a build that records
-`vehicle_batch_direct=true`. An older verification build cannot run this mode.
+`vehicle_batch_direct=true`. A build with `--ppu-fastmem3 0` or an older
+verification build cannot run this mode. `--vehicle-workers <0..11>` sets the
+helper threads (default 3); `launch.json` records the value.
 The first batch supplies the vehicle template. For supported batches, the host
 runs the vehicle jobs instead of SPURS. Check `direct_batches` and `direct_jobs`
 in `native.err`. Both must increase during driving. Check `fallbacks` and

@@ -43,7 +43,7 @@ constexpr uint32_t kMemSize = 0x200000u;  // 2 MiB backing store
 constexpr uint32_t kAliasBase = 0x45000000u;
 constexpr uint32_t kAliasEnd = 0x50000000u;
 constexpr uint32_t kAliasMapBase = 0x00100000u;  // maps alias 0x45000000 -> backing 0x100000
-constexpr uint32_t kSysBytes = 0x34u;             // bytes of the system struct that the adapter needs
+constexpr uint32_t kSysBytes = 0x40u;             // bytes of the system struct that the adapter needs
 constexpr uint32_t kSysJobsOffset = 0x24u;
 constexpr uint32_t kSysCountOffset = 0x28u;
 constexpr uint32_t kBailMarkerOffset = 0x1D00u;   // a word that the model does not change
@@ -273,6 +273,23 @@ void populate_vehicle(uint8_t* v, uint32_t seed) {
     store_be32(v + kBailMarkerOffset, 0u);
 }
 
+// The pointers that the original wait writes into each vehicle after its job
+// (func_0089F3E4), from the address of the vehicle. Written apart from the adapter.
+void write_game_pointers(uint8_t* v, uint32_t ea) {
+    const auto target = [ea](uint32_t kind, uint32_t index, uint32_t old) {
+        return kind == 1u ? ea + 0x0F78u + index * 120u : kind == 2u ? ea + index * 544u : old;
+    };
+    store_be32(v + 0x0EF0u, ea + 0x0F10u);
+    store_be32(v + 0x0F58u, target(load_be32(v + 0x0F54u), load_be32(v + 0x0F5Cu), load_be32(v + 0x0F58u)));
+    for (uint32_t c = 0; c < load_be32(v + 0x11F4u) && c < 4u; ++c) {
+        uint8_t* const links = v + 0x0F78u + c * 120u + 0x14u;
+        for (uint32_t k = 0; k < load_be32(links - 4u) && k < 4u; ++k) {
+            uint8_t* const link = links + k * 24u;
+            store_be32(link, target(load_be32(link + 4u), load_be32(link + 8u), load_be32(link)));
+        }
+    }
+}
+
 // Writes one vehicle into the served image.
 void plant_vehicle(uint32_t ea, uint32_t seed) {
     uint8_t* v = served_bytes(ea, MOTORSTORM_VEHICLE_BYTES);
@@ -320,7 +337,7 @@ struct JobSpec {
 };
 
 // Stages one batch into the live guest memory: its descriptors, the job array
-// pointer and the count of its system struct, and a marker word after the count.
+// pointer and the count of its system struct, and a marker word in its tail.
 void stage_batch(uint32_t sys_ea, uint32_t jobs_ea, const JobSpec* jobs, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
         write_job(jobs_ea + i * MOTORSTORM_VEHICLE_JOB_BYTES, jobs[i].vehicle_ea, kDtBits,
@@ -328,7 +345,7 @@ void stage_batch(uint32_t sys_ea, uint32_t jobs_ea, const JobSpec* jobs, uint32_
     }
     write_guest_be32(sys_ea + kSysJobsOffset, jobs_ea);
     write_guest_be32(sys_ea + kSysCountOffset, count);
-    write_guest_be32(sys_ea + 0x2Cu, 0x5A5A5A5Au);
+    write_guest_be32(sys_ea + 0x38u, 0x5A5A5A5Au);
 }
 
 // The stop of the delayed-bail case comes after another vehicle of the batch
@@ -471,6 +488,7 @@ void game_original_vehicle_batch_wait(ppu_context* ctx) {
                                    load_be32(job + 0x48u), load_be32(job + 0x4Cu), g_tmpl.vehicle_ls);
                 std::memcpy(v, sim_ls.data() + g_tmpl.vehicle_ls, MOTORSTORM_VEHICLE_BYTES);
                 motorstorm_vehicle_restore_ppu_words(v, &saved);
+                write_game_pointers(v, veh_ea);
             }
             if (g_spu_corrupt_byte && i == 0u) {
                 v[0x0100u] ^= 0x5Au;
@@ -519,9 +537,9 @@ void reference_original_pair(uint32_t sys_ea) {
 
 // Reference of an admitted batch on the reference image. It is written apart
 // from the adapter and apart from the kernel stub: the model changes three
-// words of each vehicle. Each other byte of the vehicle keeps its input value,
-// so each vtable word and each pointer word is the input word again. The count
-// word becomes 0.
+// words of each vehicle, and the pointers get the values that the original wait
+// writes. Each other byte of the vehicle keeps its input value, so each vtable
+// word is the input word again. The count word becomes 0.
 void reference_direct(uint32_t sys_ea) {
     enter_reference_image();
     const uint8_t* const sys = served_bytes(sys_ea, kSysBytes);
@@ -544,6 +562,7 @@ void reference_direct(uint32_t sys_ea) {
         store_be32(v + 0x0800u, load_be32(v + 0x0800u) + mix + mask);
         store_be32(v + MOTORSTORM_VEHICLE_BYTES - 4u,
                    load_be32(v + MOTORSTORM_VEHICLE_BYTES - 4u) ^ (mix + num_substeps));
+        write_game_pointers(v, vehicle_ea);
     }
     store_be32(count_word, 0u);
     leave_reference_image();
@@ -844,10 +863,16 @@ void run_direct_suite() {
         CHECK(read_guest_be32(vehicle + last) == (input_last ^ (mix + 1u)));
         CHECK(g_mem[map_ea(vehicle) + MOTORSTORM_VEHICLE_BYTES - 1u] ==
               static_cast<uint8_t>(input_last ^ (mix + 1u)));
-        // Each of the 12 words that the SPU patch changes holds its input value again.
-        for (const uint32_t offset : {0x0000u, 0x0220u, 0x0440u, 0x0660u, 0x0EF0u, 0x0F10u, 0x0F58u,
-                                      0x0F78u, 0x0F8Cu, 0x0FF0u, 0x1068u, 0x10E0u}) {
+        // Each of the 9 vtable words that the SPU patch changes holds its input value again.
+        for (const uint32_t offset : {0x0000u, 0x0220u, 0x0440u, 0x0660u, 0x0F10u,
+                                      0x0F78u, 0x0FF0u, 0x1068u, 0x10E0u}) {
             CHECK(read_guest_be32(vehicle + offset) == (kSeed ^ (offset * 0x01010101u)));
+        }
+        // The 3 pointers hold addresses of this vehicle, in the alias window for an alias vehicle.
+        for (const uint32_t ea : {vehicle, alias_vehicle(0)}) {
+            CHECK(read_guest_be32(ea + 0x0EF0u) == ea + 0x0F10u);
+            CHECK(read_guest_be32(ea + 0x0F58u) == ea + 0x0FF0u);   // component 1
+            CHECK(read_guest_be32(ea + 0x0F8Cu) == ea + 0x0440u);   // wheel 2
         }
     }
 
@@ -1042,6 +1067,7 @@ void run_direct_suite() {
          alias_of(kAliasPrimary0 + 0x1000u)},
         {"a vehicle over its job array", kSysA, kJobsA, kJobsA, plain_vehicle(0)},
         {"a vehicle over its system struct", kSysA, kJobsA, kSysA, plain_vehicle(0)},
+        {"a vehicle over the last words of its system struct", kSysA, kJobsB, kSysA + 0x34u, plain_vehicle(0)},
         {"an alias vehicle over its job array", kSysB, kHighJobs, alias_of(kHighJobs), plain_vehicle(0)},
         {"an alias vehicle over its system struct", kHighSys, kHighJobs, alias_of(kHighSys), plain_vehicle(0)},
     };
@@ -1120,6 +1146,23 @@ void run_direct_suite() {
         run_pair("batch after the sequences", kSysA, admitted());
     }
 
+    // 18. The game submits a batch and never waits for it. The next batch of the same system is
+    // eligible, and its wait commits it.
+    reset_guest();
+    plant_standard_vehicles();
+    {
+        const JobSpec lost[2] = {{plain_vehicle(0), 1u, 1u}, {alias_vehicle(0), 1u, 1u}};
+        stage_batch(kSysA, kJobsA, lost, 2u);
+        const Counters before = counters();
+        begin_batch();
+        live_call(false, kSysA);
+        end_batch();
+        CHECK(g_orig_process_calls == before.process + (kDirectCapable ? 0 : 1));
+        const JobSpec jobs[2] = {{plain_vehicle(1), 2u, 7u}, {alias_vehicle(1), 2u, 7u}};
+        stage_batch(kSysA, kJobsA, jobs, 2u);
+        run_pair("batch after one without a wait", kSysA, admitted());
+    }
+
     // The verify counters did not move. The direct counters hold each published batch and its jobs.
     MotorstormVehicleBatchStats st{};
     motorstorm_vehicle_batch_stats(&st);
@@ -1137,6 +1180,11 @@ int main(int argc, char** argv) {
     vm_base = g_cur;
     init_template();
     const std::string test = argc > 1 ? argv[1] : "verify";
+
+    if (test == "threads") {   // the count that the worker pool uses for its limit
+        std::printf("%u\n", std::thread::hardware_concurrency());
+        return 0;
+    }
 
     if (test == "off") {
         ppu_context ctx{};
