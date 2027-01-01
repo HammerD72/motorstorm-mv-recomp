@@ -11,6 +11,10 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 void motorstorm_main_menu_entry(ppu_context*);
 void motorstorm_main_menu_exit(ppu_context*);
@@ -171,7 +175,11 @@ void func_00596958(ppu_context* c) { const std::uint64_t row = c->gpr[3]; clobbe
 extern "C" void cellGcm_set_flip_limit_fps(unsigned fps) { limits.push_back(int(fps)); }
 extern "C" void rsx_d3d12_set_vsync(int on) { syncs.push_back(on); }
 extern "C" void rsx_d3d12_allow_vsync_change(void) { ++allowed; }
-extern "C" int rsx_d3d12_set_res_scale(const char* text) { scales.push_back(std::string("picture ") + text); return 0; }
+static std::string refused;   // the scales that this run cannot have, with a space behind each
+extern "C" int rsx_d3d12_set_res_scale(const char* text) {
+    if (refused.find(std::string(text) + " ") != std::string::npos) return -1;
+    scales.push_back(std::string("picture ") + text); return 0;
+}
 extern "C" int rsx_d3d12_set_shadow_scale(const char* text) { scales.push_back(std::string("shadows ") + text); return 0; }
 extern "C" int rsx_d3d12_set_post_aa(const char* text) { scales.push_back(std::string("edges ") + text); return 0; }
 extern "C" void rsx_d3d12_allow_window_change(void) { ++window_allowed; }
@@ -320,6 +328,18 @@ static void launcher(const char* file) {
     event(0); event(4);
     CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT OFF|RESOLUTION 1.25|SHADOWS NORMAL|ANTI-ALIASING OFF" + kWindow && (limits == std::vector<int>{0}));
     CHECK(content(file) == file_of("vsync=1\nfps_limit=0\n"));
+    // A value that this run cannot have is neither shown nor written: the next one comes.
+    const auto shown = [](const char* text) { return words(ROW).find(text) != std::string::npos; };
+    const auto kept = [file](const char* text) { return content(file).find(text) != std::string::npos; };
+    event(0);
+    refused = "1 1.5 2 3 ";
+    event(4);
+    CHECK(shown("|RESOLUTION 1.25|") && scales.empty() && kept("\nresolution=1\n"));
+    refused = "1 2 3 ";
+    event(4);
+    CHECK(shown("|RESOLUTION 1080|") && (scales == std::vector<std::string>{"picture 1.5"}) && kept("\nresolution=1.5\n"));
+    event(4);                                                          // the only one left: nothing to do
+    CHECK(shown("|RESOLUTION 1080|") && scales.size() == 1);
 }
 static void launcher_limit(const char* file) {
     enter();
@@ -337,6 +357,30 @@ static void read_only() {
     CHECK(words(ROW) == row_of("VSYNC OFF|FPS LIMIT OFF") && (syncs == std::vector<int>{0}));
 }
 
+// Something stands in the way of the new file: the old one stays as it is, and the next choice is saved again.
+static void blocked(const char* file) {
+    const std::string old = content(file);
+#ifdef _WIN32
+    std::FILE* const reader = std::fopen(file, "rb");       // Windows replaces no file that is open like this
+    CHECK(reader != nullptr);
+#else
+    const std::string folder = file + std::string(".new");  // no file can be written over a folder
+    CHECK(!mkdir(folder.c_str(), 0700));
+#endif
+    enter();
+    put(ROW + SELECTED, 4);
+    event(4); event(4);
+    CHECK(words(ROW) == row_of("VSYNC OFF|FPS LIMIT 60") && content(file) == old);
+#ifdef _WIN32
+    std::fclose(reader);
+    CHECK(content((file + std::string(".new")).c_str()).empty());     // nothing is left over
+#else
+    CHECK(rmdir(folder.c_str()) != 0);                      // the failed write cleared the place
+#endif
+    event(4);
+    CHECK(words(ROW) == row_of("VSYNC ON|FPS LIMIT 60") && content(file) == file_of("vsync=1\nfps_limit=60\n"));
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     set_up();
@@ -347,6 +391,7 @@ int main(int argc, char** argv) {
     else if (mode == "launcher") launcher(argv[2]);
     else if (mode == "launcher-limit") launcher_limit(argv[2]);
     else if (mode == "read-only") read_only();
+    else if (mode == "blocked") blocked(argv[2]);
     else return 2;
     if (bad) return 1;
     std::puts("pc options: passed");
