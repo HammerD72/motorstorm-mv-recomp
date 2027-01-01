@@ -264,7 +264,7 @@ void game_original_trial_execute(ppu_context* c) {
 void func_00306F24(ppu_context* c) { CHECK(c->gpr[3] == MODE && c->gpr[4] < 7); ghost_with(slot(int(c->gpr[4]))).visible = false; clobber(c); }
 // The pictures of the race: vehicles in their table, each with a list of parts, its boost, its sounds and its rider.
 constexpr std::uint32_t CARS = 0x72000, CAR_TABLE = 0x72100, RENDER = 0x77000, SHADOWS = 0x77800, LISTS = 0x78000, VIEW = 0x78800, PEOPLE = 0x79000,
-                        MANY = 0x79800, SOUNDS = 0x7A000;
+                        SOUNDS = 0x7A000;
 struct Car { std::uint32_t number, at, list, instance; };
 std::vector<Car> cars;
 std::vector<std::string> seen;                                       // what the functions of the game do in a frame
