@@ -63,6 +63,10 @@ def build_environment():
     env['MV_CLANG']=str(clang)
     return env
 
+def runs_vehicle_direct(program):
+    """Whether the vehicle batch adapter of this program has its direct mode: that code is there with PPU_FM4 only."""
+    return b'[vehicle-batch] direct workers=' in program
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__); sub=ap.add_subparsers(dest='cmd',required=True)
     s=sub.add_parser('setup'); s.add_argument('--elf',required=True); s.add_argument('--disc',required=True); s.add_argument('--ffmpeg',required=True)
@@ -321,7 +325,7 @@ def main():
         identity['vehicle_step_log']=vehicle_step_log
         identity['memory_copy']=memory_copy
         identity['vehicle_batch']=vehicle_batch
-        identity['vehicle_batch_direct']=vehicle_batch and args.ppu_fastmem3=='1'   # direct needs PPU_FM4
+        identity['vehicle_batch_direct']=vehicle_batch and runs_vehicle_direct(exe.read_bytes())
         identity['register_promotion']=args.register_promotion
         identity['register_promotion_uses']=args.register_promotion_uses
         identity['native_bind_auto']=bind_auto
