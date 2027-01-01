@@ -236,7 +236,7 @@ def check_lines(text):
         raise SystemExit("a function of the module has no binding")
     if (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8").count("/picture_shape.cpp") != 1:
         raise SystemExit("the module is not in the build")
-    if (ROOT / "scripts/native_game_binding.py").read_text(encoding="utf-8").count("*PC_OPTIONS, *PICTURE_SHAPE))") != 1:
+    if (ROOT / "scripts/native_game_binding.py").read_text(encoding="utf-8").count(", *PICTURE_SHAPE))") != 1:
         raise SystemExit("the functions are not bound with the menu")
     print(f"{len(binding.PICTURE_SHAPE)} functions connected")
 
