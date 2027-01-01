@@ -53,6 +53,20 @@ def require_bindings(option,contracts,identity):
         raise SystemExit(f'{option} requires a menu boot build with its bindings; no process launched')
 
 
+def require_menu_travel(option,environment,identity):
+    """Ends the launcher when --menu-travel 1 cannot act in this program, or when the environment holds a wrong value."""
+    inherited=environment.get('MS_MENU_TRAVEL','')
+    if inherited not in ('','0','1'):
+        raise SystemExit(f'MS_MENU_TRAVEL={inherited} in the environment is not 0 or 1; no process launched')
+    if option!='1':return
+    from native_game_binding import MENU_TRAVEL
+    manifest=identity.get('native_world_binding')
+    entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+    hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+    if not all((contract.symbol,contract.body_sha256) in hooks for contract in MENU_TRAVEL):
+        raise SystemExit('--menu-travel 1 requires a menu boot build with the menu travel bindings; no process launched')
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--seconds',type=int,default=600)
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
@@ -346,6 +360,7 @@ def main():
     if args.wreckreation=='1':
         from native_game_binding import GHOST_TURN,PC_OPTIONS,WRECKREATION
         require_bindings('--wreckreation 1',(*PC_OPTIONS,*WRECKREATION,GHOST_TURN),admitted['build_identity'])
+    require_menu_travel(args.menu_travel,os.environ,admitted['build_identity'])
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:

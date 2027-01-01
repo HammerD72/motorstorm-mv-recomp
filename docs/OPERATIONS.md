@@ -354,7 +354,8 @@ reads the pad in its own way and stays as it is.
 the two copies of `HorizontalSlideMenu` and `ToolboxState::HandleEvent`. The turn at
 an end is the search of the game for the next word that can be chosen, once more from
 a place outside the row. The source belongs to the menu boot group, so
-`--no-menu-boot` builds do not have it. Check: `scripts/check_menu_travel.py`.
+`--no-menu-boot` builds do not have it, and the launcher refuses the option for a program
+without the five bindings. Check: `scripts/check_menu_travel.py`.
 
 ### Native menu boot
 

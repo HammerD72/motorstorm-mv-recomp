@@ -34,17 +34,27 @@ MUTANTS = (  # original, replacement, state that must fail
     ("{{3, 0x1000}, {4, 0x4000}, {5, 0x8000}, {6, 0x2000}}", "{{3, 0x1000}, {4, 0x4000}, {5, 0x2000}, {6, 0x8000}}", "travel-held"),
     ("kFirst{400}, kNext{120}", "kFirst{120}, kNext{120}", "travel-held"),
     ("kFirst{400}, kNext{120}", "kFirst{400}, kNext{400}", "travel-held"),
-    ("    if (again && pressed == direction) return;", "    ;", "travel-held"),
-    ("    if (again && pressed == direction) return;", "    if (pressed == direction) return;", "travel-held"),
-    ("    again = false;\n    const", "    const", "travel-held"),
+    ("    if (direction && pressed == (direction | kRepeated)) {", "    if (false) {", "travel-held"),
+    ("    if (direction && pressed == (direction | kRepeated)) {", "    if (again && (pressed & 7) == direction) {", "travel-held"),
+    ("    again = false;\n    if (pressed", "    if (pressed", "travel-held"),
+    ("        store(handler + kPressed, direction);\n        return;", "        return;", "travel-held"),
+    ("    if (again) store(handler + kPressed, direction | kRepeated);\n", "", "travel-held"),
+    ("    } else if (now - before > kGap) {", "    } else if (false) {", "travel-held"),
+    ("kGap{500}", "kGap{200}", "travel-held"),
+    ("|| !other_word(menu, row, right)) return;", ") return;", "travel-rows"),
+    ("|| !other_word(menu, kRow, right)) {", ") {", "travel-rows"),
+    ("        if (word == chosen) return false;\n", "", "travel-rows"),
+    ("kUsable = 0x42,", "kUsable = 0x41,", "travel-rows"),
+    ("right ? i : count - 1 - i;", "i;", "travel-rows"),
     ("        direction = bit(pressed) ? pressed : 0;\n", "        if (bit(pressed)) direction = pressed;\n", "travel-held"),
     ("        next = now + kFirst;\n", "", "travel-held"),
     ("    } else if (!(load(handler + kDown) & bit(direction))) {\n        direction = 0;\n    }", "    }", "travel-held"),
     ("    } else if (!(load(handler + kDown) & bit(direction))) {\n        direction = 0;\n    }", "    } else if (!(load(handler + kDown) & bit(direction))) {\n    }", "travel-held"),
     ("        next = now + kNext;", "        next += kNext;", "travel-held"),
     ("        again = true;\n", "", "travel-held"),
-    ("        store(handler + kPressed, direction);\n", "", "travel-held"),
-    ("    if (menu_travel::enabled()) repeat(", "    repeat(", "travel-off"),
+    ("        again = true;\n        store(handler + kPressed, direction);\n", "        again = true;\n", "travel-held"),
+    ("    if (!menu_travel::enabled()) {\n        game_original_gui_event(context);\n        return;\n    }\n    const std::uint32_t handler",
+     "    const std::uint32_t handler", "travel-off"),
     ("return enabled() && !again;", "return !again;", "travel-off"),
     ("return enabled() && !again;", "return enabled();", "travel-rows"),
     ("kRow{0x50, 0x60}", "kRow{0x50, 0x6C}", "travel-rows"),
@@ -56,9 +66,7 @@ MUTANTS = (  # original, replacement, state that must fail
     ("    if (static_cast<std::uint32_t>(context->gpr[3])) return;\n", "", "travel-rows"),
     ("    *context = before;\n", "", "travel-rows"),
     ("    original(context);\n    guest::complete_calls(context);\n    if (static_cast<std::uint32_t>(context->gpr[3])) return;", "    original(context);\n    if (static_cast<std::uint32_t>(context->gpr[3])) return;", "travel-rows"),
-    (" && load(menu + row.chosen) != chosen) return;", ") return;", "travel-rows"),
     ("    store(menu + row.chosen, chosen);", "    ;", "travel-rows"),
-    ("    context->gpr[3] = 0;\n", "", "travel-rows"),
     ("    if (event == kRight || event == kLeft) step(context, kPageRow,", "    if (true) step(context, kPageRow,", "travel-rows"),
     ("step(context, kPageRow, event == kRight,", "step(context, kPageRow, event == kLeft,", "travel-rows"),
     ("step(context, kRow, false,", "step(context, kRow, true,", "travel-rows"),
@@ -128,15 +136,41 @@ def check_lines():
     if len(re.findall(r"selected\.extend\([^\n]*\*MENU_TRAVEL", (ROOT / "scripts/native_game_binding.py").read_text(encoding="utf-8"))) != 1:
         raise SystemExit("no build selects the bindings")
     launcher = (ROOT / "scripts/run.py").read_text(encoding="utf-8")
-    for part in ("'--menu-travel',choices=('0','1'),default='0'", "env.pop('MS_MENU_TRAVEL',None)", "if args.menu_travel=='1':env['MS_MENU_TRAVEL']='1'",
+    for part in ("    require_menu_travel(args.menu_travel,os.environ,admitted['build_identity'])\n", "'--menu-travel',choices=('0','1'),default='0'", "env.pop('MS_MENU_TRAVEL',None)", "if args.menu_travel=='1':env['MS_MENU_TRAVEL']='1'",
                  "if 'MS_MENU_TRAVEL' in env:record['environment']['MS_MENU_TRAVEL']=env['MS_MENU_TRAVEL']"):
         if launcher.count(part) != 1:
             raise SystemExit(f"scripts/run.py: {part!r} is missing")
     print(f"{len(binding.MENU_TRAVEL)} functions connected")
 
 
+def check_launcher():
+    """--menu-travel 1 needs a program with the five bindings, and a wrong value of the environment ends the launcher."""
+    import run
+    entries = [{"symbol": contract.symbol, "reference_body_sha256": contract.body_sha256} for contract in binding.MENU_TRAVEL]
+    complete = {"native_world_binding": {"bindings": entries}}
+    lacking = [{}, {"native_world_binding": None}, {"native_world_binding": {"bindings": None}}]
+    for number in range(len(entries)):
+        lacking.append({"native_world_binding": {"bindings": entries[:number] + entries[number + 1:]}})
+        lacking.append({"native_world_binding": {"bindings": [{**entry, "reference_body_sha256": "0"} if entry is entries[number] else entry for entry in entries]}})
+    for option, inherited, identity, good in (
+            ("1", {}, complete, True), ("0", {}, lacking[0], True), ("0", {"MS_MENU_TRAVEL": "1"}, lacking[0], True), ("1", {"MS_MENU_TRAVEL": "0"}, complete, True),
+            ("0", {"MS_MENU_TRAVEL": ""}, lacking[0], True), ("1", {"MS_MENU_TRAVEL": "2"}, complete, False), ("0", {"MS_MENU_TRAVEL": "on"}, complete, False),
+            *(("1", {}, identity, False) for identity in lacking)):
+        try:
+            run.require_menu_travel(option, inherited, identity)
+            accepted = True
+        except SystemExit as stop:
+            accepted = False
+            if "no process launched" not in str(stop) or ("MS_MENU_TRAVEL" if good is False and identity is complete else "--menu-travel") not in str(stop):
+                raise SystemExit(f"the launcher gives another reason: {stop}")
+        if accepted != good:
+            raise SystemExit(f"the launcher is wrong with --menu-travel {option}, {inherited}, {identity}")
+    print(f"launcher: {len(lacking)} programs without the bindings refused")
+
+
 def main():
     check_lines()
+    check_launcher()
     source, headers = SOURCE.read_text(encoding="utf-8"), {path: path.read_text(encoding="utf-8") for path in HEADERS}
     with tempfile.TemporaryDirectory(prefix="menu-travel-") as folder:
         folder = Path(folder)
