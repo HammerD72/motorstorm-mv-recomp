@@ -55,7 +55,7 @@ void after(const ppu_context& c) {
 // A row: a letter is a word that can be chosen, a dot one that cannot.
 void fill(std::uint32_t row, const Layout& at, const std::string& words, int chosen, bool closed = false) {
     for (std::uint32_t i = 0; i < words.size(); ++i) { std::memset(&memory[WORDS + i * 0x4C], 0xEE, 0x4C); memory[WORDS + i * 0x4C + 0x42] = words[i] != '.'; }
-    put(row + at.words, words.empty() ? 0 : WORDS); put(row + at.words + 4, words.empty() ? 0 : WORDS + std::uint32_t(words.size()) * 0x4C);
+    put(row + at.words, words.empty() ? 0u : std::uint32_t(WORDS)); put(row + at.words + 4, words.empty() ? 0u : WORDS + std::uint32_t(words.size()) * 0x4Cu);
     put(row + at.chosen, std::uint32_t(chosen)); memory[row + at.closed] = closed;
 }
 int moves, steps;   // slides of a row, calls of its step
@@ -73,7 +73,8 @@ std::uint32_t slide(std::uint32_t row, const Layout& at, bool right) {   // both
 std::uint64_t answer;
 void late_answer(void* c) { static_cast<ppu_context*>(c)->gpr[3] = answer; }
 void leave(ppu_context* c, std::uint32_t result) { clobber(c); answer = result; g_trampoline_fn = late_answer; }   // the slide is a call in the last place
-int plays, applied, others;
+int plays, others;
+std::vector<int> applied;   // the words that SETUP applied
 }  // namespace
 
 void game_original_row_right(ppu_context* c) { CHECK(c->gpr[1] == STACK); leave(c, slide(std::uint32_t(c->gpr[3]), kRow, true)); }
@@ -90,7 +91,7 @@ void game_original_setup_event(ppu_context* c) {
         ++plays;
         ppu_context d = context(row); (event == RIGHT ? motorstorm_row_right : motorstorm_row_left)(&d);
         while (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&d); }
-        ++applied;
+        applied.push_back(int(get(row + 0x60)));
     } else {
         ++others;
         if ((event != RIGHT && event != LEFT) || get(state + 0x84) != 0xFFFFFFFF) CHECK(chosen >= 0 && chosen < count);   // the word that acts
@@ -129,17 +130,20 @@ int step(void (*function)(ppu_context*), std::uint32_t row, const Layout& at, st
     while (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&c); }
     after(c);
     const int now = int(get(row + at.chosen));
-    return std::uint32_t(c.gpr[3]) == (now != before) ? now : -9;
+    return std::uint32_t(c.gpr[3]) == (now != before) && moves == (now != before) ? now : -9;
 }
 int right(const std::string& words, int chosen, bool closed = false) { fill(ROW, kRow, words, chosen, closed); return step(motorstorm_row_right, ROW, kRow); }
 int left(const std::string& words, int chosen, bool closed = false) { fill(ROW, kRow, words, chosen, closed); return step(motorstorm_row_left, ROW, kRow); }
 int page_right(const std::string& words, int chosen) { fill(PAGE_ROW, kPageRow, words, chosen); return step(motorstorm_page_row_input, PAGE_ROW, kPageRow, RIGHT); }
 int page_left(const std::string& words, int chosen) { fill(PAGE_ROW, kPageRow, words, chosen); return step(motorstorm_page_row_input, PAGE_ROW, kPageRow, LEFT); }
 int setup(const std::string& words, int chosen, std::uint32_t event, std::uint32_t type = 0x10066828, std::uint32_t waits = 0xFFFFFFFF, bool closed = false) {
-    fill(ROW, kRow, words, chosen, closed); put(STATE, type); put(STATE + 0x78, ROW); put(STATE + 0x84, waits); plays = applied = others = 0;
+    fill(ROW, kRow, words, chosen, closed); put(STATE, type); put(STATE + 0x78, ROW); put(STATE + 0x84, waits); plays = others = moves = 0; applied.clear();
     ppu_context c = context(STATE, event); motorstorm_setup_event(&c); after(c);
-    CHECK(c.gpr[3] == NOTHING && plays == applied);
-    return int(get(ROW + 0x60));
+    const int now = int(get(ROW + 0x60));
+    CHECK(c.gpr[3] == NOTHING);
+    if (now == chosen) CHECK(!plays && applied.empty() && !moves);                                     // no sound, no value, no slide
+    else CHECK(plays == 1 && applied == std::vector<int>{now} && moves == 1);
+    return now;
 }
 
 void off() {
@@ -161,23 +165,28 @@ void held() {
         CHECK(frame(1, 0, d.bit) == d.event && menu_travel::held() && !menu_travel::turns());
         CHECK(frame(119, 0, d.bit) == NOTHING && !menu_travel::held() && menu_travel::turns());
         CHECK(frame(1, 0, d.bit) == d.event && menu_travel::held());
-        CHECK(frame(5000, 0, d.bit) == d.event && frame(1, 0, d.bit) == NOTHING);        // one after a long frame
+        CHECK(frame(450, 0, d.bit) == d.event && frame(1, 0, d.bit) == NOTHING);         // one after a long frame
         CHECK(frame(118, 0, d.bit) == NOTHING && frame(1, 0, d.bit) == d.event);
-        CHECK(frame(200, 0, 0) == NOTHING && frame(2000, 0, 0) == NOTHING);              // let go
-        CHECK(frame(2000, 0, d.bit) == NOTHING && frame(2000, 0, d.bit) == NOTHING);     // down again without a press: not ours
+        CHECK(frame(200, 0, 0) == NOTHING && frame(450, 0, 0) == NOTHING);               // let go
+        CHECK(frame(450, 0, d.bit) == NOTHING && frame(450, 0, d.bit) == NOTHING);       // down again without a press: not ours
     }
     // A second question in the same frame gets the same answer and does not start the time anew.
     CHECK(frame(0, 4, 0x4000) == DOWN && ask_again() == DOWN && !menu_travel::held());
     CHECK(frame(400, 0, 0x4000) == DOWN && ask_again() == DOWN && menu_travel::held());
     CHECK(frame(120, 0, 0x4000) == DOWN && ask_again() == DOWN && menu_travel::held());
     // Another button ends it, and another direction takes over.
-    CHECK(frame(10, 1, 0x4040) == ACCEPT && !menu_travel::held() && frame(1000, 0, 0x4000) == NOTHING);
+    CHECK(frame(10, 1, 0x4040) == ACCEPT && !menu_travel::held() && frame(450, 0, 0x4000) == NOTHING);
     CHECK(frame(10, 6, 0x6000) == RIGHT && frame(399, 0, 0x6000) == NOTHING && frame(1, 0, 0x6000) == RIGHT);
     CHECK(frame(500, 0, 0x4000) == NOTHING);                                             // the one from before is still down
     // Nobody asks while a race loads. The press after that is a new one.
     CHECK(frame(1000, 4, 0x4000) == DOWN && frame(3000, 4, 0x4000) == DOWN && frame(399, 0, 0x4000) == NOTHING && frame(1, 0, 0x4000) == DOWN);
+    // The same after a repeated event, with the direction still down and with a new press of it.
+    CHECK(frame(120, 0, 0x4000) == DOWN && menu_travel::held());
+    CHECK(frame(3000, 0, 0x4000) == NOTHING && !menu_travel::held() && frame(399, 0, 0x4000) == NOTHING && frame(1, 0, 0x4000) == DOWN && menu_travel::held());
+    CHECK(frame(3000, 4, 0x4000) == DOWN && !menu_travel::held() && menu_travel::turns() && frame(399, 0, 0x4000) == NOTHING && frame(1, 0, 0x4000) == DOWN);
+    CHECK(menu_travel::held() && frame(10, 4, 0x4000) == DOWN && !menu_travel::held() && frame(399, 0, 0x4000) == NOTHING);   // a quick one
     // A button that is no direction gives one event.
-    CHECK(frame(10, 1, 0x40) == ACCEPT && frame(1000, 0, 0x40) == NOTHING && frame(10, 2, 0x20) == BACK && frame(1000, 0, 0x20) == NOTHING);
+    CHECK(frame(10, 1, 0x40) == ACCEPT && frame(450, 0, 0x40) == NOTHING && frame(10, 2, 0x20) == BACK && frame(450, 0, 0x20) == NOTHING);
 }
 
 void rows() {
@@ -192,9 +201,9 @@ void rows() {
     CHECK(right("", 0) == 0 && left("", 0) == 0 && right("abc", 2, true) == 2 && left("abc", 0, true) == 0);
     CHECK(page_right("abcd", 3) == 0 && page_left("abcd", 0) == 3 && page_right("abcd", 0) == 1 && page_right("ab.", 1) == 0 && page_left("a", 0) == 0);
     others = steps = 0;
-    fill(PAGE_ROW, kPageRow, "abc", 2);
+    fill(PAGE_ROW, kPageRow, "abc", 1);
     for (const std::uint32_t event : {ACCEPT, BACK, UP, DOWN, NOTHING}) { ppu_context c = context(PAGE_ROW, event); motorstorm_page_row_input(&c); after(c); CHECK(c.gpr[3] == (event == ACCEPT)); }
-    CHECK(others == 5 && !steps && get(PAGE_ROW + 0x6C) == 2);
+    CHECK(others == 5 && !steps && get(PAGE_ROW + 0x6C) == 1);
     // SETUP
     CHECK(setup("abc", 2, RIGHT) == 0 && plays == 1 && setup("abc", 0, LEFT) == 2 && plays == 1);
     CHECK(setup("abc", 1, RIGHT) == 2 && plays == 1 && setup("abc", 1, LEFT) == 0);
@@ -202,6 +211,7 @@ void rows() {
     CHECK(setup("abc", 2, ACCEPT) == 2 && others == 1 && setup("abc", 0, BACK) == 0 && setup("abc", 0, UP) == 0);
     for (const std::uint32_t loudness : {0x10066878u, 0x100668C8u}) CHECK(setup("abc", 2, RIGHT, loudness) == 2 && !plays && setup("abc", 0, LEFT, loudness) == 0 && !plays);
     CHECK(setup("abc", 2, RIGHT, 0x10066828, 5) == 2 && !plays && setup("abc", 2, RIGHT, 0x10066828, 0xFFFFFFFF, true) == 2 && !plays);
+    CHECK(setup("..c", 2, RIGHT) == 2 && setup("a..", 0, LEFT) == 0 && setup("...", 2, RIGHT) == 2 && setup("..", 0, LEFT) == 0);   // no other word to go to
     CHECK(setup("a", 0, RIGHT) == 0 && !plays && setup("a", 0, LEFT) == 0 && !plays && setup("..c", 2, RIGHT) == 2);
     put(STATE + 0x78, 0); put(STATE + 0x84, 0xFFFFFFFF); ppu_context c = context(STATE, RIGHT); motorstorm_setup_event(&c); after(c);   // no row yet
     asked = 0;
