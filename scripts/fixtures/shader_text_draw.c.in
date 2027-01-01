@@ -59,6 +59,7 @@ static HRESULT retry_compile(const rsx_shader_key*,ID3DBlob**,ID3DBlob**);
 #include "rsx_shader_pso_recovery.h"
 #undef fp_compile_uncached
 static rsx_res_scale dr_scale(const D3D12DrawRecord* dr){(void)dr;return rsx_res_scale_one();}
+static u64 dr_shadow_offset_key(const D3D12DrawRecord* dr,u64 key){(void)dr;return key;}
 static HRESULT reference_compile(const rsx_shader_key*,ID3DBlob**,ID3DBlob**);
 #define fp_compile_uncached reference_compile
 @RENDERER@
