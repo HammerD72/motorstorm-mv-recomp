@@ -59,7 +59,7 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
-# OPTIONS and QUIT GAME in the main menu (MS_PC_OPTIONS, src/motorstorm/pc_options_menu.cpp and options_pages.cpp).
+# SETTINGS and QUIT GAME in the main menu (MS_PC_OPTIONS, src/motorstorm/pc_options_menu.cpp and options_pages.cpp).
 PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
         ('9065822ccbe8fe44fc23f72790a21c586a85938cc1297b02216748afd55f94af', 'func_005351DC', 'main_menu_entry'),

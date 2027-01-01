@@ -1,11 +1,12 @@
-"""Check PC OPTIONS, QUIT TO DESKTOP and WRECKREATION in the main menu (MS_PC_OPTIONS, MS_WRECKREATION, src/pc_options.cpp, src/motorstorm/pc_options_menu.cpp)
+"""Check SETTINGS, QUIT GAME and WRECKREATION in the main menu (MS_PC_OPTIONS, MS_WRECKREATION, src/pc_options.cpp, src/motorstorm/pc_options_menu.cpp, src/motorstorm/options_pages.cpp)
 
-An authored main menu with the memory layout of the game goes through the new word: open, choose
-values, back, leave with the options open, and the other menus of the game. The second word asks
-first, and only YES closes the window. WRECKREATION is a word behind the first one, so the numbers of
-the words of the game move; its pages have a check of their own. The settings part reads
-and writes its file; a switch of the launcher wins over the file and never gets into it. A Steam Deck has presets of its
-own, and the file and the launcher win over them too. Each mutant changes one line, and
+An authored main menu with the memory layout of the game goes through its words: SETTINGS, which is the SETUP of the
+game, stands in front of EXTRAS, and the game still gets the events of its own order. QUIT GAME asks first, and only
+YES closes the window. WRECKREATION is a word behind the first one, so the numbers of the words of the game move; its
+pages have a check of their own. The authored pages of SETUP open the rows of the options: a choice of two changes in
+its place, the others have a row of values, and the words of the game still act. The settings part reads and writes its
+file; a switch of the launcher wins over the file and never gets into it. The frame limit holds the menus at 60 or more.
+A Steam Deck has presets of its own, and the file and the launcher win over them too. Each mutant changes one line, and
 the check must fail with it. No game runs and no game file is read.
 
 Run: python scripts/check_pc_options.py
@@ -24,9 +25,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import native_game_binding as binding  # noqa: E402
 
 MENU = ROOT / "src/motorstorm/pc_options_menu.cpp"
+PAGES = ROOT / "src/motorstorm/options_pages.cpp"
 OPTIONS = ROOT / "src/pc_options.cpp"
 HEADER = ROOT / "src/pc_options.h"
-SHARED = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/guest_call.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h"))
+SHARED = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/guest_call.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/options_pages.h",
+                                    "src/motorstorm/hud_place.h"))
 CALL = SHARED[1]
 FIXTURE = ROOT / "scripts/fixtures/pc_options.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
@@ -36,15 +39,20 @@ struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
 SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA",
             "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE", "SteamDeck", "GCM_FLIP_LIMIT_RESERVE", "RSX_VC_CACHE_MB",
-            "RSX_VC_CACHE_GPU_UPLOAD", "MS_HAVOK_WAIT")
-OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nnothing\n"
+            "RSX_VC_CACHE_GPU_UPLOAD", "MS_HAVOK_WAIT", "PAD_DEADZONE_LEFT", "PAD_DEADZONE_RIGHT", "AUDIO_OUTPUT")
+OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\ndeadzone_left=40\noutput=id-1\nnothing\n"
+LAUNCHER = ("vsync=1\nfps_limit=60\noutput=id-1\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25",
+                                                      "MS_HUD_PLACE": "nowhere", "AUDIO_OUTPUT": "other"})
 # name, content of the file before the start, switches of the launcher
 STATES = {
     "off": (None, {}),
     "menu": (None, {}),
+    "options": (None, {}),
+    "limit": ("fps_limit=30\n", {}),
+    "pages": (None, {}),
     "file": (OLD_FILE, {}),
-    "launcher": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
-    "launcher-limit": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
+    "launcher": LAUNCHER,
+    "launcher-limit": LAUNCHER,
     "read-only": (None, {}),
     "deck": (None, {"SteamDeck": "1"}),
     "deck-choices": ("fps_limit=60\n", {"SteamDeck": "1", "RSX_RES_SCALE": "1", "GCM_FLIP_LIMIT_RESERVE": "2"}),
@@ -54,78 +62,103 @@ STATES = {
 }
 MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "if (given && *given) chosen[i] = find(kOptions[i], given);", "if (0) ;", "launcher"),
-    (OPTIONS, "        else set_variable(kOptions[i].variable, kOptions[i].values[chosen[i]]);\n", "", "menu"),
+    (OPTIONS, "        else set_variable(kOptions[i].variable, kOptions[i].values[chosen[i]]);\n", "", "options"),
     (OPTIONS, "if (index >= 0) chosen[i] = index;", "if (true) chosen[i] = index;", "file"),
     (OPTIONS, "    read_file();\n", "", "file"),
     (OPTIONS, "    std::memcpy(saved, chosen, sizeof saved);\n", "", "launcher"),
     (OPTIONS, "    deck_presets();\n", "", "deck"),
-    (OPTIONS, "if (!device || std::strcmp(device, \"1\")) return;", "(void)device;", "menu"),
+    (OPTIONS, "if (!device || std::strcmp(device, \"1\")) return;", "(void)device;", "options"),
     (OPTIONS, "else if (!given || !*given) set_variable(preset", "else set_variable(preset", "deck-choices"),
     (OPTIONS, "        else if (!given || !*given) set_variable(preset.variable, preset.value);\n", "", "deck"),
     (OPTIONS, "    deck_presets();\n    read_file();\n", "    read_file();\n    deck_presets();\n", "deck-choices"),
     (OPTIONS, "values[saved[i]]", "values[chosen[i] < 0 ? 0 : chosen[i]]", "launcher"),
     (OPTIONS, "values[saved[i]]", "values[chosen[i] < 0 ? 0 : chosen[i]]", "launcher-limit"),
-    (OPTIONS, "saved[option] = chosen[option] =", "chosen[option] =", "menu"),
+    (OPTIONS, "saved[i] = chosen[i] = value;", "chosen[i] = value;", "options"),
+    (OPTIONS, "saved[i] = chosen[i] = value;", "saved[i] = value;", "options"),
     (OPTIONS, '"\\r\\n"', '"\\n"', "file"),
-    (OPTIONS, "    write_file();\n", "", "menu"),
-    (OPTIONS, "    o.apply(o.values[chosen[option]]);\n", "", "menu"),
-    (OPTIONS, "o.apply(o.values[chosen[option]]);", "o.apply(o.names[chosen[option]]);", "menu"),
-    (OPTIONS, "{ rsx_d3d12_set_shadow_scale(value); }", "{ rsx_d3d12_set_res_scale(value); }", "menu"),
-    (OPTIONS, "% o.count", "% 3", "menu"),
+    (OPTIONS, "    write_file();\n", "", "options"),
+    (OPTIONS, "        kOptions[i].apply(kOptions[i].values[value]);\n", "", "options"),
+    (OPTIONS, "kOptions[i].apply(kOptions[i].values[value]);", "kOptions[i].apply(kOptions[i].names[value]);", "options"),
+    (OPTIONS, "{ rsx_d3d12_set_shadow_scale(value); }", "{ rsx_d3d12_set_res_scale(value); }", "options"),
+    (OPTIONS, "{ cellPad_set_stick_deadzone(1, std::atoi(value)); }", "{ cellPad_set_stick_deadzone(0, std::atoi(value)); }", "options"),
     (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),
-    (OPTIONS, "    if (!enabled()) return;\n", "", "off"),
-    (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "menu"),
-    (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "menu"),
-    (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "menu"),
-    (OPTIONS, "{ hud_place::choose(value); }", "{ (void)value; }", "menu"),
-    (MENU, "    if (!pc_options::enabled()) return;\n", "", "wreckreation-only"),
-    (MENU, "    page.options = items(menu);\n", "    page.options = 3;\n", "menu"),
-    (MENU, "    page.quit = page.options + 1;\n", "    page.quit = page.options;\n", "question"),
+    (OPTIONS, "    if (!enabled()) return;\n    rsx_d3d12_allow_vsync_change();\n", "    rsx_d3d12_allow_vsync_change();\n", "off"),
+    (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "options"),
+    (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "options"),
+    (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "options"),
+    (OPTIONS, "{ hud_place::choose(value); }", "{ (void)value; }", "options"),
+    (OPTIONS, "kOptions[i].page == page && option-- == 0", "option-- == 0", "options"),
+    (OPTIONS, "kOptions[place(page, option)].count == 2", "false", "options"),
+    (OPTIONS, "    rsx_d3d12_close_window();\n", "", "question"),
+    # FPS LIMIT
+    (OPTIONS, "limit && !racing ? std::max(limit, kMenus) : limit", "limit", "limit"),
+    (OPTIONS, "limit && !racing ? std::max(limit, kMenus) : limit", "!racing ? std::max(limit, kMenus) : limit", "limit"),
+    (OPTIONS, "limit && !racing ? std::max(limit, kMenus) : limit", "limit ? std::max(limit, kMenus) : limit", "limit"),
+    (OPTIONS, "limit && !racing ? std::max(limit, kMenus) : limit", "limit && !racing ? kMenus : limit", "limit"),
+    (OPTIONS, "    racing = there;\n", "", "limit"),
+    (OPTIONS, "    racing = there;\n    hold_limit();\n", "    racing = there;\n", "limit"),
+    (OPTIONS, "    if (!enabled()) return;\n    racing", "    racing", "off"),
+    (OPTIONS, "std::atoi(std::getenv(\"GCM_FLIP_LIMIT_FPS\"))));\n    hold_limit();", "std::atoi(std::getenv(\"GCM_FLIP_LIMIT_FPS\"))));", "limit"),
+    (OPTIONS, "         hold_limit();\n", "", "limit"),
+    (MENU, "    pc_options::set_race(true);\n", "", "limit"),
+    (MENU, "    pc_options::set_race(false);\n", "", "limit"),
+    (MENU, "    game_original_race_made(context);\n", "", "limit"),
+    (MENU, "    game_original_race_gone(context);\n", "", "limit"),
+    # OUTPUT
+    (OPTIONS, "        if (!std::strcmp(line, kOutputKey)) output = value + 1;\n", "", "file"),
+    (OPTIONS, " && !std::getenv(kOutputVariable)) set_variable", ") set_variable", "launcher"),
+    (OPTIONS, "    if (!output.empty() && !std::getenv(kOutputVariable)) set_variable(kOutputVariable, output.c_str());\n", "", "file"),
+    (OPTIONS, "    if (good && !output.empty()) good", "    if (0) good", "pages"),
+    (OPTIONS, "        cellAudio_choose_output(output.c_str());\n", "", "pages"),
+    (OPTIONS, "value <= static_cast<int>(outputs.size()) ? outputs[value - 1].id", "value <= static_cast<int>(outputs.size()) ? outputs[value - 1].name", "pages"),
+    (OPTIONS, "return static_cast<int>(i) + 1;", "return static_cast<int>(i);", "pages"),
+    (OPTIONS, "*c >= ' ' && *c <= '~'", "*c", "pages"),
+    (OPTIONS, "out.empty() ? \"DEVICE\" : out", "out", "pages"),
+    (OPTIONS, "out.size() < 40", "true", "pages"),
+    # The main menu
+    (MENU, "    if (!pc_options::enabled() && !wreckreation::enabled()) return;\n    guest", "    guest", "off"),
+    (MENU, "pc_options::enabled() && game.size() == kGameWords", "game.size() == kGameWords", "wreckreation-only"),
+    (MENU, "        std::swap(row[kExtras], row[kSetup]);\n", "", "menu"),
+    (MENU, "        std::swap(page.game[kExtras], page.game[kSetup]);\n", "", "menu"),
+    (MENU, "        row[kExtras].text = \"SETTINGS\";\n", "", "menu"),
+    (MENU, "    page.quit = pc_options::enabled() ? static_cast<int>(row.size()) : -1;", "    page.quit = 3;", "question"),
+    (MENU, "        page.game.push_back(static_cast<int>(game.size()) - 1);\n", "", "menu"),
+    (MENU, "{\"QUIT GAME\", \"\", {0, 0, 1}}", "{\"QUIT GAME\", \"\", {0, 0, 0}}", "menu"),
+    (MENU, "? page.game[selection] : selection", "? selection : selection", "menu"),
     (MENU, "    if (load(state + kChoice) != kNoChoice) {", "    if (0) {", "menu"),
-    (MENU, "    if (!page.state || state != page.state) {", "    if (!page.state) {", "menu"),
-    (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "event != kAccept", "menu"),
-    (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "(selected != page.options && selected != page.quit)", "menu"),
-    (MENU, "event != kAccept || (selected != page.options && selected != page.quit)", "event != kAccept || selected != page.options", "question"),
-    (MENU, "        play(context, kSoundAccept);\n        open(context, menu, ", "        open(context, menu, ", "menu"),
-    (MENU, "selected == page.options ? kOptions : kQuestion", "kOptions", "question"),
-    (MENU, "page.open == kQuestion && selected == (event == kLeft ? kNo : kYes)", "false", "question"),
+    (MENU, "    if (!page.state || state != page.state) {", "    if (!page.state) {", "question"),
+    (MENU, "event != kAccept || selected != page.quit", "event != kAccept", "menu"),
+    (MENU, "event != kAccept || selected != page.quit", "selected != page.quit", "menu"),
+    (MENU, "        play(context, kSoundAccept);\n        ask(context, menu);", "        ask(context, menu);", "question"),
     (MENU, "selected == (event == kLeft ? kNo : kYes)", "selected == kNo", "question"),
     (MENU, "selected == (event == kLeft ? kNo : kYes)", "event == kLeft", "question"),
-    (MENU, "page.open == kQuestion && selected == (event", "selected == (event", "menu"),
     (MENU, "if (!at_end || menu_travel::turns()) {", "if (true) {", "question"),
     (MENU, "if (!at_end || menu_travel::turns()) {", "if (!at_end) {", "question"),
     (MENU, "            if (at_end) context->gpr[4] = event == kLeft ? kRight : kLeft;\n", "", "question"),
-    (MENU, "which == kOptions ? 0 : kNo", "0", "question"),
-    (MENU, "which == kOptions ? 0 : kNo", "which == kOptions ? 0 : kYes", "question"),
-    (MENU, "page.open == kQuestion && selected == kYes", "page.open == kQuestion", "question"),
-    (MENU, "page.open == kQuestion && selected == kYes", "page.open == kQuestion && selected == kNo", "question"),
+    (MENU, "    show(context, menu, kNo);\n", "    show(context, menu, 0);\n", "question"),
+    (MENU, "    show(context, menu, kNo);\n", "    show(context, menu, kYes);\n", "question"),
+    (MENU, "event == kAccept && selected == kYes", "event == kAccept", "question"),
+    (MENU, "event == kAccept && selected == kYes", "event == kAccept && selected == kNo", "question"),
     (MENU, "        pc_options::quit();\n", "", "question"),
-    (MENU, "event == kBack || (event == kAccept && page.open == kQuestion)", "event == kBack", "question"),
-    (MENU, "event == kBack || (event == kAccept && page.open == kQuestion)", "event == kAccept && page.open == kQuestion", "question"),
-    (OPTIONS, "    rsx_d3d12_close_window();\n", "", "question"),
-    (MENU, "        play(context, kSoundBack);\n", "", "menu"),
-    (MENU, "if (page.open && page.state ==", "if (0 && page.state ==", "menu"),
+    (MENU, "event == kBack || event == kAccept", "event == kBack", "question"),
+    (MENU, "event == kBack || event == kAccept", "event == kAccept", "question"),
+    (MENU, "        play(context, kSoundBack);\n", "", "question"),
+    (MENU, "if (page.open && page.state ==", "if (0 && page.state ==", "question"),
     (MENU, "    page.state = 0;\n    page.open = kGame;\n", "", "menu"),
-    (MENU, "        pc_options::next(selected);\n", "", "menu"),
-    (MENU, "{menu, selected, option_text(selected).c_str()}", "{menu, option_text(selected).c_str(), selected}", "menu"),
-    (MENU, "    context->gpr[3] = kNothing;", "    ;", "menu"),
-    (MENU, "page.open == kOptions ? page.options : page.quit", "page.quit", "menu"),
-    (MENU, "page.open == kOptions ? page.options : page.quit", "page.options", "question"),
+    (MENU, "    context->gpr[3] = kNothing;", "    ;", "question"),
+    (MENU, "    fill(context, menu, page.words, page.quit);", "    fill(context, menu, page.words, 0);", "question"),
     (MENU, "    call(context, func_00596958, {menu});\n", "", "menu"),
     (MENU, "        if (!w.help.empty())", "        if (0)", "menu"),
     (MENU, "        std::memcpy(vm_base + load(menu + kItemsEnd) - kItemBytes + kItemFlags, w.flags, sizeof w.flags);\n", "", "menu"),
+    (MENU, "    if (old) store(old + kSelection, ", "    if (0) store(old + kSelection, ", "menu"),
     (CALL, "room > 15 ? load(inside) : inside", "inside", "menu"),
     (CALL, "    c.gpr[1] = frame;\n", "", "menu"),
     (CALL, "            c.gpr[reg] = frame + kText;\n", "            c.gpr[reg] = frame;\n", "menu"),
     (CALL, "    function(&c);\n    complete_calls(&c);\n", "    function(&c);\n", "menu"),
     (CALL, "frame = above - kFrame;", "frame = above + 0x20;", "menu"),
-    (MENU, "    if (old) store(old + kSelection, ", "    if (0) store(old + kSelection, ", "menu"),
-    (MENU, "    if (old) show(context, menu, selection);\n", "", "menu"),
-    (MENU, "std::min(selection, page.game - 1)", "selection", "menu"),
     # WRECKREATION
-    (MENU, "wreckreation::enabled() && selection > kWreckreation", "false", "wreckreation"),
-    (MENU, "selection > kWreckreation) --selection;", "selection > 0) --selection;", "wreckreation"),
-    (MENU, "        wreckreation_back_in_menu(context);\n", "", "wreckreation"),
+    (MENU, "        page.game.insert(page.game.begin() + kWreckreation, kOnline);\n", "", "wreckreation"),
+    (MENU, "    if (wreckreation::enabled()) wreckreation_back_in_menu(context);\n", "", "wreckreation"),
     (MENU, "            wreckreation_leave_menu();\n", "", "wreckreation"),
     (MENU, "            context->gpr[3] = kWreckreationMode;\n", "", "wreckreation"),
     (MENU, "selected == kWreckreation && load(state + kChoice) == kNoChoice", "selected == kWreckreation", "wreckreation"),
@@ -136,8 +169,60 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "    vm_base[item(menu, kWreckreation) + kItemUsable] = 1;\n", "", "wreckreation"),
     (MENU, "!wreckreation::enabled() || page.state != state) return;", "!wreckreation::enabled()) return;", "wreckreation"),
     (MENU, "!wreckreation::enabled() || page.state != state) return;", "page.state != state) return;", "menu"),
-    (MENU, "        fill(context, menu, row, selection);\n", "        fill(context, menu, row, 0);\n", "wreckreation-only"),
+    (MENU, "arranged(words(menu)), selection);", "arranged(words(menu)), 0);", "wreckreation-only"),
     (MENU, "{\"WRECKREATION\", \"\", {0, 0, 1}}", "{\"WRECKREATION\", \"\", {0, 0, 0}}", "wreckreation"),
+    # The pages of SETTINGS
+    (PAGES, "    if (!pc_options::enabled()) return;\n    page_filled(context, root, state);", "    page_filled(context, root, state);", "off"),
+    (PAGES, "    if (!pc_options::enabled()) return;\n    page_filled(context, pages[1], state);", "    page_filled(context, pages[1], state);", "off"),
+    (PAGES, "    if (!pc_options::enabled()) return;\n    page_filled(context, pages[2], state);", "    page_filled(context, pages[2], state);", "off"),
+    (PAGES, "{0, pc_options::kAudio, 3, 1, 2}", "{0, pc_options::kAudio, 2, 1, 2}", "pages"),
+    (PAGES, "{0, pc_options::kControls, 0, 2, 2}", "{0, pc_options::kControls, 0, 1, 2}", "pages"),
+    (PAGES, "    page.state = state;\n    open = {};\n", "    page.state = state;\n", "pages"),
+    (PAGES, " || load(state + kWaits) != kNoWait) return false;", ") return false;", "pages"),
+    (PAGES, "p.state && p.state == state", "p.state", "pages"),
+    (PAGES, "open.values ? open.values : open.list);\n            original", "open.list);\n            original", "pages"),
+    (PAGES, "            const Lent lent(state, open.values ? open.values : open.list);\n", "", "pages"),
+    (PAGES, "    ~Lent() { store(place, own); }\n", "    ~Lent() {}\n", "pages"),
+    (PAGES, "            if (open.values) hide_values(context);\n            else hide_list(context);\n", "            hide_list(context);\n", "pages"),
+    (PAGES, "        } else if (event == kBack) {\n            play(context, kSoundBack);\n", "        } else if (event == kBack) {\n", "pages"),
+    (PAGES, "        context->gpr[3] = kNothing;\n        return true;\n    }\n", "        return true;\n    }\n", "pages"),
+    (PAGES, "    if (event != kAccept || !row) return false;", "    if (!row) return false;", "pages"),
+    (PAGES, "    if (chosen < page->first) return false;\n", "", "pages"),
+    (PAGES, "static_cast<std::uint32_t>(chosen - page->count)", "static_cast<std::uint32_t>(chosen)", "pages"),
+    (PAGES, "        store(row + kSelection, static_cast<std::uint32_t>(chosen));\n", "", "pages"),
+    (PAGES, "    play(context, kSoundAccept);\n    if (page == &root) {", "    if (page == &root) {", "pages"),
+    (PAGES, "    play(context, kSoundAccept);\n    if (open.values) {", "    if (open.values) {", "pages"),
+    (PAGES, "\"PC%08X%d\", static_cast<unsigned>(state), level", "\"PC%08X%d\", static_cast<unsigned>(state), 0", "pages"),
+    (PAGES, "\"PC%08X%d\", static_cast<unsigned>(state), level", "\"PC%08X%d\", 0u, level", "pages"),
+    (PAGES, "    put_string(state + kStateGroup, group);\n", "", "pages"),
+    (PAGES, "    std::memcpy(vm_base + state + kStateGroup, name, sizeof name);\n", "", "pages"),
+    (PAGES, "o.state == state && o.level == level", "false", "pages"),
+    (PAGES, "        call(context, func_0054E578, {state, level});\n", "", "pages"),
+    (PAGES, "    store(row + kMiddle, load(own + kMiddle));\n", "", "pages"),
+    (PAGES, "    store(row + kBetween, load(own + kBetween));\n", "", "pages"),
+    (PAGES, "    if (mark) call(context, func_005903D4, {row, chosen, 1});\n", "", "pages"),
+    (PAGES, "    if (mark) call(context, func_005903D4, {row, chosen, 1});\n", "    call(context, func_005903D4, {row, chosen, 1});\n", "pages"),
+    (PAGES, "    call(context, func_0058F95C, {row, kActive});\n", "", "pages"),
+    (PAGES, "    call(context, func_00596958, {row});\n", "", "pages"),
+    (PAGES, "    call(context, func_0058F9DC, {row, chosen});\n", "", "pages"),
+    (PAGES, "open.page->level + (open.list ? 1 : 0)", "open.page->level", "pages"),
+    (PAGES, "    call(context, func_0058F95C, {below(), kBelow});\n", "", "pages"),
+    (PAGES, "    call(context, func_0058F95C, {below(), kActive});\n", "", "pages"),
+    (PAGES, "    call(context, func_00590220, {open.values});\n", "", "pages"),
+    (PAGES, "    call(context, func_00590220, {open.list});\n", "", "pages"),
+    (PAGES, "    if (!open.list) open.page = nullptr;\n", "", "pages"),
+    (PAGES, "    if (!open.list) open.page = nullptr;\n", "    open.page = nullptr;\n", "pages"),
+    (PAGES, "    call(context, func_0058F95C, {load(root.state + kRow), kBelow});\n", "", "pages"),
+    (PAGES, "    call(context, func_0058F95C, {load(root.state + kRow), kActive});\n", "", "pages"),
+    (PAGES, "1 - pc_options::current(root.options, option)", "1", "pages"),
+    (PAGES, "        call(context, func_005978B0, {open.list, option, pc_options::word(root.options, option).c_str()});\n", "", "pages"),
+    (PAGES, "        pc_options::choose(open.page->options, open.option, selection(open.values));\n", "", "pages"),
+    (PAGES, "        if (o.state != state) continue;\n", "", "pages"),
+    (PAGES, "        call(context, func_0057D50C, {manager, o.row + kGroup});\n", "", "pages"),
+    (PAGES, "        call(context, func_00580FEC, {manager, o.row + kGroup});\n", "", "pages"),
+    (PAGES, "{func_0057D340, func_005816DC}", "{func_0057D340}", "pages"),
+    (PAGES, "        made.erase(made.begin() + static_cast<std::ptrdiff_t>(i));\n", "        ++i;\n", "pages"),
+    (PAGES, "    for (Page& p : pages) if (p.state == state) p.state = 0;\n", "", "pages"),
 )
 
 
@@ -162,7 +247,7 @@ def build(folder, texts, strict=True):
         (folder / path.relative_to(ROOT)).write_text(path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     for path, text in texts.items():
         (folder / path.relative_to(ROOT)).write_text(text, encoding="utf-8", newline="\n")
-    files = [str(FIXTURE), str(folder / OPTIONS.relative_to(ROOT)), str(folder / MENU.relative_to(ROOT))]
+    files = [str(FIXTURE), *(str(folder / path.relative_to(ROOT)) for path in (OPTIONS, MENU, PAGES))]
     target = folder / "options.exe"
     if windows:
         command = [name, "/nologo", "/std:c++17", "/O1", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", f"/I{folder}", f"/I{folder / 'src'}", f"/I{ROOT / 'src'}"]
@@ -202,14 +287,14 @@ def passes(target, state):
 
 
 def check_lines():
-    text = MENU.read_text(encoding="utf-8")
+    text = MENU.read_text(encoding="utf-8") + PAGES.read_text(encoding="utf-8")
     for contract in binding.PC_OPTIONS:
         if f"void {contract.native}(ppu_context* context)" not in text or f"void {contract.original}(ppu_context*);" not in text:
-            raise SystemExit(f"{MENU.name}: {contract.symbol} is not connected")
+            raise SystemExit(f"{contract.symbol} is not connected")
     if len(re.findall(r"^void motorstorm_\w+\(", text, re.M)) != len(binding.PC_OPTIONS):
         raise SystemExit("a function of the module has no binding")
-    if (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8").count("/pc_options_menu.cpp") != 1 \
-            or (ROOT / "CMakeLists.txt").read_text(encoding="utf-8").count("src/pc_options.cpp") != 1:
+    world = (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8")
+    if world.count("/pc_options_menu.cpp") != 1 or world.count("/options_pages.cpp") != 1 or (ROOT / "CMakeLists.txt").read_text(encoding="utf-8").count("src/pc_options.cpp") != 1:
         raise SystemExit("a module is not in the build")
     main = (ROOT / "src/main.cpp").read_text(encoding="utf-8")
     body = main[main.index("int main(int argc, char** argv)"):]
@@ -220,7 +305,7 @@ def check_lines():
 
 def main():
     check_lines()
-    texts = {path: path.read_text(encoding="utf-8") for path in (MENU, OPTIONS, HEADER, CALL)}
+    texts = {path: path.read_text(encoding="utf-8") for path in (MENU, PAGES, OPTIONS, HEADER, CALL)}
     with tempfile.TemporaryDirectory(prefix="pc-options-") as folder:
         folder = Path(folder)
         target = build(folder / "good", texts)

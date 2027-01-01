@@ -1,6 +1,6 @@
-// OPTIONS in the main menu: PICTURE, AUDIO and CONTROLS (MS_PC_OPTIONS, src/pc_options.h).
+// SETTINGS in the main menu: PICTURE, AUDIO and CONTROLS (MS_PC_OPTIONS, src/pc_options.h).
 //
-// OPTIONS is the SETUP of the game with other words. SETUP is a stack of rows, one above the other. Each row belongs to
+// SETTINGS is the SETUP of the game with other words. SETUP is a stack of rows, one above the other. Each row belongs to
 // a state, ToolboxState, and the row of the page before it stays below, with all its words dark but the chosen one. The
 // game fills a row in setupMenu(), and HandleEvent() gives the event of the chosen word to the state machine.
 //

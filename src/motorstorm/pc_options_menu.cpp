@@ -1,14 +1,14 @@
-// OPTIONS and QUIT GAME in the main menu (MS_PC_OPTIONS, src/pc_options.h).
+// SETTINGS and QUIT GAME in the main menu (MS_PC_OPTIONS, src/pc_options.h).
 //
 // The main menu of the game is one row of words, evo::HorizontalSlideMenu. The
 // game fills it from text each time it enters the state MainMenuState. This
-// file puts the words into another order: SETUP is called OPTIONS (options_pages.cpp)
+// file puts the words into another order: SETUP is called SETTINGS (options_pages.cpp)
 // and stands in front of EXTRAS, and QUIT GAME is the last word. The accept button
-// on it fills the row with a question, NO and YES. The row starts on NO,
-// and nobody can choose the question itself. YES closes the window. The back button brings the words
-// of the game back. The state of the game stays
-// MainMenuState all the time: MenuState::HandleEvent gives its answer to the
-// state machine, and "nothing" (0x30) starts no transition.
+// on it fills the row with a question, NO and YES. The row starts on NO, and nobody
+// can choose the question itself. YES closes the window. The back button brings the
+// words of the game back. The state of the game stays MainMenuState all the time:
+// MenuState::HandleEvent gives its answer to the state machine, and "nothing" (0x30)
+// starts no transition.
 //
 // WRECKREATION (MS_WRECKREATION, src/wreckreation.h) is a word behind the first one. The accept
 // button on it sends the event of a mode that the game still has but never shows.
@@ -124,7 +124,7 @@ std::vector<Word> arranged(const std::vector<Word>& game) {
     if (pc_options::enabled() && game.size() == kGameWords) {
         std::swap(row[kExtras], row[kSetup]);
         std::swap(page.game[kExtras], page.game[kSetup]);
-        row[kExtras].text = "OPTIONS";
+        row[kExtras].text = "SETTINGS";
     }
     if (wreckreation::enabled()) {   // for the game it is ONLINE, until its choice acts
         row.insert(row.begin() + kWreckreation, {"WRECKREATION", "", {0, 0, 1}});

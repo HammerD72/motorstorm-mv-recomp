@@ -386,7 +386,7 @@ static DWORD WINAPI frame_clock(LPVOID)
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
 
-    /* GCM_FLIP_LIMIT_FPS: 0 keeps the loop as it is. The PC OPTIONS menu can
+    /* GCM_FLIP_LIMIT_FPS: 0 keeps the loop as it is. The menu SETTINGS can
      * change the limit, so each pass reads it again (one load). */
     unsigned flip_limit_fps = cellGcm_flip_limit_fps();
     const int window_opened = rsx_ok;   /* a run that never had a window does not end by itself */

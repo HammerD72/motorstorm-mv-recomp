@@ -88,7 +88,8 @@ MUTANTS = (
     ("            call(func_007BC87C, technique);\n            store(system_ + kSystemTechnique, 0);\n", ""),
     ("            store(system_ + kSystemTechnique, 0);\n", ""),
     ("        function(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n", "        function(&c);\n        complete_calls(&c);\n"),
-    ("        game_original_scene_object(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n", "        game_original_scene_object(&c);\n        complete_calls(&c);\n"),
+    ("        game_original_scene_object(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n    };", "        game_original_scene_object(&c);\n        complete_calls(&c);\n    };"),
+    ("        game_original_scene_object(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n    }\n", "        game_original_scene_object(&c);\n        complete_calls(&c);\n    }\n"),
     ("        c.gpr[1] = frame;\n", ""),
     ("    draw(0, side, -1.0f, -0.9f);", "    draw(0, side, -0.9f, -0.8f);"),
     ("    draw(0, side, -1.0f, -0.9f);", "    draw(0, side, -1.0f, -0.3f);"),
@@ -96,7 +97,7 @@ MUTANTS = (
     ("    draw(side, columns - side, -edge, edge);\n", ""),
     ("    draw(side, columns - side, -edge, edge);\n", "    draw(side, columns - side, -1.1f, 1.1f);\n"),
     ("    draw(side, columns - side, -edge, edge);\n", "    draw(side - 1, columns - side, -edge, edge);\n"),
-    ("        ppu_context c = *context;\n        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(&c);\n        complete_calls(&c);\n", "        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(context);\n        complete_calls(context);\n"),
+    ("        view.show(first, end, from, to);\n        ppu_context c = *context;\n        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(&c);\n        complete_calls(&c);\n", "        view.show(first, end, from, to);\n        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(context);\n        complete_calls(context);\n"),
     ("    if (reach.beside_page()) return;\n", ""),
     ("            store(font + kFontGlyphs, first);   // the next text takes the place of its glyphs\n", ""),
     ("technique == font + kFontScene && part < 1.0f", "part < 1.0f"),
@@ -134,10 +135,10 @@ MUTANTS = (
      "        const PictureAtEdge moved(load(executor + kExecutorSystem), side, part);\n        game_original_scene_object(context);\n"),
     ("moved_(system + kSystemWorld, side, part)", "moved_(system + kSystemWorld + 4, side, part)"),
     ("const PictureAtEdge moved(load(executor + kExecutorSystem), side, part);", "const AtEdge moved(object + kObjectWorld, side, part);"),   # too late: the copy is made
-    ("        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;\n        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base",
-     "        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base"),
-    ("if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;", ""),
-    ("if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;", "vm_base[load(system_ + kSystemTechnique) + kTechniqueWorldChanged] = 1;"),
+    ("    for (int i = 0; i < 3; ++i) vm_base[system + kSystemWorldChanged + i] = 1;\n", ""),
+    ("    ~PictureAtEdge() { products_are_old(system_); }", "    ~PictureAtEdge() {}"),
+    ("    if (const std::uint32_t technique = load(system + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;", "    ;"),
+    ("    if (const std::uint32_t technique = load(system + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;", "    vm_base[load(system + kSystemTechnique) + kTechniqueWorldChanged] = 1;"),
     ("text_side, part);\n            game_original_scene_text(context);\n            complete_calls(context);\n", "text_side, part);\n            game_original_scene_text(context);\n"),
     ("if (middle() < 1.0f && hud_place::edges()) hud", "if (middle() < 1.0f) hud"),
     ("    else hud.clear();\n", ""),
@@ -153,7 +154,34 @@ MUTANTS = (
     ("const hud_place::FlatAtEdges lists(hud_place::edges());", "const hud_place::FlatAtEdges lists(true);"),
     ("const hud_place::FlatAtEdges middle(false);", ""),
     ("    game_original_trial_lists(context);\n    complete_calls(context);\n", "    game_original_trial_lists(context);\n"),
+    ("    const pause_camera::OutOfPicture out(context);\n", ""),
+    # The brushes of its pause menu.
+    ("    const trial_brushes::Shown brushes;\n", ""),
+    ("        if (one.object != object) continue;\n", ""),
+    ("    if (brush) return;\n", ""),
+    ("        store(place_, before_);\n        products_are_old(system_);\n    }\n    PictureAtLine(", "        products_are_old(system_);\n    }\n    PictureAtLine("),
+    ("        store(place_, before_);\n        products_are_old(system_);\n    }\n    PictureAtLine(", "        store(place_, before_);\n    }\n    PictureAtLine("),
+    ("        const PictureAtLine moved(load(executor + kExecutorSystem), one.down);\n", ""),
     ("    game_original_mode_bar(context);\n    complete_calls(context);\n", "    game_original_mode_bar(context);\n"),
+)
+BRUSHES = ROOT / "src/motorstorm/trial_brushes.h"
+BRUSH_MUTANTS = (
+    ("        if (age >= 2) return;\n", ""),
+    ("        ++age;\n", ""),
+    ("        brushes.clear();\n", ""),
+    ("!scene || lines.empty()", "lines.empty()"),
+    ("hud ? guest::load(hud) : 0", "guest::load(hud)"),
+    ("            if (guest::load(entity + kKind)) continue;   // a text\n", ""),
+    ("i < sizeof kOwn / sizeof *kOwn", "i < 1"),
+    ('lines[i].chosen ? "_highlight" : "_mud"', '"_mud"'),
+    ("lines[i].y - word.y", "word.y - lines[i].y"),
+    ("kOwn[] = {0, 1, 0, 2, 3}", "kOwn[] = {0, 1, 2, 3, 3}"),
+    ("shown && !vm_base[entity + kShown]", "shown"),
+    ("                vm_base[entity + kShown] = 1;\n", ""),
+    ("~Shown() { for (const std::uint32_t at : lent_) vm_base[at] = 0; }", "~Shown() {}"),
+    ("            object += 4;\n", ""),
+    ("return -2.0f *", "return 2.0f *"),
+    ("(from - to) *", "from *"),
 )
 HEADER = ROOT / "src/motorstorm/hud_place.h"
 HEADER_MUTANTS = (
@@ -172,12 +200,12 @@ def compiler():
     return name, Path(name).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
 
 
-def build(folder, text, strict=True, header=None):
+def build(folder, text, strict=True, header=None, name_of_header="hud_place.h"):
     name, windows = compiler()
     folder.mkdir()
     if header:   # this one is found before the one of the source
         (folder / "motorstorm").mkdir()
-        (folder / "motorstorm/hud_place.h").write_text(header, encoding="utf-8", newline="\n")
+        (folder / "motorstorm" / name_of_header).write_text(header, encoding="utf-8", newline="\n")
     (folder / "ppu_recomp.h").write_text(RECOMP, encoding="utf-8", newline="\n")
     module = folder / "module.cpp"
     module.write_text(text, encoding="utf-8", newline="\n")
@@ -251,7 +279,13 @@ def main():
                 raise SystemExit(f"header mutant {number}: {old!r} occurs {header.count(old)} times")
             if passes(build(folder / f"h{number}", text, strict=False, header=header.replace(old, new)))[0]:
                 raise SystemExit(f"header mutant {number} passed: {old!r}")
-        print(f"{len(MUTANTS) + len(HEADER_MUTANTS)} mutants fail")
+        header = BRUSHES.read_text(encoding="utf-8").replace('"guest_call.h"', '"motorstorm/guest_call.h"')   # its copy stands elsewhere
+        for number, (old, new) in enumerate(BRUSH_MUTANTS):
+            if header.count(old) != 1:
+                raise SystemExit(f"brush mutant {number}: {old!r} occurs {header.count(old)} times")
+            if passes(build(folder / f"b{number}", text, strict=False, header=header.replace(old, new), name_of_header="trial_brushes.h"))[0]:
+                raise SystemExit(f"brush mutant {number} passed: {old!r}")
+        print(f"{len(MUTANTS) + len(HEADER_MUTANTS) + len(BRUSH_MUTANTS)} mutants fail")
     return 0
 
 

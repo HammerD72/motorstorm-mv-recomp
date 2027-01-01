@@ -1,4 +1,4 @@
-// The settings of the PC version in the menu OPTIONS (src/motorstorm/options_pages.cpp).
+// The settings of the PC version in the menu SETTINGS (src/motorstorm/options_pages.cpp).
 //
 // MS_PC_OPTIONS=<file> turns the menu on and names the file that keeps the
 // choices, one "key=value" per line. A switch that the launcher sets wins over

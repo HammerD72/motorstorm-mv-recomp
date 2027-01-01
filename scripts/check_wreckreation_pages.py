@@ -1,7 +1,8 @@
 """Check the options page and the race of WRECKREATION (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp, wreckreation_race.cpp)
 
 An authored game with the memory layout of the real one goes through the page: each option, the list of
-classes, the vehicle page and its choice, START RACE and TIME TRIAL with and without a vehicle, the ghosts, and the way back. The
+classes, the vehicle page and its choice, START RACE and TIME TRIAL with and without a vehicle, the ghosts with their pictures, sounds, shadows and effects, the pause menu of the
+Time Trial, and the way back. The
 race setup asks for its description and its grid as the game does. Outside of this mode, and without the
 switch, each function is the one of the game. Each mutant changes one line, and the check must fail with
 it. No game runs and no game file is read. The word in the main menu is part of check_pc_options.py, the
@@ -27,6 +28,8 @@ RACE = ROOT / "src/motorstorm/wreckreation_race.cpp"
 PICTURES = ROOT / "src/motorstorm/wreckreation_pictures.cpp"
 CORE = ROOT / "src/wreckreation.cpp"
 CALL = ROOT / "src/motorstorm/guest_call.h"
+CAMERA, BRUSHES = ROOT / "src/motorstorm/pause_camera.h", ROOT / "src/motorstorm/trial_brushes.h"
+VOLUMES, EFFECTS = ROOT / "src/motorstorm/ghost_volumes.h", ROOT / "src/motorstorm/ghost_effects.h"
 HEADERS = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/hud_place.h"))
 FIXTURE = ROOT / "scripts/fixtures/wreckreation_pages.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
@@ -34,7 +37,7 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-STATES = ("pages-off", "pages-options", "pages-travel", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-trial", "pages-ghosts", "pages-pictures", "pages-question", "pages-catch-up", "pages-festival")
+STATES = ("pages-off", "pages-options", "pages-travel", "pages-panel", "pages-classes", "pages-vehicle", "pages-race", "pages-throw", "pages-trial", "pages-ghosts", "pages-pictures", "pages-quiet", "pages-sounds", "pages-question", "pages-catch-up", "pages-festival")
 MUTANTS = (  # file, original, replacement, state that must fail
     # the page
     (PAGE, "    if (!wreckreation::enabled()) {\n        game_original_wreck_menu_items(context);\n        return;\n    }\n", "", "pages-off"),
@@ -181,7 +184,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (PICTURES, "const int down = std::min(i, size / 3)", "const int down = i", "pages-pictures"),
     # its quit question
     (PICTURES, "    if (!wreckreation::enabled()) {\n        game_original_trial_pause(context);\n        return;\n    }\n", "", "pages-off"),
-    (PICTURES, "    const Covered covered(static_cast<std::uint32_t>(context->gpr[3]));\n", "", "pages-question"),
+    (PICTURES, "    const Covered covered(mode);\n", "", "pages-question"),
     (PICTURES, "if (open || asked == mode) *byte_ = 0;", "if (open) *byte_ = 0;", "pages-question"),
     (PICTURES, "if (open || asked == mode) *byte_ = 0;", "if (open || asked) *byte_ = 0;", "pages-question"),
     (PICTURES, "        asked = open ? mode : 0;\n", "        if (open) asked = mode;\n", "pages-question"),
@@ -190,6 +193,98 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (PICTURES, "shows == kOpens || shows == kQuestion;", "shows == kQuestion;", "pages-question"),
     (PICTURES, "shows == kOpens || shows == kQuestion;", "shows >= kOpens;", "pages-question"),
     (PICTURES, "~Covered() { *byte_ = was_; }", "~Covered() {}", "pages-question"),
+    # its brushes and its sounds
+    (PICTURES, "    {0x53C, kDarkBrush},", "    {0x53C, kBrush},", "pages-pictures"),
+    (PICTURES, "    {0x540, kDarkBrush},", "", "pages-pictures"),
+    (PICTURES, "in_menu && (kind == kBrush || kind == kDarkBrush)", "(kind == kBrush || kind == kDarkBrush)", "pages-pictures"),
+    (PICTURES, "in_menu && (kind == kBrush || kind == kDarkBrush)", "false", "pages-pictures"),
+    (PICTURES, "in_menu && (kind == kBrush || kind == kDarkBrush)", "in_menu && kind == kBrush", "pages-pictures"),
+    (PICTURES, "trial_brushes::add(y + height / 2, kind == kBrush);", "trial_brushes::add(y, kind == kBrush);", "pages-pictures"),
+    (PICTURES, "trial_brushes::add(y + height / 2, kind == kBrush);", "trial_brushes::add(y + height / 2, true);", "pages-pictures"),
+    (PICTURES, "~Menu() { in_menu = false; trial_brushes::end(); }", "~Menu() { in_menu = false; }", "pages-pictures"),
+    (PICTURES, "~Menu() { in_menu = false; trial_brushes::end(); }", "~Menu() { trial_brushes::end(); }", "pages-pictures"),
+    (PICTURES, "Menu() { in_menu = true; trial_brushes::begin(); }", "Menu() { in_menu = true; }", "pages-sounds"),
+    (BRUSHES, "line.chosen = line.chosen || chosen;", "line.chosen = chosen;", "pages-pictures"),
+    (BRUSHES, "std::abs(line.y - y) < 8", "line.y == y", "pages-pictures"),
+    (BRUSHES, "std::abs(line.y - y) < 8", "std::abs(line.y - y) < 16", "pages-pictures"),
+    (PICTURES, "    if (vm_base[mode + kGhostList]) {", "    if (0) {", "pages-sounds"),
+    (PICTURES, "kCrossButton | kSquareButton", "kCrossButton", "pages-sounds"),
+    (PICTURES, "const Sounds sounds(context, mode, kCrossButton);", "const Sounds sounds(context, mode, kCrossButton | kSquareButton);", "pages-sounds"),
+    (PICTURES, "        sounds.play();\n        return;\n", "        return;\n", "pages-sounds"),
+    (PICTURES, "    if (!trial_brushes::lines.empty()) sounds.play();", "    sounds.play();", "pages-sounds"),
+    (PICTURES, "chose_ ? kSoundAccept : kSoundMove", "kSoundMove", "pages-sounds"),
+    (PICTURES, "audio && (chose_ || moved)", "chose_ || moved", "pages-sounds"),
+    (PICTURES, "audio && (chose_ || moved)", "audio && chose_", "pages-sounds"),
+    (PICTURES, "menu_ != load(kMenuCursor) || ", "", "pages-sounds"),
+    (PICTURES, " || column_ != load(kListColumn)", "", "pages-sounds"),
+    (PICTURES, " || row_ != load(kListRow)", "", "pages-sounds"),
+    (PICTURES, "    const pause_camera::OutOfPicture out(context);\n    const std::uint32_t mode", "    const std::uint32_t mode", "pages-sounds"),
+    (PICTURES, "    const pause_camera::OutOfPicture out(context);\n    with_numbers", "    with_numbers", "pages-sounds"),
+    (CAMERA, "~OutOfPicture() { if (gui_) guest::store(gui_ + kAlpha, alpha_); }", "~OutOfPicture() {}", "pages-sounds"),
+    (CAMERA, "camera && globals && ", "globals && ", "pages-sounds"),
+    (CAMERA, "camera && globals && ", "camera && ", "pages-sounds"),
+    (CAMERA, "vm_base[globals + kPaused] && ", "", "pages-sounds"),
+    (CAMERA, "guest::load(camera + kOnlyScene) == 1 || ", "", "pages-sounds"),
+    (CAMERA, "guest::load(camera + kOnlyScene) == 1", "guest::load(camera + kOnlyScene)", "pages-sounds"),
+    (CAMERA, " || vm_base[camera + kInUse]", "", "pages-sounds"),
+    # the ghosts in the picture
+    (RACE, "    if (wreckreation::enabled()) know_ghosts(context);\n", "    know_ghosts(context);\n", "pages-off"),
+    (RACE, "    if (!wreckreation::enabled() || !trial) {\n        game_original_render_world", "    if (0) {\n        game_original_render_world", "pages-off"),
+    (RACE, "    if (!wreckreation::enabled() || !trial) {\n        game_original_render_world", "    if (!wreckreation::enabled()) {\n        game_original_render_world", "pages-quiet"),
+    (RACE, "    const HiddenGhosts ghosts(context, static_cast<std::uint32_t>(context->gpr[3]));\n", "", "pages-quiet"),
+    (RACE, "    game_original_render_world(context);\n    guest::complete_calls(context);\n", "    game_original_render_world(context);\n", "pages-quiet"),
+    (RACE, "    ~HiddenGhosts() { hidden_count = 0; }\n", "", "pages-quiet"),
+    (RACE, "if (number == kNoGhost || !is_ghost(number)) return false;", "if (number == kNoGhost) return false;", "pages-quiet"),
+    (RACE, "!(load(vehicle + kVisibility) << 1)", "!load(vehicle + kVisibility)", "pages-quiet"),
+    (RACE, "4 * (kFirstList + i)", "4 * i", "pages-quiet"),
+    (RACE, "4 * load(view + kViewNumber)", "0", "pages-quiet"),
+    (RACE, "parts == own + kSolidParts || ", "", "pages-quiet"),
+    (RACE, " || parts == own + kClearParts", "", "pages-quiet"),
+    # their shadows
+    (RACE, "    if (!wreckreation::enabled() || !trial) {\n        game_original_shadow_list(context);\n        return;\n    }\n    const NoShadows none(load(static_cast<std::uint32_t>(context->gpr[3]) + kShadowRender));\n", "", "pages-quiet"),
+    (RACE, "    game_original_shadow_list(context);\n    guest::complete_calls(context);\n", "    game_original_shadow_list(context);\n", "pages-quiet"),
+    (RACE, "            if (!is_ghost_of_trial(number)) continue;\n", "", "pages-quiet"),
+    (RACE, "    ~NoShadows() { for (const Taken& one : taken_) store(one.place, one.number); }\n", "", "pages-quiet"),
+    (RACE, "= shape ? load(shape + kInstance) : 0;", "= 0;", "pages-quiet"),
+    (RACE, "trial && vehicles && number != kNoGhost ? call(", "vehicles && number != kNoGhost ? call(", "pages-quiet"),
+    (RACE, "                ghost_volumes::instances[rider++] = load(one + kCharacterInstance);", "                rider++;", "pages-quiet"),
+    (RACE, "load(one + kCharacterVehicle)) != now.end())", "load(one + kCharacterVehicle)) == now.end())", "pages-quiet"),
+    (RACE, "            if (one && std::find(now", "            if (std::find(now", "pages-quiet"),
+    (RACE, "    while (rider < ghost_volumes::instances.size()) ghost_volumes::instances[rider++] = 0;\n", "", "pages-quiet"),
+    (VOLUMES, "instance && one.load(", "one.load(", "pages-quiet"),
+    # their boost and their sounds
+    (RACE, "        vm_base[vehicle + kBoostsAtOnce] = 1;\n", "", "pages-quiet"),
+    (RACE, "sounds.push_back(load(vehicle + kDrivenNumber));", "sounds.push_back(number);", "pages-quiet"),
+    (RACE, "load(static_cast<std::uint32_t>(context->gpr[4])) + kFirstVehicle;", "load(static_cast<std::uint32_t>(context->gpr[4]));", "pages-quiet"),
+    (RACE, "else if (first_of(quiet_engines, number)) call(", "else call(", "pages-quiet"),
+    (RACE, "    else if (first_of(quiet_engines, number)) call(context, func_008B0D44, {system, number});\n", "", "pages-quiet"),
+    (RACE, "else if (first_of(quiet_tyres, number)) call(", "else call(", "pages-quiet"),
+    (RACE, "    else if (first_of(quiet_tyres, number)) call(context, func_0088E658, {system, number});\n", "", "pages-quiet"),
+    (RACE, "        quiet_engines.clear();\n", "", "pages-quiet"),
+    (RACE, "        quiet_tyres.clear();\n", "", "pages-quiet"),
+    (RACE, "    if (now != known) {", "    if (true) {", "pages-quiet"),
+    (RACE, "return trial && std::find(quiet.begin()", "return std::find(quiet.begin()", "pages-quiet"),
+    # their effects
+    (RACE, "    if (!wreckreation::enabled() || !trial) {\n        game_original_world_transforms(context);\n        return;\n    }\n    const NoEffects effects(context, static_cast<std::uint32_t>(context->gpr[3]));\n", "", "pages-quiet"),
+    (RACE, "    game_original_world_transforms(context);\n    guest::complete_calls(context);\n", "    game_original_world_transforms(context);\n", "pages-quiet"),
+    (RACE, "            vm_base[boosts] = 0;\n", "", "pages-quiet"),
+    (RACE, "        dark = now;\n", "", "pages-quiet"),
+    (RACE, "        for (const Boost& one : boosts_) vm_base[one.place] = one.value;\n", "", "pages-quiet"),
+    (RACE, "        for (std::size_t i = 0; i < all_.size(); ++i) store(begin_ + 4 * static_cast<std::uint32_t>(i), all_[i]);\n", "", "pages-quiet"),
+    (RACE, "        store(render_ + kEffectVehicles + 4, end_);\n", "", "pages-quiet"),
+    (RACE, "!is_ghost_of_trial(number) || !call(context, func_00629048, {vehicles, number})", "!is_ghost_of_trial(number)", "pages-quiet"),
+    (RACE, "if (!ghost_effects::turn_of_ghost || !trial) game_", "game_", "pages-quiet"),
+    (RACE, "if (!ghost_effects::turn_of_ghost || !trial) game_", "if (!ghost_effects::turn_of_ghost) game_", "pages-off"),
+    (RACE, "    if (!ghost_effects::stopped) game_original_effect(context);", "    game_original_effect(context);", "pages-quiet"),
+    (RACE, "is_body_of_ghost(load(hit + kFirstBody)) || ", "", "pages-quiet"),
+    (RACE, " || is_body_of_ghost(load(hit + kSecondBody))", "", "pages-quiet"),
+    (RACE, "is_body_of_ghost(load(point + kFirstOfPoint)) || ", "", "pages-quiet"),
+    (RACE, " || is_body_of_ghost(load(point + kSecondOfPoint))", "", "pages-quiet"),
+    (RACE, "    game_original_hit_event(context);\n    guest::complete_calls(context);\n", "    game_original_hit_event(context);\n", "pages-quiet"),
+    (RACE, "return type == kVehicleType && is_ghost_of_trial(number);", "return is_ghost_of_trial(number);", "pages-quiet"),
+    (RACE, "if (key == kEntityKey) number", "number", "pages-quiet"),
+    (RACE, "load(static_cast<std::uint32_t>(context->gpr[3]) + kEntity)", "load(static_cast<std::uint32_t>(context->gpr[3]) + kDrivenNumber)", "pages-quiet"),
+    (EFFECTS, "~Quiet() { stopped -= on_; }", "~Quiet() {}", "pages-quiet"),
     # the call
     (CALL, "std::min<std::size_t>(std::strlen(argument.text), kFrame - kText - 1)", "std::strlen(argument.text)", "pages-options"),
     (CALL, "kFrame = 0x300, kRoom = 0x80", "kFrame = 0x300, kRoom = 0x40", "pages-vehicle"),
@@ -266,7 +361,7 @@ def check_lines():
 
 def main():
     check_lines()
-    texts = {path: path.read_text(encoding="utf-8") for path in (PAGE, RACE, PICTURES, CORE, CALL, *HEADERS)}
+    texts = {path: path.read_text(encoding="utf-8") for path in (PAGE, RACE, PICTURES, CORE, CALL, CAMERA, BRUSHES, VOLUMES, EFFECTS, *HEADERS)}
     with tempfile.TemporaryDirectory(prefix="wreckreation-pages-") as folder:
         folder = Path(folder)
         target = build(folder / "good", texts)

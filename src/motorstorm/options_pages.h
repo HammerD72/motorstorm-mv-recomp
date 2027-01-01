@@ -1,4 +1,4 @@
-// The pages of OPTIONS (options_pages.cpp) take the events of the rows that they add to SETUP.
+// The pages of SETTINGS (options_pages.cpp) take the events of the rows that they add to SETUP.
 #pragma once
 
 struct ppu_context;

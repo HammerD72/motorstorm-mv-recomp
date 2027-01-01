@@ -1,9 +1,11 @@
-// The main menu of an authored game for src/motorstorm/pc_options_menu.cpp and src/pc_options.cpp.
-// No game data. The row of words has the memory layout of evo::HorizontalSlideMenu; each stand-in of
-// a game function does what the function does with it.
+// The main menu and the pages of SETUP of an authored game for src/motorstorm/pc_options_menu.cpp,
+// src/motorstorm/options_pages.cpp and src/pc_options.cpp. No game data. The rows of words have the memory layout of
+// evo::HorizontalSlideMenu, and the pages that of ToolboxState; each stand-in of a game function does what the function
+// does with them.
 #include "ppu_recomp.h"
 #include "motorstorm/hud_place.h"
 #include "motorstorm/menu_travel.h"
+#include "motorstorm/options_pages.h"
 #include "motorstorm/wreckreation_menu.h"
 #include "pc_options.h"
 #include "wreckreation.h"
@@ -13,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -20,6 +23,13 @@ void motorstorm_main_menu_entry(ppu_context*);
 void motorstorm_main_menu_exit(ppu_context*);
 void motorstorm_main_menu_update(ppu_context*);
 void motorstorm_menu_handle_event(ppu_context*);
+void motorstorm_race_made(ppu_context*);
+void motorstorm_race_gone(ppu_context*);
+void motorstorm_setup_page(ppu_context*);
+void motorstorm_setup_audio(ppu_context*);
+void motorstorm_setup_controls(ppu_context*);
+void motorstorm_setup_render(ppu_context*);
+void motorstorm_setup_end(ppu_context*);
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
@@ -40,7 +50,7 @@ enum : std::uint32_t { STATE = 0x4000, ROW = 0x5000, OTHER = 0x6000, OTHER_ROW =
 std::uint32_t heap = HEAP;
 int bad, original_events, original_updates, base_updates, exits, appears;
 std::vector<int> sounds, limits, syncs;
-std::vector<std::string> scales;
+std::vector<std::string> scales, outputs;
 int allowed, window_allowed, closed;
 bool wreck;                         // MS_WRECKREATION
 int left_for_wreck, back_from_wreck;
@@ -105,6 +115,15 @@ void step(std::uint32_t row, int direction) {                         // to the 
 std::string letters(std::uint64_t address) { return reinterpret_cast<const char*>(&memory[std::uint32_t(address)]); }
 void later(void* c) { appears += static_cast<ppu_context*>(c)->gpr[3] == ROW; }
 
+// The pages of SETUP. Each state has a row in a group with its own name, and the manager keeps one row for each name.
+enum : std::uint32_t { FIRST = 0xA000, SOUND = 0xB000, PAD = 0xC000, MANAGER = 0xD000, INFO = 0xE000 };
+enum : std::uint32_t { NAME = 0x24, OWN = 0x78, WAITS = 0x84, NONE = 0xFFFFFFFF };                         // a state
+enum : std::uint32_t { ITS_MANAGER = 0x8, GROUP = 0x28, MIDDLE = 0x74, LEVEL = 0x78, BETWEEN = 0x80, LOOK = 0x88, GONE = 0x9C, MARK = 0x41 };
+std::map<std::string, std::uint32_t> groups;
+std::vector<std::string> ended, drawn;
+int setup_events, picked = -1;
+void answer_later(void* c) { static_cast<ppu_context*>(c)->gpr[3] = 0x30; }
+
 ppu_context context(std::uint32_t object, std::uint32_t argument = 0) {
     ppu_context c{};
     c.gpr[1] = caller_sp = STACK;
@@ -134,10 +153,24 @@ std::string content(const char* path) {
 }
 const char* variable(const char* name) { const char* v = std::getenv(name); return v ? v : "unset"; }
 const char* const GAME = "PLAY(Race now)|ONLINE-|EXTRAS|SETUP(A help text of more than fifteen letters)";
-// The row of the options: the first two as given, the others at their presets.
-const std::string kWindow = "|DISPLAY MODE WINDOWED|ASPECT RATIO 16:9|HUD MIDDLE", kWindowFile = "display_mode=windowed\naspect_ratio=16:9\nhud=middle\n";
-std::string row_of(const char* first) { return std::string(first) + "|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING NONE" + kWindow; }
-std::string file_of(const char* first) { return std::string(first) + "resolution=1\nshadows=1\nanti_aliasing=none\n" + kWindowFile; }
+const char* const OURS = "PLAY(Race now)|ONLINE-|SETTINGS(A help text of more than fifteen letters)|EXTRAS|QUIT GAME";
+const char* const ASKS = "QUIT GAME?|NO|YES";
+enum { VSYNC, FPS_LIMIT, RESOLUTION, SHADOWS, SMOOTH, MODE, SHAPE, HUD };   // the page PICTURE
+using pc_options::kAudio;
+using pc_options::kControls;
+using pc_options::kPicture;
+// What the file has with the presets, but for the lines that are given.
+std::string file_of(std::map<std::string, std::string> other = {}) {
+    std::string all;
+    for (const auto& [key, preset] : std::vector<std::pair<std::string, std::string>>{
+             {"vsync", "1"}, {"fps_limit", "0"}, {"resolution", "1"}, {"shadows", "1"}, {"anti_aliasing", "none"}, {"display_mode", "windowed"},
+             {"aspect_ratio", "16:9"}, {"hud", "middle"}, {"deadzone_left", "25"}, {"deadzone_right", "25"}, {"output", ""}}) {
+        const auto found = other.find(key);
+        const std::string value = found == other.end() ? preset : found->second;
+        if (key != "output" || !value.empty()) all += key + "=" + value + "\n";
+    }
+    return all;
+}
 }  // namespace
 
 // The functions of the game.
@@ -190,7 +223,90 @@ void func_00593D98(ppu_context* c) {
 void func_00594000(ppu_context* c) { const std::uint32_t row = std::uint32_t(c->gpr[3]); const std::string t = letters(c->gpr[4]); clobber(c); add(row, t); }
 void func_00591D0C(ppu_context* c) { const std::uint32_t it = item(std::uint32_t(c->gpr[3]), int(c->gpr[4])); const std::string t = letters(c->gpr[5]); clobber(c); put_string(it + HELP, t); }
 void func_005978B0(ppu_context* c) { const std::uint32_t it = item(std::uint32_t(c->gpr[3]), int(c->gpr[4])); const std::string t = letters(c->gpr[5]); clobber(c); put_string(it, t); }
-void func_00596958(ppu_context* c) { const std::uint64_t row = c->gpr[3]; clobber(c); c->gpr[3] = row; g_trampoline_fn = later; }   // ends with a tail call
+void func_00596958(ppu_context* c) {
+    const std::uint64_t row = c->gpr[3];
+    memory[std::uint32_t(row) + GONE] = 0;
+    clobber(c);
+    c->gpr[3] = row;
+    g_trampoline_fn = later;   // ends with a tail call
+}
+void func_00590220(ppu_context* c) { memory[std::uint32_t(c->gpr[3]) + GONE] = 1; clobber(c); }
+void func_0058F95C(ppu_context* c) { put(std::uint32_t(c->gpr[3]) + LOOK, std::uint32_t(c->gpr[4])); clobber(c); }
+void func_005903D4(ppu_context* c) {   // of all words only this one
+    const std::uint32_t row = std::uint32_t(c->gpr[3]); const int chosen = int(c->gpr[4]);
+    CHECK(c->gpr[5] == 1);
+    for (int i = 0; i < size(row); ++i) memory[item(row, i) + MARK] = i == chosen;
+    clobber(c);
+}
+void func_00543418(ppu_context* c) {
+    const std::uint32_t state = std::uint32_t(c->gpr[3]);
+    if (!get(state + OWN)) {
+        const std::string name = get_string(state + NAME);
+        std::uint32_t& row = groups[name];
+        if (!row) {
+            row = take(0x100);
+            std::memset(&memory[row], 0, 0x100);
+            put(row + ITS_MANAGER, MANAGER);
+            put_string(row + GROUP, name);
+        }
+        put(state + OWN, row);
+    }
+    clobber(c);
+}
+void func_0054E578(ppu_context* c) { put(get(std::uint32_t(c->gpr[3]) + OWN) + LEVEL, std::uint32_t(c->gpr[4])); clobber(c); }
+void func_0057D340(ppu_context* c) { CHECK(c->gpr[3] == MANAGER); ended.push_back(get_string(std::uint32_t(c->gpr[4]))); clobber(c); }
+void func_005816DC(ppu_context* c) {
+    CHECK(c->gpr[3] == MANAGER);
+    const std::string name = get_string(std::uint32_t(c->gpr[4]));
+    CHECK(groups.count(name) == 1 && !ended.empty() && ended.back() == name);
+    std::memset(&memory[groups[name]], 0xEE, 0x100);
+    groups.erase(name);
+    clobber(c);
+}
+void func_0057D50C(ppu_context* c) { CHECK(c->gpr[3] == MANAGER); drawn.push_back("process " + get_string(std::uint32_t(c->gpr[4]))); clobber(c); }
+void func_00580FEC(ppu_context* c) { CHECK(c->gpr[3] == MANAGER); drawn.push_back("render " + get_string(std::uint32_t(c->gpr[4]))); clobber(c); }
+
+// The states of SETUP: the words of the game, and the event of a choice after some frames.
+static void game_page(ppu_context* c, std::initializer_list<const char*> texts) {
+    const std::uint32_t state = std::uint32_t(c->gpr[3]);
+    ppu_context own = *c;
+    own.gpr[1] -= 0x200;
+    func_00543418(&own);
+    const std::uint32_t row = get(state + OWN);
+    put(row + BEGIN, 0); put(row + END, 0);
+    for (const char* text : texts) add(row, text);
+    put(row + SELECTED, 0);
+    put(row + MIDDLE, 0x1234); put(row + BETWEEN, 0x5678);
+    put(state + WAITS, NONE);
+    for (int r = 3; r <= 12; ++r) c->gpr[r] = 0xBAD;
+}
+void game_original_setup_page(ppu_context* c) { game_page(c, {"SOUND", "CONTROLLER"}); }
+void game_original_setup_audio(ppu_context* c) { game_page(c, {"SOUND VOLUME", "MUSIC VOLUME", "MUSIC PLAYLIST"}); }
+void game_original_setup_controls(ppu_context* c) { game_page(c, {"CONFIGURATION", "INVERT CAMERA CONTROL", "MOTION SENSOR"}); }
+void game_original_setup_render(ppu_context* c) { CHECK(c->gpr[4] == INFO); drawn.push_back("game"); for (int r = 3; r <= 12; ++r) c->gpr[r] = 0xBAD; }
+void game_original_setup_end(ppu_context* c) {
+    const std::uint32_t state = std::uint32_t(c->gpr[3]);
+    groups.erase(get_string(state + NAME));
+    put(state + OWN, 0);
+    for (int r = 3; r <= 12; ++r) c->gpr[r] = 0xBAD;
+}
+static void game_setup_event(ppu_context* c) {
+    const std::uint32_t state = std::uint32_t(c->gpr[3]), code = std::uint32_t(c->gpr[4]), row = get(state + OWN);
+    ++setup_events;
+    if (get(state + WAITS) != NONE) {
+        put(state + WAITS, get(state + WAITS) - 1);
+        if (!get(state + WAITS)) { put(state + WAITS, NONE); c->gpr[3] = 0x2F; } else c->gpr[3] = 0x30;
+        return;
+    }
+    if (code == 0) step(row, 1);
+    if (code == 0x3F) step(row, -1);
+    if (code == 4) { picked = int(get(row + SELECTED)); put(state + WAITS, 3); }
+    for (int r = 3; r <= 12; ++r) c->gpr[r] = 0xBAD;
+    g_trampoline_fn = answer_later;
+}
+static int races, race_ends;
+void game_original_race_made(ppu_context*) { ++races; }
+void game_original_race_gone(ppu_context*) { ++race_ends; }
 // The pages of WRECKREATION.
 bool wreckreation::enabled() { return wreck; }
 void wreckreation_leave_menu() { ++left_for_wreck; }
@@ -206,6 +322,16 @@ extern "C" void rsx_d3d12_allow_window_change(void) { ++window_allowed; }
 extern "C" int rsx_d3d12_set_display_mode(const char* text) { scales.push_back(std::string("mode ") + text); return 0; }
 extern "C" int rsx_d3d12_set_aspect(const char* text) { scales.push_back(std::string("shape ") + text); return 0; }
 extern "C" void rsx_d3d12_close_window(void) { ++closed; }
+extern "C" void cellPad_set_stick_deadzone(int right, int percent) { scales.push_back((right ? "right " : "left ") + std::to_string(percent)); }
+typedef struct { char id[128]; char name[128]; } CellAudioOutputName;
+static int devices = 3;
+extern "C" int cellAudio_list_outputs(CellAudioOutputName* list, int max) {
+    const char* const all[][2] = {{"id-1", "Speakers (Caf\xC3\xA9)"}, {"id-2", "\xE9\x9F\xB3"}, {"id-3", "A device with a name of more than forty letters"}};
+    CHECK(max >= devices);
+    for (int i = 0; i < devices; ++i) { std::strcpy(list[i].id, all[i][0]); std::strcpy(list[i].name, all[i][1]); }
+    return devices;
+}
+extern "C" void cellAudio_choose_output(const char* id) { outputs.push_back(id); }
 
 static void set_up() {
     put(STATE + MENU, 0);
@@ -215,176 +341,49 @@ static void set_up() {
     pc_options::load();
 }
 
+// The states of SETUP get their events through menu_travel.cpp, which asks the pages first.
+static std::uint32_t setup(std::uint32_t state, int code) {
+    ppu_context c = context(state, std::uint32_t(code));
+    if (!options_pages_event(&c, game_setup_event)) {
+        CHECK(c.gpr[3] == state && c.gpr[4] == std::uint32_t(code) && !g_trampoline_fn);
+        game_setup_event(&c);
+        while (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&c); }
+    }
+    after();
+    return std::uint32_t(c.gpr[3]);
+}
+static void show_page(void (*function)(ppu_context*), std::uint32_t state) { ppu_context c = context(state); function(&c); after(); }
+static std::vector<std::string> picture(std::uint32_t state) {
+    drawn.clear();
+    ppu_context c = context(state, INFO);
+    motorstorm_setup_render(&c);
+    after();
+    return drawn;
+}
+static void race(bool there) { ppu_context c = context(0x9000); (there ? motorstorm_race_made : motorstorm_race_gone)(&c); }
+static std::string now(pc_options::Page page, int option) { return pc_options::values(page, option)[std::size_t(pc_options::current(page, option))]; }
+
 // Without MS_PC_OPTIONS the menu is the one of the game.
 static void off() {
-    CHECK(!pc_options::enabled() && !allowed && !window_allowed);
-    CHECK(!std::strcmp(variable("RSX_VSYNC"), "unset") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "unset"));
-    CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "unset") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "unset"));
-    CHECK(!std::strcmp(variable("RSX_POST_AA"), "unset"));
-    CHECK(!std::strcmp(variable("RSX_DISPLAY_MODE"), "unset") && !std::strcmp(variable("RSX_ASPECT"), "unset"));
-    CHECK(!std::strcmp(variable("MS_HUD_PLACE"), "unset"));
+    CHECK(!pc_options::enabled() && !allowed && !window_allowed && limits.empty());
+    for (const char* name : {"RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_POST_AA", "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE",
+                             "PAD_DEADZONE_LEFT", "PAD_DEADZONE_RIGHT", "AUDIO_OUTPUT"}) CHECK(!std::strcmp(variable(name), "unset"));
     enter(); update();
-    CHECK(words(ROW) == GAME && original_updates == 1);
+    CHECK(words(ROW) == GAME && original_updates == 1 && !appears);
     CHECK(event(4) == 0x30 && original_events == 1 && get(STATE + CHOICE) == 0x28);
     leave();
     CHECK(exits == 1);
+    race(true); race(false);
+    CHECK(races == 1 && race_ends == 1 && limits.empty());
+    show_page(motorstorm_setup_page, FIRST); show_page(motorstorm_setup_audio, SOUND); show_page(motorstorm_setup_controls, PAD);
+    CHECK(words(get(FIRST + OWN)) == "SOUND|CONTROLLER" && words(get(SOUND + OWN)) == "SOUND VOLUME|MUSIC VOLUME|MUSIC PLAYLIST");
+    CHECK(words(get(PAD + OWN)) == "CONFIGURATION|INVERT CAMERA CONTROL|MOTION SENSOR");
+    CHECK(setup(FIRST, 4) == 0x30 && picked == 0 && setup_events == 1 && sounds.empty());
+    CHECK((picture(FIRST) == std::vector<std::string>{"game"}));
+    show_page(motorstorm_setup_end, FIRST);
+    CHECK(ended.empty() && !get(FIRST + OWN));
 }
 
-static void menu(const char* file) {
-    CHECK(pc_options::enabled() && allowed == 1 && window_allowed == 1);
-    CHECK(!std::strcmp(variable("RSX_VSYNC"), "1") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "0"));   // the presets
-    CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "1") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
-    CHECK(!std::strcmp(variable("RSX_POST_AA"), "none"));
-    CHECK(!std::strcmp(variable("RSX_DISPLAY_MODE"), "windowed") && !std::strcmp(variable("RSX_ASPECT"), "16:9"));
-    CHECK(!std::strcmp(variable("MS_HUD_PLACE"), "middle") && !hud_place::edges());
-    enter();
-    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP");
-    update();
-    CHECK(original_updates == 1 && !base_updates);
-    // Another menu of the game, and the words of the game, work as before.
-    add(OTHER_ROW, "BACK");
-    put(OTHER_ROW + SELECTED, 4);
-    CHECK(event(4, OTHER) == 0x30 && original_events == 1 && get(OTHER + CHOICE) == 0x28);
-    put(OTHER + CHOICE, 0xFFFFFFFFu);
-    for (int i = 0; i < 3; ++i) event(0);                              // ONLINE is off: three steps to the end
-    CHECK(get(ROW + SELECTED) == 4 && original_events == 4);
-    CHECK(event(0x30) == 0x2A && original_events == 5);               // the demo of the game
-    // A choice that waits for its moment goes on, on our word too.
-    put(STATE + CHOICE, 5);
-    CHECK(event(4) == 0x30 && original_events == 6 && get(STATE + CHOICE) == 4 && sounds.empty());
-    put(STATE + CHOICE, 0xFFFFFFFFu);
-    // Open.
-    CHECK(event(4) == 0x30 && original_events == 6);
-    CHECK(words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF") && get(ROW + SELECTED) == 0 && appears == 1);
-    CHECK((sounds == std::vector<int>{1}) && get(STATE + CHOICE) == 0xFFFFFFFFu);
-    update();
-    CHECK(original_updates == 1 && base_updates == 1);
-    CHECK(event(0x30) == 0x30 && original_events == 6);               // no demo while the options are open
-    CHECK(event(4) == 0x30 && words(ROW) == row_of("VSYNC OFF|FPS LIMIT OFF") && (syncs == std::vector<int>{0}) && limits.empty());
-    CHECK(content(file) == file_of("vsync=0\nfps_limit=0\n"));
-    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 1 && original_events == 7);
-    event(4); event(4);
-    CHECK(words(ROW) == row_of("VSYNC OFF|FPS LIMIT 60") && (limits == std::vector<int>{30, 60}) && syncs.size() == 1);
-    CHECK(content(file) == file_of("vsync=0\nfps_limit=60\n"));
-    for (int i = 0; i < 5; ++i) event(4);
-    CHECK((limits == std::vector<int>{30, 60, 90, 120, 144, 165, 0}));
-    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 0);
-    event(4);
-    CHECK((syncs == std::vector<int>{0, 1}) && content(file) == file_of("vsync=1\nfps_limit=0\n"));
-    // The size of the picture and of the shadow maps.
-    event(0); event(0);
-    CHECK(get(ROW + SELECTED) == 2 && scales.empty());
-    event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 800|SHADOWS NORMAL|ANTI-ALIASING NONE" + kWindow);
-    event(4); event(4); event(4); event(4);
-    event(0); event(4); event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS ULTRA|ANTI-ALIASING NONE" + kWindow);
-    CHECK((scales == std::vector<std::string>{"picture 10/9", "picture 1.5", "picture 2", "picture 3", "picture 1", "shadows 2", "shadows 4"}));
-    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=4\nanti_aliasing=none\n" + kWindowFile);
-    event(4);
-    CHECK(scales.back() == "shadows 1" && syncs.size() == 2 && limits.size() == 7);
-    event(0);
-    const struct { const char *name, *value; } edges[] = {{"MSAA", "0"}, {"MSAA + FXAA", "fxaa"}, {"FXAA", "fxaa-only"}, {"NONE", "none"}};
-    for (const auto& edge : edges) {
-        event(4);
-        CHECK(words(ROW) == std::string("VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING ") + edge.name + kWindow && scales.back() == std::string("edges ") + edge.value);
-        CHECK(content(file) == std::string("vsync=1\nfps_limit=0\nresolution=1\nshadows=1\nanti_aliasing=") + edge.value + "\n" + kWindowFile && get(ROW + SELECTED) == 4);
-    }
-    // The window, and the shape of the picture.
-    event(0); event(4);
-    CHECK(get(ROW + SELECTED) == 5 && scales.back() == "mode borderless");
-    event(4);
-    CHECK(scales.back() == "mode exclusive");
-    event(4);
-    CHECK(scales.back() == "mode windowed");
-    event(0); event(4); event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING NONE|DISPLAY MODE WINDOWED|ASPECT RATIO 32:9|HUD MIDDLE");
-    CHECK(scales.back() == "shape 32:9" && scales[scales.size() - 2] == "shape 21:9");
-    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\nanti_aliasing=none\ndisplay_mode=windowed\naspect_ratio=32:9\nhud=middle\n");
-    event(4); event(4); event(4);
-    CHECK(scales.back() == "shape 16:9" && scales[scales.size() - 2] == "shape 16:10" && scales[scales.size() - 3] == "shape 4:3");
-    // The place of the HUD.
-    event(0); event(4);
-    CHECK(get(ROW + SELECTED) == 7 && hud_place::edges() && scales.back() == "shape 16:9");
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT OFF|RESOLUTION 720|SHADOWS NORMAL|ANTI-ALIASING NONE|DISPLAY MODE WINDOWED|ASPECT RATIO 16:9|HUD EDGES");
-    CHECK(content(file) == "vsync=1\nfps_limit=0\nresolution=1\nshadows=1\nanti_aliasing=none\ndisplay_mode=windowed\naspect_ratio=16:9\nhud=edges\n");
-    event(4);
-    CHECK(!hud_place::edges());
-    CHECK(event(4, OTHER) == 0x30 && get(OTHER + CHOICE) == 0x28);     // the other menu is not ours
-    CHECK(event(1) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
-    // Back: the same words, help texts and states, on our word.
-    CHECK(event(8) == 0x30 && words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP" && get(ROW + SELECTED) == 4 && appears == 2);
-    CHECK(sounds.back() == 2 && sounds.size() == 33);
-    update();
-    CHECK(original_updates == 2 && base_updates == 1);
-    const int before = original_events;
-    event(0x3F);
-    CHECK(get(ROW + SELECTED) == 3 && event(4) == 0x30 && get(STATE + CHOICE) == 0x28 && original_events == before + 2);
-    CHECK(sounds.size() == 33);
-    // Out of the menu with the options open, and in again.
-    put(STATE + CHOICE, 0xFFFFFFFFu);
-    put(ROW + SELECTED, 4);
-    event(4);
-    CHECK(words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
-    leave();
-    CHECK(exits == 1);
-    put(ROW + SELECTED, 4);
-    const int now = original_events;
-    event(4);
-    CHECK(original_events == now + 1);
-    appears = 0;
-    enter();
-    CHECK(words(ROW) == std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP");
-    CHECK(placed == 3 && get(ROW + SELECTED) == 4 && appears == 1);    // the game has no word behind the fourth
-    update();
-    CHECK(original_updates == 3);
-}
-
-// QUIT TO DESKTOP asks first, and only YES closes the window.
-static void question() {
-    const std::string all = std::string(GAME) + "|PC OPTIONS|QUIT TO DESKTOP", asks = "QUIT TO DESKTOP?|NO|YES";
-    enter();
-    CHECK(words(ROW) == all);
-    for (int i = 0; i < 4; ++i) event(0);
-    CHECK(get(ROW + SELECTED) == 5 && original_events == 4 && sounds.empty());
-    CHECK(event(4) == 0x30 && original_events == 4 && words(ROW) == asks && get(ROW + SELECTED) == 1 && appears == 1);
-    CHECK((sounds == std::vector<int>{1}) && !closed && get(STATE + CHOICE) == 0xFFFFFFFFu);
-    update();
-    CHECK(!original_updates && base_updates == 1);
-    CHECK(event(0x30) == 0x30 && original_events == 4);               // no demo while the question stands
-    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1);           // left of NO is only the question
-    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0) == 0x30 && get(ROW + SELECTED) == 2);
-    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
-    around = true;                                                    // from one answer to the other, and never to the question
-    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 2 && event(0) == 0x30 && get(ROW + SELECTED) == 1);
-    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
-    around = false;
-    // NO, and the back button, bring the words of the game back.
-    CHECK(event(4) == 0x30 && words(ROW) == all && get(ROW + SELECTED) == 5 && !closed);
-    CHECK((sounds == std::vector<int>{1, 2}) && appears == 2);
-    event(4); event(0);
-    CHECK(words(ROW) == asks && get(ROW + SELECTED) == 2);
-    CHECK(event(8) == 0x30 && words(ROW) == all && get(ROW + SELECTED) == 5 && !closed);
-    CHECK((sounds == std::vector<int>{1, 2, 1, 2}));
-    // The other word still opens the options, and its back button goes to it.
-    event(0x3F); event(4);
-    CHECK(words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF") && get(ROW + SELECTED) == 0);
-    event(8);
-    CHECK(words(ROW) == all && get(ROW + SELECTED) == 4);
-    // YES.
-    event(0); event(4); event(0);
-    CHECK(event(4) == 0x30 && closed == 1 && words(ROW) == asks);
-    CHECK((sounds == std::vector<int>{1, 2, 1, 2, 1, 2, 1, 1}));
-    CHECK(scales.empty() && syncs.empty() && limits.empty());
-    // Out of the menu with the question open, and in again.
-    leave();
-    enter();
-    CHECK(words(ROW) == all && exits == 1);
-    update();
-    CHECK(original_updates == 1);
-}
-
-// WRECKREATION stands behind PLAY. The game counts without it.
 static std::uint32_t choose() {   // the accept button, and the calls until the choice acts
     CHECK(event(4) == 0x30 && get(STATE + CHOICE) == 0x28);
     std::uint32_t out = 0x30;
@@ -392,9 +391,90 @@ static std::uint32_t choose() {   // the accept button, and the calls until the 
     CHECK(get(STATE + CHOICE) == 0xFFFFFFFFu);
     return out;
 }
+
+// SETTINGS stands in front of EXTRAS, and QUIT GAME is the last word. The game still knows its own order.
+static void menu() {
+    enter();
+    CHECK(words(ROW) == OURS && get(ROW + SELECTED) == 0 && appears == 1);
+    update();
+    CHECK(original_updates == 1 && !base_updates);
+    // Another menu of the game works as before.
+    add(OTHER_ROW, "BACK");
+    put(OTHER_ROW + SELECTED, 4);
+    CHECK(event(4, OTHER) == 0x30 && original_events == 1 && get(OTHER + CHOICE) == 0x28);
+    put(OTHER + CHOICE, 0xFFFFFFFFu);
+    CHECK(event(0x30) == 0x2A && original_events == 2 && sounds.empty());      // the demo of the game
+    CHECK(choose() == 0x1F && get(ROW + SELECTED) == 0);
+    event(0);                                                                   // ONLINE is off
+    CHECK(get(ROW + SELECTED) == 2 && choose() == 0x34 && get(ROW + SELECTED) == 2);
+    leave(); enter();
+    CHECK(words(ROW) == OURS && placed == 3 && get(ROW + SELECTED) == 2 && exits == 1);
+    event(0);
+    CHECK(get(ROW + SELECTED) == 3 && choose() == 0x39 && get(ROW + SELECTED) == 3);
+    leave(); enter();
+    CHECK(words(ROW) == OURS && placed == 2 && get(ROW + SELECTED) == 3);
+    // A choice that waits for its moment goes on, on our word too.
+    put(ROW + SELECTED, 4);
+    put(STATE + CHOICE, 5);
+    const int before = original_events;
+    CHECK(event(4) == 0x30 && original_events == before + 1 && get(STATE + CHOICE) == 4 && sounds.empty() && words(ROW) == OURS);
+    // After the exit the menu is no longer ours.
+    put(STATE + CHOICE, 0xFFFFFFFFu);
+    leave();
+    event(4);
+    CHECK(original_events == before + 2 && get(STATE + CHOICE) == 0x28 && sounds.empty());
+    appears = 0;
+    enter();
+    CHECK(words(ROW) == OURS && placed == 3 && get(ROW + SELECTED) == 4 && appears == 1);    // the game has no word behind the fourth
+    CHECK(event(0) == 0x30 && words(ROW) == OURS && sounds.empty());           // only the accept button opens the question
+}
+
+// QUIT GAME asks first, and only YES closes the window.
+static void question() {
+    enter();
+    for (int i = 0; i < 3; ++i) event(0);
+    CHECK(get(ROW + SELECTED) == 4 && original_events == 3 && sounds.empty());
+    appears = 0;
+    CHECK(event(4) == 0x30 && original_events == 3 && words(ROW) == ASKS && get(ROW + SELECTED) == 1 && appears == 1);
+    CHECK((sounds == std::vector<int>{1}) && !closed && get(STATE + CHOICE) == 0xFFFFFFFFu);
+    update();
+    CHECK(!original_updates && base_updates == 1);
+    CHECK(event(0x30) == 0x30 && original_events == 3);               // no demo while the question stands
+    CHECK(event(4, OTHER) == 0x30 && original_events == 4 && words(ROW) == ASKS);   // the other menu is not ours
+    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1);           // left of NO is only the question
+    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0) == 0x30 && get(ROW + SELECTED) == 2);
+    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
+    around = true;                                                    // from one answer to the other, and never to the question
+    CHECK(event(0x3F) == 0x30 && get(ROW + SELECTED) == 2 && event(0) == 0x30 && get(ROW + SELECTED) == 1);
+    CHECK(event(0) == 0x30 && get(ROW + SELECTED) == 2 && event(0x3F) == 0x30 && get(ROW + SELECTED) == 1 && !closed);
+    around = false;
+    // NO, and the back button, bring the words of the game back: the same texts, help texts and states, on our word.
+    CHECK(event(4) == 0x30 && words(ROW) == OURS && get(ROW + SELECTED) == 4 && !closed);
+    CHECK((sounds == std::vector<int>{1, 2}) && appears == 2);
+    event(4); event(0);
+    CHECK(words(ROW) == ASKS && get(ROW + SELECTED) == 2);
+    CHECK(event(8) == 0x30 && words(ROW) == OURS && get(ROW + SELECTED) == 4 && !closed);
+    CHECK((sounds == std::vector<int>{1, 2, 1, 2}));
+    update();
+    CHECK(original_updates == 1);
+    // YES.
+    event(4); event(0);
+    CHECK(event(4) == 0x30 && closed == 1 && words(ROW) == ASKS);
+    CHECK((sounds == std::vector<int>{1, 2, 1, 2, 1, 1}));
+    CHECK(scales.empty() && syncs.empty() && (limits == std::vector<int>{0}));
+    // Out of the menu with the question open, and in again.
+    leave();
+    enter();
+    CHECK(words(ROW) == OURS && exits == 1);
+    update();
+    CHECK(original_updates == 2);
+}
+
+// WRECKREATION stands behind PLAY. The game counts without it.
 static void wreckreation_word(bool alone) {
-    const char* const all = "PLAY(Race now)|WRECKREATION|ONLINE-|EXTRAS|SETUP(A help text of more than fifteen letters)";
-    const std::string row = std::string(all) + (alone ? "" : "|PC OPTIONS|QUIT TO DESKTOP");
+    const std::string row = alone ? "PLAY(Race now)|WRECKREATION|ONLINE-|EXTRAS|SETUP(A help text of more than fifteen letters)"
+                                  : "PLAY(Race now)|WRECKREATION|ONLINE-|SETTINGS(A help text of more than fifteen letters)|EXTRAS|QUIT GAME";
+    const std::uint32_t third = alone ? 0x39 : 0x34, fourth = alone ? 0x34 : 0x39;
     CHECK(pc_options::enabled() == !alone);
     enter();
     CHECK(words(ROW) == row && get(ROW + SELECTED) == 0 && back_from_wreck == 1 && !left_for_wreck);
@@ -411,9 +491,9 @@ static void wreckreation_word(bool alone) {
     event(0);
     CHECK(get(ROW + SELECTED) == 1 && choose() == 0x22 && left_for_wreck == 1 && get(ROW + SELECTED) == 1);
     event(0);
-    CHECK(get(ROW + SELECTED) == 3 && choose() == 0x39);
+    CHECK(get(ROW + SELECTED) == 3 && choose() == third);
     event(0);
-    CHECK(get(ROW + SELECTED) == 4 && choose() == 0x34 && left_for_wreck == 1 && get(ROW + SELECTED) == 4);
+    CHECK(get(ROW + SELECTED) == 4 && choose() == fourth && left_for_wreck == 1 && get(ROW + SELECTED) == 4);
     // Away, and back on the same word.
     put(ROW + SELECTED, 1);
     leave();
@@ -426,56 +506,245 @@ static void wreckreation_word(bool alone) {
     CHECK(words(ROW) == row && placed == 1 && get(ROW + SELECTED) == 1 && back_from_wreck == 2);
     put(ROW + SELECTED, 4);
     leave(); enter();
-    CHECK(placed == 3 && get(ROW + SELECTED) == 4 && words(ROW) == row);
-    if (alone) { event(0); CHECK(get(ROW + SELECTED) == 4); return; }
-    // Our other words are still there, and the options still go back to theirs.
+    CHECK(placed == (alone ? 3 : 2) && get(ROW + SELECTED) == 4 && words(ROW) == row);
     event(0);
-    CHECK(get(ROW + SELECTED) == 5 && event(4) == 0x30 && words(ROW) == row_of("VSYNC ON|FPS LIMIT OFF"));
-    CHECK(event(8) == 0x30 && words(ROW) == row && get(ROW + SELECTED) == 5);
-    event(0); event(4);
-    CHECK(words(ROW) == "QUIT TO DESKTOP?|NO|YES" && event(8) == 0x30 && words(ROW) == row && get(ROW + SELECTED) == 6);
+    if (alone) { CHECK(get(ROW + SELECTED) == 4 && limits.empty()); return; }
+    // Our last word is still there, and its question goes back to it.
+    CHECK(get(ROW + SELECTED) == 5 && event(4) == 0x30 && words(ROW) == ASKS && event(8) == 0x30 && words(ROW) == row && get(ROW + SELECTED) == 5);
     leave(); enter();
-    CHECK(placed == 3 && get(ROW + SELECTED) == 6 && words(ROW) == row);
+    CHECK(placed == 3 && get(ROW + SELECTED) == 5 && words(ROW) == row);
+}
+
+// The options themselves: the game changes at once, and the file is written.
+static void options(const char* file) {
+    CHECK(pc_options::enabled() && allowed == 1 && window_allowed == 1 && (limits == std::vector<int>{0}));
+    const char* const presets[][2] = {{"RSX_VSYNC", "1"}, {"GCM_FLIP_LIMIT_FPS", "0"}, {"RSX_RES_SCALE", "1"}, {"RSX_SHADOW_SCALE", "1"}, {"RSX_POST_AA", "none"},
+        {"RSX_DISPLAY_MODE", "windowed"}, {"RSX_ASPECT", "16:9"}, {"MS_HUD_PLACE", "middle"}, {"PAD_DEADZONE_LEFT", "25"}, {"PAD_DEADZONE_RIGHT", "25"}, {"AUDIO_OUTPUT", "unset"}};
+    for (const auto& preset : presets) CHECK(!std::strcmp(variable(preset[0]), preset[1]));
+    CHECK(pc_options::count(kPicture) == 8 && pc_options::count(kAudio) == 1 && pc_options::count(kControls) == 2 && !hud_place::edges());
+    const char* const labels[] = {"VSYNC ON", "FPS LIMIT", "RESOLUTION", "SHADOWS", "ANTI-ALIASING", "DISPLAY MODE", "ASPECT RATIO", "HUD MIDDLE"};
+    for (int i = 0; i < 8; ++i) CHECK(pc_options::word(kPicture, i) == labels[i] && pc_options::two(kPicture, i) == (i == VSYNC || i == HUD));
+    CHECK(pc_options::word(kControls, 0) == "LEFT STICK DEADZONE" && pc_options::word(kControls, 1) == "RIGHT STICK DEADZONE" && !pc_options::two(kControls, 0));
+    CHECK(pc_options::word(kAudio, 0) == "OUTPUT" && !pc_options::two(kAudio, 0));
+    pc_options::choose(kPicture, VSYNC, 0);
+    CHECK((syncs == std::vector<int>{0}) && pc_options::word(kPicture, VSYNC) == "VSYNC OFF" && content(file) == file_of({{"vsync", "0"}}));
+    pc_options::choose(kPicture, VSYNC, 1);
+    CHECK((syncs == std::vector<int>{0, 1}) && content(file) == file_of() && scales.empty());
+    // Each value of the others, as the menu and as the file name it.
+    const struct { pc_options::Page page; int option; const char *key, *call; std::vector<std::pair<std::string, std::string>> values; } all[] = {
+        {kPicture, RESOLUTION, "resolution", "picture ", {{"720", "1"}, {"800", "10/9"}, {"1080", "1.5"}, {"1440", "2"}, {"2160", "3"}}},
+        {kPicture, SHADOWS, "shadows", "shadows ", {{"NORMAL", "1"}, {"HIGH", "2"}, {"ULTRA", "4"}}},
+        {kPicture, SMOOTH, "anti_aliasing", "edges ", {{"NONE", "none"}, {"MSAA", "0"}, {"MSAA + FXAA", "fxaa"}, {"FXAA", "fxaa-only"}}},
+        {kPicture, MODE, "display_mode", "mode ", {{"WINDOWED", "windowed"}, {"BORDERLESS", "borderless"}, {"EXCLUSIVE", "exclusive"}}},
+        {kPicture, SHAPE, "aspect_ratio", "shape ", {{"4:3", "4:3"}, {"16:10", "16:10"}, {"16:9", "16:9"}, {"21:9", "21:9"}, {"32:9", "32:9"}}},
+    };
+    for (const auto& one : all) {
+        const std::vector<std::string> names = pc_options::values(one.page, one.option);
+        const int preset = pc_options::current(one.page, one.option);
+        CHECK(names.size() == one.values.size());
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            pc_options::choose(one.page, one.option, int(i));
+            CHECK(names[i] == one.values[i].first && now(one.page, one.option) == names[i] && scales.back() == one.call + one.values[i].second);
+            CHECK(content(file) == file_of({{one.key, one.values[i].second}}));
+        }
+        pc_options::choose(one.page, one.option, preset);
+        CHECK(content(file) == file_of());
+    }
+    const char* const keys[] = {"deadzone_left", "deadzone_right"};
+    for (int stick = 0; stick < 2; ++stick) {
+        const std::vector<std::string> parts = pc_options::values(kControls, stick);
+        CHECK(parts.size() == 21 && now(kControls, stick) == "25%");
+        for (int i = 0; i < 21; ++i) {
+            const std::string part = std::to_string(5 * i);
+            pc_options::choose(kControls, stick, i);
+            CHECK(parts[std::size_t(i)] == part + "%" && scales.back() == (stick ? "right " : "left ") + part && content(file) == file_of({{keys[stick], part}}));
+        }
+        pc_options::choose(kControls, stick, 5);
+    }
+    pc_options::choose(kPicture, HUD, 1);
+    CHECK(hud_place::edges() && pc_options::word(kPicture, HUD) == "HUD EDGES" && content(file) == file_of({{"hud", "edges"}}));
+    pc_options::choose(kPicture, HUD, 0);
+    CHECK(!hud_place::edges() && (limits == std::vector<int>{0}) && syncs.size() == 2 && outputs.empty());
+}
+
+// The limit holds in a race. The menus go on by 1/60 s in each frame, so they keep 60.
+static void limit() {
+    CHECK((pc_options::values(kPicture, FPS_LIMIT) == std::vector<std::string>{"OFF", "30", "60", "90", "120", "144", "165"}));
+    CHECK((limits == std::vector<int>{60}) && now(kPicture, FPS_LIMIT) == "30" && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "30"));   // from the file
+    race(true);
+    CHECK(limits.back() == 30 && races == 1);
+    pc_options::choose(kPicture, FPS_LIMIT, 0);
+    CHECK(limits.back() == 0);
+    race(false);
+    CHECK(limits.back() == 0 && race_ends == 1);
+    const int menus[] = {0, 60, 60, 90, 120, 144, 165}, races_of[] = {0, 30, 60, 90, 120, 144, 165};
+    for (int i = 0; i < 7; ++i) {
+        pc_options::choose(kPicture, FPS_LIMIT, i);
+        CHECK(limits.back() == menus[i]);
+        race(true);
+        CHECK(limits.back() == races_of[i]);
+        race(false);
+        CHECK(limits.back() == menus[i]);
+    }
+}
+
+// The pages: the options stand in rows above the one of the game, and the state of the game stays the same.
+static std::uint32_t above(std::uint32_t state, int level) {
+    char name[16];
+    std::snprintf(name, sizeof name, "PC%08X%d", unsigned(state), level);
+    return groups.count(name) ? groups[name] : 0;
+}
+static int marked(std::uint32_t row) {
+    int found = -1;
+    for (int i = 0; i < size(row); ++i) if (memory[item(row, i) + MARK]) found = found == -1 ? i : -2;
+    return found;
+}
+static void pages(const char* file) {
+    show_page(motorstorm_setup_page, FIRST);
+    const std::uint32_t first = get(FIRST + OWN);
+    CHECK(words(first) == "PICTURE|AUDIO|CONTROLS" && get(first + SELECTED) == 0 && groups.size() == 1);
+    CHECK((picture(FIRST) == std::vector<std::string>{"game"}));
+    // PICTURE opens the row of the options.
+    CHECK(setup(FIRST, 4) == 0x30 && !setup_events && (sounds == std::vector<int>{1}));
+    const std::uint32_t list = above(FIRST, 1);
+    CHECK(list && list != first && groups.size() == 2 && get(FIRST + OWN) == first && get_string(FIRST + NAME) == "the page of the first state");
+    CHECK(words(list) == "VSYNC ON|FPS LIMIT|RESOLUTION|SHADOWS|ANTI-ALIASING|DISPLAY MODE|ASPECT RATIO|HUD MIDDLE");
+    CHECK(get(list + LEVEL) == 1 && get(list + LOOK) == 0 && !memory[list + GONE] && get(list + SELECTED) == 0 && marked(list) == -1);
+    CHECK(get(first + LOOK) == 2 && get(list + MIDDLE) == 0x1234 && get(list + BETWEEN) == 0x5678 && words(first) == "PICTURE|AUDIO|CONTROLS");
+    CHECK((picture(FIRST) == std::vector<std::string>{"game", "process PC0000A0001", "render PC0000A0001"}) && (picture(SOUND) == std::vector<std::string>{"game"}));
+    // A choice of two changes at once, in its place.
+    CHECK(setup(FIRST, 4) == 0x30 && words(list).rfind("VSYNC OFF|FPS LIMIT|", 0) == 0 && (syncs == std::vector<int>{0}) && content(file) == file_of({{"vsync", "0"}}));
+    CHECK(setup(FIRST, 4) == 0x30 && words(list).rfind("VSYNC ON|FPS LIMIT|", 0) == 0 && !above(FIRST, 2) && sounds.size() == 3);
+    // The others open their values. The game moves the row that is open.
+    CHECK(setup(FIRST, 0) == 0x30 && setup_events == 1 && get(list + SELECTED) == 1 && get(first + SELECTED) == 0 && get(FIRST + OWN) == first);
+    CHECK(setup(FIRST, 0) == 0x30 && setup(FIRST, 4) == 0x30 && sounds.size() == 4);
+    const std::uint32_t values = above(FIRST, 2);
+    CHECK(values && words(values) == "720|800|1080|1440|2160" && get(values + SELECTED) == 0 && marked(values) == 0 && get(values + LEVEL) == 2);
+    CHECK(get(values + LOOK) == 0 && get(list + LOOK) == 2 && get(first + LOOK) == 2 && picture(FIRST).size() == 5);
+    CHECK(setup(FIRST, 0) == 0x30 && setup(FIRST, 0) == 0x30 && setup(FIRST, 0x3F) == 0x30 && get(values + SELECTED) == 1 && get(list + SELECTED) == 2 && scales.empty());
+    CHECK(setup(FIRST, 0x30) == 0x30 && setup(FIRST, 6) == 0x30 && setup_events == 5 && !memory[values + GONE]);
+    CHECK(setup(FIRST, 4) == 0x30 && (scales == std::vector<std::string>{"picture 10/9"}) && content(file) == file_of({{"resolution", "10/9"}}));
+    CHECK(memory[values + GONE] && !memory[list + GONE] && get(list + LOOK) == 0 && get(first + LOOK) == 2 && get(list + SELECTED) == 2);
+    // Once more: the row starts on the value, and the back button changes nothing.
+    CHECK(setup(FIRST, 4) == 0x30 && above(FIRST, 2) == values && !memory[values + GONE] && get(values + SELECTED) == 1 && marked(values) == 1 && groups.size() == 3);
+    const std::size_t heard = sounds.size();
+    CHECK(setup(FIRST, 0) == 0x30 && setup(FIRST, 8) == 0x30 && memory[values + GONE] && scales.size() == 1 && sounds.size() == heard + 1 && sounds.back() == 2);
+    setup(FIRST, 0); setup(FIRST, 4);
+    CHECK(words(values) == "NORMAL|HIGH|ULTRA" && get(values + SELECTED) == 0);
+    setup(FIRST, 8);
+    CHECK(setup(FIRST, 8) == 0x30 && memory[list + GONE] && get(first + LOOK) == 0 && sounds.back() == 2);
+    // The words of the game: it counts without ours.
+    const int before = setup_events;
+    CHECK(setup(FIRST, 0) == 0x30 && get(first + SELECTED) == 1 && setup(FIRST, 4) == 0x30 && picked == 0 && get(first + SELECTED) == 1 && get(FIRST + WAITS) == 3);
+    CHECK(setup(FIRST, 4) == 0x30 && setup(FIRST, 4) == 0x30 && setup(FIRST, 4) == 0x2F && setup_events == before + 5 && memory[list + GONE]);
+    CHECK(setup(FIRST, 0) == 0x30 && setup(FIRST, 4) == 0x30 && picked == 1 && get(first + SELECTED) == 2);
+    put(FIRST + WAITS, NONE);
+    CHECK(setup(FIRST, 8) == 0x30 && setup_events == before + 8);
+    put(first + SELECTED, 0);
+    put(FIRST + WAITS, 2);
+    CHECK(setup(FIRST, 4) == 0x30 && setup_events == before + 9 && memory[list + GONE]);   // a choice of the game waits
+    put(FIRST + WAITS, NONE);
+
+    // AUDIO: OUTPUT is behind the words of the game.
+    show_page(motorstorm_setup_audio, SOUND);
+    const std::uint32_t sound = get(SOUND + OWN);
+    CHECK(words(sound) == "EFFECTS|MUSIC|PLAYLIST|OUTPUT");
+    for (int i = 0; i < 3; ++i) {
+        CHECK(setup(SOUND, 4) == 0x30 && picked == i && get(SOUND + WAITS) == 3);
+        put(SOUND + WAITS, NONE);
+        setup(SOUND, 0);
+    }
+    CHECK(get(sound + SELECTED) == 3 && setup(SOUND, 4) == 0x30 && get(SOUND + WAITS) == NONE);
+    const std::uint32_t outs = above(SOUND, 2);
+    CHECK(outs && words(outs) == "DEFAULT|SPEAKERS (CAF)|DEVICE|A DEVICE WITH A NAME OF MORE THAN FORTY " && get(outs + SELECTED) == 0 && get(sound + LOOK) == 2);
+    CHECK(get(outs + LEVEL) == 2 && picture(SOUND).size() == 3 && picture(FIRST).size() == 5);
+    setup(SOUND, 0); setup(SOUND, 0);
+    CHECK(get(sound + SELECTED) == 3 && setup(SOUND, 4) == 0x30 && (outputs == std::vector<std::string>{"id-2"}) && memory[outs + GONE] && get(sound + LOOK) == 0);
+    CHECK(content(file) == file_of({{"resolution", "10/9"}, {"output", "id-2"}}));
+    setup(SOUND, 4);
+    CHECK(get(outs + SELECTED) == 2 && marked(outs) == 2);
+    setup(SOUND, 8);
+    CHECK(memory[outs + GONE] && setup(SOUND, 0x3F) == 0x30 && get(sound + SELECTED) == 2);   // the row of the game again
+    setup(SOUND, 0);
+    devices = 1;                                                       // the device is gone: the sound is at the default one
+    setup(SOUND, 4);
+    CHECK(words(outs) == "DEFAULT|SPEAKERS (CAF)" && get(outs + SELECTED) == 0 && setup(SOUND, 4) == 0x30 && outputs.back().empty());
+    CHECK(content(file) == file_of({{"resolution", "10/9"}}));
+
+    // CONTROLS: the dead zones stand in front of the words of the game.
+    show_page(motorstorm_setup_controls, PAD);
+    const std::uint32_t controls = get(PAD + OWN);
+    CHECK(words(controls) == "LEFT STICK DEADZONE|RIGHT STICK DEADZONE|MAPPING|INVERT CAMERA CONTROL|MOTION SENSOR");
+    setup(PAD, 0); setup(PAD, 4);
+    const std::uint32_t parts = above(PAD, 2);
+    CHECK(parts && size(parts) == 21 && get(parts + SELECTED) == 5 && marked(parts) == 5);
+    setup(PAD, 0x3F);
+    CHECK(setup(PAD, 4) == 0x30 && scales.back() == "right 20" && get(controls + SELECTED) == 1);
+    for (int i = 0; i < 3; ++i) {
+        setup(PAD, 0);
+        CHECK(setup(PAD, 4) == 0x30 && picked == i && get(controls + SELECTED) == std::uint32_t(i + 2));
+        put(PAD + WAITS, NONE);
+    }
+
+    // The end of a state takes its rows away, and those of the others stay.
+    CHECK(groups.size() == 7);
+    show_page(motorstorm_setup_end, FIRST);
+    CHECK((ended == std::vector<std::string>{"PC0000A0001", "PC0000A0002"}) && groups.size() == 4 && above(SOUND, 2) == outs && above(PAD, 2) == parts);
+    CHECK(setup(OTHER, 0x30) == 0x30);
+    put(FIRST + OWN, first);                                           // a state without its page is not ours
+    put(FIRST + WAITS, NONE);
+    put(first + SELECTED, 0);
+    CHECK(setup(FIRST, 4) == 0x30 && picked == 0 && groups.size() == 4);
+    put(FIRST + OWN, 0);
+    // And in again. The end with a row open, and a page that the game fills anew, leave nothing open.
+    show_page(motorstorm_setup_page, FIRST);
+    setup(FIRST, 4);
+    CHECK(above(FIRST, 1) && words(above(FIRST, 1)).rfind("VSYNC ON|", 0) == 0);
+    setup(FIRST, 0); setup(FIRST, 4);
+    show_page(motorstorm_setup_page, FIRST);
+    CHECK(setup(FIRST, 0) == 0x30 && get(get(FIRST + OWN) + SELECTED) == 1);
+    put(get(FIRST + OWN) + SELECTED, 0);
+    setup(FIRST, 4);
+    CHECK(get(above(FIRST, 1) + LOOK) == 0);
+    setup(FIRST, 8);
+    setup(FIRST, 4);
+    show_page(motorstorm_setup_end, FIRST);
+    show_page(motorstorm_setup_end, SOUND);
+    show_page(motorstorm_setup_end, PAD);
+    CHECK(groups.empty() && picture(FIRST).size() == 1);
 }
 
 // The file of an earlier run, with lines that do not belong there.
 static void file_state() {
     CHECK(!std::strcmp(variable("RSX_VSYNC"), "0") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "120"));
-    enter();
-    put(ROW + SELECTED, 4);
-    event(4);
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), "1.5") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 120|RESOLUTION 1080|SHADOWS NORMAL|ANTI-ALIASING NONE|DISPLAY MODE WINDOWED|ASPECT RATIO 21:9|HUD EDGES");
-    CHECK(!std::strcmp(variable("MS_HUD_PLACE"), "edges") && hud_place::edges());
-    CHECK(syncs.empty() && limits.empty() && scales.empty());
+    CHECK(!std::strcmp(variable("MS_HUD_PLACE"), "edges") && hud_place::edges() && !std::strcmp(variable("RSX_ASPECT"), "21:9"));
+    CHECK(!std::strcmp(variable("PAD_DEADZONE_LEFT"), "40") && !std::strcmp(variable("PAD_DEADZONE_RIGHT"), "25") && !std::strcmp(variable("AUDIO_OUTPUT"), "id-1"));
+    CHECK(pc_options::word(kPicture, VSYNC) == "VSYNC OFF" && now(kPicture, FPS_LIMIT) == "120" && now(kPicture, RESOLUTION) == "1080");
+    CHECK(now(kPicture, SHAPE) == "21:9" && pc_options::word(kPicture, HUD) == "HUD EDGES" && now(kControls, 0) == "40%" && now(kAudio, 0) == "SPEAKERS (CAF)");
+    CHECK(syncs.empty() && scales.empty() && outputs.empty() && (limits == std::vector<int>{120}));
 }
 
 // The launcher wins over the file, also with a value that the menu does not have.
 // The file keeps what the player chose: a value of the launcher never gets there.
 static void launcher(const char* file) {
-    CHECK(!std::strcmp(variable("RSX_VSYNC"), "0") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "100"));
-    enter();
-    put(ROW + SELECTED, 4);
-    event(4);
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL|ANTI-ALIASING NONE" + kWindow);
-    event(0); event(4);
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT OFF|RESOLUTION 1.25|SHADOWS NORMAL|ANTI-ALIASING NONE" + kWindow && (limits == std::vector<int>{0}));
-    CHECK(content(file) == file_of("vsync=1\nfps_limit=0\n"));
+    CHECK(!std::strcmp(variable("RSX_VSYNC"), "0") && !std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), "100") && !std::strcmp(variable("AUDIO_OUTPUT"), "other"));
+    CHECK(pc_options::word(kPicture, VSYNC) == "VSYNC OFF" && pc_options::word(kPicture, HUD) == "HUD nowhere" && (limits == std::vector<int>{100}));
+    CHECK(pc_options::current(kPicture, RESOLUTION) == 0);
+    pc_options::choose(kPicture, FPS_LIMIT, 0);
+    CHECK(limits.back() == 0 && content(file) == file_of({{"output", "id-1"}}));
+    pc_options::choose(kPicture, VSYNC, 1);
+    CHECK((syncs == std::vector<int>{1}) && content(file) == file_of({{"output", "id-1"}}));
 }
 static void launcher_limit(const char* file) {
-    enter();
-    put(ROW + SELECTED, 4);
-    event(4); event(4);
-    CHECK(words(ROW) == "VSYNC ON|FPS LIMIT 100|RESOLUTION 1.25|SHADOWS NORMAL|ANTI-ALIASING NONE" + kWindow && (syncs == std::vector<int>{1}) && limits.empty());
-    CHECK(content(file) == file_of("vsync=1\nfps_limit=60\n"));
+    pc_options::choose(kPicture, VSYNC, 0);
+    CHECK((limits == std::vector<int>{100}) && content(file) == file_of({{"vsync", "0"}, {"fps_limit", "60"}, {"output", "id-1"}}));
 }
 
 // A folder that does not exist: the choice holds for the run.
 static void read_only() {
-    enter();
-    put(ROW + SELECTED, 4);
-    event(4); event(4);
-    CHECK(words(ROW) == row_of("VSYNC OFF|FPS LIMIT OFF") && (syncs == std::vector<int>{0}));
+    pc_options::choose(kPicture, VSYNC, 0);
+    CHECK((syncs == std::vector<int>{0}) && pc_options::word(kPicture, VSYNC) == "VSYNC OFF");
 }
 
 // A Steam Deck: the first start has the presets of its screen, and the switches behind them. "deck-choices": the file
@@ -488,11 +757,8 @@ static void deck(bool choices) {
     CHECK(!std::strcmp(variable("GCM_FLIP_LIMIT_FPS"), choices ? "60" : "30") && !std::strcmp(variable("RSX_ASPECT"), "16:10"));
     CHECK(!std::strcmp(variable("RSX_RES_SCALE"), choices ? "1" : "10/9") && !std::strcmp(variable("RSX_DISPLAY_MODE"), "borderless"));
     CHECK(!std::strcmp(variable("RSX_VSYNC"), "1") && !std::strcmp(variable("RSX_SHADOW_SCALE"), "1"));
-    enter();
-    put(ROW + SELECTED, 4);
-    event(4);
-    CHECK(words(ROW) == std::string("VSYNC ON|FPS LIMIT ") + (choices ? "60|RESOLUTION 720" : "30|RESOLUTION 800") +
-          "|SHADOWS NORMAL|ANTI-ALIASING NONE|DISPLAY MODE BORDERLESS|ASPECT RATIO 16:10|HUD MIDDLE");
+    CHECK(now(kPicture, FPS_LIMIT) == (choices ? "60" : "30") && now(kPicture, RESOLUTION) == (choices ? "720" : "800"));
+    CHECK(now(kPicture, MODE) == "BORDERLESS" && now(kPicture, SHAPE) == "16:10" && now(kPicture, SMOOTH) == "NONE" && (limits == std::vector<int>{60}));
 }
 
 int main(int argc, char** argv) {
@@ -500,8 +766,14 @@ int main(int argc, char** argv) {
     const std::string mode = argv[1];
     wreck = mode.rfind("wreckreation", 0) == 0;
     set_up();
+    put_string(FIRST + NAME, "the page of the first state");
+    put_string(SOUND + NAME, "sound");
+    put_string(PAD + NAME, "pad");
     if (mode == "off") off();
-    else if (mode == "menu") menu(argv[2]);
+    else if (mode == "menu") menu();
+    else if (mode == "options") options(argv[2]);
+    else if (mode == "limit") limit();
+    else if (mode == "pages") pages(argv[2]);
     else if (mode == "file") file_state();
     else if (mode == "launcher") launcher(argv[2]);
     else if (mode == "launcher-limit") launcher_limit(argv[2]);

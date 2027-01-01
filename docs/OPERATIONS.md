@@ -462,17 +462,30 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
 
-### PC OPTIONS in the main menu
+### SETTINGS in the main menu
 
-`--pc-options 1` (`MS_PC_OPTIONS=<file>`, off by default) adds the word PC
-OPTIONS to the main menu, behind SETUP. The accept button on it fills the row
-with the options; the accept button on an option takes its next value, and the
-back button brings the menu back. A change acts on the running game at once.
+`--pc-options 1` (`MS_PC_OPTIONS=<file>`, off by default) turns SETUP in the main
+menu into SETTINGS, with the options of the PC version next to those of the game:
 
-Behind it stands QUIT TO DESKTOP. It asks first: the row shows the question, NO and
+- PICTURE: the table below. An option with more than two values opens them in a
+  row of their own above the options, starting on the value that is set.
+- AUDIO: EFFECTS, MUSIC and PLAYLIST of the game, and OUTPUT: the sound device,
+  `AUDIO_OUTPUT=<id of Windows>` at the start. The first choice is the default
+  device of Windows, and the sound follows that one. When the chosen device is
+  unplugged, the default one plays until it is back.
+- CONTROLS: LEFT STICK DEADZONE and RIGHT STICK DEADZONE (`PAD_DEADZONE_LEFT`,
+  `PAD_DEADZONE_RIGHT`): the percentage of the way of a stick that counts as its
+  middle, 0 to 100 in steps of 5. Behind them stand the pages of the game:
+  MAPPING, INVERT CAMERA CONTROL and MOTION SENSOR.
+
+The accept button takes the next value or opens the row, and the back button
+closes one row. A change acts on the running game at once. SETTINGS stands in
+front of EXTRAS.
+
+The last word is QUIT GAME. It asks first: the row shows the question, NO and
 YES, and starts on NO. YES closes the window, as a click on its cross does.
 
-| Option | Values | Switch at the start |
+| Option of PICTURE | Values | Switch at the start |
 |---|---|---|
 | VSYNC | ON, OFF | `RSX_VSYNC` |
 | FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
@@ -482,6 +495,9 @@ YES, and starts on NO. YES closes the window, as a click on its cross does.
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
 | ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
 | HUD | MIDDLE, EDGES | `MS_HUD_PLACE` = middle, edges |
+
+The FPS LIMIT is the one of the races. The menus move by frames, so at 30 they would be
+half as fast as at 60: outside of a race a limit below 60 counts as 60.
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
@@ -495,11 +511,14 @@ switches without a word in the menu: `GCM_FLIP_LIMIT_RESERVE=1`, `RSX_VC_CACHE_M
 `RSX_VC_CACHE_GPU_UPLOAD=0` and `MS_HAVOK_WAIT=1`. The file and the launcher win over them too.
 
 `src/motorstorm/pc_options_menu.cpp` binds the entry, the exit and the update of
-`MainMenuState` and `MenuState::HandleEvent`, and calls the row of the game,
-`evo::HorizontalSlideMenu`, for everything on the screen. The state machine of
-the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
-one is one line of the table. Both belong to the menu boot group, so
-`--no-menu-boot` builds do not have the menu. Check: `scripts/check_pc_options.py`.
+`MainMenuState` and `MenuState::HandleEvent`, and puts the words of the main menu
+in order. `src/motorstorm/options_pages.cpp` fills the three pages (`setupMenu` of
+`ToolboxMenuState`, `AudioMenuState` and `ControllerOptionsMenuState`) and makes the
+rows above them. Both call the row of the game, `evo::HorizontalSlideMenu`, for
+everything on the screen. `src/pc_options.cpp` holds the options: a new one is one
+line of the table. All of it belongs to the menu boot group, so `--no-menu-boot`
+builds do not have the menu. Checks: `scripts/check_pc_options.py`,
+`scripts/check_pad_deadzone.py` and `scripts/check_audio_output_follow.py`.
 
 ### WRECKREATION: a race of the own choice
 
@@ -521,10 +540,14 @@ the save:
 START RACE begins that race. TIME TRIAL begins a race against the clock on the same track,
 at the same time of day and with the same vehicle: a mode that the game has complete, with
 split times, best times and ghosts. The disc does not have some of its pictures, so
-`wreckreation_pictures.cpp` draws simple ones: the bar behind the chosen word of the pause menu
-and behind the chosen ghost, the boxes, the tick and the two buttons.
-The pause menu of that mode also stays while the game asks whether to quit; here it goes away, as in
-the festival.
+`wreckreation_pictures.cpp` draws simple ones: the bar behind the chosen ghost, the boxes, the
+tick and the two buttons. The brushes behind the words of its pause menu are those of the
+regular one (`trial_brushes.h`), and its sounds too.
+That pause menu also stays while the game asks whether to quit; here it goes away, as in
+the festival. The times and the menu leave the picture while the right stick moves the camera in
+the pause (`pause_camera.h`), as the HUD of a regular race does.
+A ghost is only there to be seen: no sound, no shadow, no dark patch, no dust, dirt or flames, and
+one that is switched off is not drawn at all. The boost is ready from the start, as in Time Attack.
 
 Left and right choose a word, up and down change its value, and the accept button
 takes the next value or opens the list. A panel shows all choices. The choices are
@@ -572,8 +595,8 @@ drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
 
 `RSX_DISPLAY_MODE=windowed|borderless|exclusive` and `RSX_ASPECT=<w>:<h>` (from
 5:4 to 4:1) choose how the game covers the monitor and which shape its picture
-has. Both are unset by default, and the window then works as before. PC OPTIONS
-has both, and a change there acts at once.
+has. Both are unset by default, and the window then works as before. SETTINGS,
+PICTURE has both, and a change there acts at once.
 
 - `borderless` is a window without a border over the whole monitor. Other
   windows open over it without a change of the screen.
@@ -598,7 +621,7 @@ menus stay 16:9 between black bars, the race fills the picture, and below 1.4
 the HUD has a layout of its own, chosen when the race loads. RESOLUTION counts
 the lines of the picture, so 1440 at 21:9 is 3440 x 1440 on such a screen.
 
-`MS_HUD_PLACE=edges` (HUD in PC OPTIONS) puts the HUD of the race at the edges of
+`MS_HUD_PLACE=edges` (HUD in PICTURE) puts the HUD of the race at the edges of
 a wider picture: the boost display at the left one, the time, the lap and the
 position at the right one, each as far from it as on a 16:9 screen. The
 countdown, the messages, the pause menu and the results stay in the middle. The
@@ -622,7 +645,7 @@ The game draws its scene with two samples for each pixel, side by side, and join
 them itself (MSAA). `RSX_POST_AA` chooses between that and a filter over the finished
 picture (FXAA):
 
-| `RSX_POST_AA` | PC OPTIONS | Samples of the scene | Filter |
+| `RSX_POST_AA` | ANTI-ALIASING | Samples of the scene | Filter |
 |---|---|---|---|
 | `none` | NONE | one | no |
 | `0`, or not set | MSAA | two, as the game has it | no |

@@ -2,6 +2,7 @@
 // state and the two kinds of rows have the memory layout of the game, and each stand-in does what the function of the game does.
 #include "ppu_recomp.h"
 #include "motorstorm/menu_travel.h"
+#include "motorstorm/options_pages.h"
 
 #include <chrono>
 #include <cstdint>
@@ -95,6 +96,15 @@ void game_original_setup_event(ppu_context* c) {
         if ((event != RIGHT && event != LEFT) || get(state + 0x84) != 0xFFFFFFFF) CHECK(chosen >= 0 && chosen < count);   // the word that acts
     }
     clobber(c); c->gpr[3] = NOTHING;
+}
+// The pages of the options (options_pages.cpp) come first. They keep an event, or move their own row with the step of this file.
+enum { NOT_THEIRS, KEPT, MOVED } pages = NOT_THEIRS;
+int asked;
+bool options_pages_event(ppu_context* c, void (*original)(ppu_context*)) {
+    ++asked;
+    if (pages == MOVED) original(c);
+    if (pages == KEPT) c->gpr[3] = NOTHING;
+    return pages != NOT_THEIRS;
 }
 void game_original_gui_event(ppu_context* c) {
     CHECK(c->gpr[3] == HANDLER);
@@ -194,6 +204,10 @@ void rows() {
     CHECK(setup("abc", 2, RIGHT, 0x10066828, 5) == 2 && !plays && setup("abc", 2, RIGHT, 0x10066828, 0xFFFFFFFF, true) == 2 && !plays);
     CHECK(setup("a", 0, RIGHT) == 0 && !plays && setup("a", 0, LEFT) == 0 && !plays && setup("..c", 2, RIGHT) == 2);
     put(STATE + 0x78, 0); put(STATE + 0x84, 0xFFFFFFFF); ppu_context c = context(STATE, RIGHT); motorstorm_setup_event(&c); after(c);   // no row yet
+    asked = 0;
+    pages = KEPT; CHECK(setup("abc", 1, RIGHT) == 1 && !plays && !others && asked == 1);
+    pages = MOVED; CHECK(setup("abc", 2, RIGHT) == 0 && plays == 1 && setup("abc", 0, RIGHT) == 1 && plays == 1 && asked == 3);
+    pages = NOT_THEIRS;
     // A direction that stays pressed stops at the end.
     CHECK(frame(1000, 6, 0x2000) == RIGHT && right("abc", 2) == 0 && frame(400, 0, 0x2000) == RIGHT);
     steps = 0;
