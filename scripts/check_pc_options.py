@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -42,6 +43,7 @@ STATES = {
     "launcher-limit": ("vsync=1\nfps_limit=60\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25"}),
     "read-only": (None, {}),
     "question": (None, {}),
+    "blocked": ("vsync=1\nfps_limit=60\n# the player\n", {}),
 }
 MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "if (given && *given) chosen[i] = find(kOptions[i], given);", "if (0) ;", "launcher"),
@@ -54,16 +56,22 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "saved[option] = chosen[option] =", "chosen[option] =", "menu"),
     (OPTIONS, '"\\r\\n"', '"\\n"', "file"),
     (OPTIONS, "    write_file();\n", "", "menu"),
-    (OPTIONS, "    o.apply(o.values[chosen[option]]);\n", "", "menu"),
-    (OPTIONS, "o.apply(o.values[chosen[option]]);", "o.apply(o.names[chosen[option]]);", "menu"),
-    (OPTIONS, "{ rsx_d3d12_set_shadow_scale(value); }", "{ rsx_d3d12_set_res_scale(value); }", "menu"),
+    (OPTIONS, "if (good && replace(fresh.c_str(), file.c_str())) return;", "if (good) return;", "menu"),
+    (OPTIONS, "if (good && replace(fresh.c_str(), file.c_str())) return;", "if (replace(fresh.c_str(), file.c_str()) || good) return;", "blocked"),
+    (OPTIONS, "    std::remove(fresh.c_str());\n", "", "blocked"),
+    (OPTIONS, "if (!o.apply(o.values[index])) continue;", "", "menu"),
+    (OPTIONS, "o.apply(o.values[index])", "o.apply(o.names[index])", "menu"),
+    (OPTIONS, "if (!o.apply(o.values[index])) continue;", "o.apply(o.values[index]);", "launcher"),
+    (OPTIONS, "if (!o.apply(o.values[index])) continue;", "if (!o.apply(o.values[index])) return;", "launcher"),
+    (OPTIONS, "        if (index == chosen[option]) return;\n", "", "launcher"),
+    (OPTIONS, "return rsx_d3d12_set_shadow_scale(value)", "return rsx_d3d12_set_res_scale(value)", "menu"),
     (OPTIONS, "% o.count", "% 3", "menu"),
     (OPTIONS, ": given ? given : \"\"", ": \"\"", "launcher"),
     (OPTIONS, "    if (!enabled()) return;\n", "", "off"),
     (OPTIONS, "    rsx_d3d12_allow_vsync_change();\n", "", "menu"),
     (OPTIONS, "    rsx_d3d12_allow_window_change();\n", "", "menu"),
-    (OPTIONS, "{ rsx_d3d12_set_display_mode(value); }", "{ rsx_d3d12_set_aspect(value); }", "menu"),
-    (OPTIONS, "{ hud_place::choose(value); }", "{ (void)value; }", "menu"),
+    (OPTIONS, "return rsx_d3d12_set_display_mode(value)", "return rsx_d3d12_set_aspect(value)", "menu"),
+    (OPTIONS, "hud_place::choose(value); return true;", "(void)value; return true;", "menu"),
     (MENU, "    if (!pc_options::enabled()) return;\n", "", "off"),
     (MENU, "    page.options = items(menu);\n", "    page.options = 3;\n", "menu"),
     (MENU, "    page.quit = page.options + 1;\n", "    page.quit = page.options;\n", "question"),
@@ -84,6 +92,12 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (MENU, "event == kBack || (event == kAccept && page.open == kQuestion)", "event == kBack", "question"),
     (MENU, "event == kBack || (event == kAccept && page.open == kQuestion)", "event == kAccept && page.open == kQuestion", "question"),
     (OPTIONS, "    rsx_d3d12_close_window();\n", "", "question"),
+    (MENU, "    page.released = false;\n", "", "question"),
+    (MENU, "!(load(client + kDown) & kChoosing)", "!(load(client + kDown) & 0xF000)", "question"),
+    (MENU, "!(load(client + kDown) & kChoosing)", "!(load(client + kDown) & 0x0040)", "question"),
+    (MENU, "!(load(client + kDown) & kChoosing)", "!load(client + kDown)", "question"),
+    (MENU, "if (!client || !(load", "if (client && !(load", "question"),
+    (MENU, "page.open == kQuestion && !page.released && event != kBack", "page.open == kQuestion && !page.released", "question"),
     (MENU, "        play(context, kSoundBack);\n", "", "menu"),
     (MENU, "if (page.open && page.state ==", "if (0 && page.state ==", "menu"),
     (MENU, "    page.state = 0;\n    page.open = kGame;\n", "", "menu"),
@@ -155,7 +169,7 @@ def passes(target, state):
     done = subprocess.run([str(target), state, str(file)], env={**environment, **switches}, capture_output=True, text=True,
                           timeout=60)
     good = done.returncode == 0 and "pc options: passed" in done.stdout
-    if good and state == "read-only":
+    if good and state in ("read-only", "blocked"):
         good = "cannot write" in done.stderr
     if good and state == "file":
         good = "fps_limit=77 is not a choice" in done.stderr
@@ -179,8 +193,66 @@ def check_lines():
     print(f"{len(binding.PC_OPTIONS)} functions connected")
 
 
+def check_launcher():
+    """--pc-options 1 needs a program with the menu, and a switch of the command line wins, also --fps-limit 0."""
+    import check_runtime_profile as profiles
+    import run as launcher
+    entries = [{"symbol": contract.symbol, "reference_body_sha256": contract.body_sha256} for contract in binding.PC_OPTIONS]
+
+    def launch(bindings, *options, inherited=None):
+        made = profiles.ExecutionProfileTests("test_flip_default")
+        made.setUp()
+        try:
+            if bindings is not None:
+                made.record.update(native_world_binding={"bindings": bindings})
+                made.save_record()
+            with unittest.mock.patch.dict(os.environ, inherited or {}):
+                return made.launch(*options)[1]
+        finally:
+            made.doCleanups()
+
+    on = ("--pc-options", "1")
+    for options, inherited, limit, sync in (
+            (on, {}, None, None), (on, {"GCM_FLIP_LIMIT_FPS": "60", "RSX_VSYNC": "0"}, None, None), ((*on, "--fps-limit", "0"), {}, "0", None),
+            ((*on, "--fps-limit", "90", "--vsync", "0"), {}, "90", "0"), ((), {"MS_PC_OPTIONS": "x"}, None, "1"), (("--fps-limit", "0"), {}, None, "1")):
+        environment = launch(entries, *options, inherited=inherited)
+        got = environment.get("GCM_FLIP_LIMIT_FPS"), environment.get("RSX_VSYNC"), "MS_PC_OPTIONS" in environment
+        if got != (limit, sync, options[:2] == on):
+            raise SystemExit(f"the launcher gives {got} with {options}")
+    lacking = [None, [], *(entries[:number] + entries[number + 1:] for number in range(len(entries))),
+               [{**entry, "reference_body_sha256": "0"} for entry in entries]]
+    for bindings in lacking:
+        try:
+            launch(bindings, *on)
+        except SystemExit as stop:
+            if "--pc-options 1 requires" not in str(stop) or "no process launched" not in str(stop):
+                raise SystemExit(f"the launcher gives another reason: {stop}")
+        else:
+            raise SystemExit(f"the launcher starts a program without the menu: {bindings}")
+    launcher.require_bindings("--anything 1", (), {})
+    try:
+        launch(entries, *on, "--headless")
+    except SystemExit as stop:
+        if "--headless cannot be combined with --pc-options 1" not in str(stop):
+            raise
+    else:
+        raise SystemExit("the launcher starts PC OPTIONS without a window")
+    for place in ("", "middle", "edges"):
+        launch(entries, *on, inherited={"MS_HUD_PLACE": place})
+    for place in ("left", "EDGES", "edges "):
+        try:
+            launch(entries, inherited={"MS_HUD_PLACE": place})
+        except SystemExit as stop:
+            if "MS_HUD_PLACE must be middle or edges" not in str(stop):
+                raise
+        else:
+            raise SystemExit(f"the launcher takes MS_HUD_PLACE={place}")
+    print(f"launcher: {len(lacking)} programs without the menu refused")
+
+
 def main():
     check_lines()
+    check_launcher()
     texts = {path: path.read_text(encoding="utf-8") for path in (MENU, OPTIONS, HEADER)}
     with tempfile.TemporaryDirectory(prefix="pc-options-") as folder:
         folder = Path(folder)

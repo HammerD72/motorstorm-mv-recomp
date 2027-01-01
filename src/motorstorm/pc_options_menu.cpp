@@ -5,7 +5,8 @@
 // file adds two words. The accept button on the first one fills the row with
 // the options instead, and the accept button on an option takes its next value.
 // The second one fills the row with a question, NO and YES. The row starts on NO,
-// and left stops there. YES closes the window. The back button brings the words
+// and left stops there. YES closes the window. A button that was down when the
+// question opened does nothing in it. The back button brings the words
 // of the game back. The state of the game stays
 // MainMenuState all the time: MenuState::HandleEvent gives its answer to the
 // state machine, and "nothing" (0x30) starts no transition.
@@ -36,6 +37,8 @@ void func_005978B0(ppu_context*);   // HorizontalSlideMenu::setMenuItemText(int,
 namespace {
 
 constexpr std::uint32_t kGuiAudio = 0x10138D10;                      // g_pGUIAudio
+constexpr std::uint32_t kClient = 0x10138E00, kDown = 0x188;         // g_pClientHandler; its buttons that are down
+constexpr std::uint32_t kChoosing = 0xF040;                          // of them: the four directions and the accept button
 constexpr std::uint32_t kMenu = 0x44, kChoice = 0x70;                // MenuState: the row; calls until a choice acts, -1: none
 constexpr std::uint32_t kItems = 0x50, kItemsEnd = 0x54, kSelection = 0x60;   // the row: vector of items, the selected one
 constexpr std::uint32_t kItemBytes = 0x4C, kItemHelp = 0x1C, kItemFlags = 0x40, kItemFlagBytes = 3;   // an item: two std::string first
@@ -56,6 +59,7 @@ struct {
     int options, quit;          // our words in its row
     std::vector<Word> words;    // its row while a page of ours is open
     Page open;
+    bool released;              // the pad was let go since the page opened
 } page;
 
 std::uint32_t load(std::uint32_t address) {
@@ -125,6 +129,7 @@ void open(const ppu_context* context, std::uint32_t menu, Page which) {
     }
     show(context, menu, which == kOptions ? 0 : kNo);
     page.open = which;
+    page.released = false;
 }
 void close(const ppu_context* context, std::uint32_t menu) {
     call(context, func_00593D98, menu);
@@ -161,7 +166,11 @@ void motorstorm_main_menu_exit(ppu_context* context) {
 
 // The update of the main menu switches its second word (ONLINE) on and off in each frame.
 void motorstorm_main_menu_update(ppu_context* context) {
-    if (page.open && page.state == static_cast<std::uint32_t>(context->gpr[3])) func_005354CC(context);
+    if (page.open && page.state == static_cast<std::uint32_t>(context->gpr[3])) {
+        const std::uint32_t client = load(kClient);
+        if (!client || !(load(client + kDown) & kChoosing)) page.released = true;
+        func_005354CC(context);
+    }
     else game_original_main_menu_update(context);
 }
 
@@ -182,6 +191,8 @@ void motorstorm_menu_handle_event(ppu_context* context) {
         }
         play(context, kSoundAccept);
         open(context, menu, selected == page.options ? kOptions : kQuestion);
+    } else if (page.open == kQuestion && !page.released && event != kBack) {
+        // The press that opened the question, or a direction held since before it, chooses nothing here.
     } else if (event == kRight || (event == kLeft && !(page.open == kQuestion && selected == kNo))) {
         game_original_menu_handle_event(context);   // the question is only read: the game draws a word that is switched off too dark
         return;
