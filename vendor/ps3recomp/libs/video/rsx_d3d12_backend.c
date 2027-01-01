@@ -313,10 +313,11 @@ static void wait_for_gpu_required(void);
  * after the per-draw windows (rsx_d3d12_native_depth.inc). */
 #define DEPTH_ALIAS_CAPACITY 16
 #define DEPTH_ALIAS_DESCRIPTORS (DEPTH_ALIAS_CAPACITY * 3)
-/* Smoothed pictures: the view of the target and the UAV of its copy each,
- * after those (rsx_post_aa.inc). */
+/* Smoothed pictures: the views of the target, of its copy and of the steps
+ * between them, after those (rsx_post_aa.inc). */
 #define POST_AA_CAPACITY 4
-#define POST_AA_DESCRIPTORS (POST_AA_CAPACITY * 2)
+#define POST_AA_VIEWS 8
+#define POST_AA_DESCRIPTORS (POST_AA_CAPACITY * POST_AA_VIEWS)
 
 /* Per-frame VP texture slot: a guest texture uploaded for this frame's VP
  * draws (re-uploaded every frame -- gcm/cube's plasma animates in guest

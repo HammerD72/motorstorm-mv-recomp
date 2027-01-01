@@ -496,7 +496,7 @@ opened does nothing until the pad was let go. The launcher refuses `--headless` 
 | RESOLUTION | 720, 800, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 10/9, 1.5, 2, 3 |
 | SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
 | TEXTURE FILTER | NORMAL, 4X, 8X, 16X | `RSX_ANISO` = 1, 4, 8, 16 |
-| ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, FXAA | `RSX_POST_AA` = none, 0, fxaa, fxaa-only |
+| ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, MSAA + SMAA, FXAA, SMAA | `RSX_POST_AA` = none, 0, fxaa, smaa, fxaa-only, smaa-only |
 | DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
 | ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
 | HUD | MIDDLE, EDGES | `MS_HUD_PLACE` = middle, edges |
@@ -682,7 +682,7 @@ of the picture". Checks: `scripts/check_picture_shape.py` and
 
 The game draws its scene with two samples for each pixel, side by side, and joins
 them itself (MSAA). `RSX_POST_AA` chooses between that and a filter over the finished
-picture (FXAA):
+picture (FXAA or SMAA):
 
 | `RSX_POST_AA` | ANTI-ALIASING | Samples of the scene | Filter |
 |---|---|---|---|
@@ -690,11 +690,15 @@ picture (FXAA):
 | `0`, or not set | MSAA | two, as the game has it | no |
 | `fxaa` | MSAA + FXAA | two | yes |
 | `fxaa-only` | FXAA | one | yes |
+| `smaa` | MSAA + SMAA | two | yes, SMAA |
+| `smaa-only` | SMAA | one | yes, SMAA |
 
 With one sample the targets of the scene have half the width, so the graphics chip has
 about half of the pixels to draw. The page starts with NONE; without the page the switch
 that is not set keeps the picture of the game. The game draws its HUD after the filter, so
-text and dials stay sharp. The filter costs one short compute pass per frame. Both work at
+text and dials stay sharp. FXAA costs one short compute pass per frame. SMAA takes three: it
+finds the shape of each edge, so it smooths better and leaves more of the picture as it is.
+MSAA and the filters work at
 each `RSX_RES_SCALE`, and a change in the menu acts at once. Details: [VENDOR.md](VENDOR.md),
 "Smooth edges in the finished picture". Checks: `scripts/check_rsx_post_aa.py` and
 `scripts/check_rsx_res_scale.py`.
