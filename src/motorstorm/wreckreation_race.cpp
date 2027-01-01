@@ -36,6 +36,8 @@ void game_original_vehicle_liveries(ppu_context*);     // Organiser::GetLiveries
 void game_original_flocking_response(ppu_context*);    // DRIVER::GetFlockingResponse(float&, float&, float&, float&)
 void game_original_create_player(ppu_context*);        // GameManager::CreatePlayer(bool, const char* name, const char*, const char* vehicle, const char*)
 void game_original_trial_execute(ppu_context*);        // TimeAttack::execute()
+void game_original_world_update(ppu_context*);         // MotorStormRender::worldUpdate()
+void game_original_continual_effects(ppu_context*);    // VehicleComponent::UpdateContinualEffects(), see motorstorm_ghost_turn
 void game_original_render_world(ppu_context*);         // MotorStormRender::viewRenderWorld()
 void game_original_shadow_list(ppu_context*);          // ShadowScene::RenderListBuild(RenderList*, View, int)
 void game_original_engine_sound(ppu_context*);         // VehicleAudioSystem::UpdateVehicle(UpdateParams&)
@@ -207,7 +209,7 @@ bool first_of(std::vector<std::uint32_t>& numbers, std::uint32_t number) {
     numbers.push_back(number);
     return true;
 }
-// Before each picture. Each vehicle also shows or takes away the seconds to the boost, and TimeAttack::init lets only the
+// Before each update of the world, which has the sounds and the effects, and the picture after it. Each vehicle also shows or takes away the seconds to the boost, and TimeAttack::init lets only the
 // player boost at once: so the ghosts may do that too.
 void know_ghosts(const ppu_context* context) {
     const std::uint32_t system = load(kVehicles), vehicles = system ? call(context, func_006266C8, {system}) : 0;
@@ -563,8 +565,19 @@ void motorstorm_dark_patches(ppu_context* context) {
     game_original_dark_patches(context);
 }
 
-void motorstorm_render_world(ppu_context* context) {
+// MotorStormRender::Render() updates the world and then draws it.
+void motorstorm_world_update(ppu_context* context) {
     if (wreckreation::enabled()) know_ghosts(context);
+    game_original_world_update(context);
+}
+// In a build with the frame time, motorstorm_continual_effects in console_rates.cpp does this beside its own work. This one
+// takes its place in a build without it.
+void motorstorm_ghost_turn(ppu_context* context) {
+    const ghost_effects::Quiet quiet_turn(ghost_effects::begin_turn(load(static_cast<std::uint32_t>(context->gpr[3]) + kEntity)));
+    game_original_continual_effects(context);
+    guest::complete_calls(context);
+}
+void motorstorm_render_world(ppu_context* context) {
     if (!wreckreation::enabled() || !trial) {
         game_original_render_world(context);
         return;

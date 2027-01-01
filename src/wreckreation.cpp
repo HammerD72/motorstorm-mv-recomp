@@ -1,5 +1,7 @@
 #include "wreckreation.h"
 
+#include "choice_file.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -121,18 +123,16 @@ bool read(const char* key, const char* value) {
 void read_file() {
     std::FILE* in = std::fopen(file.c_str(), "rb");
     if (!in) return;   // the first start
-    char line[160];
-    while (std::fgets(line, sizeof line, in)) {
-        line[std::strcspn(line, "\r\n")] = 0;
-        char* const value = std::strchr(line, '=');
-        if (!value) continue;
-        *value = 0;
-        if (!read(line, value + 1)) std::fprintf(stderr, "[wreck] %s: %s=%s is not a choice\n", file.c_str(), line, value + 1);
+    std::string line;
+    while (choice_file::next_line(in, line)) {
+        const std::size_t sign = line.find('=');
+        if (sign == std::string::npos) continue;
+        if (!read(line.substr(0, sign).c_str(), line.c_str() + sign + 1))
+            std::fprintf(stderr, "[wreck] %s: %s is not a choice\n", file.c_str(), line.c_str());
     }
     std::fclose(in);
     if (wish.least > wish.most) wish.least = wish.most;
 }
-// A new file takes the place of the old one, so a crash never leaves half of it.
 void write_file() {
     std::string text = std::string("track=") + kTracks[wish.track].name + "\ntime=";
     for (const auto& t : kTimeWords) if (t.text == wish.time) text += t.word;
@@ -145,11 +145,9 @@ void write_file() {
     std::FILE* out = std::fopen(fresh.c_str(), "wb");
     bool good = out && std::fwrite(text.data(), 1, text.size(), out) == text.size();
     if (out) good = std::fclose(out) == 0 && good;
-#ifdef _WIN32
-    if (good) std::remove(file.c_str());   // rename does not replace a file on Windows
-#endif
-    if (!good || std::rename(fresh.c_str(), file.c_str()))
-        std::fprintf(stderr, "[wreck] cannot write %s; the choices hold for this run\n", file.c_str());
+    if (good && choice_file::replace(fresh.c_str(), file.c_str())) return;
+    std::remove(fresh.c_str());
+    std::fprintf(stderr, "[wreck] cannot write %s; the choices hold for this run\n", file.c_str());
 }
 
 // One step in a list of `count` values.
@@ -158,6 +156,12 @@ bool step_in(int& index, int count, int step, bool around) {
     if (!around && (to < 0 || to >= count)) return false;
     index = (to + count) % count;
     return true;
+}
+// The rest of a vehicle behind its class: two digits for the body, two for the paint.
+bool numbered(const char* text) {
+    for (const char* form = "00_LV00"; *form; ++form, ++text)
+        if (*form == '0' ? *text < '0' || *text > '9' : *text != *form) return false;
+    return !*text;
 }
 std::string body(const std::string& vehicle) { return vehicle.substr(0, vehicle.find('_')); }
 
@@ -247,7 +251,7 @@ bool vehicle_fits() {
 int class_of(const std::string& vehicle) {
     for (int i = 0; i < kClasses; ++i) {
         const std::size_t length = std::strlen(kClassNames[i]);
-        if (!vehicle.compare(0, length, kClassNames[i]) && vehicle.size() > length && vehicle[length] >= '0' && vehicle[length] <= '9') return i;
+        if (!vehicle.compare(0, length, kClassNames[i]) && numbered(vehicle.c_str() + length)) return i;
     }
     return -1;
 }
@@ -261,7 +265,7 @@ std::vector<std::string> draw(const std::vector<std::string>& pool) {
     }
     for (std::size_t i = all.size(); i > 1; --i) std::swap(all[i - 1], all[below(i)]);
     const std::size_t count = static_cast<std::size_t>(wish.least + below(wish.most - wish.least + 1));
-    std::vector<std::string> rivals, bodies;
+    std::vector<std::string> rivals, bodies{body(wish.vehicle)};   // the game loads the one of the player too
     for (const std::string& vehicle : all) {
         if (rivals.size() == count) break;
         const bool there = std::find(bodies.begin(), bodies.end(), body(vehicle)) != bodies.end();

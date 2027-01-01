@@ -8,6 +8,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace wreckreation;
 
@@ -110,6 +114,8 @@ int classes(const char* path) {
     // The vehicle of the player has to fit too.
     CHECK(class_of("bike03_LV08") == 0 && class_of("mudplugger01_LV01") == 5 && class_of("bigrig05_LV02") == 6);
     CHECK(class_of("none") == -1 && class_of("player") == -1 && class_of("") == -1 && class_of("bike") == -1 && class_of("bikes01") == -1);
+    for (const char* name : {"bike0bad", "bike03", "bike03_LV", "bike03_LV0", "bike03_LV08x", "bike3_LV08", "bike03_lv08", "bike003_LV08", "xbike03_LV08"})
+        CHECK(class_of(name) == -1);
     choose_vehicle("atv02_LV03");
     CHECK(choice().vehicle == "atv02_LV03" && !vehicle_fits() && toggle(1) && vehicle_fits());
     choose_vehicle("none");
@@ -133,7 +139,7 @@ std::vector<std::string> pool(int bodies, int liveries) {
 }
 int check_draw(const std::vector<std::string>& rivals, int least, int most, unsigned mask) {
     CHECK(static_cast<int>(rivals.size()) >= least && static_cast<int>(rivals.size()) <= most);
-    std::set<std::string> ids, bodies;
+    std::set<std::string> ids, bodies{choice().vehicle.substr(0, choice().vehicle.find('_'))};   // of the whole grid, with the player
     for (const std::string& r : rivals) {
         CHECK(class_of(r) >= 0 && mask >> class_of(r) & 1 && r != choice().vehicle);
         ids.insert(r);
@@ -154,7 +160,7 @@ int rivals(const char*) {
         if (check_draw(r, 1, 14, 0x7F)) return 1;
         ++counts[r.size()];
         std::string order;
-        std::set<std::string> bodies;
+        std::set<std::string> bodies{"bike01"};
         for (const std::string& id : r) { seen.insert(id); order += id; bodies.insert(id.substr(0, id.find('_'))); }
         orders.insert(order);
         most_bodies = static_cast<int>(bodies.size()) > most_bodies ? static_cast<int>(bodies.size()) : most_bodies;
@@ -186,6 +192,27 @@ int file(const char* path) {
     CHECK(same(choice(), 6, "3Dsky_sidewinder_afternoon", 4, 0x60, 9, 9, false));
     return 0;
 }
+// Something stands in the way of the new file: the old one stays as it is, and the next choice is saved again.
+int blocked(const char* path) {
+    const std::string old = content(path);
+    CHECK(old == "laps=2\n" && choice().laps == 2);
+#ifdef _WIN32
+    std::FILE* const reader = std::fopen(path, "rb");         // Windows replaces no file that is open like this
+    CHECK(reader != nullptr);
+#else
+    const std::string folder = path + std::string(".new");    // no file can be written over a folder
+    CHECK(!mkdir(folder.c_str(), 0700));
+#endif
+    CHECK(change(kLaps, 1, false) && choice().laps == 3 && content(path) == old);
+#ifdef _WIN32
+    std::fclose(reader);
+    CHECK(content((path + std::string(".new")).c_str()).empty());   // nothing is left over
+#else
+    CHECK(rmdir(folder.c_str()) != 0);                        // the failed write cleared the place
+#endif
+    CHECK(change(kLaps, 1, false) && content(path).find("\nlaps=4\n") != std::string::npos);
+    return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -199,6 +226,7 @@ int main(int argc, char** argv) {
     else if (state == "rivals") bad = rivals(argv[2]);
     else if (state == "seed") bad = seed(argv[2]);
     else if (state == "file") bad = file(argv[2]);
+    else if (state == "blocked") bad = blocked(argv[2]);
     else if (state == "read-only") bad = !change(kLaps, 1, false) || choice().laps != 4;
     else if (state != "off") return 2;
     if (!bad) std::puts("wreckreation: passed");
