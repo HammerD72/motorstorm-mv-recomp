@@ -412,6 +412,7 @@ static u16 s_io_address_table[65536];
 static u16 s_ea_address_table[65536];
 /* Raised by each change of the two tables. */
 static _Atomic u32 s_io_map_generation;
+static _Atomic u32 s_display_generation;   /* cellGcmSetDisplayBuffer calls */
 
 #define GCM_OFFSET_TABLE_PAGES   4096u                 /* 4 GiB / 1 MiB       */
 #define GCM_OFFSET_TABLE_IO_ADDR (VM_HLE_INJECT_BASE + 0x3000u)           /* ea >> 20  -> io>>20 */
@@ -2082,16 +2083,19 @@ void cellGcm_set_drain_boundary(CellGcmFifoBoundaryHandler handler, void *opaque
     atomic_store_explicit(&s_gcm_drain_boundary, handler, memory_order_release);
 }
 
-/* RSX_FIFO_RUN: the register file empties when the IO map changed or a flip
- * was requested. The drain asks before each page, so a direct request of
+/* RSX_FIFO_RUN: the register file empties when the IO map or the table of the
+ * display buffers changed, or a flip was requested. A surface packet means
+ * another target once its offset is a display buffer. The drain asks before each page, so a direct request of
  * another thread in the middle of a pass counts at the next page. The file
  * holds no address and no texture, so the exact word does not matter. */
 static void gcm_run_news(void)
 {
-    static u32 map_seen, flip_seen;
+    static u32 map_seen, flip_seen, display_seen;
     const u32 map_now = atomic_load_explicit(&s_io_map_generation, memory_order_acquire);
     const u32 flip_now = s_flip_request_count;
+    const u32 display_now = atomic_load_explicit(&s_display_generation, memory_order_acquire);
     if (map_seen != map_now) { map_seen = map_now; rsx_fifo_run_reset(0); }
+    if (display_seen != display_now) { display_seen = display_now; rsx_fifo_run_reset(0); }
     if (flip_seen != flip_now) { flip_seen = flip_now; rsx_fifo_run_reset(1); }
 }
 
@@ -2248,8 +2252,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
         s_any_dbg    = s_subch7_dbg | s_obj_dbg | (s_subch_gate != NULL) |
                        (s_val_watch != 0) | s_live_draw | s_draw_eng | s_feed_dbg;
         s_fifo_block = rsx_decoder_switch("RSX_FIFO_BLOCK", 1, 1);
-        e = rsx_env_once("RSX_FIFO_RUN");
-        if (e && strcmp(e, "0") && (s_any_dbg || s_tconst_fifo || !s_fifo_block))
+        /* Read before the conditions: a wrong value must not pass unseen. */
+        if (rsx_fifo_run_on() && (s_any_dbg || s_tconst_fifo || !s_fifo_block))
             fprintf(stderr, "[fiforun] off: %s\n", s_fifo_block ? "a debug switch of the drain is set" : "RSX_FIFO_BLOCK=0");
         s_fifo_flags = 1;
     }
@@ -2761,6 +2765,7 @@ s32 cellGcmSetDisplayBuffer(u32 bufferId, u32 offset, u32 pitch,
     s_display_buffers[bufferId].width  = width;
     s_display_buffers[bufferId].height = height;
     s_display_buffer_set[bufferId] = 1;
+    atomic_fetch_add_explicit(&s_display_generation, 1u, memory_order_release);
 
     /* Tell the live engine too, or it has no registered scanout to present and
      * falls back to whatever surface happens to be current. Display buffers are

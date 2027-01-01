@@ -13,7 +13,12 @@
  *   - FIFO_BUDGET packets end a pass (the check builds the drain with it).
  * After each pass the get offset must stand at a packet, not past put, and not
  * further than the budget allows. At each draw the state and the bindings must
- * equal those of the reference. */
+ * equal those of the reference.
+ *
+ * "resets": one surface packet, again and again. The backend must get it anew
+ * after a flip, after a change of the IO map and after a registration of a
+ * display buffer, and with the run not in between.
+ * "count": one packet of constants and one of a program, for [fifocnt]. */
 #include <stdatomic.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -101,7 +106,66 @@ static void drain_arrays(void* u, u32 p, u32 f, u32 c) { states[1] = *drained; o
 static void drain_indexed(void* u, u32 p, u32 f, u32 c) { states[1] = *drained; on_indexed(u, p, f, c); }
 static void drain_clear(void* u, u32 flags, u32 color, float d, u8 s) { states[1] = *drained; on_clear(u, flags, color, d, s); }
 
-int main(void)
+/* One pass over some packets at the start of the ring. */
+static u32 ring_of_one[64], ring_words;
+static void packet_of(u32 method, u32 count, u32 first)
+{
+    ring_of_one[ring_words++] = count << 18 | method;
+    for (u32 i = 0; i < count; i++) ring_of_one[ring_words++] = first + i;
+}
+static void pass(void)
+{
+    unsigned char* to = vm_base + backing_of(RING_IO >> 12);
+    for (u32 i = 0; i < ring_words; i++) for (u32 k = 0; k < 4u; k++) to[i * 4u + k] = (unsigned char)(ring_of_one[i] >> (24u - 8u * k));
+    s_fifo_getoff = RING_IO;
+    drain_vm_write32(GCM_CONTROL_GUEST_ADDR + 0, RING_IO + ring_words * 4u);
+    for (u32 i = 0; i < 4u && s_fifo_getoff != RING_IO + ring_words * 4u; i++) cellGcm_rsx_process_fifo();
+    (void)cellGcm_take_flip_pending_synced();
+}
+static unsigned targets, drawn;
+static void count_target(void* u, const rsx_state* s) { (void)u; (void)s; targets++; }
+static void count_draw(void* u, u32 p, u32 f, u32 c) { (void)u; (void)p; (void)f; (void)c; drawn++; }
+static unsigned targets_of_a_pass(void) { const unsigned before = targets; pass(); return targets - before; }
+static int resets(void)
+{
+    static rsx_backend counting;
+    counting.set_render_target = count_target; counting.draw_arrays = count_draw;
+    rsx_set_backend(&counting);
+    packet_of(NV4097_SET_SURFACE_FORMAT, 6u, 0x01000128u);
+    packet_of(NV4097_SET_BEGIN_END, 1u, 5u);
+    packet_of(NV4097_DRAW_ARRAYS, 1u, 0x02000000u);
+    packet_of(NV4097_SET_BEGIN_END, 1u, 0u);
+    const unsigned again = rsx_fifo_run_on() == 1 ? 0u : 1u;   /* only mode 1 leaves the equal packet out */
+#define EXPECT(what, value) do { const unsigned got = targets_of_a_pass(); \
+        if (got != (value)) { printf("FAIL %s: the surface came %u times\n", what, got); return 1; } } while (0)
+    EXPECT("the first pass", 1u);
+    EXPECT("the same words", again);
+    if (cellGcmSetDisplayBuffer(1, 0x01000128u, 5120, 1280, 720) != CELL_OK) return 1;
+    EXPECT("a display buffer", 1u);
+    EXPECT("the same words after it", again);
+    if (cellGcmMapEaIoAddress(WINDOW_B, 0x00100000u, 0x00100000u) != CELL_OK) return 1;
+    EXPECT("another IO map", 1u);
+    EXPECT("the same words after it", again);
+    s_flip_request_count++;
+    EXPECT("a flip", 1u);
+    EXPECT("the same words after it", again);
+#undef EXPECT
+    if (drawn != 8u) { printf("FAIL %u draws\n", drawn); return 1; }
+    printf("PASS: the surface comes again after a display buffer, an IO map and a flip\n");
+    return 0;
+}
+static int count(void)
+{
+    packet_of(NV4097_SET_TRANSFORM_CONSTANT_LOAD, 9u, 0u);        /* the slot and two constants */
+    packet_of(NV4097_SET_TRANSFORM_PROGRAM_LOAD, 1u, 0u);
+    packet_of(NV4097_SET_TRANSFORM_PROGRAM, 8u, 0x40000000u);     /* two instructions */
+    ring_of_one[ring_words++] = FLIP_WORD;
+    pass();
+    printf("PASS: one packet of each kind\n");
+    return 0;
+}
+
+int main(int argc, char** argv)
 {
     static rsx_backend plain, through;
     unsigned draws = 0, passes = 0, inside = 0, by_budget = 0;
@@ -117,6 +181,10 @@ int main(void)
     s_ea_address_table[0] = (u16)(WINDOW_A >> 20);
     s_ea_address_table[1] = (u16)(WINDOW_B >> 20);
     s_gcm_syscall_mode = 1;
+    if (argc > 1) {
+        rsx_state_init(&states[1]);
+        return !strcmp(argv[1], "resets") ? resets() : !strcmp(argv[1], "count") ? count() : 2;
+    }
     plain.set_render_target = on_target; plain.set_viewport = on_viewport; plain.set_blend = on_blend;
     plain.set_depth_stencil = on_depth; plain.set_color_mask = on_mask; plain.set_alpha_test = on_alpha;
     plain.set_shader = on_shader; plain.set_vertex_attribs = on_vertex; plain.bind_texture = on_texture;

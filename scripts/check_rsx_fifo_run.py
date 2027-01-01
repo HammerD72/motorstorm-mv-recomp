@@ -54,7 +54,9 @@ MUTANTS = {
 # The switches of the drain.
 FORMS = {'words': {'RSX_FIFO_BLOCK': '0'}, 'blocks': {}, 'run': {'RSX_FIFO_RUN': '1'}, 'run, compared': {'RSX_FIFO_RUN': '2'},
          'blocks, no table': {'RSX_DECODE_TABLE': '0'}}
-# name: (file, old text, new text, the form that must fail)
+# Words, passed and unknown words of the packets of "count" in rsx_fifo_drain.c: 9 of constants, the program load, 8 of the program.
+KNOWN_WORDS = [18, 18, 0]
+# name: (file, old text, new text, the form that must fail, the mode of the fixture if not the streams)
 DRAIN_MUTANTS = {
     'a packet across two guest pages in one read': (GCM, 'if (s_fifo_block && gcm_one_ea_page(base_ea, count)) {\n                                gcm', 'if (s_fifo_block) {\n                                gcm', 'blocks'),
     'constants across two guest pages in one read': (GCM, 'if (count && gcm_one_ea_page(ea, count)) {', 'if (count) {', 'blocks'),
@@ -63,6 +65,11 @@ DRAIN_MUTANTS = {
     'a run past put': (RUN, 'while (off != put && off < end && left > 0) {', 'while (off < end && left > 0) {', 'run'),
     'a run without a budget': (RUN, 'while (off != put && off < end && left > 0) {', 'while (off != put && off < end) {', 'run'),
     'the budget of a run not given back': (RUN, '    *budget = left;\n', '', 'run'),
+    'a new IO map unseen': (GCM, 'if (map_seen != map_now) {', 'if (0) {', 'run', 'resets'),
+    'a flip unseen': (GCM, 'if (flip_seen != flip_now) {', 'if (0) {', 'run', 'resets'),
+    'a display buffer unseen': (GCM, 'if (display_seen != display_now) {', 'if (0) {', 'run', 'resets'),
+    'a display buffer not told': (GCM, '    atomic_fetch_add_explicit(&s_display_generation, 1u, memory_order_release);\n', '', 'run', 'resets'),
+    'a packet not counted': (GCM, '    s_fc_words += count;\n    s_fc_passed += count;\n', '', 'blocks', 'count'),
 }
 
 
@@ -124,10 +131,10 @@ def main():
         assert built.returncode == 0, (built.stdout + built.stderr)[-3000:]
         return exe
 
-    def run_drain(exe, switches):
+    def run_drain(exe, switches, *mode):
         clean = {key: value for key, value in environment.items()
                  if not key.startswith(('RSX_', 'GCM_', 'TCONST_', 'SEQ_', 'LOAD_', 'FLIP_'))}
-        ran = subprocess.run([str(exe)], cwd=exe.parent, env=dict(clean, **switches), stdout=subprocess.PIPE,
+        ran = subprocess.run([str(exe), *mode], cwd=exe.parent, env=dict(clean, **switches), stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, errors='replace', timeout=300)
         lines = [line for line in ran.stdout.splitlines() if line.strip()] or [f'no output, exit {ran.returncode}']
         wrong = [line for line in ran.stderr.splitlines() if 'WRONG' in line]
@@ -177,14 +184,31 @@ def main():
             code, line, _ = run_drain(drain, switches)
             assert code == 0 and line.startswith('PASS'), f'drain, {form}: {line}'
             print(f'drain, {form}: {line}')
-        sums = {form: run_drain(drain, dict(FORMS[form], GCM_FIFO_COUNT='1'))[2] for form in ('words', 'blocks')}
+            code, line, _ = run_drain(drain, switches, 'resets')
+            assert code == 0 and line.startswith('PASS'), f'resets, {form}: {line}'
+        print(f'resets: {line}')
+        # A wrong value ends the run also when another switch turns it off.
+        for switches in ({}, {'RSX_FIFO_BLOCK': '0'}, {'GCM_OBJDBG': '1'}):
+            code, line, _ = run_drain(drain, dict(switches, RSX_FIFO_RUN='3'), 'resets')
+            assert code == 2, f'RSX_FIFO_RUN=3 with {switches}: {code} {line}'
+        sums = {}
+        for form in ('words', 'blocks'):
+            code, line, sums[form] = run_drain(drain, dict(FORMS[form], GCM_FIFO_COUNT='1'))
+            assert code == 0 and line.startswith('PASS'), f'counts, {form}: {line}'
+            code, line, known = run_drain(drain, dict(FORMS[form], GCM_FIFO_COUNT='1'), 'count')
+            assert code == 0 and known[:3] == KNOWN_WORDS, f'the known packets, {form}: {code} {line} {known}'
         assert sums['words'] and sums['words'][0] > 10000 and sums['words'][2] > 100, sums
         assert sums['words'][:3] == sums['blocks'][:3], f'the counts differ: {sums}'
         # Neither form calls the decoder for a packet of constants or of a program.
         assert 0 < sums['words'][3] - sums['blocks'][3] <= sums['words'][2], f'the calls: {sums}'
         print(f'counts (words, passed, unknown, calls): {sums}')
         for number, (name, edit) in enumerate(DRAIN_MUTANTS.items()):
-            code, line, _ = run_drain(build_drain(base / f'drain{number}', edit), FORMS[edit[3]])
+            exe, mode = build_drain(base / f'drain{number}', edit), edit[4:]
+            if mode == ('count',):
+                code = run_drain(exe, dict(FORMS[edit[3]], GCM_FIFO_COUNT='1'), 'count')[2][:3] != KNOWN_WORDS
+                line = 'another count of the known packets'
+            else:
+                code, line, _ = run_drain(exe, FORMS[edit[3]], *mode)
             assert code, f'broken drain passes: {name}'
             print(f'rejected: {name}: {line[:140]}')
     print(f'PASS rsx fifo run: both modes and {len(FORMS)} forms of the drain, {len(MUTANTS) + len(DRAIN_MUTANTS)} broken versions fail')
