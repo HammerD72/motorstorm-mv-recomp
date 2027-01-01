@@ -6,8 +6,9 @@
 //
 // The menu has one word more than the regular one: its third word takes the brush of the first one, which is drawn twice.
 //
-// SETTINGS (pause_settings.cpp) is one word more in both menus. In the regular one it takes a brush that no word needs then:
-// the brown one of the word with the cursor, or the yellow one of the first word while the cursor is on SETTINGS itself.
+// SETTINGS (pause_settings.cpp) is one word more in both menus, with the brown brush of the second word in both. So it
+// keeps its look wherever the cursor is. In the regular menu that brush is drawn twice, or only behind SETTINGS while the
+// second word has the cursor. While the cursor is on SETTINGS itself, it takes the yellow brush of the first word.
 #pragma once
 
 #include "guest_call.h"
@@ -32,7 +33,6 @@ constexpr int kPage = 720;
 struct Word { const char* name; int y; };
 constexpr Word kWords[] = {{"pause_continue", 290}, {"pause_restart", 340}, {"pause_quit", 389}, {"pause_tilt", 439}};
 constexpr int kOwn[] = {0, 1, 0, 2, 3, 1};   // whose brush each word of the Time Trial has
-constexpr std::uint32_t kCursor = 0x690;     // the HUD: the word with the cursor
 
 struct Line { int y; bool chosen; };
 inline std::vector<Line> lines;    // of the menu that was drawn last
@@ -94,12 +94,14 @@ private:
         const pause_settings::Word word = pause_settings::word();
         if (word == pause_settings::Word::kAway) return;
         const bool chosen = word == pause_settings::Word::kChosen;
-        const std::uint32_t cursor = guest::load(guest::load(kHud) + kCursor);
-        const Word& spare = kWords[chosen || cursor >= 4 ? 0 : cursor];
+        const Word& spare = kWords[chosen ? 0 : kOwn[5]];
         pictures([&](std::uint32_t entity, const std::string& name, std::uint32_t object) {
             const bool mud = name == std::string(spare.name) + "_mud";
-            if (chosen ? name == std::string(spare.name) + "_highlight" : mud) brushes.push_back({object, pause_settings::kWordLine - spare.y});
-            else if (!mud) return;
+            if (!mud && (!chosen || name != std::string(spare.name) + "_highlight")) return;
+            if (mud != chosen) {
+                if (mud && vm_base[entity + kShown]) brushes.push_back({object, 0});   // behind its own word too
+                brushes.push_back({object, pause_settings::kWordLine - spare.y});
+            }
             lend(entity);
         });
     }
