@@ -9,12 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
-#ifndef _WIN32
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 void motorstorm_main_menu_entry(ppu_context*);
 void motorstorm_main_menu_exit(ppu_context*);
@@ -293,26 +290,29 @@ static void read_only() {
     CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT OFF" && (syncs == std::vector<int>{0}));
 }
 
-// Something stands in the way of the new file: the old one stays as it is, and the next choice is saved again.
+// The new file is written, but it cannot take the place of the old one: nothing is left over, and the next choice is saved again.
 static void blocked(const char* file) {
-    const std::string old = content(file);
+    const std::string old = content(file), fresh = file + std::string(".new");
 #ifdef _WIN32
     std::FILE* const reader = std::fopen(file, "rb");       // Windows replaces no file that is open like this
     CHECK(reader != nullptr);
 #else
-    const std::string folder = file + std::string(".new");  // no file can be written over a folder
-    CHECK(!mkdir(folder.c_str(), 0700));
+    const std::string aside = file + std::string(".old");
+    std::filesystem::rename(file, aside);
+    std::filesystem::create_directory(file);                // elsewhere no file takes the place of a folder
 #endif
     enter();
     put(ROW + SELECTED, 4);
     event(4); event(4);
-    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 60" && content(file) == old);
+    CHECK(words(ROW) == "VSYNC OFF|FPS LIMIT 60");
+    CHECK(!std::filesystem::exists(fresh));
 #ifdef _WIN32
     std::fclose(reader);
-    CHECK(content((file + std::string(".new")).c_str()).empty());     // nothing is left over
 #else
-    CHECK(rmdir(folder.c_str()) != 0);                      // the failed write cleared the place
+    CHECK(std::filesystem::remove(file));                   // the folder is still there
+    std::filesystem::rename(aside, file);
 #endif
+    CHECK(content(file) == old);
     event(4);
     CHECK(words(ROW) == "VSYNC ON|FPS LIMIT 60" && content(file) == "vsync=1\nfps_limit=60\n");
 }
