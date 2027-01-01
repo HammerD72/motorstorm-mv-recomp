@@ -38,7 +38,7 @@ MUTANTS = (
     (SOURCE, "kShadowMap = 0xDAF7", "kShadowMap = 0"),
     (SOURCE, " == kShadowMap;", " != kShadowMap;"),
     (SOURCE, "return guest::load(guest::load(entry + kView) + kKind) == kShadowMap;", "return (guest::load(guest::load(entry + kView) + kKind) & 0xFFFF) == kShadowMap;"),
-    (SOURCE, " || !shadow_map(list, index)", ""),
+    (SOURCE, " || !shadow_map(list, index)", " || (!shadow_map(list, index) && false)"),
     (SOURCE, "times == 1.0f || ", "times != 1.0f || "),
     (SOURCE, "/ 100.0f;", "/ 50.0f;"),
     (SOURCE, "1.0f / times)", "times)"),
