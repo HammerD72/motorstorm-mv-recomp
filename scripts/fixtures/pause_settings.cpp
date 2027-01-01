@@ -310,7 +310,7 @@ static void away() {
     for (const std::uint32_t link : {std::uint32_t(HUD), std::uint32_t(SCENE + 0x4C)}) {   // nobody may look behind an empty pointer
         race(2); press("up");
         const std::uint32_t was = get(link);
-        put(link, 0); put(0x4C, link == HUD ? OVERLAY : 0); memory[2 * 0x70 + 0x50] = 1;
+        put(link, 0); put(0x4C, link == HUD ? std::uint32_t(OVERLAY) : 0u); memory[2 * 0x70 + 0x50] = 1;
         press("cross"); CHECK(pause_settings::page_open() && memory[2 * 0x70 + 0x50] == 1 && shown() == "101 111");
         put(link, was); put(0x4C, 0);
         press("start");
