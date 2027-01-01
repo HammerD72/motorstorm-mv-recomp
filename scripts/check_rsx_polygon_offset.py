@@ -32,8 +32,11 @@ typedef struct {
     int poly_offset_fill;
     float poly_offset_factor, poly_offset_units;
 } rsx_state;
-static int decode(rsx_state *state, u32 method, u32 data) { @DECODE@ return 1; }
-@KEY@
+#include "rsx_res_scale.h"
+/* The maps of the shadows: these two functions of the renderer have a check of their own. */
+typedef struct { int shadow_map; rsx_res_scale scale; } D3D12DrawRecord;
+static int dr_shadow_map(const D3D12DrawRecord *dr) { return dr->shadow_map; }
+static rsx_res_scale dr_scale(const D3D12DrawRecord *dr) { return dr->scale; }
 typedef struct {
     u64 bias_key;
     u32 vs_idx, vs_hash, gen, blend, nrt, rtfmt, exp32, ucode_hash, cmask, cull, cube_mask;
@@ -43,7 +46,10 @@ typedef struct {
 static struct {
     Entry vp_fp[1];
     u32 vp_gen;
+    rsx_res_ratio shadow_scale;
 } s_d3d;
+static int decode(rsx_state *state, u32 method, u32 data) { @DECODE@ return 1; }
+@KEY@
 static int matches(u64 bias_key) {
     int i = 0, vs_idx = 0, nrt = 0, exp32 = 0;
     u32 vs_hash = 0, blend = 0, rtfmt = 0, uhash = 0, cmask = 0, cull = 0, cube_mask = 0;
@@ -115,8 +121,29 @@ int main(void) {
     state.poly_offset_units = 0.25f;
     second = rsx_polygon_offset_key(&state);
     CHECK(first != second && !matches(second));
+    /* A shadow map of another size: the factor follows the size, the units stay. */
+    struct {
+        u32 num, den;
+        int map;
+        float factor, units, expected;
+    } maps[] = {{2, 1, 1, 2, 8, 4}, {1, 2, 1, 2, 8, 1}, {4, 1, 1, -1.5f, -4, -6}, {2, 1, 0, 2, 8, 2}, {1, 1, 1, 2, 8, 2}, {2, 1, 1, 0, 8, 0}};
+    for (unsigned i = 0; i < sizeof(maps) / sizeof(maps[0]); ++i) {
+        rsx_res_ratio ratio = {maps[i].num, maps[i].den}, one = {1, 1};
+        D3D12DrawRecord dr = {maps[i].map, {ratio, one}};
+        s_d3d.shadow_scale = ratio;
+        state.poly_offset_factor = maps[i].factor;
+        state.poly_offset_units = maps[i].units;
+        u64 key = dr_shadow_offset_key(&dr, rsx_polygon_offset_key(&state));
+        CHECK((u32)(key >> 32) == bits(maps[i].expected) && (u32)key == bits(maps[i].units));
+        CHECK(dr_shadow_offset_key(&dr, 0) == 0);
+    }
+    /* The scale of this draw counts: it is rounded to whole pixels of its map. */
+    s_d3d.shadow_scale = (rsx_res_ratio){3, 1};
+    D3D12DrawRecord rounded = {1, {{2, 1}, {1, 1}}};
+    state.poly_offset_factor = 2;
+    CHECK((u32)(dr_shadow_offset_key(&rounded, rsx_polygon_offset_key(&state)) >> 32) == bits(4));
     puts("PASS 12 decode/API cases, exact float identity, winding, disabled state and actual cache "
-         "predicate");
+         "predicate, and the offset in shadow maps of other sizes");
     return 0;
 }
 """
@@ -153,6 +180,8 @@ def audit(backend):
     assert (
         "recipe.bias=bias_key;" in backend and "key.bias_key = bias_key;" in backend
     ), "stored identity"
+    scaled = backend.index("    bias_key = dr_shadow_offset_key(dr, bias_key);\n")
+    assert scaled < backend.index("recipe.bias=bias_key;") and scaled < backend.index("key.bias_key = bias_key;"), "offset in a shadow map"
     assert backend.count("dr->cull, dr->bias_key,") == 2, "replay/prefetch arguments"
     assert "pv->bias_key == rsx_polygon_offset_key(state)" in backend, "merged identity"
 
@@ -188,6 +217,7 @@ def main():
                 "/nologo",
                 "/std:c17",
                 "/D_CRT_SECURE_NO_WARNINGS",
+                "/I" + str(VIDEO),
                 str(source),
                 "/Fe" + str(exe),
             ]
@@ -196,6 +226,7 @@ def main():
                 compiler,
                 "-std=c17",
                 "-O2",
+                "-I" + str(VIDEO),
                 "-fsanitize=undefined,float-cast-overflow",
                 str(source),
                 "-o",
@@ -240,6 +271,22 @@ def main():
             ),
             commands,
         ),
+        "map-offset-omitted": (
+            backend.replace("    factor *= rsx_res_scale_factor(dr_scale(dr).x);\n", ""),
+            commands,
+        ),
+        "every-target-scaled": (
+            backend.replace(" || !dr_shadow_map(dr)) return key;", ") return key;"),
+            commands,
+        ),
+        "units-scaled": (
+            backend.replace("return ((u64)bits << 32) | (u32)key;", "return ((u64)bits << 32) | bits;"),
+            commands,
+        ),
+        "no-offset-scaled": (
+            backend.replace("if (!key || s_d3d.shadow_scale.num ==", "if (s_d3d.shadow_scale.num ==").replace("factor *= rsx_res", "factor = (factor ? factor : 1) * rsx_res"),
+            commands,
+        ),
         "cache-omitted": (
             backend.replace("q->bias_key == bias_key &&", "1 &&"),
             commands,
@@ -255,6 +302,14 @@ def main():
         assert b != backend or c != commands, name
         result = run(name, b, c)
         assert result.returncode, name + " survived"
+    line = "    bias_key = dr_shadow_offset_key(dr, bias_key);\n"
+    for order in (backend.replace(line, ""), backend.replace(line, "") + line):
+        try:
+            audit(order)
+        except (AssertionError, ValueError):
+            pass
+        else:
+            raise AssertionError("wiring control survived: " + line)
     for old in (
         "rsx_polygon_depth_bias(bias_key, &pd.RasterizerState);",
         "dr->bias_key = rsx_polygon_offset_key(s_d3d.current_rsx_state);",
@@ -279,7 +334,7 @@ def main():
     print(
         result.stdout.strip()
         if result.returncode == 0
-        else "PASS polygon offset, five compiled mutants and six wiring controls"
+        else "PASS polygon offset, nine compiled mutants and six wiring controls"
     )
 
 
