@@ -48,6 +48,16 @@ def main():
  q=run([exe,blocked/'cache','blocked']);assert q.stderr.count('[SHADERCACHE] first store failure')==1 and 'GetLastError=' in q.stderr
  q=run([exe,out/'removed-cache'/'nested','store-blocked']);assert q.stderr.count('[SHADERCACHE] first store failure')==1 and 'stage=store' in q.stderr
  q=run([exe,'0','disabled']);assert '[SHADERCACHE]' not in q.stderr
+ # A link in the path is refused. Wine shows a mount point of the host in the same way, /home of a Steam Deck
+ # for example, and the programs of a cache below it stay from one start to the next.
+ import _winapi
+ (out/'behind-the-link').mkdir();link=out/'link';_winapi.CreateJunction(str(out/'behind-the-link'),str(link))
+ q=run([exe,link/'cache','linked']);assert q.stderr.count('[SHADERCACHE] first store failure stage=directory')==1 and 'GetLastError=5' in q.stderr,q.stderr
+ wine=out/'on-wine';wine.mkdir()
+ (wine/'rsx_shader_disk_cache.h').write_text(f'#define RSX_SHADER_DISK_ON_WINE() 1\n#include "{(video/"rsx_shader_disk_cache.h").as_posix()}"\n',encoding='utf-8')
+ shutil.copy(video/'rsx_shader_disk_backend.h',wine/'rsx_shader_disk_backend.h')
+ exe=build(fixtures/'shader_disk_backend.c','adapter-on-wine',['d3dcompiler','bcrypt'],first=[wine])
+ run([exe,link/'cache'/'nested','cold']);run([exe,link/'cache'/'nested','warm'])
  # Reproduce the exact old import-thunk defect in a large authored executable.
  mutant=out/'mutant-thunk';mutant.mkdir();h=(video/'rsx_shader_disk_backend.h').read_text(encoding='utf-8')
  needle='rsx_shader_disk_export_id(D3DCOMPILER_DLL_W,"D3DCompile",compiler)';assert needle in h

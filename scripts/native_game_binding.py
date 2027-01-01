@@ -199,6 +199,20 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# The ticket page of the festival and the save for MS_REPLAY_TICKET (src/motorstorm/replay_ticket.cpp).
+REPLAY_TICKET = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        # Organiser::GetFirstUncompleteTicketIndex, FestivalMenuState::TicketChoice and HandleEvent
+        ('786658fee4cfc24013bce75f03b4a1b2618c11d60b47ddae045ff59110c19229', 'func_00357DEC', 'first_ticket'),
+        ('a520d16d79109df0505cbdbb4d93297504021e9c53f6123beb01c75427ff3e1f', 'func_00523AD0', 'ticket_choice'),
+        ('ddee426b48bdb6cbb15235d6a4751fede94304e29ce1aad2bf4f0e8e6a8dff67', 'func_00524C98', 'ticket_event'),
+        # FestivalMenuState::UpdateTicketInfo and UpdatePointsStatus
+        ('297230c869e201a76778ba9951d2fb08c222fd5409a1ec67e92a7411662a58f7', 'func_0051FB7C', 'ticket_races'),
+        ('d243439488bd7b98da5f33a5ab5cb3bb2df424ece96c864695174b5c523a9b1d', 'func_00522A60', 'ticket_points'),
+        # Organiser::ApplyRaceResult and PlayerProfile::Save
+        ('92e615e752e07b47ae744b0115fff8c32663790a4ce376e8d0cdf782fab81f29', 'func_0035E1B4', 'race_result'),
+        ('1e7784114c7ac80146ece83a3ef85f2dda93de4a907b17bf9a01ad6a81631237', 'func_00379450', 'profile_save'),
+    ))
 # The shader loader hands fragment programs to the renderer before their first draw.
 PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
     'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
@@ -292,6 +306,20 @@ VISIBILITY_BATCH = Contract(PRODUCTION.elf_sha256,
     'motorstorm_visibility_batch', context='spu_context',
     directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_batch_code_matches',
     windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
+# The occluder stage of the same job, 0x4C80 to 0x5957, with its three shuffle patterns.
+VISIBILITY_OCCLUDERS = Contract(PRODUCTION.elf_sha256,
+    'd0bd70f3a9c33c152cbc91a6dc772badb2319903171f6cb77440693b0fdf3d6f',
+    'jobmod_056ac0eea1a6_e12270_spu_func_00004C80', 'game_original_visibility_occluders',
+    'motorstorm_visibility_occluders', context='spu_context',
+    directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_occluders_code_matches',
+    windows=((0xf77c00, 0x4c80, 0xcd8), (0xf89330, 0x163b0, 0x30)))
+# The test of each occluder behind each other one, 0xF084 to 0xF337. It stores nothing.
+VISIBILITY_HIDDEN = Contract(PRODUCTION.elf_sha256,
+    '15b4e4335693f3706e4afc3346edf9c7b6294209bc709dacac92b6b9eded331d',
+    'jobmod_056ac0eea1a6_e12270_spu_func_0000F084', 'game_original_visibility_hidden',
+    'motorstorm_visibility_hidden', context='spu_context',
+    directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_hidden_code_matches',
+    windows=((0xf81fe0, 0xf060, 0x540),))
 PCM_CUBIC = Contract(PRODUCTION.elf_sha256,
     'b05fee5d4213b0ff372550313a07ad170788714135bbe979fbecfa86f4999d4f',
     'spu_0000_at_00EDE500_spu_func_00009D5C',
@@ -576,7 +604,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + MENU_TRAVEL
@@ -630,6 +658,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     for _, _, symbol in companion_targets:
         if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
             raise ValueError('Invalid companion symbol')
+    # The ticket page is known for the production ELF with and without the menu boot.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, *REPLAY_TICKET)))
     definitions = {}
     companion_hashes = {}
     for relative in files:
@@ -786,7 +817,7 @@ def main():
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
-    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
+    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
@@ -815,6 +846,8 @@ def main():
         selected.append(BIND_AUTO)
     if args.frame_time:
         selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
+    if args.menu_boot:
+        selected.extend(REPLAY_TICKET)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.frame_time:
