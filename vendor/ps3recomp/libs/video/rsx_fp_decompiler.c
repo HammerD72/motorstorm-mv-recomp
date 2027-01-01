@@ -495,8 +495,8 @@ static int fp_depth_export_enabled(void)
  *   - where a small difference can become a large one, the read rounds as the
  *     write did: a comparison, a fraction, a floor, a packed word, a condition
  *     code, the alpha test of the draw (fp_alpha_pass_expr);
- *   - all that a position in a picture is made of rounds as before
- *     (fp_rounded_lanes).
+ *   - all that a position in a picture is made of, and all that decides which
+ *     pixels a program drops, rounds as before (fp_rounded_lanes).
  * A lane past 65504 stays as it is, and a value below the smallest half does
  * not become 0. Unset or 1: every program compiles as before. */
 static int fp_half_round_enabled(void)
@@ -570,6 +570,11 @@ static u32 fp_lanes_read(u32 opcode, u32 from, u32 to, u32 position)
  * a step, and the direction comes from the normal vector, a fifth of all that a
  * material program writes.
  *
+ * In a program that drops pixels (KIL) the lanes that its condition codes are
+ * made of keep their rounding in the same way: a calculation can make a small
+ * difference larger before the comparison. This is how MotorStorm cuts out its
+ * plants. It never uses the alpha test of the draw.
+ *
  * Three kinds of program keep every rounding. In one with branches the order of
  * the text is not the order of the writes. One with more instructions than
  * FP_ROUNDED_MAX is not followed. One that writes few half lanes has
@@ -588,13 +593,14 @@ static void fp_rounded_lanes(const u8* ucode, u32 max_bytes, u32 cube_mask, u32 
                                  * bits 0..3 of byte n, H(2n+1) the bits 4..7, and lane c of
                                  * R(n) the bits 2c and 2c+1 (emit_alias_lane) */
     u32 n = 0, off = 0, lanes = 0;
-    int branches = 0, ended = 0;
+    int branches = 0, drops = 0, ended = 0;
     while (!ended && n < FP_ROUNDED_MAX && off + 16 <= max_bytes) {
         const u32 w0 = fp_read_word_fast(ucode + off), w1 = fp_read_word_fast(ucode + off + 4);
         const u32 w2 = fp_read_word_fast(ucode + off + 8), w3 = fp_read_word_fast(ucode + off + 12);
         at[n++] = (u16)(off / 16u);
         off += fp_instruction_has_constant(w1, w2, w3) ? 32u : 16u;
         if (w2 & FP_BRANCH) branches = 1;
+        else if ((w0 & FP_OPCODE_MASK) >> FP_OPCODE_SHIFT == OP_KIL) drops = 1;
         if ((w0 & FP_OUT_HALF) && !(w0 & FP_OUT_NONE) && (w1 & always)) {
             char mask[5];
             dest_mask(w0, mask);
@@ -617,6 +623,12 @@ static void fp_rounded_lanes(const u8* ucode, u32 max_bytes, u32 cube_mask, u32 
         const int cube = (cube_mask >> unit) & 1u, deep = (deep_mask >> unit) & 1u;
         const u32 position = (cube || deep ? 7u : 3u) | (opcode == OP_TXP ? 8u : 0u);
         if (!fp_lanes_read(opcode, 0, 15u, position)) continue;
+        if (drops && (w[0] & FP_COND_WRITE) && (w[1] & always)) {
+            char mask[5];
+            dest_mask(w[0], mask);
+            for (u32 c = 0; c < 4; c++)
+                if (strchr(mask, "xyzw"[c])) to |= 1u << c;
+        }
         if (!(w[0] & FP_OUT_NONE) && (w[1] & always)) {
             const u32 index = (w[0] & FP_OUT_REG_MASK) >> FP_OUT_REG_SHIFT, half = w[0] & FP_OUT_HALF;
             u8* r = &need[half ? index / 2 : index];
