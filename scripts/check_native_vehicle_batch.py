@@ -17,7 +17,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from project import runs_vehicle_direct  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "scripts/run.py"
@@ -133,7 +137,7 @@ REG_CHECKS = (
     (BUILD, "project option", "b.add_argument('--native-vehicle-batch',action='store_true'"),
     (BUILD, "project define", "f'-DPORT_NATIVE_VEHICLE_BATCH={\"ON\" if vehicle_batch else \"OFF\"}',"),
     (BUILD, "project identity flag", "identity['vehicle_batch']=vehicle_batch"),
-    (BUILD, "project identity direct flag", "identity['vehicle_batch_direct']=vehicle_batch and args.ppu_fastmem3=='1'"),
+    (BUILD, "project identity direct flag", "identity['vehicle_batch_direct']=vehicle_batch and runs_vehicle_direct(exe.read_bytes())"),
     (ADAPTER, "adapter process entry", f"void {PROCESS_NATIVE}(ppu_context* ctx) {{"),
     (ADAPTER, "adapter wait entry", f"void {WAIT_NATIVE}(ppu_context* ctx) {{"),
     (UPDATE_ADAPTER, "template export",
@@ -157,17 +161,18 @@ ADAPTER_MUTANTS = {
         "store.gpr[6]._u32[0] = slot.num_substeps;",
         "store.gpr[6]._u32[0] = slot.num_substeps + 1u;",
     ),
-    "omitted-vtable-restore": (
-        "motorstorm_vehicle_restore_ppu_words(slot.output, &saved);",
-        "/* mutant: omitted vtable restore */",
-    ),
     "truncated-vehicle-copy": (
         "std::memcpy(slot.output, store.ls + tmpl->vehicle_ls, MOTORSTORM_VEHICLE_BYTES);",
         "std::memcpy(slot.output, store.ls + tmpl->vehicle_ls, MOTORSTORM_VEHICLE_BYTES - 16u);",
     ),
 }
 
-SHARED_MUTANTS = {
+# Direct mode writes these words again with the function of the game, so only verify mode sees them.
+VERIFY_MUTANTS = {
+    "omitted-vtable-restore": (
+        "motorstorm_vehicle_restore_ppu_words(slot.output, &saved);",
+        "/* mutant: omitted vtable restore */",
+    ),
     "pointers-of-the-input-kept": (
         "        motorstorm_vehicle_patch_ppu_pointers(slot.output, slot.vehicle_ea);\n", ""),
     "engine-link-not-written": (
@@ -176,6 +181,15 @@ SHARED_MUTANTS = {
         "            patch_link(entry_off, load_be32(v + entry_off + 4u), load_be32(v + entry_off + 8u));\n",
         "            (void)entry_off;\n"),
 }
+LINK = "        func_0089F3E4(ctx);\n"
+LINK_ALL = (
+    "    // The last step of the original wait. Its vtable words come from constructors and not\n"
+    "    // from the input of the vehicle, so the function of the game writes them here too.\n"
+    "    const ppu_context saved = *ctx;\n"
+    "    for (uint32_t i = 0u; i < batch->count; ++i) {\n"
+    "        ctx->gpr[3] = batch->slots[i].vehicle_ea;\n" + LINK +
+    "    }\n"
+    "    *ctx = saved;\n")
 COPY_RESULTS = (
     "    for (uint32_t i = 0u; i < batch->count; ++i) {\n"
     "        std::memcpy(vm_base + batch->slots[i].vehicle_backing, batch->slots[i].output,\n"
@@ -185,11 +199,15 @@ RESET_COUNT = (
     "    std::atomic_thread_fence(std::memory_order_release);\n"
     "    vm_write32(sys + kSysCountOffset, 0u);\n")
 DIRECT_MUTANTS = {
+    "vtables-of-the-input-kept": (LINK, ""),
+    "only-the-first-vehicle-linked": (LINK, "        if (i == 0u) func_0089F3E4(ctx);\n"),
+    "registers-of-the-link-call-kept": ("    *ctx = saved;\n", "    (void)saved;\n"),
     "stale-input-published": (
         "            if (std::memcmp(vm_base + backing, slot.input,\n"
         "                            MOTORSTORM_VEHICLE_BYTES) != 0) {",
         "            if (batch->count == 0u) {"),
-    "count-reset-before-the-results": (COPY_RESULTS + RESET_COUNT, RESET_COUNT + COPY_RESULTS),
+    "count-reset-before-the-results": (COPY_RESULTS + LINK_ALL + RESET_COUNT, RESET_COUNT + COPY_RESULTS + LINK_ALL),
+    "count-reset-before-the-links": (LINK_ALL + RESET_COUNT, RESET_COUNT + LINK_ALL),
     "overlapping-vehicles-admitted": (
         "        for (uint32_t j = 0u; j < i; ++j) {\n            if (ranges_overlap_u64(slot.vehicle_ea",
         "        for (uint32_t j = i; j < i; ++j) {\n            if (ranges_overlap_u64(slot.vehicle_ea"),
@@ -309,6 +327,8 @@ def main():
         for ppu_fm4 in (1, 0):
             exe = tmp_dir / f"fixture_fm{ppu_fm4}{exe_suffix}"
             build_fixture(compiler, ADAPTER, exe, ppu_fm4)
+            # The build records direct from the program itself, so a PPU_FM4=0 of the compiler flags counts too.
+            assert runs_vehicle_direct(exe.read_bytes()) == bool(ppu_fm4), f"the build record is wrong with PPU_FM4={ppu_fm4}"
             for mode_env, arg in FIXTURE_RUNS:
                 res = run_case(exe, mode_env, arg, tmp_dir)
                 assert res.returncode == 0, (
@@ -328,7 +348,8 @@ def main():
                         f"MS_VEHICLE_WORKERS={workers}: expected {count} workers\n{res.stdout}\n{res.stderr}")
 
         # A mutant of the shared code must fail in verify mode and in direct mode.
-        mutants = [(name, edit, ("verify", "direct")) for name, edit in {**ADAPTER_MUTANTS, **SHARED_MUTANTS}.items()]
+        mutants = [(name, edit, ("verify", "direct")) for name, edit in ADAPTER_MUTANTS.items()]
+        mutants += [(name, edit, ("verify",)) for name, edit in VERIFY_MUTANTS.items()]
         mutants += [(name, edit, ("direct",)) for name, edit in DIRECT_MUTANTS.items()]
         for name, (old, new), modes in mutants:
             assert adapter_text.count(old) == 1, f"adapter mutant anchor: {name}: {adapter_text.count(old)}"
@@ -339,13 +360,16 @@ def main():
             for mode in modes:
                 res = run_case(mut_exe, mode, mode, tmp_dir)
                 assert res.returncode != 0, f"adapter mutant survived in {mode} mode: {name}"
+                # Only a failed assertion of the fixture counts, not its time limit or a crash.
+                assert res.returncode == 1 and "FAIL" in res.stderr, (
+                    f"adapter mutant {name} in {mode} mode: exit {res.returncode}, no failed assertion\n{res.stderr[-800:]}")
 
     print(
         f"PASS native vehicle batch: {len(LAUNCHER_MUTANTS)} launcher mutants, "
         f"{len(REG_CHECKS)} registration checks, PPU_FM4=1/0 fixtures "
         f"({'/'.join(arg for _, arg in FIXTURE_RUNS)}), {len(WORKER_RUNS)} worker counts, "
-        f"{len(ADAPTER_MUTANTS) + len(SHARED_MUTANTS)} adapter mutants in verify and direct, "
-        f"{len(DIRECT_MUTANTS)} in direct"
+        f"{len(ADAPTER_MUTANTS)} adapter mutants in verify and direct, "
+        f"{len(VERIFY_MUTANTS)} in verify, {len(DIRECT_MUTANTS)} in direct"
     )
 
 

@@ -86,9 +86,12 @@ std::atomic<bool> g_kernel_should_bail{false};    // the kernel stops at each jo
 std::atomic<uint32_t> g_kernel_completions{0};    // kernel calls that completed a vehicle
 std::atomic<uint32_t> g_completions_at_start{0};  // g_kernel_completions when the batch under test began
 bool g_spu_corrupt_byte = false;
+// True: the vtable words of a new vehicle are not those of the constructors. In a race they are.
+bool g_foreign_vtables = false;
 
 int g_orig_process_calls = 0;
 int g_orig_wait_calls = 0;
+uint64_t g_link_calls = 0;      // func_0089F3E4 calls of the adapter
 int g_orig_process_phase = 0;  // adapter call that holds the latest original process: 1 process, 2 wait
 int g_orig_wait_phase = 0;
 int g_phase = 0;               // 0 outside the adapter, 1 inside its process call, 2 inside its wait call
@@ -255,6 +258,13 @@ uint32_t alias_vehicle(uint32_t slot) {
     return alias_of(kAliasPrimary0 + slot * kVehicleStride);
 }
 
+// The vtable words that func_0089F3E4 writes into each vehicle, whatever the vehicle held before.
+void write_game_vtables(uint8_t* v) {
+    for (const uint32_t wheel : {0x0000u, 0x0220u, 0x0440u, 0x0660u}) store_be32(v + wheel, 0x00C0AB50u);
+    store_be32(v + 0x0F10u, 0x00C09D87u);
+    for (const uint32_t component : {0x0F78u, 0x0FF0u, 0x1068u, 0x10E0u}) store_be32(v + component, 0x00C0F0ACu);
+}
+
 void populate_vehicle(uint8_t* v, uint32_t seed) {
     std::memset(v, 0, MOTORSTORM_VEHICLE_BYTES);
     for (uint32_t i = 0; i < MOTORSTORM_VEHICLE_BYTES; i += 4u) {
@@ -271,6 +281,7 @@ void populate_vehicle(uint8_t* v, uint32_t seed) {
     // Component 1 at 0x0FF0: 0 links
     store_be32(v + 0x0FF0u + 0x10u, 0u);
     store_be32(v + kBailMarkerOffset, 0u);
+    if (!g_foreign_vtables) write_game_vtables(v);
 }
 
 // The pointers that the original wait writes into each vehicle after its job
@@ -458,6 +469,18 @@ void game_original_vehicle_batch_process(ppu_context* ctx) {
     }
 }
 
+// The function of the game that ends the wait for one vehicle. It uses the volatile registers.
+void func_0089F3E4(ppu_context* ctx) {
+    const uint32_t ea = static_cast<uint32_t>(ctx->gpr[3]);
+    uint8_t* const v = served_bytes(ea, MOTORSTORM_VEHICLE_BYTES);
+    if (v == nullptr) fixture_fail("func_0089F3E4", "no vehicle");
+    ++g_link_calls;
+    write_game_vtables(v);
+    write_game_pointers(v, ea);
+    ctx->gpr[0] = 0x0089F3E4u;
+    for (uint32_t i = 3; i <= 12u; ++i) ctx->gpr[i] = 0xDEAD0000u + i;
+}
+
 void game_original_vehicle_batch_wait(ppu_context* ctx) {
     if (g_count_originals) {
         ++g_orig_wait_calls;
@@ -488,6 +511,7 @@ void game_original_vehicle_batch_wait(ppu_context* ctx) {
                                    load_be32(job + 0x48u), load_be32(job + 0x4Cu), g_tmpl.vehicle_ls);
                 std::memcpy(v, sim_ls.data() + g_tmpl.vehicle_ls, MOTORSTORM_VEHICLE_BYTES);
                 motorstorm_vehicle_restore_ppu_words(v, &saved);
+                write_game_vtables(v);
                 write_game_pointers(v, veh_ea);
             }
             if (g_spu_corrupt_byte && i == 0u) {
@@ -537,9 +561,9 @@ void reference_original_pair(uint32_t sys_ea) {
 
 // Reference of an admitted batch on the reference image. It is written apart
 // from the adapter and apart from the kernel stub: the model changes three
-// words of each vehicle, and the pointers get the values that the original wait
-// writes. Each other byte of the vehicle keeps its input value, so each vtable
-// word is the input word again. The count word becomes 0.
+// words of each vehicle, and the vtable words and the pointers get the values that
+// the original wait writes. Each other byte of the vehicle keeps its input value.
+// The count word becomes 0.
 void reference_direct(uint32_t sys_ea) {
     enter_reference_image();
     const uint8_t* const sys = served_bytes(sys_ea, kSysBytes);
@@ -562,6 +586,7 @@ void reference_direct(uint32_t sys_ea) {
         store_be32(v + 0x0800u, load_be32(v + 0x0800u) + mix + mask);
         store_be32(v + MOTORSTORM_VEHICLE_BYTES - 4u,
                    load_be32(v + MOTORSTORM_VEHICLE_BYTES - 4u) ^ (mix + num_substeps));
+        write_game_vtables(v);
         write_game_pointers(v, vehicle_ea);
     }
     store_be32(count_word, 0u);
@@ -846,6 +871,7 @@ void case_two_pending_owners(bool second_waits_first) {
 }
 
 void run_direct_suite() {
+    g_foreign_vtables = true;
     // 1. An eligible mask=1 batch: one plain vehicle and one alias-backed vehicle.
     reset_guest();
     plant_standard_vehicles();
@@ -863,10 +889,12 @@ void run_direct_suite() {
         CHECK(read_guest_be32(vehicle + last) == (input_last ^ (mix + 1u)));
         CHECK(g_mem[map_ea(vehicle) + MOTORSTORM_VEHICLE_BYTES - 1u] ==
               static_cast<uint8_t>(input_last ^ (mix + 1u)));
-        // Each of the 9 vtable words that the SPU patch changes holds its input value again.
+        // Each of the 9 vtable words that the SPU patch changes holds the value of its constructor,
+        // not the one of the input.
         for (const uint32_t offset : {0x0000u, 0x0220u, 0x0440u, 0x0660u, 0x0F10u,
                                       0x0F78u, 0x0FF0u, 0x1068u, 0x10E0u}) {
-            CHECK(read_guest_be32(vehicle + offset) == (kSeed ^ (offset * 0x01010101u)));
+            const uint32_t word = offset < 0x0F10u ? 0x00C0AB50u : offset == 0x0F10u ? 0x00C09D87u : 0x00C0F0ACu;
+            CHECK(word != (kSeed ^ (offset * 0x01010101u)) && read_guest_be32(vehicle + offset) == word);
         }
         // The 3 pointers hold addresses of this vehicle, in the alias window for an alias vehicle.
         for (const uint32_t ea : {vehicle, alias_vehicle(0)}) {
@@ -1169,7 +1197,7 @@ void run_direct_suite() {
     CHECK(st.batches == 0u && st.jobs == 0u && st.mask1 == 0u && st.mask7 == 0u && st.other == 0u);
     CHECK(st.ok == 0u && st.mismatch == 0u);
     CHECK(st.direct_batches == g_expected_direct_batches);
-    CHECK(st.direct_jobs == g_expected_direct_jobs);
+    CHECK(st.direct_jobs == g_expected_direct_jobs && g_link_calls == g_expected_direct_jobs);
     if (kDirectCapable) CHECK(g_expected_direct_batches >= 12u);
 }
 

@@ -44,6 +44,11 @@
 
 void game_original_vehicle_batch_process(ppu_context*);
 void game_original_vehicle_batch_wait(ppu_context*);
+#if defined(PPU_FM4) && PPU_FM4
+// WaitForCompletionSPU calls it for each vehicle: new vtable words of the wheels, the engine
+// and the components, and the pointers between them.
+void func_0089F3E4(ppu_context*);
+#endif
 void motorstorm_vehicle_batch_process(ppu_context*);
 void motorstorm_vehicle_batch_wait(ppu_context*);
 
@@ -1139,6 +1144,14 @@ void direct_wait(ppu_context* ctx) {
         std::memcpy(vm_base + batch->slots[i].vehicle_backing, batch->slots[i].output,
                     MOTORSTORM_VEHICLE_BYTES);
     }
+    // The last step of the original wait. Its vtable words come from constructors and not
+    // from the input of the vehicle, so the function of the game writes them here too.
+    const ppu_context saved = *ctx;
+    for (uint32_t i = 0u; i < batch->count; ++i) {
+        ctx->gpr[3] = batch->slots[i].vehicle_ea;
+        func_0089F3E4(ctx);
+    }
+    *ctx = saved;
     std::atomic_thread_fence(std::memory_order_release);
     vm_write32(sys + kSysCountOffset, 0u);
 

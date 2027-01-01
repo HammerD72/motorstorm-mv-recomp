@@ -1004,10 +1004,11 @@ instead of SPURS. The launcher rejects other values.
 Direct mode keeps the original order of the vehicle stages. Only independent
 vehicles in the same stage can run in parallel. Each job uses the original
 time step and iteration count. The host keeps results private until the
-matching wait. It restores the vtables, writes the internal pointers
-(`+0xEF0`, `+0xF58` and the component links) from the vehicle address as
-`Vehicle::patchVTable` (`func_0089F3E4`) does in the original wait, and clears
-the job count after it writes all results. A batch that the game never waited
+matching wait. There it writes the results, calls `Vehicle::patchVTable`
+(`func_0089F3E4`) for each vehicle as the original wait does, and then clears
+the job count. That function writes the nine vtable words from constructors,
+and the internal pointers (`+0xEF0`, `+0xF58` and the component links) from the
+vehicle address. A batch that the game never waited
 for is void when the same system submits the next one. Unsupported batches use the original path.
 `direct_jobs` counts published jobs, not attempts or shadow comparisons.
 
