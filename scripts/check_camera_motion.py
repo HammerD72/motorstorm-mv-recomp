@@ -1,6 +1,6 @@
 """Check MOTION BLUR and SCREEN SHAKE (MS_MOTION_BLUR, MS_SCREEN_SHAKE, src/motorstorm/camera_motion.cpp)
 
-An authored frame gets the strength of the blur and the matrix of the shake, with each value of the two switches at the start
+An authored frame gets the movement for the blur and the matrix of the shake, with each value of the two switches at the start
 and with the choices of the menu after it. Each mutant changes one line, and the check must fail with it. No game runs and
 no game file is read.
 
@@ -20,21 +20,30 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import native_game_binding as binding  # noqa: E402
 
 SOURCE, HEADER = ROOT / "src/motorstorm/camera_motion.cpp", ROOT / "src/motorstorm/camera_motion.h"
+GUEST_CALL = ROOT / "src/motorstorm/guest_call.h"
 FIXTURE = ROOT / "scripts/fixtures/camera_motion.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
 #include <cstdint>
-struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; };
+struct ppu_context { std::uint64_t gpr[32]; };
 """
 STARTS = ((None, None), ("", ""), ("1", "0"), ("0", "1"), ("0", "0"), ("yes", "no"))
 MUTANTS = (
-    (SOURCE, "    game_original_blur_strength(context);\n", ""),
-    (SOURCE, "if (!camera_motion::blur.on()) context", "context"),
-    (SOURCE, "if (!camera_motion::blur.on()) context", "if (camera_motion::blur.on()) context"),
-    (SOURCE, "if (!camera_motion::blur.on()) context", "if (!camera_motion::shake.on()) context"),
-    (SOURCE, "if (!camera_motion::blur.on()) context->fpr[1] = 0.0;\n", "if (!camera_motion::blur.on()) return;\n"),
-    (SOURCE, "context->fpr[1] = 0.0;", "context->fpr[1] = 0.5;"),
-    (SOURCE, "context->fpr[1] = 0.0;", "context->fpr[2] = 0.0;"),
+    (SOURCE, "if (camera_motion::blur.on() || !guest", "if (!guest"),
+    (SOURCE, "if (camera_motion::blur.on() || !guest", "if (!camera_motion::blur.on() || !guest"),
+    (SOURCE, "if (camera_motion::blur.on() || !guest", "if (camera_motion::shake.on() || !guest"),
+    (SOURCE, " || !guest::load(system + kView)) {", ") {"),
+    (SOURCE, "    const NoMovement still(system);\n", ""),
+    (SOURCE, "    const NoMovement still(system);\n", "    { const NoMovement still(system); }\n"),
+    (SOURCE, "    game_original_blur_camera(context);\n    guest::complete_calls(context);\n", "    guest::complete_calls(context);\n"),
+    (SOURCE, "    guest::complete_calls(context);\n", ""),
+    (SOURCE, "    ~NoMovement() { std::memcpy(place_, before_.data(), before_.size()); }\n", "    ~NoMovement() = default;\n"),
+    (SOURCE, "kViewBefore = 0xB0;", "kViewBefore = 0xA0;"),
+    (SOURCE, "kViewMatrix = 0xB0;", "kViewMatrix = 0x70;"),
+    (SOURCE, "std::array<std::uint8_t, 64>", "std::array<std::uint8_t, 48>"),
+    (SOURCE, "if (camera_motion::blur.on()) game", "game"),
+    (SOURCE, "if (camera_motion::blur.on()) game", "if (camera_motion::shake.on()) game"),
+    (SOURCE, "if (camera_motion::blur.on()) game", "if (!camera_motion::blur.on()) game"),
     (SOURCE, "if (camera_motion::shake.on()) game", "game"),
     (SOURCE, "if (camera_motion::shake.on()) game", "if (camera_motion::blur.on()) game"),
     (SOURCE, "if (camera_motion::shake.on()) game", "if (!camera_motion::shake.on()) game"),
@@ -100,7 +109,7 @@ def check_lines():
 
 def main():
     check_lines()
-    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, HEADER)}
+    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, HEADER, GUEST_CALL)}
     with tempfile.TemporaryDirectory() as folder:
         good, output = passes(build(Path(folder), texts))
     if not good:

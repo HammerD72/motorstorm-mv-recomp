@@ -78,7 +78,8 @@ PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_origina
 # MOTION BLUR and SCREEN SHAKE in SETTINGS (MS_MOTION_BLUR, MS_SCREEN_SHAKE, src/motorstorm/camera_motion.cpp).
 CAMERA_MOTION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
-        ('bde238490498fcae755213bbe865771f8c13ebc1683f8c28b3cc163bec80f527', 'func_006A07D4', 'blur_strength'),
+        ('002abc757aa5ca35cfff8cd6eaf31f44f2ac14e142aed186bfd5894087373b00', 'func_007383DC', 'blur_camera'),
+        ('a0d3734d68e14f3119f60dd0fc19c7cc7ae3dec345cd542e8f5f535d9fd2afe4', 'func_0073FA5C', 'blur_object'),
         ('48f0396d2c78c14213d6f5e67ff46293d1790bfa78afc0931ae5e6c7731b2413', 'func_001DDE3C', 'camera_shaken'),
     ))
 # WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).

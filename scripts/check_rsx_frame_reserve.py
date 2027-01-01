@@ -112,7 +112,7 @@ def order(source):
            '        sc_desc.Flags = s_d3d.swap_chain_flags;\n')
     before('        sc_desc.BufferCount = s_d3d.buffers;\n', '        reserve_start();\n')
     before('                reserve_present();\n', '                present_hr = s_d3d.swap_chain->lpVtbl->Present(\n')
-    before('s_d3d.swap_chain, s_d3d.vsync, s_d3d.swap_chain_flags, s_reserve.interval,', '                reserve_present();\n')
+    before('s_d3d.swap_chain, rsx_vsync_now(), s_d3d.swap_chain_flags, s_reserve.interval,', '                reserve_present();\n')
     before('    reserve_stop();\n', 's_d3d.swap_chain->lpVtbl->Release(s_d3d.swap_chain); s_d3d.swap_chain = NULL;')
 
 

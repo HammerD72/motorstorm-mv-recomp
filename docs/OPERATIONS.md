@@ -502,9 +502,10 @@ opened does nothing until the pad was let go. The launcher refuses `--headless` 
 | MOTION BLUR | ON, OFF | `MS_MOTION_BLUR` |
 | SCREEN SHAKE | ON, OFF | `MS_SCREEN_SHAKE` |
 
-MOTION BLUR OFF sets the strength of the blur to 0 (`Environment::MotionBlurScalarSet`), for
-the camera and for the vehicles. The filter still runs, because it also makes the picture of
-the screens beside the track. SCREEN SHAKE OFF
+With MOTION BLUR OFF the pass that writes the movement of each pixel gets a camera that did not
+move (`MotionBlurVelocitySetup::PassSetup`), and no object that moves on its own
+(`MotionBlurVelocityRCX::Execute`). The filter still runs, because it also makes the picture
+of the screens beside the track. SCREEN SHAKE OFF
 leaves out `CameraShake::ShakeCam`, the function that turns the camera for hits, crashes
 and the boost. The effects of a crash on the picture itself stay. Both are in
 `src/motorstorm/camera_motion.cpp`; check: `scripts/check_camera_motion.py`.
