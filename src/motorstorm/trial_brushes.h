@@ -5,9 +5,13 @@
 // are shown behind the words of the Time Trial, each moved up or down to its word.
 //
 // The menu has one word more than the regular one: its third word takes the brush of the first one, which is drawn twice.
+//
+// SETTINGS (pause_settings.cpp) is one word more in both menus. In the regular one it takes a brush that no word needs then:
+// the brown one of the word with the cursor, or the yellow one of the first word while the cursor is on SETTINGS itself.
 #pragma once
 
 #include "guest_call.h"
+#include "pause_settings.h"
 
 #include <cmath>
 #include <cstdint>
@@ -27,7 +31,8 @@ constexpr int kPage = 720;
 // The words of the regular menu, and the middle of each on a page of 720 lines.
 struct Word { const char* name; int y; };
 constexpr Word kWords[] = {{"pause_continue", 290}, {"pause_restart", 340}, {"pause_quit", 389}, {"pause_tilt", 439}};
-constexpr int kOwn[] = {0, 1, 0, 2, 3};   // whose brush each word of the Time Trial has
+constexpr int kOwn[] = {0, 1, 0, 2, 3, 1};   // whose brush each word of the Time Trial has
+constexpr std::uint32_t kCursor = 0x690;     // the HUD: the word with the cursor
 
 struct Line { int y; bool chosen; };
 inline std::vector<Line> lines;    // of the menu that was drawn last
@@ -48,33 +53,57 @@ class Shown {
 public:
     Shown() {
         brushes.clear();
-        if (age >= 2) return;
+        if (age >= 2) {
+            settings();
+            return;
+        }
         ++age;
-        const std::uint32_t hud = guest::load(kHud), scene = hud ? guest::load(hud) : 0;
-        if (!scene || lines.empty()) return;
-        std::uint32_t object = guest::load(scene + kObjects);
-        for (std::uint32_t entity = guest::load(hud + kEntities), last = guest::load(hud + kEntitiesEnd); entity != last; entity += kEntity) {
-            if (guest::load(entity + kKind)) continue;   // a text
-            const std::string name = guest::string(entity + kName);
+        if (lines.empty()) return;
+        pictures([this](std::uint32_t entity, const std::string& name, std::uint32_t object) {
             bool shown = false;
             for (std::size_t i = 0; i < lines.size() && i < sizeof kOwn / sizeof *kOwn; ++i) {
                 const Word& word = kWords[kOwn[i]];
                 if (name != std::string(word.name) + (lines[i].chosen ? "_highlight" : "_mud")) continue;
-                brushes.push_back({guest::load(object), lines[i].y - word.y});
+                brushes.push_back({object, lines[i].y - word.y});
                 shown = true;
             }
-            if (shown && !vm_base[entity + kShown]) {
-                vm_base[entity + kShown] = 1;
-                lent_.push_back(entity + kShown);
-            }
-            object += 4;
-        }
+            if (shown) lend(entity);
+        });
     }
     ~Shown() { for (const std::uint32_t at : lent_) vm_base[at] = 0; }
     Shown(const Shown&) = delete;
     Shown& operator=(const Shown&) = delete;
 
 private:
+    template <class Each> static void pictures(Each each) {
+        const std::uint32_t hud = guest::load(kHud), scene = hud ? guest::load(hud) : 0;
+        if (!scene) return;
+        std::uint32_t object = guest::load(scene + kObjects);
+        for (std::uint32_t entity = guest::load(hud + kEntities), last = guest::load(hud + kEntitiesEnd); entity != last; entity += kEntity) {
+            if (guest::load(entity + kKind)) continue;   // a text
+            each(entity, guest::string(entity + kName), guest::load(object));
+            object += 4;
+        }
+    }
+    void lend(std::uint32_t entity) {
+        if (vm_base[entity + kShown]) return;
+        vm_base[entity + kShown] = 1;
+        lent_.push_back(entity + kShown);
+    }
+    void settings() {
+        const pause_settings::Word word = pause_settings::word();
+        if (word == pause_settings::Word::kAway) return;
+        const bool chosen = word == pause_settings::Word::kChosen;
+        const std::uint32_t cursor = guest::load(guest::load(kHud) + kCursor);
+        const Word& spare = kWords[chosen || cursor >= 4 ? 0 : cursor];
+        pictures([&](std::uint32_t entity, const std::string& name, std::uint32_t object) {
+            const bool mud = name == std::string(spare.name) + "_mud";
+            if (chosen ? name == std::string(spare.name) + "_highlight" : mud) brushes.push_back({object, pause_settings::kWordLine - spare.y});
+            else if (!mud) return;
+            lend(entity);
+        });
+    }
+
     std::vector<std::uint32_t> lent_;
 };
 

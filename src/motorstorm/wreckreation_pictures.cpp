@@ -14,6 +14,7 @@
 #include "guest_call.h"
 #include "hud_place.h"
 #include "pause_camera.h"
+#include "pause_settings.h"
 #include "trial_brushes.h"
 #include "../wreckreation.h"
 
@@ -150,6 +151,10 @@ void motorstorm_trial_pause(ppu_context* context) {
     const pause_camera::OutOfPicture out(context);
     const std::uint32_t mode = static_cast<std::uint32_t>(context->gpr[3]);
     const Covered covered(mode);
+    if (pause_settings::page_open()) {
+        pause_settings::draw_page(context, load(static_cast<std::uint32_t>(context->gpr[4])));
+        return;
+    }
     if (vm_base[mode + kGhostList]) {
         const Sounds sounds(context, mode, kCrossButton | kSquareButton);
         with_numbers(context, game_original_trial_pause);
@@ -161,7 +166,9 @@ void motorstorm_trial_pause(ppu_context* context) {
         Menu() { in_menu = true; trial_brushes::begin(); }
         ~Menu() { in_menu = false; trial_brushes::end(); }
     } const menu;
+    const std::uint32_t gui = load(static_cast<std::uint32_t>(context->gpr[4]));
     with_numbers(context, game_original_trial_pause);
+    if (!trial_brushes::lines.empty()) pause_settings::draw_trial_word(context, gui);
     if (!trial_brushes::lines.empty()) sounds.play();   // without lines there is no menu, and the buttons drive
 }
 void motorstorm_trial_ghosts(ppu_context* context) {

@@ -242,6 +242,7 @@ std::string word(Page page, int option) {
     const int i = place(page, option);
     return two(page, option) ? text(i) : kOptions[i].label;
 }
+std::string label(Page page, int option) { return page == kAudio ? "OUTPUT" : kOptions[place(page, option)].label; }
 bool two(Page page, int option) { return page != kAudio && kOptions[place(page, option)].count == 2; }
 
 std::vector<std::string> values(Page page, int option) {

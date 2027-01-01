@@ -170,18 +170,27 @@ MUTANTS = (
 )
 BRUSHES = ROOT / "src/motorstorm/trial_brushes.h"
 BRUSH_MUTANTS = (
-    ("        if (age >= 2) return;\n", ""),
+    ("if (age >= 2) {", "if (false) {"),
+    ("            settings();\n", ""),
+    ("            return;\n        }\n        ++age;\n", "        }\n        ++age;\n"),
     ("        ++age;\n", ""),
     ("        brushes.clear();\n", ""),
-    ("!scene || lines.empty()", "lines.empty()"),
+    ("        if (!scene) return;\n", ""),
     ("hud ? guest::load(hud) : 0", "guest::load(hud)"),
     ("            if (guest::load(entity + kKind)) continue;   // a text\n", ""),
     ("i < sizeof kOwn / sizeof *kOwn", "i < 1"),
     ('lines[i].chosen ? "_highlight" : "_mud"', '"_mud"'),
     ("lines[i].y - word.y", "word.y - lines[i].y"),
-    ("kOwn[] = {0, 1, 0, 2, 3}", "kOwn[] = {0, 1, 2, 3, 3}"),
-    ("shown && !vm_base[entity + kShown]", "shown"),
-    ("                vm_base[entity + kShown] = 1;\n", ""),
+    ("kOwn[] = {0, 1, 0, 2, 3, 1}", "kOwn[] = {0, 1, 2, 3, 3, 1}"),
+    ("kOwn[] = {0, 1, 0, 2, 3, 1}", "kOwn[] = {0, 1, 0, 2, 3}"),
+    ("        if (vm_base[entity + kShown]) return;\n", ""),
+    ("        vm_base[entity + kShown] = 1;\n", ""),
+    ("        if (word == pause_settings::Word::kAway) return;\n", ""),
+    ("chosen || cursor >= 4 ? 0 : cursor", "cursor >= 4 ? 1 : cursor"),
+    ("chosen || cursor >= 4 ? 0 : cursor", "0"),
+    ("chosen ? name == std::string(spare.name) + \"_highlight\" : mud", "mud"),
+    ("pause_settings::kWordLine - spare.y", "spare.y - pause_settings::kWordLine"),
+    ("            else if (!mud) return;\n", "            else return;\n"),
     ("~Shown() { for (const std::uint32_t at : lent_) vm_base[at] = 0; }", "~Shown() {}"),
     ("            object += 4;\n", ""),
     ("return -2.0f *", "return 2.0f *"),
@@ -283,7 +292,7 @@ def main():
                 raise SystemExit(f"header mutant {number}: {old!r} occurs {header.count(old)} times")
             if passes(build(folder / f"h{number}", text, strict=False, header=header.replace(old, new)))[0]:
                 raise SystemExit(f"header mutant {number} passed: {old!r}")
-        header = BRUSHES.read_text(encoding="utf-8").replace('"guest_call.h"', '"motorstorm/guest_call.h"')   # its copy stands elsewhere
+        header = BRUSHES.read_text(encoding="utf-8").replace('#include "', '#include "motorstorm/')   # its copy stands elsewhere
         for number, (old, new) in enumerate(BRUSH_MUTANTS):
             if header.count(old) != 1:
                 raise SystemExit(f"brush mutant {number}: {old!r} occurs {header.count(old)} times")

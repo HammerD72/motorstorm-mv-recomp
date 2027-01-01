@@ -6,6 +6,7 @@
 #include "motorstorm/ghost_volumes.h"
 #include "motorstorm/hud_place.h"
 #include "motorstorm/menu_travel.h"
+#include "motorstorm/pause_settings.h"
 #include "motorstorm/trial_brushes.h"
 #include "motorstorm/wreckreation_menu.h"
 #include "wreckreation.h"
@@ -205,6 +206,8 @@ std::vector<std::vector<std::uint32_t>> bars_of[kPlaceCount];
 std::function<void()> meanwhile;                                     // what the player does while the mode draws
 std::uint32_t seen_alpha;                                            // of the whole interface
 bool throws_inside, draws = true;
+bool page_of_settings;                                               // SETTINGS is open in the pause menu
+std::string settings_drawn;
 std::uint32_t mode_now = MODE;
 int seen_menu;                                                       // the byte "there is a pause menu" while the mode draws
 void draw_mode(ppu_context* c) {
@@ -224,6 +227,7 @@ void draw_mode(ppu_context* c) {
 void tail_of_mode(void*) { CHECK(get(mode_now + 0x548) != 0xFFFFFFFFu && memory[mode_now + 0xB0D] == seen_menu); drawn.push_back(0x7A11); }
 void game_original_trial_pause(ppu_context* c) { original("pause", c); draw_mode(c); g_trampoline_fn = tail_of_mode; }
 void game_original_trial_ghosts(ppu_context* c) { original("ghosts", c); draw_mode(c); }
+bool settings_call(ppu_context* c, std::uint32_t gui) { return c->gpr[1] == STACK && gui == RENDERER && !hud_place::flat_at_edges; }
 // The ghosts of the Time Trial, one of each class: what Config::Execute, TimeAttack::execute and turnGhostOff do with them.
 constexpr std::uint32_t GHOSTS = 0x1013A7A0, GHOST_VEHICLES = 0x100658C0, BEST_LAPS = 0x1013A12C, LAPS_TABLE = 0x76000, TRACK_OF_TRIAL = 2;
 struct Ghost { std::uint32_t id; std::string vehicle; bool visible; };
@@ -1061,6 +1065,14 @@ void menu_sounds() {
     memory[LIST] = 0;
     put(0x10138D10, 0); CHECK(heard(motorstorm_trial_pause, 0x10, 0).empty()); put(0x10138D10, AUDIO);
 
+    // SETTINGS has a word below those of the mode, and its page stands in place of the menu.
+    const auto settings = [&] { settings_drawn.clear(); calls.clear(); const std::string all = heard(motorstorm_trial_pause, 0x10, 0); return settings_drawn + "/" + all + (calls.empty() ? "" : "/" + calls.back()); };
+    CHECK(settings() == "word/1/pause");
+    draws = false; CHECK(settings() == "//pause"); draws = true;
+    memory[LIST] = 1; CHECK(settings() == "/1/pause"); memory[LIST] = 0;
+    settings_drawn.clear(); heard(motorstorm_trial_ghosts, 0, 0); CHECK(settings_drawn.empty());
+    page_of_settings = true; CHECK(settings() == "page/"); page_of_settings = false;
+
     constexpr std::uint32_t CAMERA = 0x7B000, GLOBALS = 0x7C000, ALPHA = RENDERER + 0x1C, FULL = 0x3F800000;
     const auto alpha = [](void (*function)(ppu_context*)) {
         seen_alpha = 0x55; ppu_context c = context(MODE, RENDER_INFO); function(&c); after();
@@ -1123,6 +1135,11 @@ void festival() {
     CHECK(get(ORGANISER + 8) == 0x8888);
 }
 }  // namespace
+
+bool pause_settings::page_open() { return page_of_settings; }
+void pause_settings::draw_page(ppu_context* c, std::uint32_t gui) { CHECK(settings_call(c, gui)); settings_drawn += "page"; }
+void pause_settings::draw_trial_word(ppu_context* c, std::uint32_t gui) { CHECK(settings_call(c, gui) && !mode_draws); settings_drawn += "word"; }
+pause_settings::Word pause_settings::word() { return Word::kAway; }
 
 int main(int argc, char** argv) {
     if (argc != 3) return 2;

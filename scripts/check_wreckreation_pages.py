@@ -33,7 +33,8 @@ CORE = ROOT / "src/wreckreation.cpp"
 CALL = ROOT / "src/motorstorm/guest_call.h"
 CAMERA, BRUSHES = ROOT / "src/motorstorm/pause_camera.h", ROOT / "src/motorstorm/trial_brushes.h"
 VOLUMES, EFFECTS = ROOT / "src/motorstorm/ghost_volumes.h", ROOT / "src/motorstorm/ghost_effects.h"
-HEADERS = tuple(ROOT / name for name in ("src/wreckreation.h", "src/choice_file.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/hud_place.h"))
+HEADERS = tuple(ROOT / name for name in ("src/wreckreation.h", "src/choice_file.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/hud_place.h",
+                                    "src/motorstorm/pause_settings.h"))
 FIXTURE = ROOT / "scripts/fixtures/wreckreation_pages.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
@@ -215,6 +216,10 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (PICTURES, "const Sounds sounds(context, mode, kCrossButton);", "const Sounds sounds(context, mode, kCrossButton | kSquareButton);", "pages-sounds"),
     (PICTURES, "        sounds.play();\n        return;\n", "        return;\n", "pages-sounds"),
     (PICTURES, "    if (!trial_brushes::lines.empty()) sounds.play();", "    sounds.play();", "pages-sounds"),
+    (PICTURES, "    if (pause_settings::page_open()) {", "    if (false) {", "pages-sounds"),
+    (PICTURES, "        pause_settings::draw_page(context, load(static_cast<std::uint32_t>(context->gpr[4])));\n", "", "pages-sounds"),
+    (PICTURES, "    if (!trial_brushes::lines.empty()) pause_settings::draw_trial_word", "    pause_settings::draw_trial_word", "pages-sounds"),
+    (PICTURES, "    if (!trial_brushes::lines.empty()) pause_settings::draw_trial_word(context, gui);\n", "", "pages-sounds"),
     (PICTURES, "chose_ ? kSoundAccept : kSoundMove", "kSoundMove", "pages-sounds"),
     (PICTURES, "audio && (chose_ || moved)", "chose_ || moved", "pages-sounds"),
     (PICTURES, "audio && (chose_ || moved)", "audio && chose_", "pages-sounds"),
