@@ -502,10 +502,10 @@ opened does nothing until the pad was let go. The launcher refuses `--headless` 
 | MOTION BLUR | ON, OFF | `MS_MOTION_BLUR` |
 | SCREEN SHAKE | ON, OFF | `MS_SCREEN_SHAKE` |
 
-With MOTION BLUR OFF the pass that writes the movement of each pixel gets a camera that did not
-move (`MotionBlurVelocitySetup::PassSetup`), and no object that moves on its own
-(`MotionBlurVelocityRCX::Execute`). The filter still runs, because it also makes the picture
-of the screens beside the track. SCREEN SHAKE OFF
+With MOTION BLUR OFF the view hears in each frame that its camera jumped
+(`View::CameraMatrixSet`), so no pixel moved for the shaders, and the objects that move on
+their own stay out (`MotionBlurVelocityRCX::Execute`). The filter still runs, because it also
+makes the picture of the screens beside the track. SCREEN SHAKE OFF
 leaves out `CameraShake::ShakeCam`, the function that turns the camera for hits, crashes
 and the boost. The effects of a crash on the picture itself stay. Both are in
 `src/motorstorm/camera_motion.cpp`; check: `scripts/check_camera_motion.py`.
