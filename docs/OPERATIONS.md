@@ -2780,12 +2780,12 @@ instructions: a value keeps its 32 bits in the register, and it is rounded only
 where the picture can depend on it:
 
 - where a small difference becomes a large one: a comparison, a fraction, a
-  floor, a packed word, a condition code;
+  floor, a packed word, a condition code, the alpha test of the draw;
 - in all that a position in a flat or a volume picture is made of, back to the
   inputs of the program. The motion blur reads its random numbers from a small
   noise picture at a rounded place, and without the step it reads another texel;
-- in a program with branches, in one that writes at most 8 half lanes, and after
-  1024 instructions.
+- in a program with branches, in one that writes at most 8 half lanes, and in one
+  with more than 1024 instructions.
 
 A direction into a cube map does not round. Unset or `1`, every program compiles
 byte for byte as before. `native.err` has `[FPROUND] fragment programs keep the

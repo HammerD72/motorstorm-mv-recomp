@@ -11,7 +11,8 @@ A position in a flat or a volume picture rounds with 0 too, and with it all that
 it is made of: the fixture follows it through every operation, through full
 registers and packed halves, through other pictures and writes under a
 condition. Programs with few half lanes, with branches, or with more than 1024
-instructions keep the rounding.
+instructions keep the rounding. The alpha of a half export rounds where the
+alpha test of the draw reads it.
 
 Without the switch, and with 1, 96 programs give the text of a decompiler that
 does not know the switch. Each broken decompiler must fail. On Windows FXC also
@@ -72,10 +73,17 @@ MUTANTS = {
     "a constant is an instruction": ("off += fp_instruction_has_constant(w1, w2, w3) ? 32u : 16u;", "off += 16u;"),
     "eight lanes are many": ("lanes <= FP_FEW_HALF_LANES", "lanes < FP_FEW_HALF_LANES"),
     "nine lanes are few": ("#define FP_FEW_HALF_LANES 8u", "#define FP_FEW_HALF_LANES 9u"),
-    "a full register counts as half lanes": ("if ((w0 & FP_OUT_HALF) && !(w0 & FP_OUT_NONE)) {", "if (!(w0 & FP_OUT_NONE)) {"),
-    "branches are not known": ("if (branches || lanes", "if (lanes"),
-    "a long program ends without the rounding": ("rounded_lanes[count - 1] : 15u;", "rounded_lanes[count - 1] : 0u;"),
-    "a long program ends early": ("(u32)count <= FP_ROUNDED_MAX ?", "(u32)count < FP_ROUNDED_MAX ?"),
+    "a full register counts as half lanes": ("if ((w0 & FP_OUT_HALF) && !(w0 & FP_OUT_NONE) && (w1 & always)) {", "if (!(w0 & FP_OUT_NONE) && (w1 & always)) {"),
+    "lanes that are never written count": ("!(w0 & FP_OUT_NONE) && (w1 & always)) {\n            char mask[5];\n            dest_mask(w0", "!(w0 & FP_OUT_NONE)) {\n            char mask[5];\n            dest_mask(w0"),
+    "branches are not known": ("if (branches || (", "if (("),
+    "a long program is followed to 1024": (" || (!ended && off + 16 <= max_bytes) || ", " || "),
+    "a program of 1024 is too long": ("(!ended && off + 16 <= max_bytes)", "(n == FP_ROUNDED_MAX)"),
+    "the words behind the end count": ("while (!ended && n < FP_ROUNDED_MAX", "while (n < FP_ROUNDED_MAX"),
+    "the alpha test reads the extra bits": ("return !fp_half_round_enabled() && (strstr(hlsl, \"float4 _o = h", "return 0 && (strstr(hlsl, \"float4 _o = h"),
+    "the alpha test rounds with the switch on": ("return !fp_half_round_enabled() && (strstr(", "return (strstr("),
+    "the alpha test rounds a full export": (" && (strstr(hlsl, \"float4 _o = h[0];\") || strstr(hlsl, \"float4 _o0 = h[0];\"));", ";"),
+    "the alpha test of one target": (" || strstr(hlsl, \"float4 _o0 = h[0];\")", ""),
+    "the alpha test of several targets": ("strstr(hlsl, \"float4 _o = h[0];\") || ", ""),
     "DP3 reads two lanes": ("case OP_DP3: return from < 2 ? 7u", "case OP_DP3: return from < 2 ? 3u"),
     "DP4 reads three lanes": ("case OP_DP4: return from < 2 ? 15u", "case OP_DP4: return from < 2 ? 7u"),
     "DP2 reads three lanes": ("case OP_DP2: return from < 2 ? 3u", "case OP_DP2: return from < 2 ? 7u"),

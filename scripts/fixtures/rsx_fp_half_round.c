@@ -5,8 +5,10 @@
  *
  * With 0 most writes of a half register keep the extra bits. These round:
  *   - what a position in a flat or a volume picture is made of (positions);
- *   - a program that writes few half lanes, one with branches, and what comes
- *     after 1024 instructions (whole_programs). */
+ *   - a program that writes few half lanes, one with branches, and one with
+ *     more than 1024 instructions (whole_programs);
+ *   - the alpha of a half export where the alpha test of the draw reads it
+ *     (alpha_tests). */
 #include "rsx_fp_decompiler.h"
 #include "rsx_fp_raw_move_programs.h"
 #include <assert.h>
@@ -343,6 +345,12 @@ static void whole_programs(void) {
     op(&p, MOV, HD(2) | END, COL0, 0, 0, EXEC);
     decompile(code, p);
     check("nine do not", rounding(1, "xyzw", "") && rounding(2, "xyzw", "") && rounding(3, "x", ""));
+    p = code;
+    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+    op(&p, MOV, HD(3) | XYZW, COL0, 0, 0, NEVER);
+    op(&p, MOV, HD(2) | END, COL0, 0, 0, EXEC);
+    decompile(code, p);
+    check("lanes that are never written do not count", rounding(1, "xyzw", "xyzw") && rounding(2, "xyzw", "xyzw"));
 
     p = code;
     fill(&p);
@@ -359,13 +367,48 @@ static void whole_programs(void) {
     check("a program with a branch rounds", count("    if (true) {\n") == 1 && rounding(1, "xyzw", "xyzw") &&
           rounding(2, "xyzw", "xyzw") && rounding(3, "xyzw", "xyzw") && rounding(30, "xyzw", "xyzw"));
 
+    /* A program of 1024 instructions and one of 1025, and a branch behind them. */
+    for (unsigned n = 1024; n < 1027; ++n) {
+        p = code;
+        fill(&p);
+        op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
+        while (p < code + (n - 1) * 16) op(&p, MOV, RD(5) | X, COL0, 0, 0, EXEC);
+        op(&p, MOV, HD(2) | XYZW | END, COL0, 0, 0, EXEC);
+        decompile(code, p);
+        check(n == 1024 ? "a program of 1024 instructions is followed" : "a longer one rounds",
+              rounding(1, "xyzw", n == 1024 ? "" : "xyzw") && rounding(2, "xyzw", n == 1024 ? "" : "xyzw"));
+    }
+    /* The text of a program ends at its last instruction, also when more words follow. */
     p = code;
     fill(&p);
-    while (p < code + 1023 * 16) op(&p, MOV, RD(5) | X, COL0, 0, 0, EXEC);
-    op(&p, MOV, HD(1) | XYZW, COL0, 0, 0, EXEC);
-    op(&p, MOV, HD(2) | XYZW | END, COL0, 0, 0, EXEC);
-    decompile(code, p);
-    check("what comes after 1024 instructions rounds", rounding(1, "xyzw", "") && rounding(2, "xyzw", "xyzw"));
+    op(&p, MOV, HD(1) | XYZW | END, COL0, 0, 0, EXEC);
+    u8 *const end_of_it = p;
+    while (p < code + 1100 * 16) op(&p, MOV, HD(2) | XYZW, COL0, 0, 0, EXEC);
+    assert(rsx_fp_decompile_ex(code, sizeof code, 0x40, pictures, hlsl, sizeof hlsl) == (int)((end_of_it - code) / 16));
+    check("words behind the end do not count", rounding(1, "xyzw", ""));
+}
+
+/* The alpha test of the draw reads the alpha of colour target 0. */
+static void alpha_tests(void) {
+    static const char *const rounded[2] = {"f16tof32(f32tof16(_rsx_out.a))", "f16tof32(f32tof16(_rsx_out.t0.a))"};
+    static const char *const plain[2] = {"(_rsx_out.a ", "(_rsx_out.t0.a "};
+    for (unsigned half = 0; half < 2; ++half)
+        for (unsigned targets = 0; targets < 2; ++targets)
+            for (unsigned buffered = 0; buffered < 2; ++buffered) {
+                u8 code[256], *p = code;
+                char label[96], text[160];
+                fill(&p);
+                op(&p, MOV, (half ? HD(0) : RD(0)) | XYZW | (targets ? 0 : END), COL0, 0, 0, EXEC);
+                if (targets) op(&p, MOV, (half ? HD(4) : RD(2)) | XYZW | END, COL0, 0, 0, EXEC);
+                assert(rsx_fp_decompile_ex(code, (u32)(p - code), half ? 0 : 0x40, 0, hlsl, sizeof hlsl) == (int)((p - code) / 16));
+                check("the colour targets of the program", (count("struct PSOutput {") == 1) == (int)targets);
+                assert((buffered ? rsx_fp_apply_alpha_test_buffered(hlsl, sizeof hlsl, 0x204)
+                                 : rsx_fp_apply_alpha_test(hlsl, sizeof hlsl, 0x204, 0.5f)) == 1);
+                const int round_here = !rounds && half;
+                snprintf(text, sizeof text, "    if (!(%s > _rsx_alpha_ref)) discard;\n", round_here ? rounded[targets] : targets ? "_rsx_out.t0.a" : "_rsx_out.a");
+                snprintf(label, sizeof label, "the alpha test of a %s export, %s, %s", half ? "half" : "full", targets ? "two targets" : "one target", buffered ? "buffered" : "constant");
+                check(label, count(text) == 1 && count(plain[targets]) == (unsigned)!round_here);
+            }
 }
 
 /* Programs for the comparison of whole texts. */
@@ -400,6 +443,7 @@ int main(int argc, char **argv) {
     reads();
     positions();
     whole_programs();
+    alpha_tests();
     printf("checks=%u failures=%u\n", checks, failures);
     return failures ? 1 : 0;
 }

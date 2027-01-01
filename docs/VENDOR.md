@@ -8133,8 +8133,10 @@ each lane, and a host has no cheaper way to write them.
   view of the register (`emit_alias_lane`) has the 16 bits as before.
 - `fp_rounded_lanes` goes through the program from its end to its start and finds
   the lanes that a position in a flat or a volume picture is made of. These round
-  at the write, as before. A program with branches, one with at most 8 half lanes
-  and what comes after 1024 instructions keep every rounding.
+  at the write, as before. A program with branches, one with at most 8 written half
+  lanes and one with more than 1024 instructions keep every rounding.
+- `rsx_fp_apply_alpha_test` and `rsx_fp_apply_alpha_test_buffered`: the alpha of a
+  half export rounds for the comparison (`fp_alpha_rounds`).
 - Unset or 1, the text of each program is the text of before, so the names in the
   shader cache stay valid. The switch changes the text, and with it the name.
 
