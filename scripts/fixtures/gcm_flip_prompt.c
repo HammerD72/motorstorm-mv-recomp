@@ -83,8 +83,7 @@ int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words,
 { (void)state; (void)method; (void)words; (void)count; return 0; }
 int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count)
 { (void)state; (void)method; (void)words; (void)count; return 0; }
-/* The FIFO block decode (issue 333) with the decoder stub above, in the form
- * of rsx_fifo_harness.h. The kind table has one slot for each method
+/* The FIFO block decode (issue 333) with the decoder stub above,. The kind table has one slot for each method
  * (RSX_METHOD_SLOTS of the decoder is 8192). All slots are K_LADDER (0), the
  * value of a slot that the production table does not fill; 1 is K_NONE. The
  * block path makes the calls of the per-word path. */
@@ -102,7 +101,7 @@ u32 rsx_process_block(rsx_state* state, u32 method, u32 step, const unsigned cha
     return count - skipped;
 }
 /* RSX_FIFO_RUN is off here: each packet takes the path of the drain. */
-u32 g_rsx_transfer_generation;
+int rsx_decoder_switch(const char* name, int def, int most) { (void)name; (void)most; return def; }
 int rsx_fifo_run_on(void) { return 0; }
 void rsx_fifo_run_reset(int flip) { (void)flip; }
 void rsx_fifo_run_forget(u32 method, u32 words) { (void)method; (void)words; }

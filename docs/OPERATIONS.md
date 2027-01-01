@@ -2140,17 +2140,23 @@ refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 its handler, a method without a handler returns at once, and every other method goes
 through the ladder of method tests as before. The two paths give the same state.
 `RSX_FIFO_BLOCK=0` turns off the block decode (default on): the drain reads the words of
-one packet with one read and skips the words without a handler. With `GCM_FIFO_COUNT=1`
-the drain prints one line per flip:
-`[fifocnt] words=<n> passed=<n> unknown=<n> calls=<n>`.
+one packet inside a 4 KiB guest page with one read and skips the words without a handler.
+`scripts/run.py --fifo-count` sets `GCM_FIFO_COUNT=1`, and the drain prints one line per flip:
+`[fifocnt] words=<n> passed=<n> unknown=<n> calls=<n>`. The first three are the same with
+and without the block decode.
 
 `RSX_FIFO_RUN=1` (default off) passes the packets of one 4 KiB guest page in one call,
 with one address translation. A register file holds the last word of each register whose
 handler only stores it, and a packet that writes the same words again is dropped. Draws,
-begin/end, clears, semaphores, reports, the cursor of the vertex program and inline vertex
-data are never dropped. The file empties at a flip and at a change of the IO map.
+begin/end, clears, semaphores, reports, fragment textures, the cursor of the vertex program
+and inline vertex data are never dropped. The file empties at a flip and at a change of the
+IO map, before the next page. `GCM_FIFO_COUNT`, `GCM_FIFO_SNAP` and the switches that print
+each word turn the run off; a `[fiforun] off` line names the switch.
 `RSX_FIFO_RUN=2` runs each packet that 1 drops and compares the state:
-`[fiforun] flips=<n> packets=<n> dropped=<n> wrong=<n>`, every 600 flips. See
+`[fiforun] flips=<n> packets=<n> dropped=<n> wrong=<n>`, every 600 flips.
+
+The three switches take the values above and no other: the game ends with a message for any
+other text. Each prints one `[rsxdec] <name>=<value>` line at its first read. See
 [RSX command decoder](VENDOR.md#rsx-command-decoder-table-blocks-and-pages). Checks:
 [check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py),
 [check_rsx_const_packets.py](../scripts/check_rsx_const_packets.py),

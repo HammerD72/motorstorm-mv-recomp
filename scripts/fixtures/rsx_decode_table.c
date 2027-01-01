@@ -108,6 +108,24 @@ static size_t g_ref_len[K_DATA];
 static char g_ref_log[K_DATA][4096];
 static unsigned long long g_mismatch, g_bad_slots, g_walk, g_words;
 static int states_equal(const rsx_state* a, int touched_a, const rsx_state* b, int touched_b);
+static void require_table_off(void);
+
+/* One word with the table off: the ladder alone, as RSX_DECODE_TABLE=0 runs
+ * it. The table of the other mode is put aside for the word. */
+static unsigned long long g_ladder_words;
+static int ladder_word(rsx_state* state, u32 method, u32 data)
+{
+    static unsigned char aside[RSX_METHOD_SLOTS];
+    memcpy(aside, s_kind, sizeof s_kind);
+    memset(s_kind, 0, sizeof s_kind);
+    s_decode_table = 0;
+    const int answer = rsx_process_method(state, method, data);
+    g_ladder_words++;
+    require_table_off();
+    memcpy(s_kind, aside, sizeof s_kind);
+    s_decode_table = 1;
+    return answer;
+}
 
 /* One word through the ladder alone (g_a) and through the table (g_b), from
  * equal states. The walk stops at the first word that makes them differ only
@@ -116,7 +134,7 @@ static void compare_word(u32 i, u32 method, u32 data)
 {
     const u64 epoch_a = g_a.vp_ucode_epoch, epoch_b = g_b.vp_ucode_epoch;
     g_len = 0;
-    const int ra = rsx_process_method(&g_a, method, data);
+    const int ra = ladder_word(&g_a, method, data);
     const size_t len = g_len;
     char log_a[4096];
     memcpy(log_a, g_log, len + 1);
@@ -322,7 +340,7 @@ int main(int argc, char** argv)
             fprintf(stderr, "SLOT 0x%04X mismatches=%llu\n", method, g_mismatch - before);
     }
 
-    /* walk */
+    /* walk: each word in both modes, from one state to the next */
     switch_table(0);
     rsx_state_init(&g_a);
     require_table_off();
@@ -345,6 +363,10 @@ int main(int argc, char** argv)
             compare_word(40000u + h * 8u + (u32)d, k_hot[h] - 4u, k_data[d]);
             compare_word(40004u + h * 8u + (u32)d, k_hot[h], k_data[d]);
         }
+    }
+    if (!s_decode_table || g_ladder_words != g_words || g_words < 40000u) {
+        g_mismatch++;
+        fprintf(stderr, "FAIL the walk ran %llu words, %llu of them with the table off\n", g_words, g_ladder_words);
     }
     /* The table for the counter line is the table of the decoder. */
     if (rsx_method_kinds() != s_kind || rsx_method_none_kind() != K_NONE) {

@@ -6839,23 +6839,52 @@ Measured result: none. No game frame time is measured yet.
 
 ## RSX command decoder: table, blocks and pages
 
-Game source commit: this branch. Parts of #535 on `main`: `23a7285f` (decode table),
-`18619996` (packets in blocks), the packet functions for vertex constants and vertex
-programs, and `3034e5ab` of #614 (`RSX_FIFO_RUN`). The files are
-`libs/video/rsx_commands.c`, `rsx_commands.h`, `cellGcmSys.c`, and the new
-`rsx_fifo_block.h` and `rsx_fifo_run.inc`.
+Game source commit: this branch. Not in the fork. The parts come from two draft pull
+requests of this repository, whose commits are not on `main`: the decode table, the packets
+in blocks and the packets of vertex constants and programs from #535, and `RSX_FIFO_RUN`
+from #614. Changed files in `libs/video/`, with their blob ids (`git hash-object`):
 
-- The game sends about 300,000 words for each fresh frame. Each went through one address
-  translation, one read and the tests of the ladder. One table gives the kind of a method
-  now, and the cold half of the ladder is a function of its own.
-- A packet inside one IO page is read once. Packets of vertex constants and of vertex
-  programs go into the state in one step.
+- `rsx_commands.c`: `80b813d419e14c30b49a5e1e8c58e534901b8714`
+- `rsx_commands.h`: `28ebfb6c75c61a6ed904d000d2ef512b9470e351`
+- `cellGcmSys.c`: `22eab485dbb590466c5bf4b5c451f21c2e256a0a`
+- `rsx_fifo_block.h`: `985e536cfc63dac23f68a5fb77a77d44fc1a8c18`
+- `rsx_fifo_run.inc`: `2d25c3d12403804f8b8a663b9ef73ae6d231126d`
+
+What changed:
+
+- The game sends about 300,000 words for each fresh frame (Deck run
+  `play-20261215T061501Z`, `RSX_METHOD_STATS=1`: 14 lines of 94,601,216 words). Each went
+  through one address translation, one read and the tests of the ladder. One table gives
+  the kind of a method now, and the cold half of the ladder is a function of its own.
+- A packet inside one 4 KiB guest page is read once. A packet across two pages goes word
+  by word, because the pages of the alias window translate one by one. Packets of vertex
+  constants and of vertex programs go into the state in one step.
 - With `RSX_FIFO_RUN=1` the packets of a page run in one loop, and a packet that writes
   what the registers hold is dropped. The write counters and dirty flags do not move then,
-  so the readers of the state skip their compares too.
+  so the readers of the state skip their compares too. Writes of fragment textures are
+  never dropped: a bind sets flags in the backend, and it looks at the texels again.
+- Each switch (`RSX_DECODE_TABLE`, `RSX_FIFO_BLOCK`, `RSX_FIFO_RUN`) prints one `[rsxdec]`
+  line with its value at the first read. Another value than those in
+  [OPERATIONS.md](OPERATIONS.md) ends the program.
 - `RSX_METHOD_STATS=1` prints the methods with the most words once a second.
 
+Share of dropped packets, from the last `[fiforun]` lines of two races with
+`RSX_FIFO_RUN=2` (31 Dec, i7-12700K + RTX 4070 SUPER, local test build, runs
+`20261231T122924.788619Z` and `20261231T123211.077958Z`):
+
+```text
+[fiforun] flips=12600 packets=219989213 dropped=64726569 wrong=0
+[fiforun] flips=13200 packets=244918400 dropped=69121286 wrong=0
+```
+
+That is 28.8 %. The build still dropped repeated writes of fragment textures, so the share
+is lower now; it has not been measured again.
+
 The native shadow pass of #535 is not part of this, so its compare producer is left out.
+
+Checks: `check_rsx_decode_table.py` (each word with the table on and off),
+`check_rsx_const_packets.py`, `check_rsx_program_packets.py`, and `check_rsx_fifo_run.py`,
+which also runs the whole drain with the decoder over a ring in the alias window.
 
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 

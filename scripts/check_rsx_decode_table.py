@@ -56,10 +56,10 @@ BLOCK_SKIP = 'if (kind[method >> 2] != K_NONE) {'
 BLOCK_TRACE = ('if (s_trace || s_method_stats) rsx_process_method(state, method, rsx_fifo_block_word(words));')
 BLOCK_COUNT = '    *none = skipped;'
 BLOCK_STEP = 'for (u32 i = 0; i < count; i++, method += step, words += 4u) {'
-BLOCK_INC = ('if (s_fifo_block) {\n'
+BLOCK_INC = ('if (s_fifo_block && gcm_one_ea_page(base_ea, count)) {\n'
              '                                gcm_fifo_block(&s_state, base_ea, count, method, 4u);')
-BLOCK_SAME = 'gcm_fifo_block(&s_state, base_ea, count, method, 0u);'
-BLOCK_OFF = 's_fifo_block = !(e && !strcmp(e, "0"));'
+BLOCK_SAME = 'if (s_fifo_block && gcm_one_ea_page(base_ea, count)) {\n                            gcm_fifo_block(&s_state, base_ea, count, method, 0u);'
+BLOCK_OFF = 's_fifo_block = rsx_decoder_switch("RSX_FIFO_BLOCK", 1, 1);'
 BLOCK_READ = ('static void gcm_fifo_block(rsx_state* state, u32 ea, u32 count, u32 method, u32 step)\n'
               '{\n    u32 none = 0;\n'
               '    s_fc_calls += rsx_process_block(state, method, step, vm_read_pointer(ea, count * 4u), count, &none);')
@@ -116,8 +116,10 @@ AUDIT_MUTANTS = [
      'static int rsx_process_method_cold(rsx_state* state, u32 method, u32 data)\n{'),
     ('hot-function-without-the-cold-ladder', 'commands', COLD_CALL, '    return -1;\n}'),
     ('fifo-block-step-lost', 'gcm', BLOCK_INC,
-     'if (s_fifo_block) {\n                                gcm_fifo_block(&s_state, base_ea, count, method, 0u);'),
-    ('fifo-block-same-method-steps', 'gcm', BLOCK_SAME, 'gcm_fifo_block(&s_state, base_ea, count, method, 4u);'),
+     BLOCK_INC.replace('method, 4u', 'method, 0u')),
+    ('fifo-block-across-pages', 'gcm', BLOCK_INC, BLOCK_INC.replace(' && gcm_one_ea_page(base_ea, count)', '')),
+    ('fifo-block-same-method-steps', 'gcm', BLOCK_SAME, BLOCK_SAME.replace('method, 0u', 'method, 4u')),
+    ('fifo-block-same-method-across-pages', 'gcm', BLOCK_SAME, BLOCK_SAME.replace(' && gcm_one_ea_page(base_ea, count)', '')),
     ('fifo-block-switch-lost', 'gcm', BLOCK_OFF, 's_fifo_block = 1;'),
     ('fifo-block-read-lost', 'gcm', BLOCK_READ,
      BLOCK_READ.replace('vm_read_pointer(ea, count * 4u)', 'vm_read_pointer(ea, 4u)')),
@@ -184,9 +186,6 @@ def ladder_returns(body):
                 else:
                     end = text.index(';', j)
                     branch = text[j:end + 1]
-                if branch.strip() == 'g_rsx_state_generation++;':
-                    i = end + 1   # a counter for the draws: the word goes on
-                    break
                 assert ends_with_return(branch), 'branch without return at the end: %s' % ' '.join(branch.split())[:90]
                 branches += 1
                 k = end + 1
