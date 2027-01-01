@@ -5,8 +5,8 @@
  *   - one address translation and one read sync check for the page, in place
  *     of two for each packet;
  *   - a packet that writes the values the registers hold already is dropped.
- *     A title sets most of its state again for each draw. In MotorStorm about
- *     half of the words of a frame change nothing.
+ *     A title sets most of its state again for each draw (MotorStorm: see
+ *     docs/VENDOR.md for the measured share).
  * A dropped packet sets no dirty flag, so the flush at SET_BEGIN_END does not
  * give the backend a state it has. It raises no write counter of the vertex
  * constants and no epoch of the vertex microcode, so the readers of those
@@ -22,11 +22,17 @@
  * word: the order and the count of equal writes do not matter. Not plain:
  *   - draws, begin/end, clears, semaphores, references and reports;
  *   - the vertex program cursor, which each microcode word moves;
+ *   - the fragment textures: a bind sets flags in the backend that the bind
+ *     of another unit changes too, and it looks at the texels again, which
+ *     the title can have written since the last one;
  *   - the inline vertex data (0x1880..0x1CFF): five encodings write one
  *     register file, so an equal word can follow a write of another encoding.
  * The packet by packet path takes its registers out of the file
  * (rsx_fifo_run_forget). A flip, a change of the IO map and a native pass
- * take all of them out (rsx_fifo_run_reset). */
+ * take all of them out (rsx_fifo_run_reset).
+ *
+ * The words of a run do not go into the word trace of the drain (s_tr_*),
+ * so GCM_FIFO_SNAP turns the run off, as the other debug switches do. */
 
 #define RSX_RUN_SLOTS 2048u   /* 0x2000 bytes of methods */
 static u32 s_run_word[RSX_RUN_SLOTS];
@@ -78,32 +84,30 @@ static void rsx_run_plain_init(void)
     rsx_run_plain_range(0x0A20u, 8u);    /* viewport offset and scale */
     rsx_run_plain_range(NV4097_SET_VERTEX_DATA_ARRAY_OFFSET, RSX_MAX_VERTEX_ATTRIBS);
     rsx_run_plain_range(NV4097_SET_VERTEX_DATA_ARRAY_FORMAT, RSX_MAX_VERTEX_ATTRIBS);
-    rsx_run_plain_range(NV4097_SET_TEXTURE_OFFSET, RSX_MAX_TEXTURES * 8u);
-    rsx_run_plain_range(NV4097_SET_TEXTURE_CONTROL3, RSX_MAX_TEXTURES);
 }
-/* A debug switch that prints or counts each word needs each word. TEX_PROBE
- * and TEX_RESOLVE_AUTO choose the memory of a texture at its bind, so an
- * equal bind can have another result. */
+/* A debug switch that prints or counts each word needs each word. */
 static int rsx_run_mode_read(void)
 {
     static const char* const each_word[] = { "RSX_TRACE", "RSX_METHOD_STATS", "TCONST_DBG", "SEQ_DBG",
-        "LOAD_DBG", "GCM_FIFO_COUNT", "TEX_PROBE", "TEX_RESOLVE_AUTO", "SURFDBG", "VDATA_DBG" };
-    const char* e = getenv("RSX_FIFO_RUN");
-    const int mode = e && (e[0] == '1' || e[0] == '2') && !e[1] ? e[0] - '0' : 0;
+        "LOAD_DBG", "GCM_FIFO_COUNT", "GCM_FIFO_SNAP", "SURFDBG", "VDATA_DBG" };
+    const int mode = rsx_decoder_switch("RSX_FIFO_RUN", 0, 2);
     if (!mode) return 0;
     for (u32 i = 0; i < sizeof each_word / sizeof each_word[0]; i++) {
         if (!getenv(each_word[i])) continue;
         fprintf(stderr, "[fiforun] off: %s is set\n", each_word[i]);
         return 0;
     }
-    fprintf(stderr, "[fiforun] mode %d\n", mode);
     return mode;
 }
 int rsx_fifo_run_on(void)
 {
     if (s_run_mode < 0) {
         rsx_run_plain_init();
-        s_run_mode = s_decode_table ? rsx_run_mode_read() : 0;
+        s_run_mode = rsx_run_mode_read();
+        if (s_run_mode && !s_decode_table) {
+            fprintf(stderr, "[fiforun] off: RSX_DECODE_TABLE=0\n");
+            s_run_mode = 0;
+        }
     }
     return s_run_mode;
 }
@@ -170,11 +174,9 @@ static RSX_COLD_NOINLINE void rsx_run_check(rsx_state* state, u32 method, const 
     static rsx_state before, after;
     static u32 turn;
     const size_t bytes = (turn++ & 63u) ? offsetof(rsx_state, vertex_constants) : sizeof *state;
-    const u32 generation = g_rsx_state_generation;
     memcpy(&before, state, bytes);
     for (u32 i = 0; i < count; i++) rsx_process_method(state, method + i * 4u, rsx_fifo_block_word(p + i * 4u));
     memcpy(&after, state, bytes);
-    g_rsx_state_generation = generation;
     if (bytes != sizeof *state) {
         memcpy((char*)&before + bytes, (char*)&after + bytes, sizeof before - bytes);
     }

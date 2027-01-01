@@ -18,6 +18,7 @@ INCLUDE = ROOT / 'vendor/ps3recomp/include'
 FIXTURE = ROOT / 'scripts/fixtures/rsx_program_packets.c'
 BEGIN, END = '/* Vertex program packet:', '/* Transform constant packet (issue 333)'
 CALL = ('if (rsx_transform_program_packet(&s_state, method, words, count)) {\n'
+        '                                    gcm_fc_packet(count);\n'
         '                                    s_fifo_getoff += 4u + count * 4u;\n'
         '                                    continue;')
 

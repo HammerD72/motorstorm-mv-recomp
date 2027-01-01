@@ -9,8 +9,10 @@
  *   - what the backend callbacks bound since the start (a dropped packet
  *     raises no dirty flag, so a wrong drop leaves an old binding).
  * In the run path, two draws with one value of a counter must have the same
- * bytes behind it: g_rsx_state_generation (the part a draw record keeps),
- * vertex_constants_seq with the slot counters, and vp_ucode_epoch.
+ * bytes behind it: vertex_constants_seq with the slot counters, and
+ * vp_ucode_epoch.
+ * Each fragment texture that the words name again is bound again: the number
+ * of binds per unit is a part of what the two must agree on.
  *
  * Without an argument: random streams from small value sets, so that many
  * packets repeat. With a file of big-endian words: that stream. "time" after
@@ -27,10 +29,14 @@
 static unsigned labels;
 void vm_write32(uint32_t a, uint32_t v) { (void)a; (void)v; labels++; }
 void ps3_ms(const char* key) { (void)key; }
+#ifndef RSX_FIFO_DRAIN             /* rsx_fifo_drain.c includes this file */
+#define FLIP_WORD 0xFEAD0001u
 uint32_t ppu_hle_inject_base;
+#endif
 
 typedef struct {
     rsx_texture_state tex[RSX_MAX_TEXTURES];
+    u32 binds[RSX_MAX_TEXTURES];
     u32 shader, clip, blend, depth, mask, alpha, viewport, attrib[RSX_MAX_VERTEX_ATTRIBS];
 } Bound;
 typedef struct { u64 state, bound; u32 kind, first, count; } Row;
@@ -40,7 +46,7 @@ static u32 row_count[2];
 static Bound bound[2];
 static int side, timing, fails;
 static rsx_state states[2];
-static unsigned same_generation, same_constants, same_program;
+static unsigned same_constants, same_program, same_binds;
 
 static u64 hash_bytes(const void* p, size_t n, u64 h)
 {
@@ -57,32 +63,11 @@ static void normal(rsx_state* s)
     s->surface_dirty = s->viewport_dirty = s->blend_dirty = s->depth_dirty = s->stencil_dirty = 0;
     s->texture_dirty = s->vertex_dirty = 0;
 }
-/* The part of the state that a draw record keeps. */
-static void record_part(rsx_state* s)
-{
-    normal(s);
-    memset(s->vertex_attribs, 0, sizeof s->vertex_attribs);
-    memset(s->vertex_constants, 0, sizeof s->vertex_constants);
-    memset(s->vertex_constants_slot_seq, 0, sizeof s->vertex_constants_slot_seq);
-    memset(s->vp_ucode, 0, sizeof s->vp_ucode);
-    s->vertex_constants_lo = s->vertex_constants_hi = s->vertex_constants_seq = 0;
-    s->vp_ucode_write = s->vp_ucode_bytes = 0; s->vp_ucode_epoch = 0;
-    s->transform_program_load = s->transform_program_start = s->transform_constant_load = 0;
-    s->index_array_offset = s->index_array_dma = 0;
-    s->begin_epoch = s->primitive_type = 0; s->in_begin_end = 0;
-}
 static void counters(const rsx_state* st)
 {
-    static rsx_state last, a, b;
-    static u32 generation;
+    static rsx_state last;
     static int have;
     if (have) {
-        if (generation == g_rsx_state_generation) {
-            a = last; b = *st;
-            record_part(&a); record_part(&b);
-            if (memcmp(&a, &b, sizeof a) && fails++ < 20) printf("FAIL the generation hides a change\n");
-            same_generation++;
-        }
         for (u32 i = 0; i < RSX_MAX_VERTEX_CONSTANTS; i++)
             if ((int32_t)(st->vertex_constants_slot_seq[i] - last.vertex_constants_seq) <= 0 &&
                 memcmp(st->vertex_constants[i], last.vertex_constants[i], 16) && fails++ < 20)
@@ -94,7 +79,7 @@ static void counters(const rsx_state* st)
             same_program++;
         }
     }
-    last = *st; generation = g_rsx_state_generation; have = 1;
+    last = *st; have = 1;
 }
 static void row(u32 kind, u32 first, u32 count)
 {
@@ -118,7 +103,15 @@ static void on_mask(void* u, const rsx_state* s) { (void)u; bound[side].mask = s
 static void on_alpha(void* u, const rsx_state* s) { (void)u; bound[side].alpha = s->alpha_ref ^ s->alpha_func << 8; }
 static void on_shader(void* u, const rsx_state* s) { (void)u; bound[side].shader = s->shader_program ^ s->shader_control << 7; }
 static void on_vertex(void* u, const rsx_state* s) { (void)u; for (u32 i = 0; i < RSX_MAX_VERTEX_ATTRIBS; i++) bound[side].attrib[i] = s->vertex_attribs[i].format ^ s->vertex_attribs[i].offset * 5u; }
-static void on_texture(void* u, u32 unit, const rsx_texture_state* t) { (void)u; bound[side].tex[unit] = *t; bound[side].tex[unit].dirty = 0; }
+static void on_texture(void* u, u32 unit, const rsx_texture_state* t)
+{
+    rsx_texture_state now = *t;
+    (void)u;
+    now.dirty = 0;
+    if (side && !memcmp(&bound[side].tex[unit], &now, sizeof now)) same_binds++;
+    bound[side].tex[unit] = now;
+    bound[side].binds[unit]++;
+}
 static void on_arrays(void* u, u32 p, u32 f, u32 c) { (void)u; row(p, f, c); }
 static void on_indexed(void* u, u32 p, u32 f, u32 c) { (void)u; row(p | 0x100u, f, c); }
 static void on_clear(void* u, u32 flags, u32 color, float d, u8 s) { (void)u; (void)color; (void)d; (void)s; row(0x200u, flags, 0); }
@@ -199,7 +192,7 @@ static void make(u32 bytes)
             put(&o, (1u << 18) | 0x1808u); put(&o, 0u);
         } else if (k == 95) { put(&o, (1u << 18) | 0x1D94u); put(&o, 0xF3u); }
         else if (k == 96) { put(&o, (2u << 18) | (3u << 13) | 0x0310u); put(&o, rnd()); put(&o, rnd()); }
-        else if (k == 97) { put(&o, 0xFEAD0001u); put(&o, 0u); }
+        else if (k == 97) { put(&o, FLIP_WORD); put(&o, 0u); }
         else if (k == 98) { put(&o, (1u << 18) | 0x0050u); put(&o, rnd()); put(&o, (1u << 18) | 0x0064u); put(&o, 16u); }
         else { put(&o, 0x40000000u | (3u << 18) | 0x0B80u); put(&o, 1u); put(&o, 2u); put(&o, 3u); }
     }
@@ -253,10 +246,10 @@ int main(int argc, char** argv)
             row_count[0] = row_count[1] = 0; walk(0); walk(1); compare("random stream", i); draws += row_count[0];
             rsx_fifo_run_reset((int)(i & 1u));
         }
-        if (same_generation < 200u || same_constants < 200u || same_program < 200u) { printf("FAIL the streams repeat too little: %u %u %u\n", same_generation, same_constants, same_program); fails++; }
+        if (same_binds < 200u || same_constants < 200u || same_program < 200u) { printf("FAIL the streams repeat too little: %u %u %u\n", same_binds, same_constants, same_program); fails++; }
     }
     if (fails) return 1;
-    printf("PASS: %u draws; equal to the draw before: %u state, %u constants, %u program; %u runs, %u words or packets left to the drain\n",
-           draws, same_generation, same_constants, same_program, runs, left_words);
+    printf("PASS: %u draws; equal to the draw before: %u constants, %u program; %u equal binds kept; %u runs, %u words or packets left to the drain\n",
+           draws, same_constants, same_program, same_binds, runs, left_words);
     return 0;
 }

@@ -54,13 +54,6 @@ rsx_backend* rsx_get_backend(void)
     return s_backend;
 }
 
-/* Raised by each word that can change a part of the state that a draw record
- * keeps, other than the vertex constants, the vertex microcode, the vertex
- * arrays and the index array. Two draws with one value have equal parts. */
-u32 g_rsx_state_generation = 1;
-/* Raised by the drain for each packet of another class (transfers): guest
- * memory can hold other bytes after it. */
-u32 g_rsx_transfer_generation;
 /* RSX_FIFO_RUN (rsx_fifo_run.inc): -1 until the drain asks, then the mode. */
 static int s_run_mode = -1;
 
@@ -483,14 +476,30 @@ static void rsx_kind_fill(u32 first, u32 methods, unsigned char kind)
     for (u32 m = first; m < first + methods * 4u; m += 4) s_kind[m >> 2] = kind;
 }
 
+/* The value of a switch of the decoder: 0 to most, def when it is not set. One
+ * line at its first read names the value. Any other text ends the program: a
+ * run with a typo would measure the other build. */
+int rsx_decoder_switch(const char* name, int def, int most)
+{
+    const char* e = getenv(name);
+    int value = def;
+    if (e) {
+        if (e[0] < '0' || e[0] > '0' + most || e[1]) {
+            fprintf(stderr, "[rsxdec] %s=%s is not a value from 0 to %d\n", name, e, most);
+            exit(2);
+        }
+        value = e[0] - '0';
+    }
+    fprintf(stderr, "[rsxdec] %s=%d (%s)%s\n", name, value, value ? "on" : "off", e ? "" : ", not set");
+    return value;
+}
+
 /* Runs in rsx_state_init, before the thread of the FIFO starts. Every caller
  * passes a method of at most 15 bits, so the index stays inside the table. */
 static void rsx_dispatch_init(void)
 {
-    const char* e;
     s_method_stats = rsx_method_stats_on();
-    e = getenv("RSX_DECODE_TABLE");
-    s_decode_table = !(e && !strcmp(e, "0"));
+    s_decode_table = rsx_decoder_switch("RSX_DECODE_TABLE", 1, 1);
     memset(s_kind, 0, sizeof s_kind);
     if (!s_decode_table) return;
     s_kind[NV4097_SET_TRANSFORM_PROGRAM_LOAD >> 2] = K_VP_LOAD;
@@ -696,8 +705,6 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
      * other method: K_NONE returns at once, a hot kind jumps to its handler. */
     { const unsigned char kind = s_kind[method >> 2];
       if (kind == K_NONE) return -1;
-      if (kind == K_TEX || kind == K_TEX_CONTROL3 ||
-          (kind == K_LADDER && method - NV4097_SET_INDEX_ARRAY_ADDRESS > 4u)) g_rsx_state_generation++;
       switch (kind) {
       case K_VP_LOAD: goto lab_transform_program_load;
       case K_VP_START: goto lab_transform_program_start;
