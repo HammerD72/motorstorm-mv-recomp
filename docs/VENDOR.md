@@ -7466,3 +7466,20 @@ or a junction on Windows is refused as before.
 The check is `check_shader_pipeline.py` (Windows job): a path through a junction
 is refused, and with the answer of Wine the same path stores the programs and the
 next start reads them.
+
+## Freed memory is used again (`sys_memory.c`)
+
+Game source commit: this branch. `sys_memory_allocate` and
+`sys_memory_allocate_from_container` gave each block new addresses and never used those
+of a freed block again. MotorStorm takes 2 MB and 6 MB for the physics of each race and
+frees them after it. In a session of 25 races the window up to `0x60000000` was used up,
+with most of the memory free, and the game ended itself with
+`sys_memory_allocate_from_container(6291456 bytes) failed`.
+
+A freed block now keeps its place in the list, and the next request with the same size
+and the same kind of page gets its addresses, with zeros in them as in new memory. Each
+other request gets new addresses as before. The translation of the SPU addresses keeps
+its record of the block, so it needs no new one.
+
+The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
+broken versions fail.
