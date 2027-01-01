@@ -40,16 +40,18 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::uint32_t kPressed = 0x17C, kDown = 0x188;   // ClientHandler: the number of the new button; in the lower half a bit for each one that is down
 constexpr struct { std::uint32_t number, bit; } kDirections[] = {{3, 0x1000}, {4, 0x4000}, {5, 0x8000}, {6, 0x2000}};
-constexpr std::chrono::milliseconds kFirst{400}, kNext{120};
+constexpr std::chrono::milliseconds kFirst{400}, kNext{120}, kGap{500};
+constexpr std::uint32_t kRepeated = 0x80000000;   // in kPressed behind a repeated event. The next frame of the pad writes over it
 
 enum Event { kRight = 0, kLeft = 0x3F };
 struct Row { std::uint32_t words, chosen; };   // where a row has its vector of words and the number of the chosen one
 constexpr Row kRow{0x50, 0x60}, kPageRow{0x5C, 0x6C};
-constexpr std::uint32_t kWordBytes = 0x4C, kClosed = 0x9E;                                // a byte of the row in evo: it takes no step
+constexpr std::uint32_t kWordBytes = 0x4C, kUsable = 0x42, kClosed = 0x9E;                // a word; its byte "can be chosen"; a byte of the row in evo: it takes no step
 constexpr std::uint32_t kSetupRow = 0x78, kSetupWaits = 0x84, kNoWait = 0xFFFFFFFF;       // ToolboxState: its row; frames until a choice acts
 constexpr std::uint32_t kMusicVolume = 0x10066878, kSoundVolume = 0x100668C8;             // the virtual functions of the two states
 
-bool again;   // the event of this frame is a repeated one
+std::uint32_t direction;   // the one that stays pressed, or 0
+bool again;                // the event of this frame is a repeated one
 
 std::uint32_t bit(std::uint32_t number) {
     for (const auto& d : kDirections) if (d.number == number) return d.bit;
@@ -57,17 +59,22 @@ std::uint32_t bit(std::uint32_t number) {
 }
 
 void repeat(std::uint32_t handler) {
-    static std::uint32_t direction;   // the one that stays pressed, or 0
-    static Clock::time_point next;
+    static Clock::time_point next, asked;
     const std::uint32_t pressed = load(handler + kPressed);
-    if (again && pressed == direction) return;   // the game asks twice in some frames
+    const Clock::time_point now = Clock::now(), before = asked;
+    asked = now;
+    if (direction && pressed == (direction | kRepeated)) {   // the game asks twice in some frames
+        store(handler + kPressed, direction);
+        return;
+    }
     again = false;
-    const Clock::time_point now = Clock::now();
     if (pressed) {
         direction = bit(pressed) ? pressed : 0;
         next = now + kFirst;
     } else if (!(load(handler + kDown) & bit(direction))) {
         direction = 0;
+    } else if (now - before > kGap) {
+        next = now + kFirst;   // no menu asked for a while (a race loads): as after a press
     } else if (now >= next) {
         next = now + kNext;   // one event after a long frame, not all that are missing
         again = true;
@@ -77,6 +84,18 @@ void repeat(std::uint32_t handler) {
 
 std::uint32_t words(std::uint32_t menu, const Row& row) { return (load(menu + row.words + 4) - load(menu + row.words)) / kWordBytes; }
 std::uint32_t other_end(std::uint32_t menu, const Row& row, bool right) { return right ? 0xFFFFFFFF : words(menu, row); }
+
+// Whether the search from the other end finds a word before it comes to the chosen one. The game starts a slide also to the
+// word that is chosen already, so the search must not get there.
+bool other_word(std::uint32_t menu, const Row& row, bool right) {
+    const std::uint32_t first = load(menu + row.words), count = words(menu, row), chosen = load(menu + row.chosen);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t word = right ? i : count - 1 - i;
+        if (word == chosen) return false;
+        if (vm_base[first + word * kWordBytes + kUsable]) return true;
+    }
+    return false;
+}
 
 // The step of a row. If there is no word on this side, once more from the other end.
 void step(ppu_context* context, const Row& row, bool right, void (*original)(ppu_context*)) {
@@ -88,14 +107,13 @@ void step(ppu_context* context, const Row& row, bool right, void (*original)(ppu
     const std::uint32_t menu = static_cast<std::uint32_t>(context->gpr[3]), chosen = load(menu + row.chosen);
     original(context);
     guest::complete_calls(context);
-    if (static_cast<std::uint32_t>(context->gpr[3])) return;
+    if (static_cast<std::uint32_t>(context->gpr[3]) || !other_word(menu, row, right)) return;
     store(menu + row.chosen, other_end(menu, row, right));
     *context = before;
     original(context);
     guest::complete_calls(context);
-    if (static_cast<std::uint32_t>(context->gpr[3]) && load(menu + row.chosen) != chosen) return;
-    store(menu + row.chosen, chosen);   // no other word, or the row takes no step
-    context->gpr[3] = 0;
+    if (static_cast<std::uint32_t>(context->gpr[3])) return;
+    store(menu + row.chosen, chosen);   // the row takes no step
 }
 
 }  // namespace
@@ -115,8 +133,15 @@ bool turns() { return enabled() && !again; }
 }  // namespace menu_travel
 
 void motorstorm_gui_event(ppu_context* context) {
-    if (menu_travel::enabled()) repeat(static_cast<std::uint32_t>(context->gpr[3]));
+    if (!menu_travel::enabled()) {
+        game_original_gui_event(context);
+        return;
+    }
+    const std::uint32_t handler = static_cast<std::uint32_t>(context->gpr[3]);
+    repeat(handler);
     game_original_gui_event(context);
+    guest::complete_calls(context);
+    if (again) store(handler + kPressed, direction | kRepeated);
 }
 
 void motorstorm_row_right(ppu_context* context) { step(context, kRow, true, game_original_row_right); }
@@ -128,7 +153,8 @@ void motorstorm_page_row_input(ppu_context* context) {
     else game_original_page_row_input(context);
 }
 
-// SETUP asks its row first whether there is a word on this side, and then does nothing. So the turn begins here.
+// SETUP asks its row first whether there is a word on this side, and then does nothing. So the turn begins here. Its handler
+// plays a sound and applies the value without another question, so there must be a word to go to.
 void motorstorm_setup_event(ppu_context* context) {
     const std::uint32_t state = static_cast<std::uint32_t>(context->gpr[3]), event = static_cast<std::uint32_t>(context->gpr[4]);
     const std::uint32_t menu = load(state + kSetupRow), type = load(state);
@@ -139,7 +165,7 @@ void motorstorm_setup_event(ppu_context* context) {
         return;
     }
     const std::uint32_t chosen = load(menu + kRow.chosen), end = other_end(menu, kRow, right);
-    if (words(menu, kRow) < 2 || chosen != (right ? words(menu, kRow) - 1 : 0)) {
+    if (chosen != (right ? words(menu, kRow) - 1 : 0) || !other_word(menu, kRow, right)) {
         game_original_setup_event(context);
         return;
     }
