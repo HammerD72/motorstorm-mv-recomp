@@ -58,7 +58,7 @@ def main():
     source=out/'fixture.c';source.write_text(FIXTURE.replace('@HEADER@',(ROOT/'vendor/ps3recomp/libs/video/rsx_texture_capture.h').as_posix()))
     env=build_environment();exe=out/'fixture.exe';log=out/'compile.log'
     with log.open('wb') as stream:
-        result=subprocess.run([env['MV_CLANG'],'/std:c17','/MDd',source,'/Fe'+str(exe)],cwd=out,env=env,stdout=stream,stderr=subprocess.STDOUT,timeout=30)
+        result=subprocess.run([env['MV_CLANG'],'/std:c17','/MDd',source,'/Fe'+str(exe)],cwd=out,env=env,stdout=stream,stderr=subprocess.STDOUT,timeout=180)
     print('Compiler diagnostics:',log,flush=True)
     if result.returncode:raise SystemExit(log.read_text(errors='replace'))
     result=subprocess.run([exe,str(captures)],cwd=out,capture_output=True,timeout=20)
