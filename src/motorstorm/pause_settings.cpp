@@ -283,7 +283,7 @@ struct Painter {
     void done() const { call(context, func_008C5490, {gui}); }
 };
 
-constexpr std::uint32_t kWhite = 0xFFFFFFFF, kGrey = 0xB0B0B0FF, kYellow = 0xE0A818FF, kPanel = 0x000000C0;
+constexpr std::uint32_t kWhite = 0xFFFFFFFF, kGrey = 0xB0B0B0FF, kYellow = 0xE0A818FF;
 
 void draw_word(ppu_context* context, std::uint32_t gui, int line) {
     const Painter paint{context, gui};
@@ -305,12 +305,12 @@ Word word() {
 }
 bool page_open() { return menu.open; }
 
+// No panel behind it: a choice acts at once, and the player sees what it does.
 void draw_page(ppu_context* context, std::uint32_t gui) {
     constexpr int kLeft = 240, kWidth = 800, kPitch = 42, kHead = 70, kValue = 690, kValueWidth = 330;
     const int rows = static_cast<int>(menu.rows.size()), height = kHead + rows * kPitch + 24;
     const int top = std::min(110, (720 - height) / 2);   // a long page goes up
     const Painter paint{context, gui};
-    paint.fill(kLeft, top, kWidth, height, kPanel);
     paint.size(0.6, -8.0);
     paint.text(kLeft, top, kWidth, kHead, menu.page < 0 ? "SETTINGS" : kPages[menu.page], kYellow, kMiddle);
     paint.size(0.45, -6.0);

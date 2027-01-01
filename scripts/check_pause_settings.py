@@ -27,6 +27,7 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; };
 """
 MUTANTS = (
+    ("    paint.size(0.6, -8.0);\n", "    paint.fill(kLeft, top, kWidth, height, 0x000000C0);\n    paint.size(0.6, -8.0);\n"),
     ("std::min(110, (720 - height) / 2)", "110"),
     ("std::min(110, (720 - height) / 2)", "(720 - height) / 2"),
     ("kHead + rows * kPitch + 24;", "kHead + 24;"),

@@ -174,8 +174,8 @@ static void page() {
     CHECK(press("cross") == "none" && sounds == "1" && get(CURSOR) == 0);
     picture();
     CHECK(words() == "PICTURE|VSYNC|ON|<|FPS LIMIT|OFF|RESOLUTION|1080|");
-    for (const Drawn& d : drawn) CHECK(d.x >= drawn[0].x && d.y >= drawn[0].y && d.x + d.width <= drawn[0].x + drawn[0].width && d.y + d.height <= drawn[0].y + drawn[0].height);
-    CHECK(drawn[0].what == "box" && drawn[0].y >= 0 && drawn[0].y + drawn[0].height <= 720 && drawn[2].what == "box" && drawn[2].y == drawn[3].y);
+    for (const Drawn& d : drawn) CHECK(d.x >= drawn[0].x && d.y >= drawn[0].y && d.x + d.width <= drawn[0].x + drawn[0].width && d.y + d.height <= 720);
+    CHECK(drawn[0].what == "PICTURE" && drawn[0].y >= 0 && drawn[1].what == "box" && drawn[1].y == drawn[2].y);   // no panel: only the row of the cursor has a bar
     CHECK(press("cross") == "none" && sounds == "1" && chosen == std::vector<std::string>{"VSYNC=OFF"});     // a choice of two
     picture(); CHECK(words() == "PICTURE|VSYNC|OFF|>|FPS LIMIT|OFF|RESOLUTION|1080|");
     chosen.clear();
@@ -192,12 +192,12 @@ static void page() {
     press("down"); press("down"); press("right"); CHECK(chosen == std::vector<std::string>{"FPS LIMIT=30"});
     chosen.clear();
     CHECK(press("circle") == "none" && sounds == "2" && pause_settings::page_open());
-    picture(); CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[2].what == "box" && drawn[2].y == drawn[3].y);   // the cursor on PICTURE
+    picture(); CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[1].what == "box" && drawn[1].y == drawn[2].y);   // the cursor on PICTURE
     press("down"); press("cross");
     picture(); CHECK(words() == "AUDIO|EFFECTS|80%|<|>|MUSIC|30%|OUTPUT|A DEVICE WITH A NAME T..|");
     press("right"); CHECK(std::fabs(getf(PLAYER + 0xC) - 0.9f) < 1e-6f && getf(PLAYER + 8) == 0.3f && chosen.empty());
     press("down"); press("left"); CHECK(std::fabs(getf(PLAYER + 8) - 0.2f) < 1e-6f && std::fabs(getf(PLAYER + 0xC) - 0.9f) < 1e-6f);
-    press("circle"); picture(); CHECK(drawn[3].what == "box" && drawn[4].what == "AUDIO" && drawn[3].y == drawn[4].y);
+    press("circle"); picture(); CHECK(drawn[2].what == "box" && drawn[3].what == "AUDIO" && drawn[2].y == drawn[3].y);
     press("down"); press("cross");
     picture(); CHECK(words() == "CONTROLS|DEADZONE|25%|<|>|INVERT CAMERA CONTROL|ON|");
     press("up"); press("cross"); CHECK(memory[PLAYER + 0x18] == 0); press("right"); CHECK(memory[PLAYER + 0x18] == 1 && chosen.empty());
@@ -275,9 +275,8 @@ static void long_page() {
         picture();
         CHECK(pause_settings::page_open() && !drawn.empty());
         if (drawn.empty()) return;
-        const Drawn& panel = drawn[0];
-        CHECK(panel.what == "box" && panel.y >= 36 && panel.y + panel.height <= 684 && (rows > 3 || panel.y == 110));
-        for (const Drawn& d : drawn) CHECK(d.y >= panel.y && d.y + d.height <= panel.y + panel.height);
+        CHECK(drawn[0].y >= 36 && (rows > 3 || drawn[0].y == 110));
+        for (const Drawn& d : drawn) CHECK(d.y >= drawn[0].y && d.y + d.height <= 684 - 24);
         press("start");
     }
     options[0] = before;
