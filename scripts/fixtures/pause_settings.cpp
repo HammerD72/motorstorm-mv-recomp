@@ -169,13 +169,15 @@ static void page() {
     race(2); press("up");
     CHECK(press("cross") == "none" && sounds == "1" && pause_settings::page_open() && shown() == "101 110" && pause_settings::word() == pause_settings::Word::kAway);
     picture();
-    CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|");
+    CHECK(words() == "SETTINGS|PICTURE|AUDIO|CONTROLS|" && drawn[1].what == "box" && drawn[1].width == 380 && drawn[1].x == 450);
     CHECK(press("none") == "none" && shown() == "101 110" && sounds.empty() && press("right") == "none" && chosen.empty());
     CHECK(press("cross") == "none" && sounds == "1" && get(CURSOR) == 0);
     picture();
     CHECK(words() == "PICTURE|VSYNC|ON|<|FPS LIMIT|OFF|RESOLUTION|1080|");
     for (const Drawn& d : drawn) CHECK(d.x >= drawn[0].x && d.y >= drawn[0].y && d.x + d.width <= drawn[0].x + drawn[0].width && d.y + d.height <= 720);
     CHECK(drawn[0].what == "PICTURE" && drawn[0].y >= 0 && drawn[1].what == "box" && drawn[1].y == drawn[2].y);   // no panel: only the row of the cursor has a bar
+    CHECK(drawn[1].width == 560 && drawn[1].x == 360);
+    for (std::size_t i = 2; i < drawn.size(); ++i) CHECK(drawn[i].x >= drawn[1].x && drawn[i].x + drawn[i].width <= drawn[1].x + drawn[1].width);
     CHECK(press("cross") == "none" && sounds == "1" && chosen == std::vector<std::string>{"VSYNC=OFF"});     // a choice of two
     picture(); CHECK(words() == "PICTURE|VSYNC|OFF|>|FPS LIMIT|OFF|RESOLUTION|1080|");
     chosen.clear();
@@ -277,6 +279,14 @@ static void long_page() {
         if (drawn.empty()) return;
         CHECK(drawn[0].y >= 36 && (rows > 3 || drawn[0].y == 110));
         for (const Drawn& d : drawn) CHECK(d.y >= drawn[0].y && d.y + d.height <= 684 - 24);
+        press("start");
+    }
+    for (const char* const name : {"12 LETTERS..", "THE NAME OF A DEVICE"}) {   // a long value gets a longer bar
+        options[0] = {{"OUTPUT", {"OFF", name}, 1}};
+        race(2); press("up"); press("cross"); press("cross");
+        picture();
+        CHECK(drawn.size() == 5 && drawn[1].width == (std::strlen(name) > 12 ? 760 : 560) && drawn[1].x + drawn[1].width / 2 == 640);
+        for (std::size_t i = 2; i < drawn.size(); ++i) CHECK(drawn[i].x >= drawn[1].x && drawn[i].x + drawn[i].width <= drawn[1].x + drawn[1].width);
         press("start");
     }
     options[0] = before;
