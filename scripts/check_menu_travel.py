@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import native_game_binding as binding  # noqa: E402
 
 SOURCE = ROOT / "src/motorstorm/menu_travel.cpp"
-HEADERS = (ROOT / "src/motorstorm/menu_travel.h", ROOT / "src/motorstorm/guest_call.h")
+HEADERS = tuple(ROOT / "src/motorstorm" / name for name in ("menu_travel.h", "guest_call.h", "options_pages.h"))
 FIXTURE = ROOT / "scripts/fixtures/menu_travel.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
@@ -70,6 +70,9 @@ MUTANTS = (  # original, replacement, state that must fail
     (" ||\n        vm_base[menu + kClosed]) {", ") {", "travel-rows"),
     ("chosen != (right ? words(menu, kRow) - 1 : 0)", "false", "travel-rows"),
     ("chosen != (right ? words(menu, kRow) - 1 : 0)", "true", "travel-rows"),
+    ("    if (!options_pages_event(context, setup_step)) setup_step(context);", "    setup_step(context);", "travel-rows"),
+    ("    if (!options_pages_event(context, setup_step)) setup_step(context);", "    options_pages_event(context, setup_step);", "travel-off"),
+    ("options_pages_event(context, setup_step)", "options_pages_event(context, game_original_setup_event)", "travel-rows"),
 )
 
 

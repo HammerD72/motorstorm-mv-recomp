@@ -51,13 +51,20 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
-# PC OPTIONS in the main menu (MS_PC_OPTIONS, src/motorstorm/pc_options_menu.cpp).
+# SETTINGS and QUIT GAME in the main menu (MS_PC_OPTIONS, src/motorstorm/pc_options_menu.cpp and options_pages.cpp).
 PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
         ('9065822ccbe8fe44fc23f72790a21c586a85938cc1297b02216748afd55f94af', 'func_005351DC', 'main_menu_entry'),
         ('b536c45a8a954b0d31986101ac4fcf4299ef4cb028e90562c8afb5661479af2d', 'func_00534C04', 'main_menu_exit'),
         ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
         ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
+        ('d30fdb4e9bbfa3ba73c0fb3cec50103619566940194d0932c817caa3332ab257', 'func_0054F558', 'setup_page'),
+        ('7e8e0e8aebe841587fc747be0678132089da35dab50477cf832d8f48dd341eb4', 'func_00551A58', 'setup_audio'),
+        ('4633c195df5ee7fa886178e43d45e0a3c05383df268d810aa531bcf8d66dd741', 'func_00559014', 'setup_controls'),
+        ('d963f0aa25a1f7c69806ebe55a4f5f86b5b1bca1aaa0ecb8f333c5a1ca00d948', 'func_005433A0', 'setup_end'),
+        ('426e16bc67779af8225a4b939a1e51f2599d83c8d87c325c92101df8e9cfb682', 'func_0054E900', 'setup_render'),
+        ('bce19a93f0e46852817649c3188018a8e0d904ee9ff0a1d6e5abe7ae2f2561e1', 'func_00390800', 'race_made'),
+        ('5b3e9e135f041a5e772dd1a739017d65880470b53a65fad2192fdb5ee9195b22', 'func_0038E9E4', 'race_gone'),
     ))
 # WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
 WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)

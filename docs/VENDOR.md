@@ -6862,7 +6862,7 @@ Measured result: none. No game frame time is measured yet.
 
 ## Vsync and the frame limit change while the title runs (#625)
 
-Game source commit: this branch. The PC OPTIONS menu of the game changes both
+Game source commit: this branch. The menu SETTINGS of the game changes both
 in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
 values at the start, as before.
 
@@ -7486,3 +7486,31 @@ its record of the block, so it needs no new one.
 
 The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
 broken versions fail.
+
+## The player chooses the sound output and the dead zones while the title runs
+
+Game source commit: this branch. The menu SETTINGS of the game uses these calls. Without a
+call and without the switches, sound and sticks are as before.
+
+- `libs/audio/cellAudio.c`: `cellAudio_list_outputs` gives the names and ids of the devices
+  that can play now, and `cellAudio_choose_output(id)` takes one of them; `AUDIO_OUTPUT=<id>`
+  does the same at the start. The device thread opens it at once, by the same way as a new
+  default device, so a switch loses no block. While the device is not there, the default one
+  plays. `OnDeviceStateChanged` wakes the thread only for the chosen device, through the lock
+  of the wake handle.
+- `libs/input/cellPad.c`: `cellPad_set_stick_deadzone(right, percent)`, and
+  `PAD_DEADZONE_LEFT` and `PAD_DEADZONE_RIGHT` at the start, 0 to 100. Not set, both sticks
+  keep `PAD_STICK_DEADZONE` (7849 of 32767). The sticks of a Steam Controller go the same way.
+
+Game-free coverage: [check_audio_output_follow.py](../scripts/check_audio_output_follow.py)
+(`--output` of its fixture) and [check_pad_deadzone.py](../scripts/check_pad_deadzone.py).
+
+## The depth offset in a shadow map of another size
+
+Game source commit: this branch. `RSX_SHADOW_SCALE` above 1 made the offset of the polygons too
+small: the factor of `glPolygonOffset` counts the change of depth from one pixel of the map to
+the next, and in a map of twice the size that is half as much. Surfaces at a flat angle to the
+light flickered (MotorStorm, a ramp with the shadows HIGH and ULTRA).
+`dr_shadow_offset_key` multiplies the factor with the scale of the draw. The units stay.
+
+The check is [check_rsx_polygon_offset.py](../scripts/check_rsx_polygon_offset.py).
