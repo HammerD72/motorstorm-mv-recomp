@@ -74,6 +74,14 @@ CAMERA_MOTION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_orig
         ('a0d3734d68e14f3119f60dd0fc19c7cc7ae3dec345cd542e8f5f535d9fd2afe4', 'func_0073FA5C', 'blur_object'),
         ('48f0396d2c78c14213d6f5e67ff46293d1790bfa78afc0931ae5e6c7731b2413', 'func_001DDE3C', 'camera_shaken'),
     ))
+# SETTINGS in the pause menu of a race (MS_PC_OPTIONS, src/motorstorm/pause_settings.cpp).
+RACE_RENDER = Contract(PRODUCTION.elf_sha256,
+    'ec888f68c1cde1a563863996f47897e3054f708e62b413150f6b0823a767ac40',
+    'func_0038F09C', 'game_original_race_render', 'motorstorm_race_render')
+# The buttons of its menu. CONSOLE_FRAMES has the same function, so this is for a build without the frame time.
+PAUSE_EVENT = Contract(PRODUCTION.elf_sha256,
+    '219244059ccd10d64ecb24473668f82eaa5f4864f84180b96453757277662e08',
+    'func_004D32DC', 'game_original_osd_script_event', 'motorstorm_pause_event')
 # WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
 WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
@@ -689,6 +697,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         + (*WRECKREATION, GHOST_TURN)
         + PC_OPTIONS
         + CAMERA_MOTION
+        + (RACE_RENDER, PAUSE_EVENT)
         + PICTURE_SHAPE
         + (GRAPHICS_MEMORY,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
@@ -899,9 +908,9 @@ def main():
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, *PICTURE_SHAPE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, RACE_RENDER, *PICTURE_SHAPE))
         if not args.frame_time:
-            selected.append(GHOST_TURN)
+            selected.extend((GHOST_TURN, PAUSE_EVENT))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
         selected.extend((SCREEN_MUD,))

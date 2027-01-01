@@ -33,6 +33,7 @@ int count(Page page);
 // The word of an option. A choice of two shows its value too ("VSYNC ON") and changes with a press of the button.
 std::string word(Page page, int option);
 bool two(Page page, int option);
+std::string label(Page page, int option);   // the word without the value
 // The values of the others stand in a row of their own.
 std::vector<std::string> values(Page page, int option);
 int current(Page page, int option);

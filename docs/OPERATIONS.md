@@ -502,6 +502,13 @@ leaves out `CameraShake::ShakeCam`, the function that turns the camera for hits,
 and the boost. The effects of a crash on the picture itself stay. Both are in
 `src/motorstorm/camera_motion.cpp`; check: `scripts/check_camera_motion.py`.
 
+SETTINGS also stands in the pause menu of a race and of a Time Trial, below the words
+of the game. Its page has the same options. AUDIO has EFFECTS and MUSIC too, and CONTROLS
+has INVERT CAMERA CONTROL. MAPPING, PLAYLIST and MOTION SENSOR need the main menu. Up and
+down choose a row, left and right change its value at once, the accept button changes a
+choice of two, and the back button goes back. START goes on with the race. The module is
+`src/motorstorm/pause_settings.cpp`; check: `scripts/check_pause_settings.py`.
+
 The FPS LIMIT is the one of the races. The menus move by frames, so at 30 they would be
 half as fast as at 60: outside of a race a limit below 60 counts as 60.
 

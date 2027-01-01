@@ -210,6 +210,7 @@ function(motorstorm_configure_world_transforms target)
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/pc_options_menu.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/options_pages.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_motion.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/pause_settings.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_page.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_race.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_pictures.cpp"

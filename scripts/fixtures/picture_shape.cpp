@@ -1,6 +1,7 @@
 // The flat layer of an authored game for src/motorstorm/picture_shape.cpp. No game data: each stand-in of a game
 // function does with the points what the function does with them.
 #include "motorstorm/hud_place.h"
+#include "motorstorm/pause_settings.h"
 #include "motorstorm/trial_brushes.h"
 #include "ppu_recomp.h"
 
@@ -633,6 +634,8 @@ void game_original_trial_lists(ppu_context*) {
 }
 
 // The brushes of the regular pause menu, behind the words of the Time Trial.
+static pause_settings::Word settings = pause_settings::Word::kAway;
+pause_settings::Word pause_settings::word() { return settings; }
 namespace {
 void brushes() {
     const char* const names[] = {"pause_continue_mud", "pause_continue_highlight", "pause_restart_mud", "pause_restart_highlight", "pause_quit_mud",
@@ -662,8 +665,8 @@ void brushes() {
     const auto menu = [](std::initializer_list<trial_brushes::Line> words) { trial_brushes::begin(); for (const auto& word : words) trial_brushes::add(word.y, word.chosen); trial_brushes::end(); };
     const std::string without = "000000010";
     CHECK(collect() == without && wanted().empty());                  // no pause menu
-    menu({{200, false}, {250, true}, {300, false}, {350, false}, {400, true}, {450, true}});   // one word more than there are brushes for
-    CHECK(collect() == "100110011" && wanted() == "0:-90 0:10 3:-90 4:-39 8:-39 ");
+    menu({{200, false}, {250, true}, {300, false}, {350, false}, {400, true}, {450, true}, {500, true}});   // one word more than there are brushes for
+    CHECK(collect() == "100110011" && wanted() == "0:-90 0:10 3:-90 3:110 4:-39 8:-39 ");
     CHECK(collect() == "100110011" && collect() == without && wanted().empty());   // the menu is gone
     for (std::size_t i = 0, n = 0; i < parts.size(); ++i) if (!parts[i].kind) CHECK(memory[ENTITIES + 0x94u * std::uint32_t(i) + 0xC] == (n++ == 7));   // as the game had them
     menu({});
@@ -673,6 +676,21 @@ void brushes() {
     menu({{290, true}});
     CHECK(collect() == "010000010" && collect() == "010000010" && collect() == "010000010");
     memory[ENTITIES + 0x94u * 13 + 0xC] = 0;
+    menu({{290, true}});
+    trial_brushes::age = 2;
+    // SETTINGS in the regular menu takes a brush that no word needs: brown, of the word with the cursor.
+    settings = pause_settings::Word::kThere;
+    const auto at = [&](std::uint32_t cursor) { put(HUD + 0x690, cursor); const std::string pictures = collect(); return pictures + " " + wanted(); };
+    CHECK(at(0) == "100000010 0:196 ");
+    CHECK(at(1) == "001000010 2:146 ");
+    CHECK(at(2) == "000010010 4:97 ");
+    CHECK(at(3) == "000000110 6:47 ");
+    CHECK(at(9) == "100000010 0:196 ");                                 // not a word of the menu
+    settings = pause_settings::Word::kChosen;                         // yellow, of the first word, and that one has its brown brush
+    CHECK(at(0) == "110000010 1:196 ");
+    for (std::size_t i = 0, n = 0; i < parts.size(); ++i) if (!parts[i].kind) CHECK(memory[ENTITIES + 0x94u * std::uint32_t(i) + 0xC] == (n++ == 7));
+    settings = pause_settings::Word::kAway;
+    CHECK(at(0) == without + " ");
     menu({{290, true}});
     put(0, HUD_SCENE); put(0x664, ENTITIES); put(0x668, get(HUD + 0x668));   // nobody may look behind an empty pointer
     for (const std::uint32_t link : {std::uint32_t(HUD_AT), std::uint32_t(HUD)}) {
