@@ -295,7 +295,7 @@ void draw_word(ppu_context* context, std::uint32_t gui, int line) {
 // How wide the bar of the cursor is: as short as the texts allow, so that it hides little of the race. Names of audio
 // devices are long.
 int bar_width() {
-    if (menu.page < 0) return 380;
+    if (menu.page < 0) return 190;
     for (const Row& row : menu.rows) for (const std::string& value : row.values) if (value.size() > 12) return 760;
     return 560;
 }
