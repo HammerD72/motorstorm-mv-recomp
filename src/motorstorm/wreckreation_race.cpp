@@ -47,6 +47,7 @@ void game_original_effect(ppu_context*);               // ParticleEffects::Gener
 void game_original_hit_event(ppu_context*);            // WorldCollisionListener::ProcessEvent(damage_info_struct&)
 void game_original_box_debris(ppu_context*);           // VehicleComponent::boxDebris(DebrisType, ...)
 void game_original_hit_sound(ppu_context*);            // AudioCallbacks::OnAudioCPConfirmedCallback(hkContactPointConfirmedEvent&, ContactPointInfoItem&, float, unsigned)
+void game_original_dark_patches(ppu_context*);         // AmbOccVolRenderManager::Render
 void func_00031BA8(ppu_context*);   // std::string::assign(const std::string&, unsigned, unsigned)
 void func_00151C60(ppu_context*);   // AIDriverState::SetCatchup(bool)
 void func_002C63DC(ppu_context*);   // PageManager::Show(DLCPage, const PageParams*)
@@ -543,6 +544,23 @@ void motorstorm_hit_sound(ppu_context* context) {
     const std::uint32_t point = static_cast<std::uint32_t>(context->gpr[5]);
     if (trial && (is_body_of_ghost(load(point + kFirstOfPoint)) || is_body_of_ghost(load(point + kSecondOfPoint)))) return;
     game_original_hit_sound(context);
+}
+
+// The table of the occlusion volumes: 120 places of three words, the first is the scene object instance. The count is behind them.
+void motorstorm_dark_patches(ppu_context* context) {
+    if (wreckreation::enabled() && trial) {
+        constexpr std::uint32_t kVolumes = 0x101A9260, kFirst = 4, kEach = 12, kCount = 0x5A4;
+        const std::uint32_t count = load(kVolumes + kCount);
+        std::uint32_t kept = 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t from = kVolumes + kFirst + i * kEach, to = kVolumes + kFirst + kept * kEach;
+            if (ghost_volumes::left_out(load(from))) continue;
+            if (to != from) std::memcpy(vm_base + to, vm_base + from, kEach);
+            ++kept;
+        }
+        store(kVolumes + kCount, kept);
+    }
+    game_original_dark_patches(context);
 }
 
 void motorstorm_render_world(ppu_context* context) {

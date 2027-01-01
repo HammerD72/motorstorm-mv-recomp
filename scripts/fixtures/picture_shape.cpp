@@ -1,6 +1,7 @@
 // The flat layer of an authored game for src/motorstorm/picture_shape.cpp. No game data: each stand-in of a game
 // function does with the points what the function does with them.
 #include "motorstorm/hud_place.h"
+#include "motorstorm/trial_brushes.h"
 #include "ppu_recomp.h"
 
 #include <algorithm>
@@ -352,6 +353,7 @@ int text_of(std::size_t part) { return int(part * 3 % 10); }   // the entities o
 double hud_shift;                            // of the picture against the page, for the right side; 0 when the HUD stays in the middle
 int lines;
 bool hud_leaves;
+std::string pictures_shown;                  // while the game collects its HUD, 1 for each picture that is shown
 std::uint32_t string_of(int text) {
     const std::uint32_t at = TEXTS + 0x70u * std::uint32_t(text);
     const bool is_long = text % 2 != 0;
@@ -479,7 +481,9 @@ void game_original_scene_object(ppu_context* c) {
     if (leaves) throw 1;
     g_trampoline_fn = object_end;            // the last part of it reads the matrices
 }
+std::vector<double> heights;                 // of each object that was drawn
 void object_end(void* context) {
+    heights.push_back(number(SYSTEM + 0x30, 3, 1));
     ppu_context* const c = static_cast<ppu_context*>(context);
     g_active_ctx = c;
     if (const std::uint32_t technique = get(OBJECT + 0x70)) {
@@ -530,6 +534,8 @@ void game_original_hud_parts(ppu_context* c) {
         }
         place(WORLD, 1, 1, 0.5f, 0);
         CHECK(text(-40, 40, 0.01f) && text_place == 1);   // a text that comes without a line of the HUD
+        pictures_shown.clear();
+        for (std::size_t i = 0; i < parts.size(); ++i) if (!parts[i].kind) pictures_shown += char('0' + memory[ENTITIES + 0x94u * std::uint32_t(i) + 0xC]);
         if (hud_leaves) throw 1;
     };
 }
@@ -541,7 +547,8 @@ void game_original_hud_text(ppu_context* c) {
 // The Time Trial: a list in each half, and the bar of the track between them.
 namespace {
 double list_part, list_out;                  // of the picture; how far a list stands beside the page
-bool trial_leaves;
+bool trial_leaves, in_picture = true;
+constexpr std::uint32_t GUI = 0x39000, INFO = 0x39100, GLOBALS = 0x39200, ALPHA = GUI + 0x1C;
 void two_lists() {
     for (const float x : {40.0f, 300.0f, 800.0f, 1270.0f})
         CHECK(near(point(INTERFACE, x), (x / 640 - 1) * list_part + (x < 640 ? -list_out : list_out)) && near(point(MUD, x), x / 640 - 1));
@@ -558,13 +565,95 @@ void one_bar() {
 }  // namespace
 void game_original_mode_bar(ppu_context*) { g_trampoline_fn = [](void*) { one_bar(); }; }
 void game_original_trial_lists(ppu_context*) {
+    CHECK(getf(ALPHA) == (in_picture ? 0.5f : 0.0f));
     two_lists();
     ppu_context c = context(0);
     motorstorm_mode_bar(&c);
     CHECK(!g_trampoline_fn);
     if (trial_leaves) throw 1;
-    g_trampoline_fn = [](void*) { two_lists(); };
+    g_trampoline_fn = [](void*) { two_lists(); CHECK(getf(ALPHA) == (in_picture ? 0.5f : 0.0f)); };
 }
+
+// The brushes of the regular pause menu, behind the words of the Time Trial.
+namespace {
+void brushes() {
+    const char* const names[] = {"pause_continue_mud", "pause_continue_highlight", "pause_restart_mud", "pause_restart_highlight", "pause_quit_mud",
+                                 "pause_quit_highlight", "pause_tilt_mud", "other_mud", "pause_tilt_highlight"};
+    constexpr std::uint32_t LETTERS = 0x38000;
+    std::uint32_t picture = 0;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const std::uint32_t entity = ENTITIES + 0x94u * std::uint32_t(i);
+        const std::size_t length = parts[i].kind ? 0 : std::strlen(names[picture]);
+        memory[entity + 0xC] = picture == 7;
+        put(entity + 0x78, std::uint32_t(length)); put(entity + 0x7C, length > 15 ? 31 : 15);
+        if (parts[i].kind) continue;
+        const std::uint32_t at = length > 15 ? LETTERS + 0x40 * picture : entity + 0x68;
+        if (length > 15) put(entity + 0x68, at);
+        std::memcpy(&memory[at], names[picture], length + 1);
+        put(LIST + 4 * picture, ELSEWHERE + 0x100 * picture);
+        ++picture;
+    }
+    put(HUD_AT, HUD);
+    lines = -1;
+    const auto collect = [] { ppu_context c = context(HUD); motorstorm_hud_parts(&c); CHECK(!g_trampoline_fn); return pictures_shown; };
+    const auto wanted = [] {
+        std::string all;
+        for (const auto& one : trial_brushes::brushes) all += std::to_string((one.object - ELSEWHERE) / 0x100) + ":" + std::to_string(one.down) + " ";
+        return all;
+    };
+    const auto menu = [](std::initializer_list<trial_brushes::Line> words) { trial_brushes::begin(); for (const auto& word : words) trial_brushes::add(word.y, word.chosen); trial_brushes::end(); };
+    const std::string without = "000000010";
+    CHECK(collect() == without && wanted().empty());                  // no pause menu
+    menu({{200, false}, {250, true}, {300, false}, {350, false}, {400, true}, {450, true}});   // one word more than there are brushes for
+    CHECK(collect() == "100110011" && wanted() == "0:-90 0:10 3:-90 4:-39 8:-39 ");
+    CHECK(collect() == "100110011" && collect() == without && wanted().empty());   // the menu is gone
+    for (std::size_t i = 0, n = 0; i < parts.size(); ++i) if (!parts[i].kind) CHECK(memory[ENTITIES + 0x94u * std::uint32_t(i) + 0xC] == (n++ == 7));   // as the game had them
+    menu({});
+    CHECK(collect() == without && wanted().empty());
+    menu({{290, true}});
+    memory[ENTITIES + 0x94u * 13 + 0xC] = 1;                         // one that the game shows itself stays
+    menu({{290, true}});
+    CHECK(collect() == "010000010" && collect() == "010000010" && collect() == "010000010");
+    memory[ENTITIES + 0x94u * 13 + 0xC] = 0;
+    menu({{290, true}});
+    put(0, HUD_SCENE); put(0x664, ENTITIES); put(0x668, get(HUD + 0x668));   // nobody may look behind an empty pointer
+    for (const std::uint32_t link : {std::uint32_t(HUD_AT), std::uint32_t(HUD)}) {
+        const std::uint32_t held = get(link);
+        put(link, 0); CHECK(collect() == without && wanted().empty()); put(link, held);
+        trial_brushes::end();
+    }
+    put(0, 0); put(0x664, 0); put(0x668, 0);
+    hud_leaves = true;
+    bool out = false;
+    ppu_context c = context(HUD);
+    try { motorstorm_hud_parts(&c); } catch (int) { out = true; }
+    hud_leaves = false;
+    CHECK(out && pictures_shown == "010000010" && memory[ENTITIES + 0x94u * 13 + 0xC] == 0);
+    // The drawing: once for each word, as far down as the word stands below that of the regular menu.
+    object({{0.1, 0.2}}, 1, 0, -1);
+    trial_brushes::brushes = {{OBJECT, -90}, {ELSEWHERE, 50}, {OBJECT, 10}};
+    memory[TECHNIQUE + 0x29] = 0;
+    heights.clear();
+    show();
+    const double line = 2.0 / HIGH * 0.28755433 * (getf(CAMERA + 0x858) + 1);
+    CHECK(objects == 2 && heights.size() == 2 && std::fabs(heights[0] - 90 * line) < 1e-5 && std::fabs(heights[1] + 10 * line) < 1e-5);
+    for (int i = 0; i < 3; ++i) CHECK(memory[SYSTEM + 0x19 + i] == 1);   // the products with the moved matrix are old
+    CHECK(memory[TECHNIQUE + 0x29] == 1);
+    leaves = true; out = false;
+    std::copy_n(memory.begin() + OBJECT + 0x10, 0x40, memory.begin() + SYSTEM + 0x30);
+    c = context(OBJECT, EXECUTOR);
+    try { motorstorm_scene_object(&c); } catch (int) { out = true; }
+    leaves = false;
+    CHECK(out && std::equal(memory.begin() + OBJECT + 0x10, memory.begin() + OBJECT + 0x50, memory.begin() + SYSTEM + 0x30));
+    trial_brushes::brushes.clear();
+    heights.clear();
+    show();
+    CHECK(objects == 1 && heights.size() == 1 && heights[0] == 0);
+    trial_brushes::age = 2;
+    for (std::size_t i = 0; i < parts.size(); ++i) std::memset(&memory[ENTITIES + 0x94u * std::uint32_t(i) + 0xC], 0, 1);
+    put(HUD_AT, 0);
+}
+}  // namespace
 
 int main() {
     put(MANAGER_AT, MANAGER);
@@ -625,9 +714,17 @@ int main() {
             list_part = k;
             list_out = edges ? 1 - k : 0;
             hud_place::choose(edges ? "edges" : "middle");
-            ppu_context t = context(0);
+            put(INFO, GUI); putf(ALPHA, 0.5f);
+            ppu_context t = context(0, INFO);
             motorstorm_trial_lists(&t);
             CHECK(!g_trampoline_fn);
+            // The right stick moves the camera in the pause: the lists are out of the picture.
+            const std::uint32_t camera = get(CAMERA_AT);
+            CHECK(camera == CAMERA);
+            put(0x10138E40, GLOBALS); memory[GLOBALS + 0x6C] = 1; memory[CAMERA + 0x902] = 1; in_picture = false;
+            motorstorm_trial_lists(&t);
+            CHECK(getf(ALPHA) == 0.5f);
+            memory[CAMERA + 0x902] = 0; in_picture = true;
             one_bar();                       // the next thing on the flat layer
             trial_leaves = true;
             bool out = false;
@@ -636,6 +733,8 @@ int main() {
             CHECK(out);
             one_bar();
             points = counted;
+            brushes();
+            hud(k, edges);                   // the next scenes find what the HUD left behind
             scenes(aspect, k, true);
         }
     }

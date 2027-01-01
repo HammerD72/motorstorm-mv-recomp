@@ -1,4 +1,4 @@
-// A picture with another shape than 16:9 (RSX_ASPECT, ASPECT RATIO in PC OPTIONS).
+// A picture with another shape than 16:9 (RSX_ASPECT, ASPECT RATIO in SETTINGS).
 //
 // In each frame the game asks evo::kernel::GetSysAspectRatio for the shape of the screen, and its cameras follow. On a
 // wider one the camera of the race sees more at both sides, and the one of the HUD and the menus shows its scenes in
@@ -227,15 +227,18 @@ private:
     std::uint32_t place_, before_;
 };
 
+// The products of the system with the matrix of an object are old, those of the technique that is bound too.
+void products_are_old(std::uint32_t system) {
+    for (int i = 0; i < 3; ++i) vm_base[system + kSystemWorldChanged + i] = 1;
+    if (const std::uint32_t technique = load(system + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;
+}
+
 // The same for a picture. RenderCommandExecutor::Execute gives the renderer a copy of the matrix of an object, and marks the
 // products with the old one, right before the object draws itself.
 class PictureAtEdge {
 public:
     PictureAtEdge(std::uint32_t system, int side, float part) : system_(system), moved_(system + kSystemWorld, side, part) {}
-    ~PictureAtEdge() {   // the products with the moved one are old too
-        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;
-        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;
-    }
+    ~PictureAtEdge() { products_are_old(system_); }   // those with the moved one
     PictureAtEdge(const PictureAtEdge&) = delete;
     PictureAtEdge& operator=(const PictureAtEdge&) = delete;
 
@@ -249,20 +252,16 @@ class PictureAtLine {
 public:
     PictureAtLine(std::uint32_t system, int down) : system_(system), place_(system + kSystemWorld + 0x34), before_(load(place_)) {
         store_float(place_, load_float(place_) + trial_brushes::up(system + kSystemWorld, down));
-        changed();
+        products_are_old(system_);
     }
     ~PictureAtLine() {
         store(place_, before_);
-        changed();
+        products_are_old(system_);
     }
     PictureAtLine(const PictureAtLine&) = delete;
     PictureAtLine& operator=(const PictureAtLine&) = delete;
 
 private:
-    void changed() const {   // the products with the matrix before are old
-        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;
-        if (const std::uint32_t technique = load(system_ + kSystemTechnique)) vm_base[technique + kTechniqueWorldChanged] = 1;
-    }
     std::uint32_t system_, place_, before_;
 };
 
