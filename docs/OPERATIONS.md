@@ -475,7 +475,10 @@ closes one row. A change acts on the running game at once. SETTINGS stands in
 front of EXTRAS.
 
 The last word is QUIT GAME. It asks first: the row shows the question, NO and
-YES, and starts on NO. YES closes the window, as a click on its cross does.
+YES, and starts on NO. YES closes the window and ends the process on the same path as
+a click on its cross. A direction or an accept button that was down when the question
+opened does nothing until the pad was let go. The launcher refuses `--headless` with
+`--pc-options 1`, because that run has no window.
 
 | Option of PICTURE | Values | Switch at the start |
 |---|---|---|
@@ -493,7 +496,7 @@ half as fast as at 60: outside of a race a limit below 60 counts as 60.
 
 The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
 per line. A switch that the launcher sets wins over the file, so a run with
-`--vsync 0` or `--fps-limit 60` does not depend on the choices of the player;
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
 a change in the menu still acts in that run. The value of the launcher is never
 written to the file, so the next normal start has the choices of the player again.
 
@@ -504,7 +507,7 @@ in order. `src/motorstorm/options_pages.cpp` fills the three pages (`setupMenu` 
 rows above them. Both call the row of the game, `evo::HorizontalSlideMenu`, for
 everything on the screen. `src/pc_options.cpp` holds the options: a new one is one
 line of the table. All of it belongs to the menu boot group, so `--no-menu-boot`
-builds do not have the menu. Checks: `scripts/check_pc_options.py`,
+builds do not have the menu, and the launcher refuses the option for them. Checks: `scripts/check_pc_options.py`,
 `scripts/check_pad_deadzone.py` and `scripts/check_audio_output_follow.py`.
 
 ### WRECKREATION: a race of the own choice
@@ -547,9 +550,10 @@ options, class, vehicle, and loading, and the way back after a race.
 of that mode, `wreckreation_page.cpp` gives the options page its words, and
 `wreckreation_race.cpp` gives the race setup of the festival (`LoadGameState::SetupGame`)
 a race description and a start grid. `src/wreckreation.cpp` holds the rules between the
-options and the draw. A race never has more than 14 rivals and 12 different bodies: the
+options and the draw. A race never has more than 14 rivals and 12 different bodies, the
+one of the player included: the
 game has places for 16 vehicles, and no race of the disc is heavier. All of it belongs to
-the menu boot group. A log line `[wreck] race on track ...` names each race. Checks:
+the menu boot group, and the launcher refuses the switch for a build without it. A log line `[wreck] race on track ...` names each race. Checks:
 `scripts/check_wreckreation.py` and `scripts/check_wreckreation_pages.py`.
 
 ### Internal resolution and shadow maps
@@ -574,6 +578,10 @@ of its pixels; in a small window it still smooths edges. In a fitted window (nex
 part) the display buffer has the size of the window instead, so the HUD is always
 drawn with the pixels of the screen, at each resolution of the picture.
 
+`GCM_COMPOSITE_RT` and `GCM_GUEST_FB` copy pixels of the game to the display, so
+RESOLUTION stays at 720 with them: PC OPTIONS neither shows nor keeps a choice
+that the run cannot have.
+
 Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
 drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
 "Render targets with a scale". Check: `scripts/check_rsx_res_scale.py`.
@@ -582,7 +590,12 @@ drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
 
 `RSX_DISPLAY_MODE=windowed|borderless|exclusive` and `RSX_ASPECT=<w>:<h>` (from
 5:4 to 4:1) choose how the game covers the monitor and which shape its picture
-has. Both are unset by default, and the window then works as before. SETTINGS,
+has. Both are unset by default, and the window then works as before. With
+`--pc-options 1` the window is always a fitted one, also at the first start and
+with the choices WINDOWED and 16:9: the picture is drawn in the size that the
+window shows, and it keeps its shape. With `GCM_COMPOSITE_RT` or `GCM_GUEST_FB`
+the window works as before in each case, and the menu takes no other mode and no
+other shape. SETTINGS,
 PICTURE has both, and a change there acts at once.
 
 - `borderless` is a window without a border over the whole monitor. Other
@@ -614,14 +627,16 @@ position at the right one, each as far from it as on a 16:9 screen. The
 countdown, the messages, the pause menu and the results stay in the middle. The
 default is `middle`: all of it on the 16:9 page. The game names the parts of its
 HUD and sorts them into groups (`OsdSystemEntity::SetMeshFlags`); the switch goes
-by these groups. A 16:9 or a narrower picture has nothing to move.
+by these groups. A 16:9 or a narrower picture has nothing to move. The launcher
+refuses every other value.
 
 Log lines: `[WINDOW] client 3440x1440: picture 2560x1440 at 440,0` and
 `[WINDOW] exclusive fullscreen: on`. `src/motorstorm/picture_shape.cpp` binds
 `GetSysAspectRatio`, four functions of the flat interface layer, the two that
 draw the objects and the texts of the menu scenes and of the HUD
 (`GuiSceneMeshRenderable::Render`, `FontRenderable::pushCommands`), and for the
-place of the HUD `OsdSystemComponent::RenderOSD` and `FontRenderable::Draw3D`; it
+place of the HUD `OsdSystemComponent::RenderOSD` and `FontRenderable::Draw3D`,
+`FontRenderable::DrawMultiline3D`; it
 belongs to the menu boot group. Details: [VENDOR.md](VENDOR.md), "The window and the shape
 of the picture". Checks: `scripts/check_picture_shape.py` and
 `scripts/check_rsx_res_scale.py`.

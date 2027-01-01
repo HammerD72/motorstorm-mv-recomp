@@ -88,15 +88,19 @@ static inline rsx_window_rect rsx_window_client(uint32_t lines, rsx_window_shape
 }
 
 /* The scale of a target of the picture. The lines of the title's display of
- * w x h get the factor res. The columns get it too, or, in a picture of
- * another shape and where that is no whole number, as many as make the pixels
- * square in the rectangle that the window shows: an even number, so that a
- * target with two samples a pixel and the one it is resolved to fit. */
+ * w x h get the factor res, to the nearest whole line: each target takes its
+ * size from that number of lines, so the one with two samples a pixel has
+ * exactly twice as many as the one it is resolved to. The columns get the
+ * factor too, or, in a picture of another shape and where that is no whole
+ * number, as many as make the pixels square in the rectangle that the window
+ * shows: an even number, for the same reason. */
 static inline rsx_res_scale rsx_window_picture_scale(rsx_res_ratio res, uint32_t w, uint32_t h, rsx_window_rect shown, int other)
 {
     rsx_res_scale scale = rsx_res_scale_even(res);
+    const uint32_t lines = rsx_res_scale_px(res, h);
+    if (h) scale.y = rsx_res_ratio_of(lines, h);
     if ((other || (uint64_t)w * res.num % res.den) && shown.w && shown.h) {
-        const uint64_t num = (uint64_t)h * res.num * shown.w, den = (uint64_t)res.den * shown.h;
+        const uint64_t num = (uint64_t)lines * shown.w, den = shown.h;
         const uint64_t columns = (num + den) / (den * 2u) * 2u;
         scale.x = rsx_res_ratio_of(columns ? columns : 2u, w);
     }

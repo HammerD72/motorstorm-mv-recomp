@@ -22,7 +22,7 @@ struct Option {
     const char* const* values;  // the same values in the file and in the switch
     int count;
     int preset;                 // the value when neither the switch nor the file has one
-    void (*apply)(const char* value);   // changes the running game; one of values[]
+    bool (*apply)(const char* value);   // changes the running game; one of values[]. false: this run cannot have it
 };
 
 // At the start of the process, before the runtime reads its switches.
@@ -36,7 +36,7 @@ bool two(Page page, int option);
 // The values of the others stand in a row of their own.
 std::vector<std::string> values(Page page, int option);
 int current(Page page, int option);
-// The game changes at once and the file is written.
+// The game changes at once and the file is written. Nothing changes when this run cannot have the value.
 void choose(Page page, int option, int value);
 // A race is there, from the end of its load to its end. Without one, FPS LIMIT holds the game at 60 or more: the rows of
 // the menus go on by 1/60 s in each frame, so they are half as quick at 30.

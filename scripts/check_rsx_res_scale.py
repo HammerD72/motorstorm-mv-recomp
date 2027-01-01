@@ -3,7 +3,7 @@ RSX_DISPLAY_MODE and RSX_ASPECT: the picture in a window of any size, in its own
 
 1. The arithmetic of rsx_res_scale.h and rsx_window_fit.h and the program scan of rsx_fp_wpos.h, on every host.
 2. On Windows: frames of the complete backend on the software adapter (scripts/fixtures/rsx_res_scale_frames.c), at
-   five pairs of scales and in twelve windows, and again after the host or the user chose others while the frames run.
+   five pairs of scales and in fourteen windows, and again after the host or the user chose others while the frames run.
    Each target is compared pixel by pixel with the authored geometry: the scene, the window position on a scaled and on
    an unscaled target, reads of colour, depth, packed depth and a shadow map, a target that reads itself, the final
    picture, the window around it, the first fill from guest memory and both ways back to it. The same windows once
@@ -41,6 +41,7 @@ WINDOWS = (
     (('0.5', '1', '320x400', '21:9', '210x90', '320x137+0+131'), ('2', '0.5', '344x144', '21:9', '860x360', '344x144+0+0')),
     (('1', '1', '240x180', '4:3', '240x180', '240x180+0+0'), ('1.5', '2', '500x200', '16:10', '432x270', '320x200+90+0')),
     (('10/9', '1', '320x200', '16:10', '320x200', '320x200+0+0'), ('10/9', '1.5', '400x225', '16:9', '356x200', '400x225+0+0')),
+    (('5/7', '1', '320x180', None, '230x129', '320x180+0+0'), ('7/9', '1', '400x225', '16:9', '248x140', '400x225+0+0')),
 )
 
 # RSX_POST_AA at the start, with the second scale, and alone after it.
@@ -256,7 +257,8 @@ int main(void)
         {1, 1, 1920, 1440, 1, 960, 720}, {2, 1, 2304, 1440, 1, 2304, 1440}, {3, 2, 1152, 720, 1, 1728, 1080},
         {1, 1, 3440, 1440, 1, 1720, 720}, {2, 1, 3440, 1440, 1, 3440, 1440}, {3, 2, 3440, 1440, 1, 2580, 1080}, {1, 1, 2560, 1080, 1, 1706, 720},
         {2, 1, 5120, 1440, 1, 5120, 1440}, {1, 2, 3440, 1440, 1, 860, 360}, {2, 1, 2560, 1440, 0, 2560, 1440}, {2, 1, 1366, 768, 0, 2560, 1440}, {1, 1, 1, 2000, 1, 2, 720},
-        {10, 9, 1280, 800, 1, 1280, 800}, {10, 9, 1280, 720, 0, 1422, 800}, {10, 9, 1920, 1080, 0, 1422, 800}, {4, 3, 1280, 720, 0, 1706, 960}, {3, 4, 640, 360, 0, 960, 540} };
+        {10, 9, 1280, 800, 1, 1280, 800}, {10, 9, 1280, 720, 0, 1422, 800}, {10, 9, 1920, 1080, 0, 1422, 800}, {4, 3, 1280, 720, 0, 1706, 960}, {3, 4, 640, 360, 0, 960, 540},
+        {5, 7, 1280, 720, 0, 914, 514}, {5, 7, 1920, 1200, 1, 822, 514}, {7, 11, 1280, 720, 0, 814, 458}, {1, 2, 3440, 1440, 0, 640, 360} };
     for (size_t i = 0; i < sizeof drawn / sizeof drawn[0]; i++) {
         const rsx_window_rect r = {0, 0, drawn[i].w, drawn[i].h};
         const rsx_res_scale t = rsx_window_picture_scale(rsx_res_ratio_of(drawn[i].num, drawn[i].den), 1280, 720, r, drawn[i].other);
@@ -278,6 +280,7 @@ UNIT_MUTANTS = {
     'a ratio of any size': ('rsx_res_scale.h', ' || part[0] > part[1] * 4u', ''),
     'a ratio near nothing': ('rsx_res_scale.h', 'part[0] * 2u < part[1] || ', ''),
     'a ratio of longer numbers': ('rsx_res_scale.h', "|| ++digits > 4) return -1;", "|| ++digits > 5) return -1;"),
+    'a part of a line': ('rsx_window_fit.h', '    if (h) scale.y = rsx_res_ratio_of(lines, h);\n', ''),
     'half a column': ('rsx_window_fit.h', 'other || (uint64_t)w * res.num % res.den', 'other'),
     'not reduced': ('rsx_res_scale.h', 'while (b) { const uint64_t rest = a % b; a = b; b = rest; }', 'a = b = 1;'),
     'only the columns count': ('rsx_res_scale.h', 'return s.x.num != s.x.den || s.y.num != s.y.den;', 'return s.x.num != s.x.den;'),
@@ -318,28 +321,29 @@ FRAME_MUTANTS = {
     'window position of the host': ('rsx_d3d12_backend.c', 'if (wpos && rsx_fp_apply_wpos_scale(', 'if (0 && rsx_fp_apply_wpos_scale(', SCALED),
     'one pipeline for both window positions': ('rsx_d3d12_backend.c', 'if (wpos) alpha_key |= rsx_res_scale_key(wpos_scale) << 8;', '', SCALED),
     'depth without the scale': ('rsx_d3d12_backend.c', 'const rsx_res_scale scale = dr_scale(dr);\n        if', 'const rsx_res_scale scale = rsx_res_scale_one();\n        if', SCALED),
-    'shadow map without the scale': ('rsx_d3d12_backend.c', 'return rsx_res_scale_even(s_d3d.shadow_scale);', 'return rsx_res_scale_one();', SCALED),
+    'shadow map without the scale': ('rsx_d3d12_backend.c', 'case SCALE_SHADOW: return rsx_res_scale_even(s_d3d.shadow_scale);', '', SCALED),
     'packed depth from the wrong pixel': ('rsx_d3d12_native_depth.inc', 'uint2 at=(p.xy*2+1)*host/(size*2);', 'uint2 at=p.xy;', SCALED),
     'packed depth without the sizes': ('rsx_d3d12_native_depth.inc', 'rsx_res_scale_px(from->scale.x, from->width), rsx_res_scale_px(from->scale.y, from->height)}',
                                        'rsx_res_scale_px(from->scale.y, from->width), rsx_res_scale_px(from->scale.x, from->height)}', FITTED),
     'a shadow map wherever colour and depth have one address': ('rsx_res_scale.h', 'return colour == depth && w == h && w >= 512u && (format & 31u) == 8u;', 'return colour == depth;', SCALED),
     'the address decides before the size': ('rsx_d3d12_backend.c', '    if (rsx_res_scale_on(s_d3d.picture_scale) || s_d3d.single_sample) {', '    if (dr->rt_off != dr->zeta_off && rsx_res_scale_on(s_d3d.picture_scale)) {', SCALED),
-    'another program for each scale of the shadow map': ('rsx_d3d12_backend.c', 'if (!rsx_res_scale_on(scale) || dr_shadow_map(dr)) {', 'if (!rsx_res_scale_on(scale)) {', SCALED),
+    'another program for each scale of the shadow map': ('rsx_d3d12_backend.c', 'if (!rsx_res_scale_on(scale) || dr->scale_group == SCALE_SHADOW) {', 'if (!rsx_res_scale_on(scale)) {', SCALED),
     'first fill without the scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, scale))',
                                      'if (rsx_res_scale_spread_rows(host, host_pitch, mp, pitch, w, h, bpp, rsx_res_scale_one()))', SCALED),
     'snapshot in the size of the title': ('rsx_d3d12_backend.c', 'td.Width = off_rt_host_w(r); td.Height = off_rt_host_h(r);', 'td.Width = r->w; td.Height = r->h;', SCALED),
     'read-back of the first pixels': ('rsx_cpu_surface.inc', 'rsx_res_scale_pick_rows(one,row,mapped,pitch,r->w,width,r->h,bpp,scale)',
                                       'rsx_res_scale_pick_rows(one,row,mapped,pitch,r->w,width,r->h,bpp,rsx_res_scale_one())', SCALED),
     'a new scale without new display buffers': ('rsx_d3d12_backend.c', ')) display_resize();\n', ')) (void)0;\n', SCALED),
-    'every target in the scale of the picture': ('rsx_d3d12_backend.c', '    return rsx_res_scale_one();\n}\n', '    return s_d3d.picture_scale;\n}\n', SCALED),
-    'a target on its side in the scale of an upright one': ('rsx_d3d12_backend.c', 'side == 1 ? s_d3d.picture_scale : rsx_res_scale_turned(s_d3d.picture_scale);', 's_d3d.picture_scale;', FITTED),
+    'every target in the scale of the picture': ('rsx_d3d12_backend.c', '    return SCALE_TITLE;\n', '    return SCALE_PICTURE;\n', SCALED),
+    'a target on its side in the scale of an upright one': ('rsx_d3d12_backend.c', 'group >= SCALE_PICTURE ? s_d3d.picture_scale : rsx_res_scale_turned(s_d3d.picture_scale);', 's_d3d.picture_scale;', FITTED),
     'one sample a pixel only with another scale': ('rsx_d3d12_backend.c', 'if (rsx_res_scale_on(s_d3d.picture_scale) || s_d3d.single_sample) {', 'if (rsx_res_scale_on(s_d3d.picture_scale)) {', SCALES[1], AA[0]),
-    'the samples of the title all the same': ('rsx_d3d12_backend.c', 'if (!s_d3d.single_sample) return scale;', 'return scale;', SCALED, AA[0]),
-    'one sample a pixel from the wrong side': ('rsx_d3d12_backend.c', 'side == 1 ? s_d3d.width : s_d3d.height, side == 1 ? s_d3d.height : s_d3d.width);', 's_d3d.width, s_d3d.height);', SCALED, AA[0]),
+    'the samples of the title all the same': ('rsx_d3d12_backend.c', 'if (!s_d3d.single_sample) return base + 3u;', 'return base + 3u;', SCALED, AA[0]),
+    'one sample a pixel from the wrong side': ('rsx_d3d12_backend.c', '(h > (side == 1 ? s_d3d.height : s_d3d.width) ? 0u : 1u)', '(h > s_d3d.height ? 0u : 1u)', SCALED, AA[0]),
     'another smoothing not seen': ('rsx_d3d12_backend.c', ' || s_d3d.single_sample != post_aa_single()', '', SCALED, AA[1]),
     'another smoothing at the start only': ('rsx_d3d12_backend.c', '    s_d3d.single_sample = post_aa_single();\n    display_layout();', '    display_layout();', SCALED, AA[1]),
+    'two samples decide for a target with one': ('rsx_d3d12_backend.c', 'return base + (w >', 'return base + 3u - (w >', SCALED, AA[0]),
     'a depth buffer that keeps its old size': ('rsx_d3d12_depth.h', '        surface->width = surface->height = 0;', '        ;', SCALES[0]),
-    'the window in the scale of the picture': ('rsx_d3d12_backend.c', 'if (!dr->rt_off) return s_d3d.display_scale;', 'if (!dr->rt_off) return s_d3d.picture_scale;', WINDOWS[0]),
+    'the window in the scale of the picture': ('rsx_d3d12_backend.c', 'case SCALE_DISPLAY: return s_d3d.display_scale;', 'case SCALE_DISPLAY: return s_d3d.picture_scale;', WINDOWS[0]),
     'draws of the display in the scale of the picture': ('rsx_d3d12_backend.c', 's_d3d.off_rt[cur_rt].scale : s_d3d.display_scale;', 's_d3d.off_rt[cur_rt].scale : s_d3d.picture_scale;', FITTED),
     'a new size of the window without new buffers': ('rsx_d3d12_backend.c', ' || window_moved()) scale_apply();', ') scale_apply();', FITTED),
     'old pixels beside the picture': ('rsx_d3d12_window.inc', '    s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, view, black, 0, NULL);\n', '', FITTED),
@@ -364,6 +368,13 @@ FRAME_MUTANTS = {
     'closed in exclusive fullscreen': ('rsx_d3d12_backend.c', '        window_give_monitor();\n        DestroyWindow(hwnd);', '        DestroyWindow(hwnd);', REAL),
     'released in exclusive fullscreen': ('rsx_d3d12_backend.c', '{ window_give_monitor(); s_d3d.swap_chain->lpVtbl->Release', '{ s_d3d.swap_chain->lpVtbl->Release', REAL_END),
     'a camera that knows no shape': ('rsx_d3d12_window.inc', 'const float aspect = other ? (float)shown.w / (float)shown.h : 0.0f;', 'const float aspect = 0.0f;', WIDE),
+    'the draws of a colour target not together': ('rsx_d3d12_backend.c', 'of[n++] = scale_surface(&count, dr->rt_off, dr->rt_off ? dr->rt_w', 'of[n++] = scale_surface(&count, dr->rt_off ? dr->rt_off + d + 1u : 0u, dr->rt_off ? dr->rt_w', SCALED),
+    'the draws of a depth buffer not together': ('rsx_d3d12_backend.c', 'if (depth) of[n++] =', 'if (0) of[n++] =', SCALED),
+    'the last kind decides': ('rsx_d3d12_backend.c', 'if (s_scale_surface[other].kind > kind) kind = s_scale_surface[other].kind;', '', SCALED),
+    'a change that the start refuses': ('rsx_d3d12_backend.c', ' && scale.num != scale.den && !res_scale_allowed()) return -1;', ' && 0) return -1;', SCALED),
+    'no way back to the size of the title': ('rsx_d3d12_backend.c', ' >= 0 && scale.num != scale.den && !res_scale_allowed()', ' >= 0 && !res_scale_allowed()', SCALED),
+    'a window that the start refused': ('rsx_d3d12_window.inc', 'if (!s_window.fit || rsx_window_mode_parse', 'if (rsx_window_mode_parse', SCALED),
+    'a shape that the start refused': ('rsx_d3d12_window.inc', 'if (!s_window.fit || rsx_window_shape_parse', 'if (rsx_window_shape_parse', SCALED),
 }
 
 
