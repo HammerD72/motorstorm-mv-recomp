@@ -29,7 +29,7 @@ PAGES = ROOT / "src/motorstorm/options_pages.cpp"
 OPTIONS = ROOT / "src/pc_options.cpp"
 HEADER = ROOT / "src/pc_options.h"
 SHARED = tuple(ROOT / name for name in ("src/wreckreation.h", "src/motorstorm/guest_call.h", "src/motorstorm/wreckreation_menu.h", "src/motorstorm/menu_travel.h", "src/motorstorm/options_pages.h",
-                                    "src/motorstorm/hud_place.h", "src/motorstorm/camera_motion.h", "src/motorstorm/shadow_switch.h"))
+                                    "src/motorstorm/hud_place.h", "src/motorstorm/camera_motion.h", "src/motorstorm/shadow_switch.h", "src/motorstorm/shadow_distance.h"))
 CALL = SHARED[1]
 FIXTURE = ROOT / "scripts/fixtures/pc_options.cpp"
 RECOMP = """// Stand-in for the generated ppu_recomp.h.
@@ -37,10 +37,10 @@ RECOMP = """// Stand-in for the generated ppu_recomp.h.
 #include <cstdint>
 struct ppu_context { std::uint64_t gpr[32]; std::uint64_t lr; };
 """
-SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "RSX_ANISO", "RSX_POST_AA",
+SWITCHES = ("MS_PC_OPTIONS", "RSX_VSYNC", "GCM_FLIP_LIMIT_FPS", "RSX_RES_SCALE", "RSX_SHADOW_SCALE", "MS_SHADOW_DISTANCE", "RSX_ANISO", "RSX_POST_AA",
             "RSX_DISPLAY_MODE", "RSX_ASPECT", "MS_HUD_PLACE", "MS_MOTION_BLUR", "MS_SCREEN_SHAKE",
             "PAD_DEADZONE_LEFT", "PAD_DEADZONE_RIGHT", "AUDIO_OUTPUT")
-OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nmotion_blur=0\ntexture_filter=8\ndeadzone_left=40\noutput=id-1\nnothing\n"
+OLD_FILE = "vsync=0\r\ntextures=4\nfps_limit=120\nfps_limit=77\nresolution=1.5\naspect_ratio=21:9\nhud=edges\nmotion_blur=0\ntexture_filter=8\nshadow_distance=400\ndeadzone_left=40\noutput=id-1\nnothing\n"
 LAUNCHER = ("vsync=1\nfps_limit=60\noutput=id-1\n", {"RSX_VSYNC": "0", "GCM_FLIP_LIMIT_FPS": "100", "RSX_RES_SCALE": "1.25",
                                                       "MS_HUD_PLACE": "nowhere", "AUDIO_OUTPUT": "other"})
 # name, content of the file before the start, switches of the launcher
@@ -88,6 +88,7 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (OPTIONS, "hud_place::choose(value); return true;", "(void)value; return true;", "options"),
     (OPTIONS, "camera_motion::blur.choose(value); return true;", "camera_motion::shake.choose(value); return true;", "options"),
     (OPTIONS, "camera_motion::shake.choose(value); return true;", "(void)value; return true;", "options"),
+    (OPTIONS, "shadow_distance::choose(value);", "(void)value;", "options"),
     (OPTIONS, "kOptions[i].page == page && option-- == 0", "option-- == 0", "options"),
     (OPTIONS, "kOptions[place(page, option)].count == 2", "false", "options"),
     (OPTIONS, "    rsx_d3d12_close_window();\n", "", "question"),

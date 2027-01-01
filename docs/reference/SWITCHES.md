@@ -611,6 +611,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_SCREEN_MUD` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD_LOG` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_SHAKE` | env | src/motorstorm/camera_motion.h |  | `docs/OPERATIONS.md` |
+| `MS_SHADOW_DISTANCE` | env | src/motorstorm/shadow_distance.h |  | `docs/OPERATIONS.md` |
 | `MS_SHORT_STEPS` | env | src/motorstorm/race_clock.h |  | `docs/OPERATIONS.md` |
 | `MS_STEP_SMOOTH` | env | src/motorstorm/step_smooth.h |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
