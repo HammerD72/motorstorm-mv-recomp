@@ -52,7 +52,7 @@ bool plain(std::uint32_t ea, std::uint32_t n, bool store) {
 }  // namespace
 
 // r3 = 1 when the block gives the number of bytes in its header, else 0. A block that this side does not read goes to the
-// original, which writes all bytes again.
+// original. Until then nothing is written to the guest: the original writes only the bytes before the damage.
 void motorstorm_unpack(ppu_context* context) {
     State& current = state();
     const std::uint32_t out = static_cast<std::uint32_t>(context->gpr[3]), block = static_cast<std::uint32_t>(context->gpr[4]);
@@ -68,14 +68,18 @@ void motorstorm_unpack(ppu_context* context) {
             && (std::uint64_t(out) + room <= block || std::uint64_t(block) + evo_pack::kHeader + size <= out);
         if (direct) vm_cpu_read_sync(block, static_cast<std::uint32_t>(evo_pack::kHeader) + size);
     }
-    if (direct && current.mode == kDirect && evo_pack::unpack(vm_base + block, evo_pack::kHeader + size, vm_base + out, room)) {
+    static thread_local std::vector<std::uint8_t> bytes;
+    if (direct) {
+        if (bytes.size() < room) bytes.resize(room);
+        direct = evo_pack::unpack(vm_base + block, evo_pack::kHeader + size, bytes.data(), room) != 0;
+    }
+    if (direct && current.mode == kDirect) {
+        std::memcpy(vm_base + out, bytes.data(), room);
         context->gpr[3] = 1;
         current.count(current.direct);
         return;
     }
-    if (direct && current.mode == kCompare) {
-        std::vector<std::uint8_t> bytes(room);
-        direct = evo_pack::unpack(vm_base + block, evo_pack::kHeader + size, bytes.data(), room) != 0;
+    if (current.mode == kCompare) {
         game_original_unpack(context);
         if (direct) {
             if (context->gpr[3] != 1 || std::memcmp(bytes.data(), vm_base + out, room))

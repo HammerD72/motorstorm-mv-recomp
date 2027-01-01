@@ -22,7 +22,6 @@ void game_original_unpack(ppu_context* c) {
     c->gpr[3] = right ? 1 : 0;
 }
 static int failed;
-static std::size_t now_room(std::size_t at) { return GUEST_BYTES + 64 - at; }
 #define CHECK(name, ...) do { if (!(__VA_ARGS__) && failed++ < 8) std::printf("FAIL %s: %s\n", name, #__VA_ARGS__); } while (0)
 
 int main(int argc, char** argv) {
@@ -48,6 +47,11 @@ int main(int argc, char** argv) {
         std::memset(memory.data(), 0xCD, memory.size()); std::memcpy(vm_base + block, packed.data(), packed.size());
         const std::vector<std::uint8_t> before = memory; right = head[2] == 1 ? &bytes : nullptr;
         const auto answer = call(out, block);
+        const std::size_t promised = packed.size() < 8 ? 0 : evo_pack::be32(packed.data() + 4);
+        if (promised <= 0x100000u) {                          // also a block that is refused stays inside the room that it asks for
+            std::vector<std::uint8_t> room(promised + 32, 0xA5); evo_pack::unpack(packed.data(), packed.size(), room.data(), promised);
+            CHECK(name, std::vector<std::uint8_t>(room.begin() + std::ptrdiff_t(promised), room.end()) == std::vector<std::uint8_t>(32, 0xA5));
+        }
         if (head[2] == 1) {
             CHECK(name, answer == 1);
             CHECK(name, !std::memcmp(vm_base + out, bytes.data(), bytes.size()));
@@ -57,11 +61,9 @@ int main(int argc, char** argv) {
             CHECK(name, now == before);                       // nothing beside the output
         } else if (head[2] == 0) {
             CHECK(name, answer == 0); CHECK(name, originals == 1);
-            const std::size_t at = 32 + (out - GUEST), promised = packed.size() < 8 ? 0 : evo_pack::be32(packed.data() + 4), room = promised < now_room(at) ? promised : now_room(at);
-            std::vector<std::uint8_t> now = memory; std::memcpy(now.data() + at, before.data() + at, room);
-            CHECK(name, now == before);                       // a refused block does not write behind its output either
+            CHECK(name, memory == before);                    // only the original writes for a refused block
         }
-        else { CHECK(name, originals <= 1); std::vector<std::uint8_t> now = memory; const std::size_t at = 32 + (out - GUEST), room = 0x100000 < now.size() - at ? 0x100000 : now.size() - at;
+        else { CHECK(name, originals <= 1); if (originals && !answer) CHECK(name, memory == before); std::vector<std::uint8_t> now = memory; const std::size_t at = 32 + (out - GUEST), room = 0x100000 < now.size() - at ? 0x100000 : now.size() - at;
                std::memcpy(now.data() + at, before.data() + at, room); CHECK(name, now == before); }
     }
     std::fclose(f);

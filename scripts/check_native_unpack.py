@@ -60,8 +60,9 @@ BROKEN = (  # file, original, replacement, mode that must fail
     ("unpack.cpp", "page <= (end - 1) >> PPU_FM_PAGE_SHIFT", "page <= end >> PPU_FM_PAGE_SHIFT", "1"),
     ("unpack.cpp", "            && (std::uint64_t(out) + room <= block || std::uint64_t(block) + evo_pack::kHeader + size <= out);\n", ";\n", "1"),
     ("unpack.cpp", "        if (direct) vm_cpu_read_sync(block, static_cast<std::uint32_t>(evo_pack::kHeader) + size);\n", "", "1"),
-    ("unpack.cpp", "std::vector<std::uint8_t> bytes(room);\n        direct = evo_pack::unpack(vm_base + block, evo_pack::kHeader + size, bytes.data(), room) != 0;\n        game_original_unpack(context);",
-     "std::vector<std::uint8_t> bytes(room);\n        direct = evo_pack::unpack(vm_base + block, evo_pack::kHeader + size, bytes.data(), room) != 0;\n        game_original_unpack(context); context->gpr[3] = 1;", "2"),
+    ("unpack.cpp", "        game_original_unpack(context);\n        if (direct) {", "        game_original_unpack(context); context->gpr[3] = 1;\n        if (direct) {", "2"),
+    ("unpack.cpp", "evo_pack::kHeader + size, bytes.data(), room) != 0;", "evo_pack::kHeader + size, current.mode == kDirect ? vm_base + out : bytes.data(), room) != 0;\n        if (current.mode == kDirect) bytes.assign(vm_base + out, vm_base + out + room);", "1"),   # a failed attempt leaves bytes
+    ("unpack.cpp", "        std::memcpy(vm_base + out, bytes.data(), room);\n", "        std::memcpy(vm_base + out, bytes.data(), bytes.size());\n", "1"),
     ("unpack.cpp", "    if (current.mode != kOriginal) current.count(current.original);\n    game_original_unpack(context);\n", "    if (current.mode != kOriginal) current.count(current.original);\n", "1"),
     ("unpack.cpp", "mode = text ? static_cast<Mode>(text[0] - '0') : kOriginal;", "mode = text ? static_cast<Mode>(text[0] - '0') : kDirect;", "unset"),
 )
