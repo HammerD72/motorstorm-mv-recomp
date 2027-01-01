@@ -949,7 +949,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RT_SEQDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `SCREENCOPY_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `SCREENTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
-| `SCREEN_AS_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `SCREEN_AS_TEX` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
 | `SEMCHAIN` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c |  | `docs/VENDOR.md` |
 | `SEMTID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c |  | `docs/VENDOR.md` |
 | `SEM_BADID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c |  |  |
