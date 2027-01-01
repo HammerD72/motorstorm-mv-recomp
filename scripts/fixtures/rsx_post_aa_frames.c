@@ -1,6 +1,6 @@
 /* RSX_POST_AA in frames of the complete backend: the finished picture goes to
- * the display smoothed, and nothing else changes. Argument: the scale of the
- * picture (RSX_RES_SCALE), or "off" when the switch must do nothing. */
+ * the display smoothed, and nothing else changes. Argument: the filter (fxaa or
+ * smaa), or "off" when the switch must do nothing. */
 #include "rsx_frame_bench.h"
 
 #define DW 320u                 /* the display of the title */
@@ -88,7 +88,8 @@ static void check(const char* name, const Pic* back, const Pic* pic, const Pic* 
     }
     fprintf(stderr, "[bench] %s: %u edge pixels, %u changed, error %.1f before, %.1f after\n", name, edges, changed, raw, seen);
     if (edges < 3000) FAIL("%s: %u edge pixels", name, edges);
-    if (on ? seen > raw * 0.3 || changed < edges / 3 : changed != 0) FAIL("%s: the edges: error %.1f before, %.1f after, %u changed", name, raw, seen, changed);
+    const double limit = s_post_aa_switch & POST_AA_SMAA ? 0.2 : 0.3;
+    if (on ? seen > raw * limit || changed < edges / 3 : changed != 0) FAIL("%s: the edges: error %.1f before, %.1f after, %u changed", name, raw, seen, changed);
     for (u32 y = 16 * back->h / DH; y < 48 * back->h / DH; y++) for (u32 x = 16 * back->w / DW; x < 48 * back->w / DW; x++) {
         const double u = (x + .5) * DW / back->w, w = (y + .5) * DH / back->h;
         if (fabs(u - floor(u + .5)) < 1e-4 || fabs(w - floor(w + .5)) < 1e-4) continue;   /* on the border of two texels */
@@ -151,9 +152,20 @@ int main(int argc, char** argv)
     }
     if (s_post_aa_passes != before) FAIL("a second output: %llu passes", (unsigned long long)(s_post_aa_passes - before));
     /* The host turns it off and on, and changes the size of the picture. */
-    if (rsx_d3d12_set_post_aa("smaa") != -1) FAIL("an unknown filter is taken");
+    const char *filter = strcmp(argv[1], "smaa") ? "fxaa" : "smaa", *second = strcmp(argv[1], "smaa") ? "smaa" : "fxaa";
+    if (rsx_d3d12_set_post_aa("smaa4x") != -1) FAIL("an unknown filter is taken");
     rsx_d3d12_set_post_aa("0"); one("host off", g_scene2, 0, 0);
-    rsx_d3d12_set_post_aa("fxaa"); one("host on", g_scene2, 1, 1);
+    rsx_d3d12_set_post_aa(filter); one("host on", g_scene2, 1, 1);
+    /* The other filter takes over the same picture, and gives it back. */
+    rsx_d3d12_set_post_aa(second); one("other filter", g_scene2, 1, 1);
+    rsx_d3d12_set_post_aa(filter); one("first filter", g_scene2, 1, 1);
+    /* Also on a picture that stands still: the copy of the other filter is not shown again. */
+    before = s_post_aa_passes;
+    rsx_d3d12_set_post_aa(second); show(); hud(); bench_present(); show(); hud(); bench_present();
+    if (s_post_aa_passes - before != 1) FAIL("a picture that stands still: %llu passes", (unsigned long long)(s_post_aa_passes - before));
+    rsx_d3d12_set_post_aa(filter);
+    static const struct { const char* text; int value; } choices[] = { {"0", 0}, {"none", 2}, {"fxaa", 1}, {"fxaa-only", 3}, {"smaa", 4}, {"smaa-only", 6} };
+    for (int i = 0; i < 6; i++) if (post_aa_parse(choices[i].text) != choices[i].value) FAIL("RSX_POST_AA=%s is %d", choices[i].text, post_aa_parse(choices[i].text));
     rsx_d3d12_set_res_scale("1.5"); one("larger", g_scene2, 1, 1);
     rsx_d3d12_set_res_scale("0.75"); one("smaller", g_scene2, 1, 1);
     /* The target of the picture is made again and nobody shows it: its copy must not wait for the next

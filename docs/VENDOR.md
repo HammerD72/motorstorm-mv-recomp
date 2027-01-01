@@ -7019,7 +7019,7 @@ target of the size of the display (also on its side) reads a smoothed copy of it
   `post_aa_forget` before it releases a target, because the views of the copy
   name that resource.
 - `rsx_d3d12_set_post_aa` changes the switch while the title runs.
-- `none` and `fxaa-only` leave one sample per pixel (`s_d3d.single_sample`). The title draws its
+- `none`, `fxaa-only` and `smaa-only` leave one sample per pixel (`s_d3d.single_sample`). The title draws its
   scene twice as wide as the display and joins two neighbours itself. `rsx_res_scale_single`
   halves the ratio of the x axis for such a target, on top of `RSX_RES_SCALE`, so the pass of the
   title that joins them reads the same pixel twice. A change takes the same way as a change of the
@@ -7029,9 +7029,18 @@ The filter is adapted from sp00nznet/ps3recomp#938 (`rsx_vk_post_aa.comp`, MIT
 License): the same steps in HLSL; the neighbours of a pixel are loaded instead of
 sampled with an offset.
 
+`smaa` is SMAA 1x with the preset HIGH and edges by brightness: three compute passes for one
+copy, with their own root signature, two lookup tables that the first pass fills, and two
+textures for each copy. `third_party/smaa` has `SMAA.hlsl`, `AreaTex.h`, `SearchTex.h` and
+`LICENSE.txt` (MIT License), but for the line ends as in robbe1912/ps3recomp master `7b94f92a`, from
+sp00nznet/ps3recomp#470; `source.json` names iryoku/smaa and the hashes. `gen_smaa_hlsl.py` makes
+`smaa_hlsl.h` from `SMAA.hlsl`, the text that the renderer compiles. The shader is not changed:
+the macros before it give a compute shader the reads that it can do, and a pixel without an edge
+returns none instead of `discard`.
+
 `scripts/check_rsx_post_aa.py` draws frames with the complete backend on the
 software adapter. At the edges the squared distance to the true coverage falls by
-at least 70 %; flat pixels, the HUD and the reads of other passes stay exact.
+at least 70 % with fxaa and 80 % with smaa; flat pixels, the HUD and the reads of other passes stay exact.
 
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 

@@ -581,7 +581,7 @@ static void options(const char* file) {
         {kPicture, RESOLUTION, "resolution", "picture ", {{"720", "1"}, {"800", "10/9"}, {"1080", "1.5"}, {"1440", "2"}, {"2160", "3"}}},
         {kPicture, SHADOWS, "shadows", "shadows ", {{"NORMAL", "1"}, {"HIGH", "2"}, {"ULTRA", "4"}}},
         {kPicture, FILTER, "texture_filter", "filter ", {{"NORMAL", "1"}, {"4X", "4"}, {"8X", "8"}, {"16X", "16"}}},
-        {kPicture, SMOOTH, "anti_aliasing", "edges ", {{"NONE", "none"}, {"MSAA", "0"}, {"MSAA + FXAA", "fxaa"}, {"FXAA", "fxaa-only"}}},
+        {kPicture, SMOOTH, "anti_aliasing", "edges ", {{"NONE", "none"}, {"MSAA", "0"}, {"MSAA + FXAA", "fxaa"}, {"MSAA + SMAA", "smaa"}, {"FXAA", "fxaa-only"}, {"SMAA", "smaa-only"}}},
         {kPicture, MODE, "display_mode", "mode ", {{"WINDOWED", "windowed"}, {"BORDERLESS", "borderless"}, {"EXCLUSIVE", "exclusive"}}},
         {kPicture, SHAPE, "aspect_ratio", "shape ", {{"4:3", "4:3"}, {"16:10", "16:10"}, {"16:9", "16:9"}, {"21:9", "21:9"}, {"32:9", "32:9"}}},
     };
