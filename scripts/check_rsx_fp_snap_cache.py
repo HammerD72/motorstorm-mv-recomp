@@ -9,7 +9,7 @@ ring reuse, that malformed or racing programs leave the ring untouched, that a p
 which only constants changed keeps hash and texture units without a walk,
 that
 the one-walk sized hash agrees with the two separate walks, and that an
-unverified snapshot falls back to hashing live memory. Thirteen compiled mutants
+unverified snapshot falls back to hashing live memory. Fourteen compiled mutants
 and ten consumer-bound controls must fail.
 Windows also compiles the authored HLSL with FXC ps_5_0/O3.
 No GPU execution, game input or performance claim."""
@@ -203,6 +203,17 @@ int main(void){
         }
         CHECK(sampled>100&&sampled<400);
     }
+    /* Known programs at addresses without a snapshot: no new walk, and the extent is that of the program
+     * there. Two programs that start with the same instruction stay apart. */
+    {
+        static u8 kept[2][512];u32 size[2];
+        size[0]=program(kept[0],9,4,901);size[1]=program(kept[1],9,5,902);CHECK(!memcmp(kept[0],kept[1],16));
+        for(u32 i=0;i<24u;i++){
+            const u32 at=0x140000u+0x1000u*i,k=i&1u;memcpy(vm_base+at,kept[k],size[k]);vm_base[at+16u]=(u8)i;
+            const unsigned walks=sized_calls;const u32 x=vp_fp_snap_take(at);CHECK(x);identity_holds(x,at);CHECK(s_fp_snap[x-1].size==size[k]);
+            if(i>=2u)CHECK(sized_calls==walks);
+        }
+    }
     tail_zero_everywhere();
     /* PSO identity: a verified snapshot's stored values; otherwise live bytes. */
     off=0xA0000u;u32 idx=vp_fp_snap_for(off|1u);CHECK(idx);
@@ -232,9 +243,10 @@ MUTANTS = {
                          '    if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].hash)\n        return &s_fp_snap[snap - 1];'),
     'hash-live-not-copy': ('backend', '        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);',
                            '        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied); h ^= 1;'),
-    'same-length-is-same': ('backend', 'prev_s->size == size && rsx_fp_same_structure(copy, prev_s->bytes, size)', 'prev_s->size == size'),
-    'walk-again': ('backend', 'prev_s->size == size && rsx_fp_same_structure(copy, prev_s->bytes, size)', '0'),
-    'units-lost': ('backend', 'units = prev_s->units;', 'units = 0;'),
+    'kin-by-first-instruction-only': ('backend', 's && s->hash && rsx_fp_same_structure(ucode, s->bytes, s->size)', 's && s->hash && !memcmp(ucode, s->bytes, 16)'),
+    'kin-never-found': ('backend', 's && s->hash && rsx_fp_same_structure(ucode, s->bytes, s->size)', '0'),
+    'kin-not-kept': ('backend', '    *way = (u16)(idx + 1u);\n', ''),
+    'units-lost': ('backend', 'units = kin->units;', 'units = 0;'),
     'memo-unwired': ('backend', 's->hash, &s_fp_snap_memo);', 's->hash, NULL);'),
     'memo-storage-null': ('backend', 'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, s_fp_snap_memo_bytes };',
                           'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, NULL };'),

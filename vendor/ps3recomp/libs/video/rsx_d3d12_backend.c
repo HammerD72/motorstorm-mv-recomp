@@ -3938,6 +3938,29 @@ static inline u32 vp_fp_snap_bucket(u32 off)
 #include "rsx_fp_const_cache.h"
 static rsx_fp_const_cache s_fp_const_cache[VP_FPSNAP_MAX];   /* 1.1 MB */
 
+/* Snapshots by the first instruction of their program, the newest four of each
+ * set. The guest puts a known program at an address that has no snapshot (any
+ * more), or other constants into one: its extent, hash and units are known. */
+#define VP_FP_KIN_SETS 256u
+#define VP_FP_KIN_WAYS 4u
+static u16 s_fp_kin[VP_FP_KIN_SETS][VP_FP_KIN_WAYS];   /* idx+1, 0: none */
+static u8 s_fp_kin_next[VP_FP_KIN_SETS];
+static inline u32 vp_fp_kin_set(const u8* first)
+{
+    u64 a, b;
+    memcpy(&a, first, 8u); memcpy(&b, first + 8u, 8u);
+    return (u32)(((a ^ (b * 0x9E3779B97F4A7C15ull)) * 0x9E3779B97F4A7C15ull) >> 56);
+}
+static const VPFP_snap* vp_fp_snap_kin(const u8* ucode, u16** way)
+{
+    u16* const kin = s_fp_kin[vp_fp_kin_set(ucode)];
+    for (u32 w = 0; w < VP_FP_KIN_WAYS; w++) {
+        const VPFP_snap* const s = kin[w] ? &s_fp_snap[kin[w] - 1u] : NULL;
+        if (s && s->hash && rsx_fp_same_structure(ucode, s->bytes, s->size)) { *way = &kin[w]; return s; }
+    }
+    return NULL;
+}
+
 static u32 vp_fp_snap_take(u32 off)
 {
     extern uint8_t* vm_base;
@@ -3951,23 +3974,31 @@ static u32 vp_fp_snap_take(u32 off)
     const VPFP_snap* prev_s = cur && cur <= VP_FPSNAP_MAX ? &s_fp_snap[cur - 1] : NULL;
     if (prev_s && !(prev_s->off == off && prev_s->hash && prev_s->size > 0 && prev_s->size <= VP_FP_UCODE_MAX)) prev_s = NULL;
     if (prev_s && memcmp(src, prev_s->bytes, prev_s->size) == 0) return cur;
-    u32 size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
-    if (!size) return 0;                     /* malformed: fall back live */
     /* Identity and extent come from one stable copy of the bytes, in one
      * walk, so every later use can trust them without rehashing. A guest
-     * rewrite racing the copy that changes the extent takes no slot. When only
-     * inline constants differ from prev_s, its hash and units stay right. */
+     * rewrite racing the copy that changes the extent takes no slot. A program
+     * that differs from a snapshot in its inline constants only keeps the
+     * extent, hash and units of that one. */
     static u8 copy[VP_FP_UCODE_MAX];         /* render path is single-threaded */
-    memcpy(copy, src, size);
-    u32 copied = size, units;
-    u64 h;
-    if (prev_s && prev_s->size == size && rsx_fp_same_structure(copy, prev_s->bytes, size)) {
-        h = prev_s->hash; units = prev_s->units;
-    } else {
-        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
-        units = rsx_fp_texture_units(copy, size);
+    u16* way = NULL;
+    const VPFP_snap* kin = vp_fp_snap_kin(src, &way);
+    u32 size = 0, units = 0;
+    u64 h = 0;
+    if (kin) {
+        memcpy(copy, src, kin->size);
+        if (rsx_fp_same_structure(copy, kin->bytes, kin->size)) { size = kin->size; h = kin->hash; units = kin->units; }
     }
-    if (!h || copied != size) return 0;      /* malformed: fall back live */
+    if (!h) {
+        u32 copied = 0;
+        size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
+        if (!size) return 0;                 /* malformed: fall back live */
+        memcpy(copy, src, size);
+        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
+        if (!h || copied != size) return 0;  /* malformed: fall back live */
+        units = rsx_fp_texture_units(copy, size);
+        const u32 set = vp_fp_kin_set(copy);
+        way = &s_fp_kin[set][s_fp_kin_next[set]++ % VP_FP_KIN_WAYS];
+    }
     u32 idx = s_fp_snap_head;
     s_fp_snap_head = (s_fp_snap_head + 1) % VP_FPSNAP_MAX;
     VPFP_snap* s = &s_fp_snap[idx];
@@ -3979,6 +4010,7 @@ static u32 vp_fp_snap_take(u32 off)
     if (previous > size) memset(s->bytes + size, 0, previous - size);
     rsx_fp_const_cache_reset(&s_fp_const_cache[idx]);   /* the slot holds a new program */
     s_fp_snap_cur[bucket] = idx + 1;
+    *way = (u16)(idx + 1u);
     return idx + 1;
 }
 
