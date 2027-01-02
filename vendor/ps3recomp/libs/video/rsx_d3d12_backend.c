@@ -230,6 +230,9 @@ typedef struct {
      * DRAW_LIMIT) would otherwise make every surviving draw read some other
      * object's MVP -- silently transforming it somewhere else entirely. */
     u32 cb_slot;
+    u32 vp_epilogue[2]; /* viewport_scale[2] and viewport_offset[2] as bit patterns:
+                         * the guest inputs of the viewport epilogue of b0 */
+    u8 cb_stable;       /* 1 when b1 of cb_slot follows from the record fields (vp_b1_fixed) */
     u32 rt_mrt[3];      /* colour targets B,C,D (MRT1/2/3), 0 = none. Deferred
                          * shading G-buffers write 3-4 targets in one pass. */
     u32 rt_w, rt_h;     /* surface clip dims at record time (offscreen RT size) */
@@ -270,6 +273,9 @@ typedef struct {
     D3D12_RESOURCE_STATES snap_st;
 } OffRT;
 static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_find */
+static void off_rt_drop(int slot);
+static void rt_cube_forget(u32 address, u64 end);
+static void wait_for_gpu_required(void);
 #define INITIAL_OFF_RTS 16
 /* Per-draw SRV windows: each VP draw gets 16 consecutive descriptors (t0-t15)
  * so decompiled fragment programs -- which declare rsx_tex[16] -- can sample
@@ -5920,10 +5926,9 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
  * space; location bits differ but one title doesn't alias local vs main at
  * one offset), which sidesteps guessing the surface's context DMA location. */
 #define CPU_SURFACE_CAPACITY s_d3d.off_rt_cap
+#include "rsx_surface_samples.h"
 #include "rsx_cpu_surface.inc"
 #include "rsx_deform_surface.inc"
-
-#include "rsx_surface_samples.h"
 
 static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
 {
@@ -6000,6 +6005,260 @@ static DXGI_FORMAT rsx_surface_dxgi(u32 fmt)
     default:   return DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 }
+
+/* ---- State-equal draw merge -----------------------------------------------
+ * Port of the draw merge of pull request 535 (group F, HammerD72).
+ * RSX_DRAW_MERGE (default on): a TRIANGLES draw with the whole GPU state of
+ * the previous record of the batch, whose vertices follow those of that
+ * record without a gap in the same vertex buffer, adds its vertices to that
+ * record. One GPU draw for both. The guest draws stay intact.
+ * RSX_DRAW_MERGE=0 turns the merge off: no record compares its constants,
+ * and the record path is the one of main.
+ * A merge always needs equal constant bytes. The compare reads a copy of the
+ * guest constant bank in cached memory: the constant slots of the upload
+ * heap are write-combined, so a read of them is slow. */
+/* The refusal rules of vp_draw_merge, in the order of its tests. The
+ * [DRAWMERGE] line counts them per rule (refused=r1:r2:...:r11). */
+enum { MR_RECORD = 1, MR_TRIPLES, MR_LAYOUT, MR_CONTIGUOUS, MR_PROGRAM, MR_RASTER, MR_TARGETS,
+       MR_RESOURCES, MR_CPU_SURFACE, MR_FEEDBACK, MR_CONSTANTS };
+/* Proof counts of the draw merge. The [DRAWMERGE] line of render_frame
+ * prints them once a second with RSX_DRAWMERGE_LOG=1 (default off). Only
+ * the renderer thread touches them.
+ *   merged   draws that joined the previous record
+ *   copies   records that wrote their own constant slot
+ *   refused  refusals of vp_draw_merge per rule */
+typedef struct {
+    u64 merged, copies;
+    u64 refused[MR_CONSTANTS];
+} RsxDrawMergeStats;
+static RsxDrawMergeStats s_merge_stats;
+/* 1 unless RSX_DRAW_MERGE is "0": the merge is on by default. */
+static int draw_merge_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = rsx_env_once("RSX_DRAW_MERGE"); v = !(e && !strcmp(e, "0")); }
+    return v;
+}
+/* RSX_DRAWMERGE_LOG=1 (default off): the [DRAWMERGE] line of render_frame. */
+static int draw_merge_log_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = rsx_env_once("RSX_DRAWMERGE_LOG"); v = e ? atoi(e) != 0 : 0; }
+    return v;
+}
+/* 1 when vp_record_cb copies the guest bank as it is into b0. The debug
+ * camera, the forced fallback projection and the RSX_VP_RAW descriptor block
+ * in the b0 tail make the slot differ from the bank. */
+static int cb_copy_is_plain(void)
+{
+    static int v = -1;
+    if (v < 0) v = !rsx_env_once("DBG_ZOOM") && !rsx_env_once("VP_FIXPROJ") && !vp_raw_on();
+    return v;
+}
+/* 1 when the fallback projection of vp_record_cb rewrites c0..c15 of b0. */
+static int cb_fallback_projection(const rsx_state* st, int vs_idx)
+{
+    static int nofix = -1;
+    if (nofix < 0) nofix = rsx_env_once("VP_NOFIXPROJ") ? 1 : 0;
+    const float c00 = st->vertex_constants[0][0];
+    if (nofix || (c00 > 0.0f && c00 < 8.0f)) return 0;
+    const int uses_c03 = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n)
+                             ? s_d3d.vp_vs[vs_idx].uses_c03 : s_d3d.vp_uses_c03;
+    return uses_c03 != 0;
+}
+/* 1 when b1 of dr follows from its record fields alone: no fragment program,
+ * no b1 buffer, no memory read, or a verified snapshot of the program. A live
+ * read of the guest program bytes can change after the record. */
+static int vp_b1_fixed(const D3D12DrawRecord* dr)
+{
+    if (!s_d3d.vp_fpcb_mapped || !dr->fp_addr) return 1;
+    extern uint8_t* vm_base;
+    extern u32 cellGcmResolveLocated(int local, u32 offset);
+    const u32 foff = cellGcmResolveLocated((dr->fp_addr & 0x3u) == 1, dr->fp_addr & ~0x3u);
+    if (!vm_base || foff == 0xFFFFFFFFu) return 1;
+    return dr->fp_snap != 0 && vp_fp_snap_entry(dr->fp_snap, foff) != NULL;
+}
+/* s_cb_last_bank is a copy of the guest constant bank in cached memory. The
+ * constant slot of a record in the upload heap holds the bank as it was at
+ * its record, but that heap is write-combined, so a read of it is slow.
+ * The copy is compared instead.
+ *   s_cb_bank_seq    the guest write counter at the last update of the copy
+ *   s_cb_bank_fresh  1 when the copy holds the whole bank of that moment
+ *   s_cb_bank_ok     1 when the copy also holds the bytes of the constant
+ *                    slot of the last record of the batch */
+static u32 s_cb_bank_seq;
+static int s_cb_bank_fresh, s_cb_bank_ok;
+static float s_cb_last_bank[RSX_MAX_VERTEX_CONSTANTS][4];
+/* The constant slots up to the high-water mark of the state. A slot at or
+ * above the mark has no write in the state. */
+static u32 vp_bank_top(const rsx_state* st)
+{
+    return st->vertex_constants_hi < RSX_MAX_VERTEX_CONSTANTS
+         ? st->vertex_constants_hi + 1u : RSX_MAX_VERTEX_CONSTANTS;
+}
+/* The copy becomes the whole bank: the slots up to the mark, and zero above
+ * it, as the state is. */
+static void vp_bank_store(const rsx_state* st)
+{
+    const u32 top = vp_bank_top(st);
+    memcpy(s_cb_last_bank, st->vertex_constants, (size_t)top * 16u);
+    memset(s_cb_last_bank + top, 0, (RSX_MAX_VERTEX_CONSTANTS - top) * 16u);
+    s_cb_bank_seq = st->vertex_constants_seq;
+    s_cb_bank_fresh = 1;
+}
+/* The copy takes each constant slot the guest wrote since its last update.
+ * Returns 0 when one of them held other bytes, so the copy stopped being the
+ * bytes of the last slot. No write returns at once. A counter that went
+ * backwards belongs to a new state: the copy starts again. The signed
+ * difference survives the wrap of the counter. */
+static int vp_bank_sync(const rsx_state* st)
+{
+    if (st->vertex_constants_seq == s_cb_bank_seq) return 1;
+    if (!s_cb_bank_fresh || (int32_t)(st->vertex_constants_seq - s_cb_bank_seq) < 0) {
+        vp_bank_store(st);
+        return 0;
+    }
+    int equal = 1;
+    const u32 top = vp_bank_top(st);
+    for (u32 i = 0; i < top; i++) {
+        if ((int32_t)(st->vertex_constants_slot_seq[i] - s_cb_bank_seq) <= 0) continue;
+        if (memcmp(s_cb_last_bank[i], st->vertex_constants[i], 16u)) equal = 0;
+        memcpy(s_cb_last_bank[i], st->vertex_constants[i], 16u);
+    }
+    s_cb_bank_seq = st->vertex_constants_seq;
+    return equal;
+}
+/* 1 when the constant bytes of a new record dr equal those of the previous
+ * record pv: the same vertex program (it decides which slots the shader
+ * reads), the same fragment program snapshot, alpha reference, fog and
+ * viewport depth lane, and each guest constant written since the record of
+ * pv equal to the bytes of the slot of pv. */
+static int vp_cb_equal(const D3D12DrawRecord* pv, const D3D12DrawRecord* dr,
+                       const rsx_state* st, int vs_idx)
+{
+    if (!s_d3d.vp_cb_mapped || !cb_copy_is_plain() || cb_fallback_projection(st, vs_idx)) return 0;
+    if (pv->vs_idx != dr->vs_idx || !pv->cb_stable) return 0;
+    if (dr->fp_addr != pv->fp_addr || dr->fp_snap != pv->fp_snap ||
+        dr->alpha_ref_raw != pv->alpha_ref_raw || dr->rt_fmt != pv->rt_fmt ||
+        dr->fog_mode != pv->fog_mode || dr->fog_p0 != pv->fog_p0 || dr->fog_p1 != pv->fog_p1 ||
+        !vp_b1_fixed(dr)) return 0;
+    u32 epilogue[2];
+    memcpy(epilogue, &st->viewport_scale[2], 4);
+    memcpy(epilogue + 1, &st->viewport_offset[2], 4);
+    if (pv->vp_epilogue[0] != epilogue[0] || pv->vp_epilogue[1] != epilogue[1]) return 0;
+    /* The copy holds the bytes of the slot of pv. Each slot written since
+     * that record has them or starts the slot of the next new record. */
+    if (!s_cb_bank_ok) return 0;
+    s_cb_bank_ok = vp_bank_sync(st);
+    return s_cb_bank_ok;
+}
+/* The constant slot of the new record at index slot, written by vp_record_cb.
+ * With the draw merge on, the record then keeps what the next merge test of
+ * the batch compares: the origin of b1 of its slot (cb_stable), the guest
+ * inputs of the viewport epilogue, and the copy of the bank as the slot
+ * holds it. */
+static void vp_record_cb_merge(u32 slot, D3D12DrawRecord* dr)
+{
+    const rsx_state* st = s_d3d.current_rsx_state;
+    dr->cb_slot = slot;
+    vp_record_cb(slot, dr->vs_idx, dr);
+    if (!draw_merge_on() || !st) return;
+    /* The proof counts a copy only when vp_record_cb wrote the slot: it
+     * returns without a write when there is no constant heap or the slot is
+     * above the capacity. */
+    if (s_d3d.vp_cb_mapped && slot < MAX_DRAWS) s_merge_stats.copies++;
+    dr->cb_stable = (u8)vp_b1_fixed(dr);
+    /* The slot of this record holds the bank as it is now. */
+    if (s_cb_bank_fresh) vp_bank_sync(st);
+    else vp_bank_store(st);
+    s_cb_bank_ok = 1;
+    memcpy(dr->vp_epilogue, &st->viewport_scale[2], 4);
+    memcpy(dr->vp_epilogue + 1, &st->viewport_offset[2], 4);
+}
+/* 1 when dr samples a surface that its record writes. A merged record takes
+ * one feedback snapshot and one depth pack before its first draw, so such a
+ * draw keeps its own record. */
+static int vp_draw_reads_own_target(const D3D12DrawRecord* dr)
+{
+    const unsigned mask = guest_sampler_record_mask(dr);
+    for (unsigned u = 0; u < 16; u++) {
+        if (!(mask & (1u << u)) || !dr->tex[u].set) continue;
+        const u32 raw = dr->tex[u].raw;
+        if (raw && (raw == dr->rt_off || raw == dr->rt_mrt[0] || raw == dr->rt_mrt[1] ||
+                    raw == dr->rt_mrt[2] || raw == dr->zeta_off)) return 1;
+    }
+    return 0;
+}
+/* Counts one refusal of vp_draw_merge by its rule. */
+static int merge_refused(D3D12DrawRecord* dr, int rule)
+{
+    (void)dr;
+    s_merge_stats.refused[rule - 1]++;
+    return 0;
+}
+/* RSX_DRAW_MERGE: add the vertices of the new record dr to the previous
+ * record of the batch. dr has all its record fields and no constant slot.
+ * Returns 1 when the caller drops dr. With the switch off, no rule counts
+ * the draw. A draw that is not a vertex program draw of an expanded
+ * triangle list counts under rule 1. The guest primitive is not a
+ * condition: QUADS, TRIANGLE_STRIP and TRIANGLE_FAN reach the record sites
+ * as expanded triangle lists. Each test refuses for one rule, so the first
+ * failed rule gets the count. The two calls with an effect stay where they
+ * were: guest_sampler_record before the compare of the samplers, and
+ * vp_cb_equal last. */
+static int vp_draw_merge(D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive)
+{
+    if (!draw_merge_on() || !s_d3d.draw_count) return 0;
+    D3D12DrawRecord* pv = &s_d3d.draws[s_d3d.draw_count - 1u];
+    const rsx_state* st = s_d3d.current_rsx_state;
+    /* Rule 1: the previous record and this one are vertex program draws of
+     * expanded triangle lists without an index buffer. */
+    if (!st || !pv->is_vp || pv->is_clear || pv->topology != RSX_TOPOLOGY_TRIANGLES ||
+        !dr->is_vp || dr->is_clear || dr->topology != RSX_TOPOLOGY_TRIANGLES ||
+        pv->index_count || dr->index_count) return merge_refused(dr, MR_RECORD);
+    /* Rule 2: the vertex counts of the previous record and of this draw are
+     * multiples of 3. */
+    if (pv->vertex_count % 3u || dr->vertex_count % 3u) return merge_refused(dr, MR_TRIPLES);
+    /* Rule 3: the same vertex layout. */
+    if (pv->vb_stride != dr->vb_stride || pv->textured != dr->textured) return merge_refused(dr, MR_LAYOUT);
+    /* Rule 4: the vertices follow those of the previous record without a gap,
+     * in the same vertex buffer. */
+    if (pv->vb_buf != dr->vb_buf ||
+        (u64)pv->vb_byte_offset + (u64)pv->vertex_count * pv->vb_stride != dr->vb_byte_offset)
+        return merge_refused(dr, MR_CONTIGUOUS);
+    /* Rule 5: program and control. */
+    if (pv->fp_ctrl != dr->fp_ctrl || pv->alpha_ctl != dr->alpha_ctl) return merge_refused(dr, MR_PROGRAM);
+    /* Rule 6: raster, blend and depth. */
+    if (pv->cull != dr->cull || pv->bias_key != dr->bias_key || pv->cmask != dr->cmask ||
+        pv->blend != dr->blend || pv->blend_key != dr->blend_key || pv->ds_key != dr->ds_key ||
+        pv->stencil_ref != dr->stencil_ref) return merge_refused(dr, MR_RASTER);
+    /* Rule 7: targets and viewport. */
+    if (pv->rt_off != dr->rt_off || memcmp(pv->rt_mrt, dr->rt_mrt, sizeof dr->rt_mrt) ||
+        pv->rt_w != dr->rt_w || pv->rt_h != dr->rt_h || pv->rt_fmt != dr->rt_fmt ||
+        pv->zeta_off != dr->zeta_off || pv->vp_x != dr->vp_x || pv->vp_y != dr->vp_y ||
+        pv->vp_w != dr->vp_w || pv->vp_h != dr->vp_h) return merge_refused(dr, MR_TARGETS);
+    /* Rule 8: the texture units, and below the samplers. */
+    if (memcmp(pv->tex, dr->tex, sizeof dr->tex)) return merge_refused(dr, MR_RESOURCES);
+    /* Rule 9: the CPU surface inputs. */
+    if (memcmp(pv->cpu_address, dr->cpu_address, sizeof dr->cpu_address) ||
+        memcmp(pv->cpu_pitch, dr->cpu_pitch, sizeof dr->cpu_pitch)) return merge_refused(dr, MR_CPU_SURFACE);
+    guest_sampler_record(dr);
+    if (memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) return merge_refused(dr, MR_RESOURCES);
+    /* Rule 10: no read of a surface that the record writes. */
+    if (vp_draw_reads_own_target(dr)) return merge_refused(dr, MR_FEEDBACK);
+    /* Rule 11: the same programs and the constant bytes (vp_cb_equal). */
+    if (!vp_cb_equal(pv, dr, st, dr->vs_idx)) return merge_refused(dr, MR_CONSTANTS);
+    /* Merged: one record, one constant slot, one GPU draw. */
+    const u32 prior_vertices = pv->vertex_count;
+    pv->vertex_count += dr->vertex_count;
+    pv->begin_epoch = dr->begin_epoch;
+    s_d3d.merge_prev_draw = (primitive == RSX_PRIMITIVE_TRIANGLES);
+    s_d3d.merge_first_end = first + count;
+    rsx_deform_capture(pv, first, count, indexed, primitive, prior_vertices);
+    s_merge_stats.merged++;
+    return 1;
+}
+/* End of the state-equal draw merge. */
 
 /* off_rt_find runs for every target and texture unit of every draw, twice a
  * frame, and most texture offsets are not render targets, so a scan of the
@@ -6119,8 +6378,20 @@ static int off_rt_grow(void)
     return 0;
 }
 
+/* The target of a slot goes. The caller waited for the GPU. What the target
+ * still holds for guest memory lands first (cpu_surface_retire). */
+static void off_rt_drop(int slot)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    cpu_surface_retire(r);
+    if (r->snap) { r->snap->lpVtbl->Release(r->snap); r->snap = NULL; }
+    r->res->lpVtbl->Release(r->res); r->res = NULL;
+    off_rt_changed();
+    if (r->up) { r->up->lpVtbl->Release(r->up); r->up = NULL; }
+}
+
 /* Ensure an RT resource and its CPU RTV exist. SRVs live in draw tables. */
-static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)
+static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address)
 {
     if (!off || !s_d3d.rt_rtv_heap || !s_d3d.srv_heap) return -1;
     if (!w) w = s_d3d.width;
@@ -6144,11 +6415,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)
          * replacement reads back empty. Let the GPU finish first. Recreations are
          * rare (a surface changing size), so the stall costs nothing. */
         wait_for_gpu_required();
-        cpu_surface_retire(r);
-        if (r->snap) { r->snap->lpVtbl->Release(r->snap); r->snap = NULL; }
-        r->res->lpVtbl->Release(r->res); r->res = NULL;   /* dims/format changed */
-        off_rt_changed();
-        if (r->up) { r->up->lpVtbl->Release(r->up); r->up = NULL; }
+        off_rt_drop(slot);   /* dims/format changed */
     } else {
         for (int i = 0; i < s_d3d.off_rt_cap; i++)
             if (!s_d3d.off_rt[i].res) { slot = i; break; }
@@ -6164,18 +6431,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)
                 }
             } else {
                 wait_for_gpu_required();
-                cpu_surface_retire(&s_d3d.off_rt[slot]);
-                if (s_d3d.off_rt[slot].snap) {
-                    s_d3d.off_rt[slot].snap->lpVtbl->Release(s_d3d.off_rt[slot].snap);
-                    s_d3d.off_rt[slot].snap = NULL;
-                }
-                s_d3d.off_rt[slot].res->lpVtbl->Release(s_d3d.off_rt[slot].res);
-                s_d3d.off_rt[slot].res = NULL;
-                off_rt_changed();
-                if (s_d3d.off_rt[slot].up) {
-                    s_d3d.off_rt[slot].up->lpVtbl->Release(s_d3d.off_rt[slot].up);
-                    s_d3d.off_rt[slot].up = NULL;
-                }
+                off_rt_drop(slot);
             }
         }
     }
@@ -6226,7 +6482,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)
                       rsx_fmt & 31u, w, h, guest_pitch,
                       gbpp ? "guest-format" : "argb8-4byte");
           } }
-        u32 src = cellGcmResolveOffset(off);
+        u32 src = guest_address && guest_address != 0xFFFFFFFFu ? guest_address : cellGcmResolveOffset(off);
         if (vm_base && src != 0xFFFFFFFFu) {
             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
             D3D12_RESOURCE_DESC bd = {0};
@@ -6858,6 +7114,7 @@ static int rt_cube_on(void)
 { static int v = -1; if (v < 0) { const char* e = getenv("RSX_RT_CUBE"); v = e && e[0] == '1' && !e[1]; } return v; }
 typedef struct {
     u32 off, w, h, dxgi;
+    u32 address;   /* guest address of face 0 */
     ID3D12Resource* res;
     D3D12_RESOURCE_STATES st;
     int face[6];
@@ -6878,6 +7135,20 @@ static int rt_cube_lookup(u32 off)
 {
     for (int i = 0; i < s_rt_cube_n; i++) if (s_rt_cube[i].off == off && s_rt_cube[i].res) return i;
     return -1;
+}
+/* Between two batches, the GPU has passed every use: the cube with face 0 at
+ * this offset is gone with its faces. Without this each track took places of
+ * the list until it was full, and no vehicle of the fifth track had its dirt. */
+static void rt_cube_forget(u32 address, u64 end)
+{
+    int gone = 0;
+    for (int i = 0; i < s_rt_cube_n;) {
+        if (s_rt_cube[i].address < address || s_rt_cube[i].address >= end) { i++; continue; }
+        if (!gone++) wait_for_gpu_required();
+        if (s_rt_cube[i].res) s_rt_cube[i].res->lpVtbl->Release(s_rt_cube[i].res);
+        s_rt_cube[i] = s_rt_cube[--s_rt_cube_n];
+    }
+    if (gone) s_srv_res_gen++;
 }
 /* Pre-pass: the cube for a unit whose face 0 is offscreen target rt0, or -1
  * when the six faces are not all resident at one size and format. */
@@ -6927,6 +7198,7 @@ static int rt_cube_get(u32 off, int rt0)
             fprintf(stderr, "[RTCUBE] cube 0x%08X %ux%u dxgi=%u stride=0x%X\n", off, r0->w, r0->h, r0->dxgi, stride); }
     }
     for (int f = 0; f < 6; f++) e->face[f] = face[f];
+    e->address = r0->cpu_address;
     return c;
 }
 static void rt_cube_state(RtCube* e, D3D12_RESOURCE_STATES to)
@@ -7874,12 +8146,12 @@ static void render_frame(void)
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
         D3D12DrawRecord* dr = &s_d3d.draws[_d];
         if (dr->is_vp && dr->rt_off) {
-            int index=off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0]);
+            int index=off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0], dr->cpu_address[0]);
             cpu_surface_bind(index,dr,0);
         }
         for (int _m = 0; _m < 3; _m++)
             if (dr->is_vp && dr->rt_mrt[_m])
-                {int index=off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1]);cpu_surface_bind(index,dr,(unsigned)_m+1);}
+                {int index=off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1], dr->cpu_address[_m + 1]);cpu_surface_bind(index,dr,(unsigned)_m+1);}
     }
 
     /* Resolve each draw's textures before recording commands. Equal resolved
@@ -9490,6 +9762,29 @@ skip_dump_consider: ;
             SetWindowTextA(s_d3d.hwnd, tb);
             s_tframes = 0; s_tbatches = 0;
             s_tt0 = tnow;
+        }
+    }
+    /* Draw merge (535 group F): proof line, once a second with
+     * RSX_DRAWMERGE_LOG=1 (default off), next to [RSXPHASE]. It prints also
+     * with RSX_PHASE_STATS off. The counts are those of the second. */
+    if (draw_merge_log_on()) {
+        static ULONGLONG s_dm0 = 0;
+        const ULONGLONG gnow = GetTickCount64();
+        if (s_dm0 == 0) s_dm0 = gnow;
+        if (gnow - s_dm0 >= 1000) {
+            fprintf(stderr, "[DRAWMERGE] ms=%llu merged=%llu copies=%llu "
+                            "refused=%llu:%llu:%llu:%llu:%llu:%llu:%llu:%llu:%llu:%llu:%llu\n",
+                    (unsigned long long)(gnow - s_dm0),
+                    (unsigned long long)s_merge_stats.merged, (unsigned long long)s_merge_stats.copies,
+                    (unsigned long long)s_merge_stats.refused[0], (unsigned long long)s_merge_stats.refused[1],
+                    (unsigned long long)s_merge_stats.refused[2], (unsigned long long)s_merge_stats.refused[3],
+                    (unsigned long long)s_merge_stats.refused[4], (unsigned long long)s_merge_stats.refused[5],
+                    (unsigned long long)s_merge_stats.refused[6], (unsigned long long)s_merge_stats.refused[7],
+                    (unsigned long long)s_merge_stats.refused[8], (unsigned long long)s_merge_stats.refused[9],
+                    (unsigned long long)s_merge_stats.refused[10]);
+            fflush(stderr);
+            memset(&s_merge_stats, 0, sizeof s_merge_stats);
+            s_dm0 = gnow;
         }
     }
     if (phase_on()) {
@@ -11213,6 +11508,26 @@ static const rsx_vp_raw_upload* upload_strip_vp_raw(const rsx_state* state, u32 
     return &upload;
 }
 
+/* The texture units of the new record: the 16 units of the current state,
+ * and tex_rt at -1 (no target). The loop that the three record sites of
+ * main ran inline, in one place (the draw merge compares the whole array). */
+static void record_tex_copy(D3D12DrawRecord* dr)
+{
+    for (int _u = 0; _u < 16; _u++) {
+        dr->tex[_u].off = s_d3d.cur_texs[_u].off;
+        dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
+        dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
+        dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
+        dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
+        dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
+        dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
+        dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
+        dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
+        dr->tex[_u].set = s_d3d.cur_texs[_u].set;
+        dr->tex_rt[_u]  = -1;
+    }
+}
+
 /* A compatible TRIANGLES continuation consumes no new record slot. Decide
  * before a capacity drain can discard the unfinished primitive tail. Keep the
  * predicate shared with the post-upload merge so reservation and merge agree. */
@@ -11321,19 +11636,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                     dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
                     dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
                 }
-                for (int _u = 0; _u < 16; _u++) {
-                    dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-                    dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-                    dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-                    dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-                    dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                    dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                    dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
-                    dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                    dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
-                    dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-                    dr->tex_rt[_u]  = -1;
-                }
+                record_tex_copy(dr);
                 dr->tex_slot = -1;
                 dr->vs_idx = vs_idx;
                 dr->vb_stride = s_vp_layout.stride;
@@ -11354,16 +11657,18 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
                 dr->zeta_off = s_d3d.current_rsx_state
                     ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
-        cpu_surface_capture(dr);
-        rsx_deform_capture(dr, first, count, 0, primitive, 0);
+                /* The merge test compares the viewport (rule 7), so the
+                 * viewport comes first. */
                 if (s_d3d.current_rsx_state) {
                     dr->vp_x = s_d3d.current_rsx_state->viewport_x;
                     dr->vp_y = s_d3d.current_rsx_state->viewport_y;
                     dr->vp_w = s_d3d.current_rsx_state->viewport_w;
                     dr->vp_h = s_d3d.current_rsx_state->viewport_h;
                 } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
-                dr->cb_slot = s_d3d.draw_count;
-                vp_record_cb(s_d3d.draw_count, dr->vs_idx, dr);
+                cpu_surface_capture(dr);
+                if (vp_draw_merge(dr, first, count, 0, primitive)) { vp_vs_unref(dr->vs_idx); return; }
+                rsx_deform_capture(dr, first, count, 0, primitive, 0);
+                vp_record_cb_merge(s_d3d.draw_count, dr);
                 s_d3d.draw_count++;
             }
             vp_vs_unref(vs_idx);
@@ -11473,19 +11778,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
                 dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
             }
-            for (int _u = 0; _u < 16; _u++) {
-                dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-                dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-                dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-                dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-                dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
-                dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
-                dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-                dr->tex_rt[_u]  = -1;
-            }
+            record_tex_copy(dr);
             dr->tex_slot = -1;
             dr->vs_idx = vs_idx;
             dr->vb_stride = s_vp_layout.stride;
@@ -11510,16 +11803,18 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
             dr->zeta_off = s_d3d.current_rsx_state
                 ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
-        cpu_surface_capture(dr);
-        rsx_deform_capture(dr, first, count, 0, primitive, 0);
+            /* The merge test compares the viewport (rule 7), so the
+             * viewport comes first. */
             if (s_d3d.current_rsx_state) {
                 dr->vp_x = s_d3d.current_rsx_state->viewport_x;
                 dr->vp_y = s_d3d.current_rsx_state->viewport_y;
                 dr->vp_w = s_d3d.current_rsx_state->viewport_w;
                 dr->vp_h = s_d3d.current_rsx_state->viewport_h;
             } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
-            dr->cb_slot = s_d3d.draw_count;
-                vp_record_cb(s_d3d.draw_count, dr->vs_idx, dr);
+            cpu_surface_capture(dr);
+            if (vp_draw_merge(dr, first, count, 0, primitive)) { vp_vs_unref(dr->vs_idx); return; }
+            rsx_deform_capture(dr, first, count, 0, primitive, 0);
+            vp_record_cb_merge(s_d3d.draw_count, dr);
             s_d3d.draw_count++;
             /* Anchor for merging the next DRAW_ARRAYS batch of this stream. */
             s_d3d.merge_prev_draw  = (primitive == RSX_PRIMITIVE_TRIANGLES);
@@ -11689,19 +11984,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
             dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
             dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
         }
-        for (int _u = 0; _u < 16; _u++) {
-            dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-            dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-            dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-            dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-            dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                    dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                    dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube;
-                    dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                    dr->tex[_u].depth = s_d3d.cur_texs[_u].depth;
-            dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-            dr->tex_rt[_u]  = -1;
-        }
+        record_tex_copy(dr);
         dr->tex_slot = -1;
         dr->vs_idx = vs_idx;
         dr->vb_stride = s_vp_layout.stride;
@@ -11716,16 +11999,18 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
         dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
         dr->zeta_off = s_d3d.current_rsx_state
             ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
-        cpu_surface_capture(dr);
-        rsx_deform_capture(dr, first, count, 1, primitive, 0);
+        /* The merge test compares the viewport (rule 7), so the viewport
+         * comes first. */
         if (s_d3d.current_rsx_state) {
             dr->vp_x = s_d3d.current_rsx_state->viewport_x;
             dr->vp_y = s_d3d.current_rsx_state->viewport_y;
             dr->vp_w = s_d3d.current_rsx_state->viewport_w;
             dr->vp_h = s_d3d.current_rsx_state->viewport_h;
         } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
-        dr->cb_slot = s_d3d.draw_count;
-                vp_record_cb(s_d3d.draw_count, dr->vs_idx, dr);
+        cpu_surface_capture(dr);
+        if (vp_draw_merge(dr, first, count, 1, primitive)) { vp_vs_unref(dr->vs_idx); return; }
+        rsx_deform_capture(dr, first, count, 1, primitive, 0);
+        vp_record_cb_merge(s_d3d.draw_count, dr);
         s_d3d.draw_count++;
         /* Anchor for merging the next batch of this indexed stream. */
         s_d3d.merge_prev_draw = (primitive == RSX_PRIMITIVE_TRIANGLES);

@@ -7,7 +7,8 @@
  * draw. The guest may write its arrays again as soon as it sees that the RSX
  * has passed the draw, so each queued job ends first (vertex_worker_drain):
  *   - before a label, the reference count or GET is written, and before a 2D
- *     engine method can write guest memory (g_rsx_before_progress);
+ *     engine method or the copy engine can write guest memory
+ *     (g_rsx_before_progress);
  *   - before the batch that reads the vertices is submitted (render_frame);
  *   - before the upload ring moves (vp_upload_allocate) and before the cache
  *     empties an arena (vc_frame);

@@ -7,7 +7,7 @@ import subprocess
 import sys
 ROOT=Path(__file__).resolve().parents[1]
 def function(source,name):
-    match=re.search(r'static (?:void|u64) '+name+r'\([^)]*\)\s*\{',source)
+    match=re.search(r'static (?:void|u64|int|DWORD) '+name+r'\([^)]*\)\s*\{',source)
     if not match:raise RuntimeError('Missing production function '+name)
     depth=1;end=match.end()
     while depth:
@@ -18,11 +18,18 @@ def main():
     out=ROOT/'build/self-tests/cpu-surface-profile';out.mkdir(parents=True,exist_ok=True)
     fixture=(ROOT/'scripts/fixtures/cpu_surface_profile.c').read_text()
     declarations=source[source.index('typedef struct CpuSurfaceRequest'):source.index('static ID3D12CommandAllocator')]
-    declarations+='\nstatic int s_cpu_surface_live;\n'
+    declarations+='\nstatic int s_cpu_surface_live,s_cpu_surface_flush;\n'
     helper=source[source.index('static int s_cpu_surface_profile;'):source.index('static void cpu_surface_fence_wait')]
     # The helper slice also declares switches that only functions outside the slice read. Reference them: their value is not under test here.
     helper+='\nstatic void cpu_surface_slice_switches_used(void){(void)s_cpu_surface_snapshot_fast;}\n'
-    for marker,value in [('DECLARATIONS',declarations),('HELPERS',helper),('SERVICE',function(source,'cpu_surface_service')),('COMPLETION',function(source,'cpu_surface_frame_complete')),('REQUEST',function(source,'cpu_surface_request'))]:
+    # The slice declares the scan of the free guest ranges, and its body stands outside the slice. The switches of the scan are off here.
+    helper+='\nstatic int cpu_surface_near_scan(CpuSurfaceNear *near_,u32 address,u32 bytes){(void)near_;(void)address;(void)bytes;return 0;}\n'
+    # The service leaves a given block in the queue while it is early, and the request waits in cpu_surface_queue.
+    service='\n'.join([re.search(r'(?m)^#define CPU_SURFACE_GIVEN_MS .*$',source).group(),
+        function(source,'cpu_surface_given_early'),function(source,'cpu_surface_service')])
+    completion=function(source,'cpu_surface_frame_complete')
+    request=function(source,'cpu_surface_wait')+'\n'+function(source,'cpu_surface_queue')+'\n'+function(source,'cpu_surface_request')
+    for marker,value in [('DECLARATIONS',declarations),('HELPERS',helper),('SERVICE',service),('COMPLETION',completion),('REQUEST',request)]:
         fixture=fixture.replace('/* PRODUCTION_'+marker+' */',value)
     c=out/'check.c';c.write_text(fixture);exe=out/('check.exe' if os.name=='nt' else 'check')
     compiler=os.environ.get('MV_CLANG') or os.environ.get('CC') or ('clang-cl' if os.name=='nt' else shutil.which('clang') or 'cc')  # the view helpers use clang's C11 atomic builtins
@@ -62,7 +69,6 @@ def main():
     bad=subprocess.run([str(mutant/('check.exe' if os.name=='nt' else 'check'))],capture_output=True,text=True)
     (mutant/'run.log').write_text(bad.stdout+bad.stderr)
     assert bad.returncode==1 and 'overlapping/over-accounted stages rejected' in bad.stderr
-    completion=function(source,'cpu_surface_frame_complete')
     assert completion.count('cpu_surface_service(0);')==1
     absent=out/'missing-service.c';absent.write_text(fixture.replace(completion,completion.replace('cpu_surface_service(0);','(void)&cpu_surface_service; /* deliberate missing completion */')))
     missing=out/('missing-service.exe' if os.name=='nt' else 'missing-service')

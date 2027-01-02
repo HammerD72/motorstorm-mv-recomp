@@ -180,16 +180,18 @@ function(motorstorm_configure_world_transforms target)
     endif()
 
     if(PORT_NATIVE_VISIBILITY_BATCH)
-        set(batch_source "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch.c")
-        set(batch_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch_adapter.cpp")
-        target_sources(${target} PRIVATE "${batch_source}" "${batch_adapter}")
-        set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
+        set(batch_source "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch.c"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_occluders.c")
+        set(batch_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch_adapter.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_occluders_adapter.cpp")
+        target_sources(${target} PRIVATE ${batch_source} ${batch_adapter})
+        set_source_files_properties(${batch_source} ${batch_adapter} PROPERTIES
             INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
         if(MSVC)
-            set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
+            set_source_files_properties(${batch_source} ${batch_adapter} PROPERTIES
                 COMPILE_OPTIONS "/O2;/fp:strict;/clang:-O2")
         else()
-            set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
+            set_source_files_properties(${batch_source} ${batch_adapter} PROPERTIES
                 COMPILE_OPTIONS "-O2;-ffp-contract=off;-frounding-math")
         endif()
     endif()
@@ -212,9 +214,12 @@ function(motorstorm_configure_world_transforms target)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_drive.cpp"
             "${MOTORSTORM_NATIVE_SOURCE_DIR}/screen_mud.cpp"
-            "${MOTORSTORM_NATIVE_SOURCE_DIR}/console_frames.cpp")
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/console_frames.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/short_steps.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/chosen_step.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/video_pace.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/console_rates.cpp")
     endif()
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_shake.cpp")
@@ -230,6 +235,9 @@ function(motorstorm_configure_world_transforms target)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_threads.cpp")
     endif()
     if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/graphics_memory.cpp")
+    endif()
+    if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_path.cpp")
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_queue.cpp")
     endif()
@@ -238,6 +246,9 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_steering.cpp")
+    endif()
+    if(PORT_NATIVE_MENU_BOOT)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/replay_ticket.cpp")
     endif()
     if(PORT_NATIVE_MEMORY_COPY)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/memory_copy.cpp")
