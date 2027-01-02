@@ -4261,7 +4261,8 @@ static void guest_sampler_note_mask(u64 ucode_hash, u32 mask);
  * the startup pipeline (pass-through VS, w=0), so near mud patches never
  * rasterized and the depth pre-pass left stale colour ("mud slabs"). */
 #define VP_FP_UCODE_MAX 16384u
-typedef struct { u32 off; u32 size; u64 hash; u8 wpos; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;   /* wpos: rsx_fp_reads_wpos */
+/* units: rsx_fp_texture_units, wpos: rsx_fp_reads_wpos. Like the hash, both depend on the instruction words only. */
+typedef struct { u32 off; u32 size; u64 hash; u32 units; u8 wpos; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;
 static VPFP_snap s_fp_snap[VP_FPSNAP_MAX];   /* 8 MB */
 static u32 s_fp_snap_head;                   /* ring cursor */
 static u32 s_fp_snap_cur[4096];              /* vp_fp_snap_bucket(off) -> idx+1 */
@@ -4286,22 +4287,26 @@ static u32 vp_fp_snap_take(u32 off)
      * ring churn, and invalidating s_fp_const_cache. */
     const u32 bucket = vp_fp_snap_bucket(off);
     const u32 cur = s_fp_snap_cur[bucket];
-    if (cur && cur <= VP_FPSNAP_MAX) {
-        const VPFP_snap* prev_s = &s_fp_snap[cur - 1];
-        if (prev_s->off == off && prev_s->hash &&
-            prev_s->size > 0 && prev_s->size <= VP_FP_UCODE_MAX &&
-            memcmp(src, prev_s->bytes, prev_s->size) == 0)
-            return cur;
-    }
+    const VPFP_snap* prev_s = cur && cur <= VP_FPSNAP_MAX ? &s_fp_snap[cur - 1] : NULL;
+    if (prev_s && !(prev_s->off == off && prev_s->hash && prev_s->size > 0 && prev_s->size <= VP_FP_UCODE_MAX)) prev_s = NULL;
+    if (prev_s && memcmp(src, prev_s->bytes, prev_s->size) == 0) return cur;
     u32 size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
     if (!size) return 0;                     /* malformed: fall back live */
     /* Identity and extent come from one stable copy of the bytes, in one
      * walk, so every later use can trust them without rehashing. A guest
-     * rewrite racing the copy that changes the extent takes no slot. */
+     * rewrite racing the copy that changes the extent takes no slot. When only
+     * inline constants differ from prev_s, its hash, units and wpos stay right. */
     static u8 copy[VP_FP_UCODE_MAX];         /* render path is single-threaded */
     memcpy(copy, src, size);
-    u32 copied = 0;
-    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
+    u32 copied = size, units;
+    u64 h; u8 wpos;
+    if (prev_s && prev_s->size == size && rsx_fp_same_structure(copy, prev_s->bytes, size)) {
+        h = prev_s->hash; units = prev_s->units; wpos = prev_s->wpos;
+    } else {
+        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
+        units = rsx_fp_texture_units(copy, size);
+        wpos = (u8)rsx_fp_reads_wpos(copy, size);
+    }
     if (!h || copied != size) return 0;      /* malformed: fall back live */
     u32 idx = s_fp_snap_head;
     s_fp_snap_head = (s_fp_snap_head + 1) % VP_FPSNAP_MAX;
@@ -4309,7 +4314,7 @@ static u32 vp_fp_snap_take(u32 off)
     /* Bytes past a slot's program stay zero: only the tail the previous,
      * longer occupant left behind needs clearing, not all 4 KiB. */
     const u32 previous = s->size <= sizeof(s->bytes) ? s->size : (u32)sizeof(s->bytes);
-    s->off = off; s->size = size; s->hash = h; s->wpos = (u8)rsx_fp_reads_wpos(copy, size);
+    s->off = off; s->size = size; s->hash = h; s->units = units; s->wpos = wpos;
     memcpy(s->bytes, copy, size);
     if (previous > size) memset(s->bytes + size, 0, previous - size);
     rsx_fp_const_cache_reset(&s_fp_const_cache[idx]);   /* the slot holds a new program */
@@ -4352,21 +4357,13 @@ static u32 vp_fp_snap_for(u32 prog)
 
 /* Snapshot a record/PSO must use for `snap` (idx+1) at resolved offset
  * `off`; NULL when it does not verify (recycled ring slot). Its hash and size
- * were taken from exactly its bytes. */
+ * were taken from exactly its bytes. Also used by rsx_d3d12_native_depth.inc. */
 static const VPFP_snap* vp_fp_snap_entry(u32 snap, u32 off)
 {
     if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].off == off
         && s_fp_snap[snap - 1].hash)
         return &s_fp_snap[snap - 1];
     return NULL;
-}
-
-/* Bytes of snapshot `snap` (idx+1) at resolved offset `off`; NULL when it does
- * not verify. Used by rsx_d3d12_native_depth.inc. */
-static const u8* vp_fp_snap_bytes(u32 snap, u32 off)
-{
-    const VPFP_snap* s = vp_fp_snap_entry(snap, off);
-    return s ? s->bytes : NULL;
 }
 
 static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, int nrt,
@@ -13785,11 +13782,11 @@ typedef struct {
     u32 idx_ea, idx_len, ea0, len0, off, out, last_frame, gen;
     u16 stride;
     u8 arena, nspan, valid, pad_[3];
+    u32 next, pad2_;   /* next: the entry that the draw after this one used last time (vc_follow) */
     u32 mn, mx;
     struct { u64 ep; u32 ea, len; } sp[7];
     rsx_index_strip cur_in, cur_out;
     u32 main_ea[8];
-    u32 pad_end_[2];
 } vc_ent;
 _Static_assert(sizeof(vc_ent) == 256, "vc_ent cache-line layout");
 typedef struct { u32 offset, stride; u8 location; } vc_slot;
@@ -13802,6 +13799,20 @@ typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u3
 #define VC_NOINLINE
 #endif
 static vc_ent* s_vc;
+static u32 s_vc_prev;   /* the entry of the draw before */
+/* The table has 64 MiB, so almost each lookup waits for the memory. The draws of a
+ * frame come in nearly the same order as in the frame before: each entry keeps its
+ * follower, and that one is fetched now. A wrong guess costs one fetch. */
+static inline void vc_follow(const vc_ent* c)
+{
+    const u32 at = (u32)(c - s_vc);
+    if (s_vc[s_vc_prev].next != at) s_vc[s_vc_prev].next = at;
+    s_vc_prev = at;
+    const char* p = (const char*)&s_vc[c->next & (VC_N - 1)];
+    _mm_prefetch(p, _MM_HINT_T0);
+    _mm_prefetch(p + 64, _MM_HINT_T0);
+    _mm_prefetch(p + 128, _MM_HINT_T0);
+}
 static vc_arena s_vca[2];
 static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;   /* s_vca_bytes: of the active arena */
 static u32 s_vca_max;   /* the size that the arenas may grow to; 0: they keep their size */
@@ -14383,6 +14394,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
         if (!c->key) { victim = c; break; }
         if (!victim || c->last_frame < victim->last_frame) victim = c;
     }
+    vc_follow(e ? e : victim);
     const u32 stride = s_vp_layout.stride;
     if (e && e->valid && e->gen == s_vca[e->arena].gen && e->stride == stride &&
         (!kind || !memcmp(&e->cur_in, &s_vc_io.cursor, sizeof s_vc_io.cursor))) {
@@ -14513,6 +14525,7 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
         if (!c->key) { victim = c; break; }
         if (!victim || c->last_frame < victim->last_frame) victim = c;
     }
+    vc_follow(ent ? ent : victim);
     const u32 stride = s_vp_layout.stride;
     int was_dirty = 0;
     if (ent && ent->idx_len == 0) {
