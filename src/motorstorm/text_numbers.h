@@ -7,6 +7,7 @@
 // Only the plain form is read: an optional '-', digits, a fraction, an exponent, and white space behind it that is in the
 // buffer already. For each other text the functions return false and the caller runs the original.
 #pragma once
+#include <cfloat>
 #include <cstdint>
 
 namespace text_numbers {
@@ -59,6 +60,8 @@ bool read_float(Byte&& byte, float& value, std::uint32_t& taken) {
         float scale = 1.0f;
         for (int i = 0; bits; ++i, bits >>= 1) if (bits & 1u) scale *= kPowers[i];
         value *= exponent < 0 ? 1.0f / scale : scale;
+        // The library reports a range error and stores no value. The smallest result here is 1e-23, far above FLT_MIN.
+        if (value > FLT_MAX) return false;
     }
     if (negative) value = -value;
     taken = at;

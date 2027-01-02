@@ -71,6 +71,7 @@ jobs:
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
           python scripts/check_window_state.py
+          python scripts/check_title_defaults.py
           python scripts/check_rsx_headless.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
@@ -334,8 +335,12 @@ jobs:
         run: python scripts/check_rsx_surface_layout.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
+      - name: Freed memory is used again
+        run: python scripts/check_memory_addresses.py
       - name: Container allocation ABI and accounting
         run: python scripts/check_memory_container.py
+      - name: Sound of the SPU mixer reaches the audio port
+        run: python scripts/check_audio_ring_address.py
       - name: Actual SPURS guest-field contract
         run: python scripts/check_spurs_guest_fields.py
       - name: SPURS task-create log gate
@@ -604,6 +609,8 @@ jobs:
         run: python scripts/check_graphics_memory.py
       - name: Numbers of the text files (MS_NATIVE_TEXT_NUMBERS)
         run: python scripts/check_text_numbers.py
+      - name: Title defaults without the launcher
+        run: python scripts/check_title_defaults.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
@@ -860,8 +867,12 @@ jobs:
         run: python scripts/check_texture_capture.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
+      - name: Freed memory is used again
+        run: python scripts/check_memory_addresses.py
       - name: Container allocation ABI and accounting
         run: python scripts/check_memory_container.py
+      - name: Sound of the SPU mixer reaches the audio port
+        run: python scripts/check_audio_ring_address.py
       - name: Contended lwmutex trylock answers EBUSY
         run: python scripts/check_lwmutex_trylock_busy.py
       - name: Uncontended lwmutex fast path
