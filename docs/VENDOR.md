@@ -6047,6 +6047,29 @@ takes 17 to 32 ms from the news of Windows, a device opens in 11 to 91 ms, and
 the longest gap between two blocks was 12 to 15 ms. The owner also changed the
 output during a race: the sound moved to the other device.
 
+## The buffers of the audio ports have no other address (`spu_ea_alias.c`, `cellAudio.c`)
+
+Game source commit: this branch. An SPU address is taken for the second address of an
+allocation when that one lies `0x05000000` below it and the address itself belongs to
+no allocation. `cellAudioPortOpen` places the buffer of a port itself, at `0x58000000`
+and up, and did not tell it. When the title got a block of memory over `0x53000000`,
+each block that the SPU mixer wrote into the buffer went there: the port was silent
+until the next start of the program, and 64 KB of the title's memory were overwritten
+all the time. The table has 32 places, so only one of the first 32 allocations can do
+it. That depends on the way through the menus: 1 of 380 recorded sessions on a Steam
+Deck had it, and a memory dump of that session has the sound at `0x53000000`.
+
+`sysmem_alias_own` records such memory. Its addresses stay as they are, and
+`sys_memory_allocate` does not place a block on it. In long sessions the blocks came
+that far: the addresses of freed blocks are not used again, about 8 MB for each race.
+
+The check is `check_audio_ring_address.py`: the production allocator, the translation
+and `cellAudioPortOpen` with the layout of the silent session; 12 broken versions fail.
+
+The fork `robbe1912/ps3recomp` carries the two hunks on branch `review/pr662-audio-ring`,
+commit [`2a5f079da323`](https://github.com/robbe1912/ps3recomp/commit/2a5f079da323b1eabceffd91844b1a2ff9510398)
+(parent `4bb5be08` of `combined`). Its two files differ from the copies here in older lines.
+
 ## XInput poll: back off disconnected ports
 
 Fork branch `perf/pad-xinput-disconnect-backoff` (`6568cc129a4a`, fork PR 40
@@ -7293,8 +7316,8 @@ next start reads them.
 
 ## SPU in-place merge: a GET takes no lock, and other jobs leave no record
 
-Game source commit: this branch. Game-repository change; not ported to the
-runtime fork yet. The two files are `runtime/spu/spu_inplace_merge.h` (blob
+Game source commit: this branch. Fork: branch `review/pr652-inplace-merge`, commit
+`b34ee5d4f2dac`. The two files are `runtime/spu/spu_inplace_merge.h` (blob
 `0a5072261c6ca8ed801e25dc782435970c01f68c`) and
 `runtime/spu/spu_inplace_merge_runtime.inc` (blob
 `e669cfb90f7a6a0913b55cc0317b5c2cb657a0f3`).
@@ -7305,12 +7328,18 @@ the images of `SPU_INPLACE_MERGE_IMAGES` need:
 - `spu_ipm_learned` read the table of learned ranges under a shared lock. The
   table only grows, so a reader needs no lock. A writer still takes the lock
   and stores the key of a pair last, with release. A reader loads the key with
-  acquire and then the image.
+  acquire and then the image. A GET that runs at the same time as the writer
+  finds the pair or not, as with the lock, where it came after the writer or
+  before it. A GET that starts after the writer freed the lock finds it.
 - A GET from the code of a job outside of the filter left a record
   (`spu_ipm_foreign_job`). No PUT of such a job can merge or teach, so it
   leaves none now. It still ends the records of the bytes that it overwrites.
   The kernel and the policy module fetch input for all jobs. Their code is in
-  no resident span, and their GETs keep a record.
+  no resident span, and their GETs keep a record. When a later job of the
+  filter sends bytes that such a GET brought, there is no record, and the PUT
+  copies all of them, as with the switch off.
+- Such a GET takes no place in the ring of 64 records now, so a record of
+  another GET can stay longer than before. It still ends with its bytes.
 
 No switch, and nothing changes with `SPU_INPLACE_MERGE=0`. The check is
 `check_spu_inplace_merge.py` (37 mutants rejected, 7 of them new).
@@ -7319,3 +7348,20 @@ Measured in the game (i7-12700K, RTX 4070 SUPER, race start on The Grizzly):
 the lock took 0.72 ms of lane time per frame and takes none now. The frame
 went from 6.90 to 6.53 ms (4 races each, p = 0.14), and in the first 10 s
 after the start from 7.49 to 7.08 ms (p = 0.03).
+
+## Freed memory is used again (`sys_memory.c`)
+
+Game source commit: this branch. `sys_memory_allocate` and
+`sys_memory_allocate_from_container` gave each block new addresses and never used those
+of a freed block again. MotorStorm takes 2 MB and 6 MB for the physics of each race and
+frees them after it. In a session of 25 races the window up to `0x60000000` was used up,
+with most of the memory free, and the game ended itself with
+`sys_memory_allocate_from_container(6291456 bytes) failed`.
+
+A freed block now keeps its place in the list, and the next request with the same size
+and the same kind of page gets its addresses, with zeros in them as in new memory. Each
+other request gets new addresses as before. The translation of the SPU addresses keeps
+its record of the block, so it needs no new one.
+
+The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
+broken versions fail.
