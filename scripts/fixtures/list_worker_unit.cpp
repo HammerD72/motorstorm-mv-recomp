@@ -11,6 +11,7 @@ void func_0074ED74(ppu_context* ctx) { motorstorm_occlusion_render(ctx); }
 
 /* PVSPPUThread::Wait(r3 thread): only the main thread may come here */
 void func_0087D278(ppu_context* ctx) {
+    g_active_ctx = ctx;   // as a call through a pointer does
     const uint32_t thread = static_cast<uint32_t>(ctx->gpr[3]);
     if (vm_read32(thread + 0x20) != 1) return;
     fixture_wait(thread);
@@ -31,6 +32,7 @@ void func_007B0100(ppu_context* ctx) {
 
 /* Technique::UnBind(r3 technique) */
 void func_007BC87C(ppu_context* ctx) {
+    g_active_ctx = ctx;
     vm_write32(ctx->gpr[3] + 0x108, 0);
     ctx->gpr[3] = 0x1F00;
     ctx->gpr[4] = 0;

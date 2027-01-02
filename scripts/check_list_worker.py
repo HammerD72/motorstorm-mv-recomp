@@ -50,6 +50,7 @@ struct alignas(16) ppu_vector { uint8_t bytes[16]; };
 struct ppu_context { uint64_t gpr[32]; ppu_vector vr[4]; uint64_t ctr, lr; };
 extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 #include "ps3emu/guest_read_sync.h"
 #define DRAIN_TRAMPOLINE(c) while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; f(c); }
 static inline uint32_t fx_read32(uint64_t a) { uint32_t v; vm_cpu_read_sync((uint32_t)a, 4); memcpy(&v, vm_base + (uint32_t)a, 4); return __builtin_bswap32(v); }
@@ -94,6 +95,7 @@ MUTANTS = {
     'the kept page is the changed page': ('before ? before : guest_page', 'before && page == 1u ? before : guest_page', {}),
     'the kept pages stay for the next frame': ('        for (uint32_t page : passed) old[page] = nullptr;\n', '', {}),
     'remembered streams stay': ('    forget_bindings(system);\n', '', {}),
+    'the registers of a call stay the active ones': ('{ g_active_ctx = active; }', '{}', {}),
     'the technique stays bound for the copy': ('    unbind_current(ctx, system);\n    forget', '    forget', {}),
     'the cull face of the copy stays': ('if (job.own(job.system + 0x360u) != job.cull)', 'if (job.own(job.system + 0x360u) == 1u)', {}),
     'volumes of the lists are lost': (

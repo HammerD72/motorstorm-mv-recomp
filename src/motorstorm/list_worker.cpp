@@ -66,6 +66,7 @@
 
 extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern "C" int32_t cellGcmMapMainMemory(uint32_t ea, uint32_t size, uint32_t* offset);
 extern "C" int32_t cellGcmAddressToOffset(uint32_t address, uint32_t* offset);
 extern "C" void cellGcm_put_kick(void);
@@ -110,6 +111,12 @@ void store(uint8_t* base, uint32_t ea, uint32_t v) { v = __builtin_bswap32(v); m
 void drain(ppu_context* c) {
     while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; f(c); }
 }
+/* A call through a pointer makes its registers the active ones of the thread, and the atomics of the runtime look for the
+ * reservation there. Registers that end with a call must not stay the active ones. */
+struct KeepActive {
+    ppu_context* const active = g_active_ctx;
+    ~KeepActive() { g_active_ctx = active; }
+};
 double micros(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::micro>(b - a).count(); }
 
 /* The loads of a page before a marked one take the way of the marked page too: they can end there. */
@@ -404,6 +411,7 @@ void run_copy(Job& job, bool unbind) {
     const unsigned saved = _mm_getcsr();
     _mm_setcsr(job.csr);
     ppu_context* c = &job.frame.context;
+    const KeepActive keep;   /* the main thread runs copies too */
     int result = 2;
     try {
         if (job.visible.owner) {
@@ -530,6 +538,7 @@ void wait_visible(ppu_context* ctx) {
     ppu_context c = *ctx;
     c.gpr[1] -= 0x100;
     c.gpr[3] = load(vm_base, load(vm_base, static_cast<uint32_t>(ctx->gpr[3]) + 0x58u));
+    const KeepActive keep;
     func_0087D278(&c);
     drain(&c);
 }
@@ -551,6 +560,7 @@ void unbind_current(ppu_context* ctx, uint32_t system) {
     ppu_context c = *ctx;
     c.gpr[1] -= 0x100;
     c.gpr[3] = technique;
+    const KeepActive keep;
     func_007BC87C(&c);
     drain(&c);
     store(vm_base, system + 0x24u, 0);
@@ -645,6 +655,7 @@ void run_original(Job& job) {
     if (job.kind == kOcclusionKind) put_table(vm_base + kOcclusion, gather(job.table.data() + 4u, load(job.table.data(), kOcclusionCount), job.first, job.index));
     else store(vm_base, kOcclusion + kOcclusionCount, 0);
     ppu_context c = job.entry;
+    const KeepActive keep;
     kKinds[job.kind].original(&c);
     drain(&c);
     job.occlusion.assign(vm_base + kOcclusion + 4u, vm_base + kOcclusion + 4u + load(vm_base, kOcclusion + kOcclusionCount) * kOcclusionEntry);
