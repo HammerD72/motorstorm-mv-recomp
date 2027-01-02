@@ -312,6 +312,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-screen-stride` | flag | scripts/run.py | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--replay-ticket` | flag | scripts/run.py | `MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
+| `--report` | flag | scripts/spu_direct_hops.py |  |  |
 | `--reps` | flag | scripts/bench_rsx_decode.py | `runs of each build and case (default 3)` |  |
 | `--require-lift-manifest` | flag | scripts/project.py | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
@@ -331,6 +332,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
 | `--size` | flag | scripts/check_ppu_register_promotion.py | `with --tree: compile unit 003 in both forms and print the code size` | `docs/NATIVE_GAME.md` |
+| `--skip` | flag | scripts/spu_direct_hops.py | `directory names of units that keep their jumps` |  |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_rsx_draw_merge.py |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
@@ -1072,6 +1074,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_CTX_LOG` | env | vendor/ps3recomp/runtime/spu/spu_lifted_job.h |  | `docs/research/PARKED_MSTREAM.md` |
 | `SPU_DBG_MBOX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  |  |
 | `SPU_DEBUG_PRINTS` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
+| `SPU_DIRECT_HOPS` | env | vendor/ps3recomp/runtime/spu/spu_drain.c |  | `docs/VENDOR.md` |
 | `SPU_DISPATCH_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  | `docs/VENDOR.md` |
 | `SPU_DMACHK` | env | vendor/ps3recomp/runtime/spu/spu_dma.h |  |  |
 | `SPU_DMATRACE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h |  |  |
@@ -1124,7 +1127,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_LLARWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  |  |
 | `SPU_LOCKGUARD` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  |  |
 | `SPU_LOCKLINE_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c |  | `docs/VENDOR.md` |
-| `SPU_LOCKSTEP` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c |  | `docs/VENDOR.md` |
+| `SPU_LOCKSTEP` | env | src/motorstorm/havok_wait_spu.cpp |  | `docs/OPERATIONS.md` |
 | `SPU_LOCKSTEP_QUANTUM` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c |  |  |
 | `SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  |  |
 | `SPU_LSREAD_TRACE` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c |  |  |
