@@ -12580,7 +12580,7 @@ typedef struct {
     u32 idx_ea, idx_len, ea0, len0, off, out, last_frame, gen;
     u16 stride;
     u8 arena, nspan, valid, pad_[3];
-    u32 next, pad2_;   /* next: the entry that the draw after this one used last time (vc_follow) */
+    u32 logged, pad2_;   /* logged: the last place of this entry in s_vc_log (vc_follow) */
     u32 mn, mx;
     struct { u64 ep; u32 ea, len; } sp[7];
     rsx_index_strip cur_in, cur_out;
@@ -12597,19 +12597,33 @@ typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u3
 #define VC_NOINLINE
 #endif
 static vc_ent* s_vc;
-static u32 s_vc_prev;   /* the entry of the draw before */
 /* The table has 64 MiB, so almost each lookup waits for the memory. The draws of a
- * frame come in nearly the same order as in the frame before: each entry keeps its
- * follower, and that one is fetched now. A wrong guess costs one fetch. */
-static inline void vc_follow(const vc_ent* c)
+ * frame come in nearly the same order as in the frame before, so the order is kept in a
+ * log, and the entries of the next two draws are fetched now. An object is drawn in
+ * several passes with other followers each, so the log is read on from the place of the
+ * draw before: up to three draws may be gone there. Any other known entry goes on behind
+ * its own last place. A wrong guess costs a fetch. */
+#define VC_LOG_N 32768u
+static u32 s_vc_log[VC_LOG_N];
+static u32 s_vc_log_end;    /* the next write */
+static u32 s_vc_log_next;   /* where the log should name the entry of the next draw */
+static inline void vc_follow(vc_ent* c)
 {
     const u32 at = (u32)(c - s_vc);
-    if (s_vc[s_vc_prev].next != at) s_vc[s_vc_prev].next = at;
-    s_vc_prev = at;
-    const char* p = (const char*)&s_vc[c->next & (VC_N - 1)];
-    _mm_prefetch(p, _MM_HINT_T0);
-    _mm_prefetch(p + 64, _MM_HINT_T0);
-    _mm_prefetch(p + 128, _MM_HINT_T0);
+    u32 place = s_vc_log_next, gone = 0;
+    while (gone < 4u && s_vc_log[(place + gone) & (VC_LOG_N - 1u)] != at) gone++;
+    if (gone < 4u) place += gone;
+    else if (s_vc_log[c->logged & (VC_LOG_N - 1u)] == at) place = c->logged;
+    else place--;   /* a new entry: the draw that was expected comes after it */
+    c->logged = s_vc_log_end;
+    s_vc_log[s_vc_log_end++ & (VC_LOG_N - 1u)] = at;
+    s_vc_log_next = place + 1u;
+    for (u32 ahead = 1u; ahead <= 2u; ahead++) {
+        const char* p = (const char*)&s_vc[s_vc_log[(place + ahead) & (VC_LOG_N - 1u)]];
+        _mm_prefetch(p, _MM_HINT_T0);
+        _mm_prefetch(p + 64, _MM_HINT_T0);
+        _mm_prefetch(p + 128, _MM_HINT_T0);
+    }
 }
 static vc_arena s_vca[2];
 static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;

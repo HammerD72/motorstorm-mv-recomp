@@ -7335,8 +7335,11 @@ broken versions fail.
 
 Game source commit: this branch. The table of the vertex cache has 64 MiB and the key of a
 draw is a hash, so almost each lookup waited for the memory. The draws of a frame come in
-nearly the same order as in the frame before. `vc_ent.next` names the entry of the draw that
-came after this one the last time, and `vc_follow` fetches it one draw ahead. A wrong name
-costs one fetch and changes no result. `vc_ent` keeps its 256 bytes.
+nearly the same order as in the frame before. `s_vc_log` keeps the order of the last 32,768
+draws, and `vc_follow` fetches the entries of the next two. An object is drawn in several
+passes with other followers each, so the log is read on from the place of the draw before;
+up to three draws may be gone there. Any other known entry goes on behind its own last place
+(`vc_ent.logged`). A wrong guess costs a fetch and changes no result. `vc_ent` keeps its 256
+bytes.
 
-The check is `check_rsx_vertex_cache.py`; four broken versions of this part fail.
+The check is `check_rsx_vertex_cache.py`; eight broken versions of this part fail.
