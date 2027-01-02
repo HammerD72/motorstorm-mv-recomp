@@ -66,7 +66,8 @@ void commit(uint32_t ea, uint32_t bytes) {
  * main thread moves `put` after each list, as the title submits parts of a frame
  * early, so the reader often stands at a buffer that is not ready. */
 void read_commands(uint32_t from) {
-    static std::map<uint32_t, uint32_t> registers;
+    /* Never destroyed: with FIXTURE_EXIT the process ends while this thread still reads. */
+    static std::map<uint32_t, uint32_t>& registers = *new std::map<uint32_t, uint32_t>;
     uint32_t at = from, last = 0;
     std::chrono::steady_clock::time_point moved = std::chrono::steady_clock::now();
     for (;;) {
