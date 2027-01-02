@@ -150,7 +150,9 @@ def main():
             if text.count(old) != 1:
                 return f"mutant {number}: {old!r} occurs {text.count(old)} times"
             exe = build(folder / f"mutant{number}", {path: text.replace(old, new)}, strict=False)
-            if any(passes(exe, mode, value)[0] for value in MODES[mode][-1:]):
+            # Three runs: on Linux two addresses share a wait queue in about one run of 64 (win32_compat.c), and then
+            # a wake at the wrong address finds its sleeper. One run that fails is enough.
+            if all(passes(exe, mode, MODES[mode][-1])[0] for _ in range(3)):
                 return f"mutant {number} passed: {old!r} -> {new!r}"
             return ""
 

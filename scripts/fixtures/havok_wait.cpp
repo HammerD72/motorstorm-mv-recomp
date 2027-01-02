@@ -296,13 +296,16 @@ static void ticket() {
     // The line by its second address: the ticket is served already, so the wait ends at the first look.
     std::memset(memory + kAlias + mutex, 0, 4);
     t.gpr[3]._u32[0] += kAlias;
-    double least = 1e9;
+    double least = 1e9, all_pauses = 1e9;
     for (int round = 0; round < 300; ++round) {
-        const auto start = Clock::now();
+        auto start = Clock::now();
         motorstorm_havok_spu_ticket(&t);
         least = std::min(least, us_since(start));
+        start = Clock::now();
+        havok_wait::pause_until([] { return false; });
+        all_pauses = std::min(all_pauses, us_since(start));
     }
-    CHECK(least < 8.0);   // 800 pauses take 17 us or more
+    CHECK(least * 2 < all_pauses);   // how long a pause takes depends on the processor: 4 to 45 ns
 }
 
 // SPU_LOCKSTEP=1: the SPU side is the one of the guest, and a release of it still wakes a thread of the PPU.
