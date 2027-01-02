@@ -29,7 +29,9 @@ struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; };
 MUTANTS = (
     ("return 190;", "return 380;"),
     ("return 560;", "return 760;"),
-    ("if (value.size() > 12) return 760;", "(void)value;"),
+    ("if (value.size() > 12) return 500;", "(void)value;"),
+    ("if (value.size() > 12) return 500;", "if (value.size() > 12) return 760;"),
+    ("value_width = bar == 500 ? 330 : 230", "value_width = 230"),
     ("value = left + bar - value_width;", "value = left + bar;"),
     ("paint.text(left + 20, y,", "paint.text(kLeft + 40, y,"),
     ("    paint.size(0.6, -8.0);\n", "    paint.fill(kLeft, top, kWidth, height, 0x000000C0);\n    paint.size(0.6, -8.0);\n"),
