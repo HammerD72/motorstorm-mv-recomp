@@ -36,6 +36,8 @@ SOURCES = ROOT / 'src/motorstorm'
 WORKER = SOURCES / 'list_worker.cpp'
 UNIT = ROOT / 'scripts/fixtures/list_worker_unit.cpp'
 GAME = ROOT / 'scripts/fixtures/list_worker.cpp'
+PAGES = ROOT / 'scripts/fixtures/list_worker_pages.cpp'
+NATIVE = SOURCES / 'bind_auto.cpp'
 FUNCTIONS = ('# authored set\n006C379C 006C6C5C 0074ED74 0087D278 007BC87C\n'
              '007B0000 007B0100 007B0300 007B0400\nguard 007C0000 007BC87C\n')
 HEADER = '''#pragma once
@@ -121,7 +123,7 @@ MUTANTS = {
     'a later mark is not seen': ('    find_marks();\n    s.base', '    s.base', {}),
     'a page of its own loses the mark': ('for (uint32_t page : shared) frame.pages[page] = marked(page) ? 16 : 8;', 'for (uint32_t page : shared) frame.pages[page] = 8;', {}),
     'a kept page lacks the pixels': ('    vm_cpu_read_sync(page << 12, 4096);\n', '', {}),
-    'a load that ends on a marked page does not ask': (' || vm_read_sync_page((page + 1u) & 0xFFFFFu)', '', {}),
+    'the address space stays after a failure': ('    for (Job& job : s.jobs) job.close();\n', '', {'FIXTURE_NO_IO': '1'}),
     'the main thread leaves the wait for the objects out': ('    if (job.visible.owner) wait_visible(&job.entry);\n', '', {}),
     'a new frame starts while a copy waits': ('    if (s.mode && s.count) finish_all();', '    (void)s;', {}),
     'a copy starts before its objects are known': ('i = 0; !job.visible.done(); i++', 'i = 0; false; i++', {}),
@@ -135,6 +137,7 @@ LINES = {
         '            message(FATAL_ERROR "The list worker requires PORT_NATIVE_FRAME_TIME")\n',
         '        list(APPEND binding_options --list-worker)\n',
         '"${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_submit.cpp" APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_LIST_WORKER=1)\n',
+        '"${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp" APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_LIST_WORKER=1)\n',
         '        list(APPEND RECOMP_SOURCES "${list_code}")\n'),
     'scripts/native_game_binding.py': ('        known = (*known, *LIST_WORKER)\n', '    if args.list_worker:\n        selected.extend(LIST_WORKER)\n'),
     'scripts/project.py': ("    b.add_argument('--native-list-worker',action='store_true',",
@@ -206,6 +209,11 @@ def check_wrappers():
     unnamed = ', '.join(f'{address} ({native})' for address, native in sorted(wrapped.items()) if address not in named)
     assert wrapped and not unnamed, ('list_worker_functions.txt: name each of these same, when the wrapper gives what the body '
                                      'of the game gives, or stop: ' + unnamed)
+    guarded = {w for line in lines if line and line[0] == 'guard' for w in line[1:]}
+    natives = {contract.native for value in vars(binding).values() for contract in (value if isinstance(value, tuple) else (value,))
+               if isinstance(contract, binding.Contract) and contract.symbol[5:] in guarded - own}
+    # The lifted body of a guarded function stores through the guard. A wrapper in native code must do that itself.
+    assert natives == {'native_bind_auto'}, f'a wrapper of a guarded function has no known guard: {natives}'
     print(f'PASS wrappers: other modules wrap {len(wrapped)} functions of the set, each one is named same or stop')
 
 
@@ -288,6 +296,56 @@ def problem(target, reference, environment, limit=30):
     return None
 
 
+PAGE_MUTANTS = {   # file, original, replacement
+    'a load over the border of two pages has one place': ('memory', 'if (__builtin_expect((ea & 4095u) + size > 4096u, 0)) lw_load_parts(', 'if (false) lw_load_parts('),
+    'the second part of a load is one byte off': ('memory', 'ea + (uint32_t)left, size - left', 'ea + (uint32_t)left + 1u, size - left'),
+    'a store over the border of two pages has one place': ('memory', 'if (__builtin_expect((ea & 4095u) + size > 4096u, 0)) for (', 'if (false) for ('),
+    **{f'a native store of {bits} bits has no guard': ('native', f'ppu_fm_write{bits}(list_worker_guard(a), v)', f'ppu_fm_write{bits}(a, v)') for bits in (8, 16, 32, 64)},
+    'a native store of a vector has no guard': ('native', 'vm_base + list_worker_guard(ea & ~0xFULL)', 'vm_base + (uint32_t)(ea & ~0xFULL)'),
+    'the guard looks at another page': ('guard', 'list_worker_share(ea >> 12)', 'list_worker_share((ea >> 12) + 1u)'),
+}
+
+
+def check_pages(work):
+    """Loads and stores of a copy over the border of two pages, and the guard of each store of native_bind_auto."""
+    header = (SOURCES / 'list_worker_memory.h').read_text(encoding='utf-8')
+    guard = (SOURCES / 'list_worker_guard.h').read_text(encoding='utf-8')
+    source = NATIVE.read_text(encoding='utf-8')
+    assert source.count('#ifdef MOTORSTORM_LIST_WORKER\n#include "motorstorm/list_worker_guard.h"') == 1
+    start = source.index('struct Native {\n')
+    texts = {'memory': header, 'guard': guard, 'native': source[start:source.index('\n};\n', start) + 4]}
+    def passes(name, changed):
+        folder = work / name
+        (folder / 'motorstorm').mkdir(parents=True)
+        (folder / 'ppu_recomp.h').write_text(HEADER, encoding='utf-8', newline='\n')
+        (folder / 'motorstorm/list_worker_memory.h').write_text(changed['memory'], encoding='utf-8', newline='\n')
+        (folder / 'motorstorm/list_worker_guard.h').write_text(changed['guard'], encoding='utf-8', newline='\n')
+        (folder / 'native_memory.inc').write_text(changed['native'], encoding='utf-8', newline='\n')
+        target, item = folder / 'pages.exe', folder / 'pages.obj'
+        build_object(PAGES, item, folder)
+        link([item], target, folder)
+        done = subprocess.run([str(target)], capture_output=True, text=True, timeout=60)
+        return done.returncode == 0 and 'pages: passed' in done.stdout, done.stdout
+    good, log = passes('pages', texts)
+    assert good, log
+    for number, (name, (file, before, after)) in enumerate(PAGE_MUTANTS.items()):
+        assert texts[file].count(before) == 1, f'{name}: {texts[file].count(before)} places'
+        assert not passes(f'pages{number}', {**texts, file: texts[file].replace(before, after)})[0], f'mutant "{name}" passed'
+    print(f'PASS pages: loads, stores and the guard of the native stores, {len(PAGE_MUTANTS)} mutants')
+
+
+def ended(target):
+    """The process ends while a copy runs: it waits for the helpers, or not."""
+    code, _, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_EXIT': '1'})
+    return code == 0 and '[fixture] the helpers are at rest' in log and 'helpers did not end' not in log, (code, log[-800:])
+
+
+def gives_back(target, reference):
+    """No IO mapping: the game's lists draw, and the address space of the copies is free again."""
+    code, draws, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_NO_IO': '1'})
+    return code == 0 and draws == reference and "no IO mapping, the game's lists stay" in log and '[fixture] the address space is free again' in log, log[-800:]
+
+
 def check_game(work):
     (work / 'ppu_recomp.h').write_text(HEADER, encoding='utf-8', newline='\n')
     extension = '.obj' if os.name == 'nt' else '.o'
@@ -306,12 +364,12 @@ def check_game(work):
     print(f'PASS game: {reference.count(chr(10))} lines are the same in {len(MODES)} modes')
     code, _, log = run(target, {'MS_LIST_WORKER': '1', 'FIXTURE_COUNT': '1'})
     assert code == 0 and '[listw] WRONG world: command word' in log and not re.search(r'world runs=\d+ wrong=0 ', log), log
-    code, draws, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_NO_IO': '1'})
-    assert code == 0 and draws == reference and "no IO mapping, the game's lists stay" in log, log
+    good, log = gives_back(target, reference)
+    assert good, log
     code, draws, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_ERROR': '1'})
     assert code == 0 and draws == reference and '[listw] a copy of the world list stopped: ' in log, (code, log[-800:])
-    code, _, log = run(target, {'MS_LIST_WORKER': '3', 'FIXTURE_EXIT': '1'})
-    assert code == 0 and '[fixture] the helpers are at rest' in log, (code, log[-800:])
+    good, log = ended(target)
+    assert good, log
     for name, value in (('MS_LIST_WORKER', '5'), ('MS_LIST_WORKER', 'on'), ('MS_LIST_WORKER_THREADS', '0'), ('MS_LIST_WORKER_LISTS', '8')):
         code, _, log = run(target, {'MS_LIST_WORKER': '3', name: value})
         assert code, f'{name}={value} was accepted'
@@ -326,7 +384,14 @@ def check_game(work):
         link(objects.values(), mutant, work)
         environment = dict(environment)
         survives = environment.pop('expect', '') == 'pass'
-        wrong = problem(mutant, reference, environment, 30 if survives else 10)
+        if 'FIXTURE_EXIT' in environment:   # no draws here: only the end counts
+            good, log = ended(mutant)
+            wrong = None if good else log
+        elif 'FIXTURE_NO_IO' in environment:
+            good, log = gives_back(mutant, reference)
+            wrong = None if good else log
+        else:
+            wrong = problem(mutant, reference, environment, 30 if survives else 10)
         assert survives == (wrong is None), f'mutant "{name}": {wrong}'
     print(f'PASS {len(MUTANTS)} mutants')
 
@@ -354,6 +419,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='list-worker-', ignore_cleanup_errors=True) as directory:
         work = Path(directory)
         check_generator(work)
+        check_pages(work)
         check_game(work)
         if args.generated:
             units = args.generated / 'ppu' if (args.generated / 'ppu').is_dir() else args.generated

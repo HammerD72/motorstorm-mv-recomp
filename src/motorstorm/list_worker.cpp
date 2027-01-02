@@ -119,8 +119,7 @@ struct KeepActive {
 };
 double micros(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::micro>(b - a).count(); }
 
-/* The loads of a page before a marked one take the way of the marked page too: they can end there. */
-bool marked(uint32_t page) { return vm_read_sync_page(page) || vm_read_sync_page((page + 1u) & 0xFFFFFu); }
+bool marked(uint32_t page) { return vm_read_sync_page(page) != 0; }
 /* The guest page, after the renderer wrote what it still held for it. */
 const uint8_t* guest_page(uint32_t page) {
     vm_cpu_read_sync(page << 12, 4096);
@@ -180,6 +179,18 @@ struct Job {
         old = static_cast<const uint8_t**>(calloc(1u << 20, sizeof *old));
         committed.assign(1u << 16, 0);
         return frame.pages && old;
+    }
+    /* A job that is never used gives its address space back. */
+    void close() {
+#ifdef _WIN32
+        if (frame.base[1]) VirtualFree(frame.base[1], 0, MEM_RELEASE);
+#else
+        if (frame.base[1]) munmap(frame.base[1], 0x100010000ull);
+#endif
+        free(frame.pages);
+        free(old);
+        frame.base[1] = frame.pages = nullptr;
+        old = nullptr;
     }
     void claim(uint32_t page) { if (copy(page)) claimed.push_back(page); }
     /* The first read of a page, and each read of a marked page. The main thread
@@ -285,6 +296,7 @@ void stop_helpers() {
     s.wake.notify_all();
     for (const Clock::time_point t0 = Clock::now(); s.helpers.load() && micros(t0, Clock::now()) < kStopMicros;)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (const int left = s.helpers.load()) fprintf(stderr, "[listw] %d helpers did not end\n", left);
 }
 
 void note_page(uint32_t page) {
@@ -314,6 +326,15 @@ void (*find(uint32_t address))(ppu_context*) {
     }
 }
 
+/* The game's lists stay for the rest of the process. */
+bool give_up(const char* why) {
+    State& s = state();
+    for (Job& job : s.jobs) job.close();
+    for (Job& job : s.checks) job.close();
+    s.failed = true;
+    fprintf(stderr, "[listw] %s, the game's lists stay\n", why);
+    return false;
+}
 bool open() {
     State& s = state();
     if (s.opened) return !s.failed;
@@ -321,16 +342,9 @@ bool open() {
     s.known.assign(1u << 20, 0);
     for (Job& job : s.jobs) s.failed |= !job.open();
     for (Job& job : s.checks) s.failed |= s.mode == 4 && !job.open();
-    if (s.failed) {
-        fprintf(stderr, "[listw] no address space for the copies, the game's lists stay\n");
-        return false;
-    }
+    if (s.failed) return give_up("no address space for the copies");
     const uint32_t size = kSlotSize * kSlots * (s.mode == 4 ? kFrames + 1u : kFrames);
-    if (cellGcmMapMainMemory(kArena, size, reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(kArena))) != 0) {
-        s.failed = true;
-        fprintf(stderr, "[listw] no IO mapping, the game's lists stay\n");
-        return false;
-    }
+    if (cellGcmMapMainMemory(kArena, size, reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(kArena))) != 0) return give_up("no IO mapping");
     s.io = load(vm_base, kArena);
     s.scratch = kArena + size - 16u; /* behind the end of the last buffer */
     s.keys.assign(4096, 0);
@@ -764,7 +778,7 @@ bool start(ppu_context* ctx, uint32_t kind) {
     store(vm_base, kCommands + 8u, from + 4u);
     job.state.store(1, std::memory_order_release);
     s.count++;
-    list_worker_active = s.base + s.count;
+    __atomic_store_n(&list_worker_active, s.base + s.count, __ATOMIC_RELAXED);
     s.order[s.queued.load() % kSlots].store(&job);
     s.queued++;
     if (s.sleeping.load()) {
@@ -802,7 +816,7 @@ void list_worker_share(uint32_t page) {
     if (!main_thread) return;
     State& s = state();
     const uint32_t seen = list_worker_seen[page];
-    list_worker_seen[page] = list_worker_active; /* only this thread reads it */
+    __atomic_store_n(&list_worker_seen[page], list_worker_active, __ATOMIC_RELAXED); /* list_worker_guard.h: other threads can read both */
     if (page >= (kStackTop - 0x100000u) >> 12 && page < kStackTop >> 12) return;
     if (page >= load(vm_base, kCommands) >> 12 && page <= load(vm_base, kCommands + 4u) >> 12) return;
     const uint8_t* before = nullptr;
@@ -872,7 +886,8 @@ void list_worker_join() {
     finish_all();
     find_marks();
     s.base += s.count;
-    s.count = s.merged = s.old_count = list_worker_active = 0;
+    s.count = s.merged = s.old_count = 0;
+    __atomic_store_n(&list_worker_active, 0u, __ATOMIC_RELAXED);
     s.frame++;
     s.frames++;
     const Clock::time_point now = Clock::now();
