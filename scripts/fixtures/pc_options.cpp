@@ -24,6 +24,8 @@ void motorstorm_menu_handle_event(ppu_context*);
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
+extern "C" thread_local ppu_context* g_active_ctx;
+thread_local ppu_context* g_active_ctx = nullptr;
 static std::vector<std::uint8_t> memory(0x10200000);
 extern "C" std::uint8_t* vm_base;
 std::uint8_t* vm_base = memory.data();
@@ -70,7 +72,9 @@ std::string words(std::uint32_t row) {
 
 // A function of the game may use every register that belongs to nobody, and the frame below its caller.
 std::uint32_t caller_sp;
+ppu_context outside;   // the registers of the game around the menu
 void clobber(ppu_context* c) {
+    g_active_ctx = c;   // as a function that calls through a pointer does
     CHECK(c->gpr[1] < caller_sp && c->gpr[1] >= caller_sp - 0x1000);
     for (int r = 4; r <= 12; ++r) c->gpr[r] = 0xDEAD0000u + r;
     const std::uint32_t sp = std::uint32_t(c->gpr[1]);
@@ -102,6 +106,7 @@ void later(void* c) { appears += static_cast<ppu_context*>(c)->gpr[3] == ROW; }
 ppu_context context(std::uint32_t object, std::uint32_t argument = 0) {
     ppu_context c{};
     c.gpr[1] = caller_sp = STACK;
+    g_active_ctx = &outside;
     c.gpr[2] = 0x77;
     c.gpr[3] = object;
     c.gpr[4] = argument;
@@ -110,7 +115,7 @@ ppu_context context(std::uint32_t object, std::uint32_t argument = 0) {
 }
 void after() {
     CHECK(std::all_of(&memory[STACK], &memory[STACK + 0x400], [](std::uint8_t b) { return b == 0xC3; }));
-    CHECK(!g_trampoline_fn);
+    CHECK(!g_trampoline_fn && g_active_ctx == &outside);
 }
 std::uint32_t event(int code, std::uint32_t state = STATE) {
     ppu_context c = context(state, std::uint32_t(code));
