@@ -7051,11 +7051,14 @@ static int rt_feedback_boxes_on(void)
  * change. A write that does not tell them breaks the chain, and the next
  * snapshot is a whole one. A batch with two sizes of one offset has the last
  * size (off_rt_get): the boxes of a record of the other size are places
- * somewhere else, and can lie outside of the target. */
+ * somewhere else, and can lie outside of the target. The painter knows no
+ * sample grid: on a target with one the GPU writes at other texels. */
 static void off_rt_painted(OffRT* r, const D3D12DrawRecord* dr)
 {
     if (!dr->paint_known || r->paint_writes + 1u != r->gpu_generation) return;
     if (dr->rt_w != r->w || dr->rt_h != r->h) return;
+    u32 sx, sy;
+    if (!rsx_surface_sample_grid(dr->rt_fmt, &sx, &sy) || sx != 1u || sy != 1u) return;
     for (u32 i = 0; i + 1u < dr->paint_known; i++) rsx_paint_add(r->paint, &r->paint_n, RSX_PAINT_TARGET_BOXES, dr->paint[i]);
     r->paint_writes = r->gpu_generation;
 }

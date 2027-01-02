@@ -6626,6 +6626,13 @@ Switch: `RSX_RT_FEEDBACK_COPY` is on by default. `run.py --rsx-switch
 RSX_RT_FEEDBACK_COPY=0` keeps the direct binding. The launcher clears an
 inherited value. The backend reads the switch once per process.
 
+Game source commit of this part: this branch. Not in the fork. Changed files in
+`libs/video/`, with their blob ids (`git hash-object`):
+- `rsx_d3d12_backend.c` `69b6e8999bfd9fcd71c8de88b616610a59f4a6c3`
+- `rsx_deform_surface.inc` `2d7692155f2170badf3d3405833eed53399f99e8`
+- `rsx_cpu_surface.inc` `d60f440dc3caf90e0846ddc89944ebb2be74e791`
+- `rsx_paint_boxes.h` `9eaa8005952e8975c7c475b79f06293c5a747430`
+
 Only the changed pixels (`RSX_RT_FEEDBACK_BOXES`, on by default; 0 copies the
 whole target each time). The snapshot stays from one feedback draw to the next,
 and it differs from the target only where something was drawn since.
@@ -6645,14 +6652,16 @@ write.
 - the whole target in each other case: the first copy, a clear, a second colour
   target, a draw of another program or one that the painter leaves to the GPU,
   a draw with a pipeline of last resort (it has the vertex program of another
-  draw), a record of another size than the target has, and a target without the
-  CPU buffer (`RSX_DEFORM_BUFFER`). The debug switches that paint something no
+  draw), a record of another size than the target has, a target with more than
+  one sample for each pixel (the painter knows no sample grid), and a target
+  without the CPU buffer (`RSX_DEFORM_BUFFER`). The debug switches that paint something no
   record tells or move the vertices keep the whole copies: `DBG_ZOOM`,
   `RSX_DBG_SCALE`, `RT_CLEARDBG`, `VP_BYPASS`, `VP_PROBE`, `VP_TESTTRI`,
   `VP_W_ONE`.
 
 The boxes are right for a vertex program that takes attribute 0 as the place,
-with w = 1. The bytes of the painter need the same. Nothing checks it.
+with w = 1. The bytes of the painter need the same. Nothing checks it: a program
+that moves the place writes outside of its boxes.
 
 Log lines on `stderr`, prefix `[RTFB]`:
 - `snapshot for RT <slot> (<offset> <width>x<height>)`: the snapshot of one
@@ -6673,7 +6682,7 @@ Measured facts: on the MotorStorm race line 4 to 5 targets get a snapshot.
 The 4096x4096 deformation target gets about one copy per frame.
 
 Check: `check_rt_feedback_copy.py` compiles the production helpers and the
-inline blocks of `render_frame` (44 states, 39 mutants). The states cover
+inline blocks of `render_frame` (44 states, 42 mutants). The states cover
 the switch, the draw-target test, the detection, the unit use, the snapshot
 resource, the copy count and the miss report. The states of the boxes compare
 the bytes of the snapshot with those of the target, follow each barrier, and
