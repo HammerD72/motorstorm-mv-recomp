@@ -4309,6 +4309,29 @@ static inline u32 vp_fp_snap_bucket(u32 off)
 #include "rsx_fp_const_cache.h"
 static rsx_fp_const_cache s_fp_const_cache[VP_FPSNAP_MAX];   /* 1.1 MB */
 
+/* Snapshots by the first instruction of their program, the newest four of each
+ * set. The guest puts a known program at an address that has no snapshot (any
+ * more), or other constants into one: its extent, hash and units are known. */
+#define VP_FP_KIN_SETS 256u
+#define VP_FP_KIN_WAYS 4u
+static u16 s_fp_kin[VP_FP_KIN_SETS][VP_FP_KIN_WAYS];   /* idx+1, 0: none */
+static u8 s_fp_kin_next[VP_FP_KIN_SETS];
+static inline u32 vp_fp_kin_set(const u8* first)
+{
+    u64 a, b;
+    memcpy(&a, first, 8u); memcpy(&b, first + 8u, 8u);
+    return (u32)(((a ^ (b * 0x9E3779B97F4A7C15ull)) * 0x9E3779B97F4A7C15ull) >> 56);
+}
+static const VPFP_snap* vp_fp_snap_kin(const u8* ucode, u16** way)
+{
+    u16* const kin = s_fp_kin[vp_fp_kin_set(ucode)];
+    for (u32 w = 0; w < VP_FP_KIN_WAYS; w++) {
+        const VPFP_snap* const s = kin[w] ? &s_fp_snap[kin[w] - 1u] : NULL;
+        if (s && s->hash && rsx_fp_same_structure(ucode, s->bytes, s->size)) { *way = &kin[w]; return s; }
+    }
+    return NULL;
+}
+
 static u32 vp_fp_snap_take(u32 off)
 {
     extern uint8_t* vm_base;
@@ -4322,24 +4345,32 @@ static u32 vp_fp_snap_take(u32 off)
     const VPFP_snap* prev_s = cur && cur <= VP_FPSNAP_MAX ? &s_fp_snap[cur - 1] : NULL;
     if (prev_s && !(prev_s->off == off && prev_s->hash && prev_s->size > 0 && prev_s->size <= VP_FP_UCODE_MAX)) prev_s = NULL;
     if (prev_s && memcmp(src, prev_s->bytes, prev_s->size) == 0) return cur;
-    u32 size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
-    if (!size) return 0;                     /* malformed: fall back live */
     /* Identity and extent come from one stable copy of the bytes, in one
      * walk, so every later use can trust them without rehashing. A guest
-     * rewrite racing the copy that changes the extent takes no slot. When only
-     * inline constants differ from prev_s, its hash, units and wpos stay right. */
+     * rewrite racing the copy that changes the extent takes no slot. A program
+     * that differs from a snapshot in its inline constants only keeps the
+     * extent, hash, units and wpos of that one. */
     static u8 copy[VP_FP_UCODE_MAX];         /* render path is single-threaded */
-    memcpy(copy, src, size);
-    u32 copied = size, units;
-    u64 h; u8 wpos;
-    if (prev_s && prev_s->size == size && rsx_fp_same_structure(copy, prev_s->bytes, size)) {
-        h = prev_s->hash; units = prev_s->units; wpos = prev_s->wpos;
-    } else {
+    u16* way = NULL;
+    const VPFP_snap* kin = vp_fp_snap_kin(src, &way);
+    u32 size = 0, units = 0;
+    u64 h = 0; u8 wpos = 0;
+    if (kin) {
+        memcpy(copy, src, kin->size);
+        if (rsx_fp_same_structure(copy, kin->bytes, kin->size)) { size = kin->size; h = kin->hash; units = kin->units; wpos = kin->wpos; }
+    }
+    if (!h) {
+        u32 copied = 0;
+        size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
+        if (!size) return 0;                 /* malformed: fall back live */
+        memcpy(copy, src, size);
         h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
+        if (!h || copied != size) return 0;  /* malformed: fall back live */
         units = rsx_fp_texture_units(copy, size);
         wpos = (u8)rsx_fp_reads_wpos(copy, size);
+        const u32 set = vp_fp_kin_set(copy);
+        way = &s_fp_kin[set][s_fp_kin_next[set]++ % VP_FP_KIN_WAYS];
     }
-    if (!h || copied != size) return 0;      /* malformed: fall back live */
     u32 idx = s_fp_snap_head;
     s_fp_snap_head = (s_fp_snap_head + 1) % VP_FPSNAP_MAX;
     VPFP_snap* s = &s_fp_snap[idx];
@@ -4351,6 +4382,7 @@ static u32 vp_fp_snap_take(u32 off)
     if (previous > size) memset(s->bytes + size, 0, previous - size);
     rsx_fp_const_cache_reset(&s_fp_const_cache[idx]);   /* the slot holds a new program */
     s_fp_snap_cur[bucket] = idx + 1;
+    *way = (u16)(idx + 1u);
     return idx + 1;
 }
 
@@ -6603,10 +6635,18 @@ static int vp_bank_sync(const rsx_state* st)
     }
     int equal = 1;
     const u32 top = vp_bank_top(st);
-    for (u32 i = 0; i < top; i++) {
-        if ((int32_t)(st->vertex_constants_slot_seq[i] - s_cb_bank_seq) <= 0) continue;
-        if (memcmp(s_cb_last_bank[i], st->vertex_constants[i], 16u)) equal = 0;
-        memcpy(s_cb_last_bank[i], st->vertex_constants[i], 16u);
+    /* A call finds about 3 written slots among 165, so 16 counters are read at once. */
+    _Static_assert(RSX_MAX_VERTEX_CONSTANTS % 16 == 0, "whole blocks of slots");
+    for (u32 block = 0; block < top; block += 16u) {
+        u32 written = 0;
+        for (u32 k = 0; k < 16u; k++)
+            written |= (u32)((int32_t)(st->vertex_constants_slot_seq[block + k] - s_cb_bank_seq) > 0);
+        if (!written) continue;
+        for (u32 i = block; i < block + 16u && i < top; i++) {
+            if ((int32_t)(st->vertex_constants_slot_seq[i] - s_cb_bank_seq) <= 0) continue;
+            if (memcmp(s_cb_last_bank[i], st->vertex_constants[i], 16u)) equal = 0;
+            memcpy(s_cb_last_bank[i], st->vertex_constants[i], 16u);
+        }
     }
     s_cb_bank_seq = st->vertex_constants_seq;
     return equal;
@@ -13814,7 +13854,7 @@ typedef struct {
     u32 idx_ea, idx_len, ea0, len0, off, out, last_frame, gen;
     u16 stride;
     u8 arena, nspan, valid, pad_[3];
-    u32 next, pad2_;   /* next: the entry that the draw after this one used last time (vc_follow) */
+    u32 logged, pad2_;   /* logged: the last place of this entry in s_vc_log (vc_follow) */
     u32 mn, mx;
     struct { u64 ep; u32 ea, len; } sp[7];
     rsx_index_strip cur_in, cur_out;
@@ -13831,19 +13871,33 @@ typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u3
 #define VC_NOINLINE
 #endif
 static vc_ent* s_vc;
-static u32 s_vc_prev;   /* the entry of the draw before */
 /* The table has 64 MiB, so almost each lookup waits for the memory. The draws of a
- * frame come in nearly the same order as in the frame before: each entry keeps its
- * follower, and that one is fetched now. A wrong guess costs one fetch. */
-static inline void vc_follow(const vc_ent* c)
+ * frame come in nearly the same order as in the frame before, so the order is kept in a
+ * log, and the entries of the next two draws are fetched now. An object is drawn in
+ * several passes with other followers each, so the log is read on from the place of the
+ * draw before: up to three draws may be gone there. Any other known entry goes on behind
+ * its own last place. A wrong guess costs a fetch. */
+#define VC_LOG_N 32768u
+static u32 s_vc_log[VC_LOG_N];
+static u32 s_vc_log_end;    /* the next write */
+static u32 s_vc_log_next;   /* where the log should name the entry of the next draw */
+static inline void vc_follow(vc_ent* c)
 {
     const u32 at = (u32)(c - s_vc);
-    if (s_vc[s_vc_prev].next != at) s_vc[s_vc_prev].next = at;
-    s_vc_prev = at;
-    const char* p = (const char*)&s_vc[c->next & (VC_N - 1)];
-    _mm_prefetch(p, _MM_HINT_T0);
-    _mm_prefetch(p + 64, _MM_HINT_T0);
-    _mm_prefetch(p + 128, _MM_HINT_T0);
+    u32 place = s_vc_log_next, gone = 0;
+    while (gone < 4u && s_vc_log[(place + gone) & (VC_LOG_N - 1u)] != at) gone++;
+    if (gone < 4u) place += gone;
+    else if (s_vc_log[c->logged & (VC_LOG_N - 1u)] == at) place = c->logged;
+    else place--;   /* a new entry: the draw that was expected comes after it */
+    c->logged = s_vc_log_end;
+    s_vc_log[s_vc_log_end++ & (VC_LOG_N - 1u)] = at;
+    s_vc_log_next = place + 1u;
+    for (u32 ahead = 1u; ahead <= 2u; ahead++) {
+        const char* p = (const char*)&s_vc[s_vc_log[(place + ahead) & (VC_LOG_N - 1u)]];
+        _mm_prefetch(p, _MM_HINT_T0);
+        _mm_prefetch(p + 64, _MM_HINT_T0);
+        _mm_prefetch(p + 128, _MM_HINT_T0);
+    }
 }
 static vc_arena s_vca[2];
 static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;   /* s_vca_bytes: of the active arena */

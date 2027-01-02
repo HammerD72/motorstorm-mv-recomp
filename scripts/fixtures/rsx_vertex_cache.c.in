@@ -474,19 +474,31 @@ int main(void)
     CHECK(call_arr(0, 50, 6, &rec, &buf) == 6 && buf == s_vca_active + 1u && s_uploads == up + 4);
     e = reference(0, seqb, 6);
     CHECK(!memcmp(at(rec, buf), expect, 192));
-    /* Look-ahead: after a frame each entry names the entry of the next draw, for
-     * indexed and plain draws, and a frame in another order changes the name. */
+    /* Look-ahead: the log names the entry of each draw before the draw, also when one
+     * entry comes twice in a frame with other followers, a draw is gone, or one is new. */
     {
-        u32 name[3], next_rec, next_buf;
-        for (int frame = 0; frame < 2; ++frame) {
-            call(0, 0, 6, &next_rec, &next_buf); CHECK(frame == 0 || s_vc_prev == name[0]); name[0] = s_vc_prev;
-            call_arr(0, 40, 6, &next_rec, &next_buf); CHECK(frame == 0 || s_vc_prev == name[1]); name[1] = s_vc_prev;
-            call(0, 0, 3, &next_rec, &next_buf); CHECK(frame == 0 || s_vc_prev == name[2]); name[2] = s_vc_prev;
+#define NAMED(k) s_vc_log[(s_vc_log_next + (k)) & (VC_LOG_N - 1u)]
+#define LAST s_vc_log[(s_vc_log_end - 1u) & (VC_LOG_N - 1u)]
+        u32 name[5], r, b;
+        for (int frame = -2; frame < 2; ++frame) {   /* two to learn it */
+            const u32 guess[2] = { NAMED(0), NAMED(1) };
+            call(0, 0, 6, &r, &b); name[0] = LAST; CHECK(frame < 0 || guess[0] == name[0]);
+            call_arr(0, 40, 6, &r, &b); name[1] = LAST; CHECK(frame < 0 || (guess[1] == name[1] && NAMED(0) != name[1]));
+            CHECK(frame < 0 || NAMED(0) == name[2]);
+            call(0, 0, 3, &r, &b); name[2] = LAST;
+            CHECK(frame < 0 || NAMED(0) == name[0]);
+            call(0, 0, 6, &r, &b); name[3] = LAST; CHECK(name[3] == name[0]);
+            CHECK(frame < 0 || NAMED(0) == name[4]);
+            call(0, 3, 3, &r, &b); name[4] = LAST;
         }
-        CHECK(name[0] != name[1] && name[1] != name[2] && name[0] != name[2]);
-        CHECK(s_vc[name[0]].next == name[1] && s_vc[name[1]].next == name[2] && s_vc[name[2]].next == name[0]);
-        call(0, 0, 6, &next_rec, &next_buf); call(0, 0, 3, &next_rec, &next_buf);
-        CHECK(s_vc[name[0]].next == name[2] && s_vc[name[2]].next == name[0] && s_vc[name[1]].next == name[2]);
+        CHECK(name[0] != name[1] && name[1] != name[2] && name[0] != name[2] && name[4] != name[0] && name[4] != name[2]);
+        call(0, 0, 6, &r, &b); call(0, 0, 3, &r, &b);                     /* the plain draw is gone */
+        CHECK(LAST == name[2] && NAMED(0) == name[0] && NAMED(1) == name[4]);
+        call(0, 0, 6, &r, &b); call_arr(0, 80, 6, &r, &b);                /* a new draw */
+        const u32 fresh = LAST; CHECK(NAMED(0) == name[4]);
+        call(0, 3, 3, &r, &b); CHECK(LAST == name[4] && fresh != name[4] && NAMED(0) == name[0] && NAMED(1) == name[2]);
+#undef NAMED
+#undef LAST
     }
     puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, growth, refused watch, verify, non-indexed arrays, bounded move");
     return 0;
