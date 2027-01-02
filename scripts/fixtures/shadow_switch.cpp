@@ -10,7 +10,7 @@
 #include <vector>
 
 void motorstorm_shadow_map(ppu_context*);
-extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; std::uint8_t* vm_base = nullptr; }
+extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; thread_local ppu_context* g_active_ctx = nullptr; std::uint8_t* vm_base = nullptr; }
 
 namespace {
 enum : std::uint32_t { MODULE = 0x400, BYTES = 0x100, READY = 0xA0, STACK = 0x1000 };
