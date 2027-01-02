@@ -2153,7 +2153,8 @@ through the ladder of method tests as before. The two paths give the same state.
 one packet inside a 4 KiB guest page with one read and skips the words without a handler.
 `scripts/run.py --fifo-count` sets `GCM_FIFO_COUNT=1`, and the drain prints one line per flip:
 `[fifocnt] words=<n> passed=<n> unknown=<n> calls=<n>`. The first three are the same with
-and without the block decode.
+and without the block decode. With `RSX_FIFO_BLOCK=0` the words of a vertex program packet
+go to `rsx_process_method` one by one; a packet of constants makes no call in both forms.
 
 `RSX_FIFO_RUN=1` (default off) passes the packets of one 4 KiB guest page in one call,
 with one address translation. A register file holds the last word of each register whose
