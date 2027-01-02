@@ -27,6 +27,7 @@ extern "C" uint8_t* vm_base;
 uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 volatile unsigned char vm_read_sync_pages[1u << 20];
 volatile uint32_t vm_read_sync_any;
 void motorstorm_shadow_objects(ppu_context*);
@@ -101,8 +102,14 @@ void read_commands(uint32_t from) {
 }
 
 void call(void (*function)(ppu_context*), ppu_context c) {
+    ppu_context* const active = g_active_ctx;
     function(&c);
     while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; f(&c); }
+    if (g_active_ctx != active && g_active_ctx != &c) {
+        fprintf(stderr, "[fixture] the registers of a call that is over are still the active ones\n");
+        exit(1);
+    }
+    g_active_ctx = active;
 }
 ppu_context context(uint32_t object, uint32_t executor = 0) {
     ppu_context c{};
