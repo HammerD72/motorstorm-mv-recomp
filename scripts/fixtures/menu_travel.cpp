@@ -26,6 +26,8 @@ Clock::time_point Clock::now() { return time_point(duration(milliseconds)); }
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
+extern "C" thread_local ppu_context* g_active_ctx;
+thread_local ppu_context* g_active_ctx = nullptr;
 static std::vector<std::uint8_t> memory(0x100000);
 extern "C" std::uint8_t* vm_base;
 std::uint8_t* vm_base = memory.data();

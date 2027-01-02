@@ -123,6 +123,8 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (CALL, "    c.gpr[1] = frame;\n", "", "menu"),
     (CALL, "            c.gpr[reg] = frame + kText;\n", "            c.gpr[reg] = frame;\n", "menu"),
     (CALL, "    function(&c);\n    complete_calls(&c);\n", "    function(&c);\n", "menu"),
+    (CALL, "    const KeepActive keep;\n", "", "menu"),
+    (CALL, "{ g_active_ctx = active_; }", "{ g_active_ctx = nullptr; }", "menu"),
     (CALL, "frame = above - kFrame;", "frame = above + 0x20;", "menu"),
     (MENU, "    if (old) store(old + kSelection, ", "    if (0) store(old + kSelection, ", "menu"),
     (MENU, "    if (old) show(context, menu, selection);\n", "", "menu"),

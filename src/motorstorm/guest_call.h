@@ -10,6 +10,7 @@
 #include <string>
 
 extern "C" thread_local void (*g_trampoline_fn)(void*);
+extern "C" thread_local ppu_context* g_active_ctx;
 extern "C" uint8_t* vm_base;
 
 namespace guest {
@@ -51,6 +52,19 @@ constexpr std::uint32_t kFrame = 0x300, kRoom = 0x80, kText = 0x100;
 // Bytes in the frame of the next call for a result that the function writes. They keep it until the call after that.
 inline std::uint32_t room(const ppu_context* context) { return static_cast<std::uint32_t>(context->gpr[1]) - kFrame + kRoom; }
 
+// A function that calls through a pointer makes its registers the active ones of the thread, and the atomics of the runtime
+// look for the reservation there. Those of a call are gone after it: a lock that the game takes next would never succeed.
+class KeepActive {
+public:
+    KeepActive() = default;
+    ~KeepActive() { g_active_ctx = active_; }
+    KeepActive(const KeepActive&) = delete;
+    KeepActive& operator=(const KeepActive&) = delete;
+
+private:
+    ppu_context* const active_ = g_active_ctx;
+};
+
 // Calls a function of the game in a frame of its own below the frame of the caller. The arguments go into r3, r4 and
 // so on. One of them can be a text.
 inline std::uint32_t call(const ppu_context* context, void (*function)(ppu_context*), std::initializer_list<Argument> arguments) {
@@ -70,6 +84,7 @@ inline std::uint32_t call(const ppu_context* context, void (*function)(ppu_conte
         }
         ++reg;
     }
+    const KeepActive keep;
     function(&c);
     complete_calls(&c);
     return static_cast<std::uint32_t>(c.gpr[3]);
