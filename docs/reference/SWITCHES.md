@@ -246,6 +246,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-native-world-transforms` | flag | scripts/project.py | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` | `docs/BUILDING.md` |
 | `--no-patches` | flag | scripts/project.py | `PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists` | `docs/BUILDING.md` |
 | `--no-scope` | flag | scripts/bench_spu_call_path.py | `do not hold the SIMD scope around the timing loops` |  |
+| `--no-spu-direct-hops` | flag | scripts/project.py | `Build the jumps between lifted SPU blocks as tail calls (default off; run.py --spu-direct-hops uses them)` |  |
 | `--no-spu-float-fast` | flag | scripts/project.py | `0 for the SPU_FLOAT_FAST build switch: the float helpers fa, fs, fm, fma, fms and fnms keep the path before the fast forms inside a float scope, for a comparison build (default: x86 fast forms)` | `docs/BUILDING.md` |
 | `--no-spu-simd` | flag | scripts/project.py | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
@@ -338,6 +339,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py | `read each production file below this directory when it exists there` | `docs/VENDOR.md` |
 | `--speed` | flag | scripts/analysis/camera_report.py | `least speed of the vehicle in metres per second (default 12)` | `docs/OPERATIONS.md` |
+| `--spu-direct-hops` | flag | scripts/project.py | `Build the jumps between lifted SPU blocks as tail calls (default off; run.py --spu-direct-hops uses them)` | `docs/VENDOR.md` |
 | `--spu-dma-fast` | flag | scripts/run.py | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py | `Second generated tree that holds the lifted SPU images` |  |
