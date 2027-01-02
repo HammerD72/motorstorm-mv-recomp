@@ -3557,6 +3557,40 @@ static u32 vp_hash_ucode(const u8* p, u32 n)
     return h ? h : 1u;
 }
 
+/* The extent and the hash of the program at p. This title uploads the same
+ * programs again for most draws, so each upload gives a new epoch and the
+ * lookup below starts again. The bytes of recent programs are kept: a program
+ * with the same bytes, start slot and store size has the same extent and hash
+ * (the extent walk reads only bytes inside the extent). A slot is picked by the
+ * first bytes. Render thread only. Returns the instruction count, 0: none. */
+static u32 vp_program_identity(const u8* p, u32 avail, u32 start_slot, u32* hash)
+{
+    extern u32 rsx_vp_program_extent_instrs(const uint8_t*, u32, u32);
+    enum { VP_IDENT_N = 64, VP_IDENT_HEAD = 64 };
+    static struct { u32 avail, start_slot, bytes, room, hash; u8* copy; } known[VP_IDENT_N];
+    const u32 head = avail < VP_IDENT_HEAD ? avail : VP_IDENT_HEAD;
+    const u32 slot = (u32)(XXH3_64bits(p, head) + start_slot) & (VP_IDENT_N - 1u);
+    if (known[slot].bytes && known[slot].avail == avail && known[slot].start_slot == start_slot &&
+        !memcmp(known[slot].copy, p, known[slot].bytes)) {
+        *hash = known[slot].hash;
+        return known[slot].bytes / 16u;
+    }
+    const u32 instrs = rsx_vp_program_extent_instrs(p, avail, start_slot);
+    if (!instrs) return 0;
+    const u32 bytes = instrs * 16u;
+    *hash = vp_hash_ucode(p, bytes);
+    known[slot].bytes = 0;
+    if (bytes > known[slot].room) {
+        u8* grown = (u8*)realloc(known[slot].copy, bytes);
+        if (!grown) return instrs;
+        known[slot].copy = grown; known[slot].room = bytes;
+    }
+    memcpy(known[slot].copy, p, bytes);
+    known[slot].avail = avail; known[slot].start_slot = start_slot;
+    known[slot].hash = *hash; known[slot].bytes = bytes;
+    return instrs;
+}
+
 /* RSX_VP_COMPACT=1 enables compact uploads. Keep the full layout by default
  * because the fallback pipelines require all 16 slots. Debug switches that
  * use fixed slots also require the full layout. */
@@ -3580,7 +3614,6 @@ static int vp_compact_on(void)
 static int vp_get_vs(const rsx_state* st)
 {
     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
-    extern u32 rsx_vp_program_extent_instrs(const uint8_t*, u32, u32);
     extern void rsx_vp_set_branch_base(u32);
     if (!st || st->vp_ucode_bytes < 16) return -1;
     /* Start at the instruction SET_TRANSFORM_PROGRAM_START selects, not at 0.
@@ -3626,12 +3659,11 @@ static int vp_get_vs(const rsx_state* st)
      * it; hashing the whole tail made any unrelated upload a new
      * "program" -- same shader, new hash, recompile, PSO churn
      * (fullgame_profile.err PSOMISS vs_hash). */
-    u32 vlen;
-    { u32 nin = rsx_vp_program_extent_instrs(
-          vuc, st->vp_ucode_bytes - vstart, vstart / 16u);
+    u32 vlen, hash;
+    { u32 nin = vp_program_identity(
+          vuc, st->vp_ucode_bytes - vstart, vstart / 16u, &hash);
       if (!nin) return -1;
       vlen = nin * 16u; }
-    u32 hash = vp_hash_ucode(vuc, vlen);
     /* Select by FP, not texture: different passes can share t0 and use
      * different VPs. Capture before cache lookup so a cache hit works too. */
     static char pick_hlsl[262144];
@@ -12735,14 +12767,14 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
           if (((++n) % 20000) == 0)
               printf("[backend] arrays callbacks=%lld (prim=%u count=%u)\n", n, primitive, count), fflush(stdout); } }
     (void)ud;
-    /* Log the first 20 calls in detail, then every 1000th to show liveness
-     * without flooding. */
+    /* Log the first 20 calls in detail, and no more: a line for
+     * each 1000th call cost about 0.06 ms a frame. */
     static u64 s_total = 0;
-    if (s_total < 20 || (s_total % 1000) == 0) {
+    if (s_total < 20) {
         printf("[D3D12] draw_arrays #%llu prim=%u first=%u count=%u\n",
                (unsigned long long)s_total, primitive, first, count);
+        s_total++;
     }
-    s_total++;
 
     if (!s_d3d.pipeline_ready || !s_d3d.vb_mapped) return;
     if (count == 0 || count > MAX_VERTICES) return;
