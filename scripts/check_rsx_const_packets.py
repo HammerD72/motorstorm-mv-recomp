@@ -65,8 +65,8 @@ AUDIT_MUTANTS = [
     ('caller-without-the-refill', 'gcm', REFILL, 'words[i] = 0u;'),
     ('caller-buffer-too-small', 'gcm', 'u32 words[NV4097_SET_TRANSFORM_CONSTANT_DWORDS];', 'u32 words[16];'),
     ('caller-drops-the-fifo-offset', 'gcm',
-     'if (rsx_transform_constant_packet(&s_state, method, words, count)) {\n                                    s_fifo_getoff += 4u + count * 4u;\n                                    continue;',
-     'if (rsx_transform_constant_packet(&s_state, method, words, count)) {\n                                    continue;'),
+     'if (rsx_transform_constant_packet(&s_state, method, words, count)) {\n                                    gcm_fc_packet(count);\n                                    s_fifo_getoff += 4u + count * 4u;\n                                    continue;',
+     'if (rsx_transform_constant_packet(&s_state, method, words, count)) {\n                                    gcm_fc_packet(count);\n                                    continue;'),
     ('declaration-missing', 'header', DECLARATION, ''),
     ('decoder-compares-the-old-bytes', 'commands', 'state->vertex_constants[slot][lane] = f;',
      'if (memcmp(&state->vertex_constants[slot][lane], &data, 4) != 0) return -1;\n            state->vertex_constants[slot][lane] = f;'),
@@ -111,6 +111,7 @@ def audit(source, header, gcm):
     assert gcm.count(REFILL) == 1
     # An applied packet consumes its header and its words.
     assert gcm.count('if (rsx_transform_constant_packet(&s_state, method, words, count)) {\n'
+                     '                                    gcm_fc_packet(count);\n'
                      '                                    s_fifo_getoff += 4u + count * 4u;\n'
                      '                                    continue;') == 1, \
         'the applied packet advances the FIFO offset by its header and its words'
