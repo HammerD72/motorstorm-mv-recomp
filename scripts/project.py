@@ -282,6 +282,7 @@ def main():
         identity.update(runtime_record)
         identity['native_visibility']=args.native_visibility
         identity['native_visibility_batch']=args.native_visibility_batch
+        identity['native_occluders']=args.native_visibility_batch   # visibility_occluders.c is part of that group
         dx12_backend = source_root/'libs/video/rsx_d3d12_backend.c'
         identity['replay_backbuffer_capture'] = (
             os.name == 'nt' and dx12_backend.is_file() and

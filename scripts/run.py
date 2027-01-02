@@ -1,5 +1,5 @@
 """Muted native run with unique output ownership and resource guards."""
-import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, threading, time
+import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, sys, threading, time
 from pathlib import Path
 import psutil
 from project import ROOT, config
@@ -70,6 +70,7 @@ def main():
     ap.add_argument('--capture-burst-frames',type=int,default=0,help='Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm')
     ap.add_argument('--capture-on-pad',type=lambda value:int(value,0),default=0,help='Arm capture burst in native code when PAD_FILE consumes a matching button mask')
     ap.add_argument('--menu-replay',type=Path,help='Private observed-screen profile; normal PAD_FILE input, not a scene jump')
+    ap.add_argument('--replay-ticket',type=int,metavar='N',help='MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)')
     ap.add_argument('--original-intro',action='store_true',help='Use original language/video startup for reference diagnostics')
     ap.add_argument('--capture-jobs',action='store_true',help='Arm bounded job capture in an owned run-local directory; requires matching build')
     ap.add_argument('--job-capture-seconds',type=float,help='Open capture for 0.05..5 seconds after the independently observed replay target')
@@ -84,6 +85,7 @@ def main():
     ap.add_argument('--native-particle-thresholds',choices=('0','shadow','1'),default='0',help='Explicit verified particle threshold scan mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility',choices=('0','shadow','1'),default='0',help='Explicit verified visibility mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility-batch',choices=('0','shadow','1'),default='0',help='Explicit visibility batch mode; requires matching native-enabled build')
+    ap.add_argument('--native-occluders',choices=('0','shadow','1'),default='0',help='Occluder stage of the visibility jobs in native code; requires a --native-visibility-batch build')
     ap.add_argument('--rider-lean-time',choices=('0','1'),default='0',help='1: MS_RIDER_LEAN_TIME=1 lets the rider lean at the speed of the console at each frame rate; 0: one step per frame, as in the game (default 0)')
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
@@ -231,6 +233,7 @@ def main():
     if not 1<=args.seconds<=600: raise SystemExit('Bounded run must be 1..600 seconds')
     if not 1<=args.replay_observe_seconds<=600: raise SystemExit('Replay observation must be 1..600 seconds')
     if args.replay_observe_seconds!=5 and not args.menu_replay: raise SystemExit('Replay observation requires --menu-replay')
+    if args.replay_ticket is not None and not 1<=args.replay_ticket<=21: raise SystemExit('Replay ticket must be 1..21; no process launched')
     if not 1<=args.replay_screen_stride<=120 or (args.replay_screen_stride!=120 and not args.menu_replay):
         raise SystemExit('Replay screen stride must be 1..120 and requires --menu-replay when changed')
     if not 0<=args.trace_task_lifecycle<=4096: raise SystemExit('Task lifecycle trace must be 0..4096 events')
@@ -277,6 +280,13 @@ def main():
             identity=admitted['build_identity']
             if not identity.get(flag) or identity.get('sha256') != admitted['exe_sha256']:
                 raise SystemExit(f'{description} mode requires a matching --{flag.replace("_","-")} build; no process launched')
+    if args.native_occluders != '0':
+        identity=admitted['build_identity']
+        if not identity.get('native_visibility_batch'):
+            print('[native-occluders] this build has no native visibility batch; the lever does nothing',file=sys.stderr)
+            raise SystemExit(2)
+        if not identity.get('native_occluders') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Native occluder mode requires a --native-visibility-batch build that holds it; no process launched')
     if args.depth_observer:
         identity=admitted['build_identity']
         if not identity.get('depth_observer') or identity.get('sha256') != hashlib.sha256(exe.read_bytes()).hexdigest():
@@ -316,6 +326,13 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('list_worker') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--list-worker requires a matching --native-list-worker build; no process launched')
+    if args.replay_ticket is not None:
+        from native_game_binding import REPLAY_TICKET
+        manifest=admitted['build_identity'].get('native_world_binding')
+        entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+        hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+        if not all((contract.symbol,contract.body_sha256) in hooks for contract in REPLAY_TICKET):
+            raise SystemExit('--replay-ticket requires a menu boot build with all ticket page bindings; no process launched')
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
@@ -367,6 +384,7 @@ def main():
     env['MS_NATIVE_PARTICLE_RANDOM']=args.native_particle_random
     env['MS_NATIVE_VISIBILITY']=args.native_visibility
     env['MS_NATIVE_VISIBILITY_BATCH']=args.native_visibility_batch
+    env['MS_NATIVE_OCCLUDERS']=args.native_occluders
     env['MS_NATIVE_COMPRESSOR_BLOCK']=args.native_compressor_block
     env.pop('MS_RIDER_LEAN_TIME',None)
     if args.rider_lean_time=='1':env['MS_RIDER_LEAN_TIME']=args.rider_lean_time
@@ -490,6 +508,8 @@ def main():
     if args.camera_shake_time=='1':env['MS_CAMERA_SHAKE_TIME']=args.camera_shake_time
     env.pop('MS_AI_DRIVE',None)
     if args.ai_drive=='1':env['MS_AI_DRIVE']='1'
+    env.pop('MS_REPLAY_TICKET',None)
+    if args.replay_ticket is not None:env['MS_REPLAY_TICKET']=str(args.replay_ticket)
     env.pop('MS_SCREEN_MUD',None)
     if args.screen_mud=='0':env['MS_SCREEN_MUD']='0'
     env.pop('MS_CONSOLE_FRAMES',None)
@@ -584,6 +604,7 @@ def main():
     for name in ('MS_SHORT_STEPS','MS_STEP_SMOOTH','MS_RIDER_NEXT_STEP','MS_RIDER_FALL_TIME','MS_RIDER_FALL_LOG','MS_BIKE_FILTER_TIME','MS_RIDER_LEAN_TIME','MS_CAMERA_SHAKE_TIME','MS_VEHICLE_GRAVITY_TIME','MS_AI_TICK','MS_CAMERA_FOLLOW_TIME','MS_CAMERA_PATH_TIME'):
         if name in env:record['environment'][name]=env[name]
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
+    if 'MS_REPLAY_TICKET' in env:record['environment']['MS_REPLAY_TICKET']=env['MS_REPLAY_TICKET']
     if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
     if 'MS_CONSOLE_FRAMES' in env:record['environment']['MS_CONSOLE_FRAMES']=env['MS_CONSOLE_FRAMES']
     if 'MS_AI_STEER_TIME' in env:record['environment']['MS_AI_STEER_TIME']=env['MS_AI_STEER_TIME']
