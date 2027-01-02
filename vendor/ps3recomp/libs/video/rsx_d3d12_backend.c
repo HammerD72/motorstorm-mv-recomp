@@ -12580,11 +12580,11 @@ typedef struct {
     u32 idx_ea, idx_len, ea0, len0, off, out, last_frame, gen;
     u16 stride;
     u8 arena, nspan, valid, pad_[3];
+    u32 next, pad2_;   /* next: the entry that the draw after this one used last time (vc_follow) */
     u32 mn, mx;
     struct { u64 ep; u32 ea, len; } sp[7];
     rsx_index_strip cur_in, cur_out;
     u32 main_ea[8];
-    u32 pad_end_[2];
 } vc_ent;
 _Static_assert(sizeof(vc_ent) == 256, "vc_ent cache-line layout");
 typedef struct { u32 offset, stride; u8 location; } vc_slot;
@@ -12597,6 +12597,20 @@ typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u3
 #define VC_NOINLINE
 #endif
 static vc_ent* s_vc;
+static u32 s_vc_prev;   /* the entry of the draw before */
+/* The table has 64 MiB, so almost each lookup waits for the memory. The draws of a
+ * frame come in nearly the same order as in the frame before: each entry keeps its
+ * follower, and that one is fetched now. A wrong guess costs one fetch. */
+static inline void vc_follow(const vc_ent* c)
+{
+    const u32 at = (u32)(c - s_vc);
+    if (s_vc[s_vc_prev].next != at) s_vc[s_vc_prev].next = at;
+    s_vc_prev = at;
+    const char* p = (const char*)&s_vc[c->next & (VC_N - 1)];
+    _mm_prefetch(p, _MM_HINT_T0);
+    _mm_prefetch(p + 64, _MM_HINT_T0);
+    _mm_prefetch(p + 128, _MM_HINT_T0);
+}
 static vc_arena s_vca[2];
 static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;
 static int s_vc_on = -1, s_vc_verify, s_vc_stats;
@@ -13016,6 +13030,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
         if (!c->key) { victim = c; break; }
         if (!victim || c->last_frame < victim->last_frame) victim = c;
     }
+    vc_follow(e ? e : victim);
     const u32 stride = s_vp_layout.stride;
     if (e && e->valid && e->gen == s_vca[e->arena].gen && e->stride == stride &&
         (!kind || !memcmp(&e->cur_in, &s_vc_io.cursor, sizeof s_vc_io.cursor))) {
@@ -13145,6 +13160,7 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
         if (!c->key) { victim = c; break; }
         if (!victim || c->last_frame < victim->last_frame) victim = c;
     }
+    vc_follow(ent ? ent : victim);
     const u32 stride = s_vp_layout.stride;
     int was_dirty = 0;
     if (ent && ent->idx_len == 0) {

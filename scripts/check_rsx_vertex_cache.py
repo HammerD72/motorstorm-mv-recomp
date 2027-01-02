@@ -34,6 +34,10 @@ MUTANTS = [
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
     ('array-span-unchecked', 'if (ent->nspan) {', 'if (0 && ent->nspan) {'),
     ('array-dynamic-not-bypassed', 'if (was_dirty && ent->pad_[0] >= 2u) {', 'if (0 && was_dirty && ent->pad_[0] >= 2u) {'),
+    ('follower-not-kept', 'if (s_vc[s_vc_prev].next != at) s_vc[s_vc_prev].next = at;', ''),
+    ('follower-kept-once', 'if (s_vc[s_vc_prev].next != at)', 'if (!s_vc[s_vc_prev].next)'),
+    ('indexed-draw-not-followed', '    vc_follow(e ? e : victim);\n', ''),
+    ('plain-draw-not-followed', '    vc_follow(ent ? ent : victim);\n', ''),
 ]
 
 # Probe case -> (name, mutant anchor, replacement). The probe must exit 0 on

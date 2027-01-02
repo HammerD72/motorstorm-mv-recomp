@@ -7330,3 +7330,13 @@ its record of the block, so it needs no new one.
 
 The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
 broken versions fail.
+
+## The vertex cache fetches the next entry ahead (`rsx_d3d12_backend.c`)
+
+Game source commit: this branch. The table of the vertex cache has 64 MiB and the key of a
+draw is a hash, so almost each lookup waited for the memory. The draws of a frame come in
+nearly the same order as in the frame before. `vc_ent.next` names the entry of the draw that
+came after this one the last time, and `vc_follow` fetches it one draw ahead. A wrong name
+costs one fetch and changes no result. `vc_ent` keeps its 256 bytes.
+
+The check is `check_rsx_vertex_cache.py`; four broken versions of this part fail.
