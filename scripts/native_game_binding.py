@@ -210,6 +210,20 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# The ticket page of the festival and the save for MS_REPLAY_TICKET (src/motorstorm/replay_ticket.cpp).
+REPLAY_TICKET = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        # Organiser::GetFirstUncompleteTicketIndex, FestivalMenuState::TicketChoice and HandleEvent
+        ('786658fee4cfc24013bce75f03b4a1b2618c11d60b47ddae045ff59110c19229', 'func_00357DEC', 'first_ticket'),
+        ('a520d16d79109df0505cbdbb4d93297504021e9c53f6123beb01c75427ff3e1f', 'func_00523AD0', 'ticket_choice'),
+        ('ddee426b48bdb6cbb15235d6a4751fede94304e29ce1aad2bf4f0e8e6a8dff67', 'func_00524C98', 'ticket_event'),
+        # FestivalMenuState::UpdateTicketInfo and UpdatePointsStatus
+        ('297230c869e201a76778ba9951d2fb08c222fd5409a1ec67e92a7411662a58f7', 'func_0051FB7C', 'ticket_races'),
+        ('d243439488bd7b98da5f33a5ab5cb3bb2df424ece96c864695174b5c523a9b1d', 'func_00522A60', 'ticket_points'),
+        # Organiser::ApplyRaceResult and PlayerProfile::Save
+        ('92e615e752e07b47ae744b0115fff8c32663790a4ce376e8d0cdf782fab81f29', 'func_0035E1B4', 'race_result'),
+        ('1e7784114c7ac80146ece83a3ef85f2dda93de4a907b17bf9a01ad6a81631237', 'func_00379450', 'profile_save'),
+    ))
 # The shader loader hands fragment programs to the renderer before their first draw.
 PROGRAM_READ = Contract(PRODUCTION.elf_sha256,
     'a6f0ec36f6f9c9e6b9c12558e8d373d719fffee97651b1d74a25b1ec12302d56',
@@ -648,6 +662,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     for _, _, symbol in companion_targets:
         if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
             raise ValueError('Invalid companion symbol')
+    # The ticket page is known for the production ELF with and without the menu boot.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None:
+        known = tuple(dict.fromkeys((*known, *REPLAY_TICKET)))
     definitions = {}
     companion_hashes = {}
     for relative in files:
@@ -831,6 +848,8 @@ def main():
         selected.append(BIND_AUTO)
     if args.frame_time:
         selected.extend((CAMERA_LOCATION, HAVOK_ISLANDS))
+    if args.menu_boot:
+        selected.extend(REPLAY_TICKET)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.frame_time:

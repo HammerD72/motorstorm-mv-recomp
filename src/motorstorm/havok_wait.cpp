@@ -3,6 +3,7 @@
 #include "ppu_recomp.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 
@@ -32,7 +33,7 @@ bool enabled() {
 namespace {
 // How many threads sleep, by the line of their counter. It is only a filter: a release with
 // nobody asleep costs one load.
-struct alignas(64) Sleepers { std::atomic<int> count{0}; };
+struct alignas(64) Sleepers { std::atomic<int> count{0}; std::atomic<unsigned> woken{0}; };   // woken: how often a release did that
 Sleepers sleepers[64];
 Sleepers& sleepers_of(std::uint32_t counter) { return sleepers[counter >> 7 & 63]; }
 
@@ -41,23 +42,32 @@ volatile std::uint32_t* host_word(std::uint32_t counter) {
     return reinterpret_cast<volatile std::uint32_t*>(vm_base + sysmem_spu_alias_fixup(counter));
 }
 
-std::atomic<unsigned long long> sleeps{0}, wakes{0}, late{0};   // late: the counter was raised and nobody woke the sleeper
+std::atomic<unsigned long long> sleeps{0}, wakes{0}, late{0};
 void report() {
-    std::fprintf(stderr, "[havok-wait] sleeps=%llu wakes=%llu late=%llu\n", sleeps.load(), wakes.load(), late.load());
+    const Counts now = counts();
+    std::fprintf(stderr, "[havok-wait] sleeps=%llu wakes=%llu late=%llu\n", now.sleeps, now.wakes, now.late);
 }
 }  // namespace
 
+Counts counts() { return {sleeps.load(), wakes.load(), late.load()}; }
+
 void wait_counter(std::uint32_t counter) {
     volatile std::uint32_t* const word = host_word(counter);
-    if (pause_until([=] { return *word != 0; })) return;
+    if (pause_until([=] { return *word != 0; })) return;   // a plain read: an old value costs one more pause
     Sleepers& own = sleepers_of(counter);
     // The count is a locked operation. A release writes the word with a locked operation, or before the locked
     // store that frees the lock of its line, and then reads the count. So the release sees this thread, or the
     // compare inside WaitOnAddress, under the lock of the wait queue, sees the raised word and returns at once.
     own.count.fetch_add(1);
+    const unsigned woken = own.woken.load();
     std::uint32_t zero = 0;
     const unsigned long long number = sleeps.fetch_add(1, std::memory_order_relaxed);
-    if (!WaitOnAddress(word, &zero, sizeof zero, kSleepMs) && *word != 0) late.fetch_add(1, std::memory_order_relaxed);
+    // Late is a sleep to its end, the counter is raised, and no release woke this line. What WaitOnAddress returns
+    // then is not the same on each host, and it also returns at once when the word changed before the sleep.
+    const auto start = std::chrono::steady_clock::now();
+    WaitOnAddress(word, &zero, sizeof zero, kSleepMs);
+    const bool slept = std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(kSleepMs) / 2;
+    if (slept && *word != 0 && own.woken.load() == woken) late.fetch_add(1, std::memory_order_relaxed);
     own.count.fetch_sub(1);
     if (number % 16384 == 0) report();
 }
@@ -66,6 +76,7 @@ void released(std::uint32_t counter, int count) {
     if (count <= 0 || sleepers_of(counter).count.load() == 0) return;
     void* const word = const_cast<std::uint32_t*>(host_word(counter));
     wakes.fetch_add(1, std::memory_order_relaxed);
+    sleepers_of(counter).woken.fetch_add(1);
     if (count == 1) WakeByAddressSingle(word); else WakeByAddressAll(word);
 }
 }  // namespace havok_wait

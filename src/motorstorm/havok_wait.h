@@ -39,4 +39,7 @@ template <class Ready> bool pause_until(Ready ready) {
 void wait_counter(std::uint32_t counter);
 // `count` counts were added to it.
 void released(std::uint32_t counter, int count);
+// Since the start. late: sleeps that lasted to their end although the counter was raised, because nobody woke them.
+struct Counts { unsigned long long sleeps, wakes, late; };
+Counts counts();
 }  // namespace havok_wait

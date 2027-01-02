@@ -2,6 +2,7 @@
 // No game data. The stand-ins of the guest functions do what the comments of those files say of them.
 #include "ppu_recomp.h"
 #include "spu_context.h"
+#include "havok_wait.h"
 
 #include <algorithm>
 #include <atomic>
@@ -226,6 +227,23 @@ static void wakes() {
     }
     std::sort(times.begin(), times.end());
     CHECK(times[8] < 2000.0);
+    CHECK(havok_wait::counts().late <= 1);   // one: a release right at the end of a sleep
+}
+
+// A counter that goes up without a release: nobody wakes the sleeper, and the line in the log must say so on each host.
+static void late() {
+    int told = 0;
+    for (int round = 0; round < 8; ++round) {
+        put(kCounter, 0);
+        const auto before = havok_wait::counts();
+        std::thread sleeper([] { acquire(); });
+        while (havok_wait::counts().sleeps == before.sleeps) std::this_thread::yield();
+        pass_time(500);
+        put(kCounter, 1);
+        sleeper.join();
+        told += havok_wait::counts().late == before.late + 1;
+    }
+    CHECK(told >= 6);
 }
 
 // A waiter leaves the processor alone: in 40 ms it looks at the counter only some times.
@@ -234,11 +252,13 @@ static void rest() {
         put(kCounter, 0);
         Task task(false);
         const int looked = looks, tried = spu_attempts;
+        const auto before = havok_wait::counts();
         std::thread waiter([&] { if (spu) task.acquire(); else acquire(); });
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
         CHECK(looks - looked < 400 && spu_attempts - tried < 400);
         release(1);
         waiter.join();
+        CHECK(havok_wait::counts().late - before.late <= 1);   // the sleeps before it ended with a counter of 0
     }
 }
 
@@ -273,6 +293,30 @@ static void ticket() {
     motorstorm_havok_spu_ticket(&t);
     owner.join();
     CHECK(spu_tickets == 1 && vm_read32(mutex) >> 16 == 7);
+    // The line by its second address: the ticket is served already, so the wait ends at the first look.
+    std::memset(memory + kAlias + mutex, 0, 4);
+    t.gpr[3]._u32[0] += kAlias;
+    double least = 1e9;
+    for (int round = 0; round < 300; ++round) {
+        const auto start = Clock::now();
+        motorstorm_havok_spu_ticket(&t);
+        least = std::min(least, us_since(start));
+    }
+    CHECK(least < 8.0);   // 800 pauses take 17 us or more
+}
+
+// SPU_LOCKSTEP=1: the SPU side is the one of the guest, and a release of it still wakes a thread of the PPU.
+static void turns() {
+    put(kCounter, 1);
+    Task task(false);
+    task.acquire();
+    CHECK(task.c->gpr[90]._u32[0] == 1000);
+    put(kCounter, 0);
+    std::thread sleeper([] { acquire(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    task.release(false);
+    sleeper.join();
+    CHECK(vm_read32(kCounter) == 0 && havok_wait::counts().sleeps > 0);
 }
 
 int main(int argc, char** argv) {
@@ -287,7 +331,8 @@ int main(int argc, char** argv) {
     std::thread([] { std::this_thread::sleep_for(std::chrono::seconds(30)); std::puts("a thread waits for ever"); std::_Exit(1); }).detach();
     put(kObject + 4, kCounter);
     if (std::string(argv[1]) == "off") off();
-    else { registers(); wakes(); rest(); traffic(); ticket(); }
+    else if (std::string(argv[1]) == "turns") turns();
+    else { registers(); wakes(); late(); rest(); traffic(); ticket(); }
     if (!bad) std::puts("havok wait: passed");
     std::fflush(stdout);
     std::_Exit(bad ? 1 : 0);   // the thread above still sleeps
