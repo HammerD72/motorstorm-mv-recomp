@@ -557,6 +557,16 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
     ppu_guest_call(opd, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
+/* Switches of the runtime whose default is wrong for this title. scripts/run.py sets them for its
+ * runs; a shortcut starts the program without it. A value that is set stays.
+ * SCREEN_AS_TEX: by default the renderer replaces each texture of the size of the display by a copy
+ * of the last picture. MotorStorm plays its intro and the background of its menus as textures of
+ * 1280x720, so they showed that copy with wrong colours instead of the video. */
+static void title_defaults(void)
+{
+    if (!getenv("SCREEN_AS_TEX")) _putenv("SCREEN_AS_TEX=0");
+}
+
 int main(int argc, char** argv)
 {
     /* First: no modal dialog from the debug CRT or from WER. A dialog stops
@@ -612,6 +622,7 @@ int main(int argc, char** argv)
      * with out-params untouched. Sockets that cannot reach PSN fail with
      * honest host errors, which is the offline behavior the game expects. */
     _putenv("PS3_NET_ONLINE=1");
+    title_defaults();
 
     ppu_recomp_register();   /* lifted function table -> address map */
 #if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)
