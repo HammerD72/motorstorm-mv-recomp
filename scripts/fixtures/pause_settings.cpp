@@ -283,11 +283,12 @@ static void long_page() {
         for (const Drawn& d : drawn) CHECK(d.y >= drawn[0].y && d.y + d.height <= 684 - 24);
         press("start");
     }
-    for (const char* const name : {"12 LETTERS..", "THE NAME OF A DEVICE"}) {   // a long value gets a longer bar
+    for (const char* const name : {"12 LETTERS..", "THE NAME OF A DEVICE"}) {   // a long value gets a wider column and a shorter bar
         options[0] = {{"OUTPUT", {"OFF", name}, 1}};
         race(2); press("up"); press("cross"); press("cross");
         picture();
-        CHECK(drawn.size() == 5 && drawn[1].width == (std::strlen(name) > 12 ? 760 : 560) && drawn[1].x + drawn[1].width / 2 == 640);
+        CHECK(drawn.size() == 5 && drawn[1].width == (std::strlen(name) > 12 ? 500 : 560) && drawn[1].x + drawn[1].width / 2 == 640);
+        CHECK(drawn[3].width == (std::strlen(name) > 12 ? 330 : 230) && drawn[2].width >= 150 && drawn[2].x + drawn[2].width == drawn[3].x);
         for (std::size_t i = 2; i < drawn.size(); ++i) CHECK(drawn[i].x >= drawn[1].x && drawn[i].x + drawn[i].width <= drawn[1].x + drawn[1].width);
         press("start");
     }

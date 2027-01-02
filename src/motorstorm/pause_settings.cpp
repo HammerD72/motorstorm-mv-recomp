@@ -292,11 +292,11 @@ void draw_word(ppu_context* context, std::uint32_t gui, int line) {
     paint.done();
 }
 
-// How wide the bar of the cursor is: as short as the texts allow, so that it hides little of the race. Names of audio
-// devices are long.
+// How wide the bar of the cursor is: as short as the texts allow, so that it hides little of the race. The page with the
+// long names of audio devices has short words on the left.
 int bar_width() {
     if (menu.page < 0) return 190;
-    for (const Row& row : menu.rows) for (const std::string& value : row.values) if (value.size() > 12) return 760;
+    for (const Row& row : menu.rows) for (const std::string& value : row.values) if (value.size() > 12) return 500;
     return 560;
 }
 std::string short_of(const std::string& text) { return text.size() > 24 ? text.substr(0, 22) + ".." : text; }
@@ -315,7 +315,7 @@ bool page_open() { return menu.open; }
 // No panel behind it: a choice acts at once, and the player sees what it does.
 void draw_page(ppu_context* context, std::uint32_t gui) {
     constexpr int kLeft = 240, kWidth = 800, kPitch = 42, kHead = 70, kArrow = 30;
-    const int bar = bar_width(), left = kLeft + (kWidth - bar) / 2, value_width = bar == 760 ? 330 : 230, value = left + bar - value_width;
+    const int bar = bar_width(), left = kLeft + (kWidth - bar) / 2, value_width = bar == 500 ? 330 : 230, value = left + bar - value_width;
     const int rows = static_cast<int>(menu.rows.size()), height = kHead + rows * kPitch + 24;
     const int top = std::min(110, (720 - height) / 2);   // a long page goes up
     const Painter paint{context, gui};
