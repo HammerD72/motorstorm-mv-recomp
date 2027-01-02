@@ -56,6 +56,8 @@ FORMS = {'words': {'RSX_FIFO_BLOCK': '0'}, 'blocks': {}, 'run': {'RSX_FIFO_RUN':
          'blocks, no table': {'RSX_DECODE_TABLE': '0'}}
 # Words, passed and unknown words of the packets of "count" in rsx_fifo_drain.c: 9 of constants, the program load, 8 of the program.
 KNOWN_WORDS = [18, 18, 0]
+# The calls of the decoder for them: RSX_FIFO_BLOCK=0 has one more for each word of the program.
+KNOWN_CALLS = {'words': 18, 'blocks': 10}
 # name: (file, old text, new text, the form that must fail, the mode of the fixture if not the streams)
 DRAIN_MUTANTS = {
     'a packet across two guest pages in one read': (GCM, 'if (s_fifo_block && gcm_one_ea_page(base_ea, count)) {\n                                gcm', 'if (s_fifo_block) {\n                                gcm', 'blocks'),
@@ -69,6 +71,7 @@ DRAIN_MUTANTS = {
     'a flip unseen': (GCM, 'if (flip_seen != flip_now) {', 'if (0) {', 'run', 'resets'),
     'a display buffer unseen': (GCM, 'if (display_seen != display_now) {', 'if (0) {', 'run', 'resets'),
     'a display buffer not told': (GCM, '    atomic_fetch_add_explicit(&s_display_generation, 1u, memory_order_release);\n', '', 'run', 'resets'),
+    'a program packet without the block path': (GCM, 'if (s_fifo_block && method >= NV4097_SET_TRANSFORM_PROGRAM', 'if (method >= NV4097_SET_TRANSFORM_PROGRAM', 'words', 'count'),
     'a packet not counted': (GCM, '    s_fc_words += count;\n    s_fc_passed += count;\n', '', 'blocks', 'count'),
 }
 
@@ -196,16 +199,16 @@ def main():
             code, line, sums[form] = run_drain(drain, dict(FORMS[form], GCM_FIFO_COUNT='1'))
             assert code == 0 and line.startswith('PASS'), f'counts, {form}: {line}'
             code, line, known = run_drain(drain, dict(FORMS[form], GCM_FIFO_COUNT='1'), 'count')
-            assert code == 0 and known[:3] == KNOWN_WORDS, f'the known packets, {form}: {code} {line} {known}'
+            assert code == 0 and known == KNOWN_WORDS + [KNOWN_CALLS[form]], f'the known packets, {form}: {code} {line} {known}'
         assert sums['words'] and sums['words'][0] > 10000 and sums['words'][2] > 100, sums
         assert sums['words'][:3] == sums['blocks'][:3], f'the counts differ: {sums}'
-        # Neither form calls the decoder for a packet of constants or of a program.
-        assert 0 < sums['words'][3] - sums['blocks'][3] <= sums['words'][2], f'the calls: {sums}'
+        # The block path saves the calls for the words without a handler, and those for the packets of a program.
+        assert sums['words'][3] - sums['blocks'][3] > sums['words'][2], f'the calls: {sums}'
         print(f'counts (words, passed, unknown, calls): {sums}')
         for number, (name, edit) in enumerate(DRAIN_MUTANTS.items()):
             exe, mode = build_drain(base / f'drain{number}', edit), edit[4:]
             if mode == ('count',):
-                code = run_drain(exe, dict(FORMS[edit[3]], GCM_FIFO_COUNT='1'), 'count')[2][:3] != KNOWN_WORDS
+                code = run_drain(exe, dict(FORMS[edit[3]], GCM_FIFO_COUNT='1'), 'count')[2] != KNOWN_WORDS + [KNOWN_CALLS[edit[3]]]
                 line = 'another count of the known packets'
             else:
                 code, line, _ = run_drain(exe, FORMS[edit[3]], *mode)

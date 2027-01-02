@@ -2484,8 +2484,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
                                     continue;
                                 }
                             }
-                            /* Vertex program packet: the same for the microcode words. */
-                            if (method >= NV4097_SET_TRANSFORM_PROGRAM &&
+                            /* Vertex program packet: the same for the microcode words.
+                             * RSX_FIFO_BLOCK=0 keeps one call for each word. */
+                            if (s_fifo_block && method >= NV4097_SET_TRANSFORM_PROGRAM &&
                                 method < NV4097_SET_TRANSFORM_PROGRAM + NV4097_SET_TRANSFORM_PROGRAM_DWORDS * 4u &&
                                 count <= NV4097_SET_TRANSFORM_PROGRAM_DWORDS) {
                                 u32 words[NV4097_SET_TRANSFORM_PROGRAM_DWORDS];
