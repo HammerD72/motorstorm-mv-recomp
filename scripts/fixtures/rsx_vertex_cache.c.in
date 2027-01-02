@@ -474,6 +474,20 @@ int main(void)
     CHECK(call_arr(0, 50, 6, &rec, &buf) == 6 && buf == s_vca_active + 1u && s_uploads == up + 4);
     e = reference(0, seqb, 6);
     CHECK(!memcmp(at(rec, buf), expect, 192));
+    /* Look-ahead: after a frame each entry names the entry of the next draw, for
+     * indexed and plain draws, and a frame in another order changes the name. */
+    {
+        u32 name[3], next_rec, next_buf;
+        for (int frame = 0; frame < 2; ++frame) {
+            call(0, 0, 6, &next_rec, &next_buf); CHECK(frame == 0 || s_vc_prev == name[0]); name[0] = s_vc_prev;
+            call_arr(0, 40, 6, &next_rec, &next_buf); CHECK(frame == 0 || s_vc_prev == name[1]); name[1] = s_vc_prev;
+            call(0, 0, 3, &next_rec, &next_buf); CHECK(frame == 0 || s_vc_prev == name[2]); name[2] = s_vc_prev;
+        }
+        CHECK(name[0] != name[1] && name[1] != name[2] && name[0] != name[2]);
+        CHECK(s_vc[name[0]].next == name[1] && s_vc[name[1]].next == name[2] && s_vc[name[2]].next == name[0]);
+        call(0, 0, 6, &next_rec, &next_buf); call(0, 0, 3, &next_rec, &next_buf);
+        CHECK(s_vc[name[0]].next == name[2] && s_vc[name[2]].next == name[0] && s_vc[name[1]].next == name[2]);
+    }
     puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, growth, refused watch, verify, non-indexed arrays, bounded move");
     return 0;
 }
