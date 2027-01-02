@@ -14,6 +14,8 @@ static std::vector<std::uint8_t> memory(0x10200000);
 extern "C" { std::uint8_t* vm_base = memory.data(); }
 extern "C" thread_local void (*g_trampoline_fn)(void*);
 thread_local void (*g_trampoline_fn)(void*) = nullptr;
+extern "C" thread_local ppu_context* g_active_ctx;
+thread_local ppu_context* g_active_ctx = nullptr;
 
 static std::uint32_t load(std::uint32_t at) { const std::uint8_t* p = memory.data() + at; return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3]; }
 static void store(std::uint32_t at, std::uint32_t v) { std::uint8_t* p = memory.data() + at; p[0] = std::uint8_t(v >> 24); p[1] = std::uint8_t(v >> 16); p[2] = std::uint8_t(v >> 8); p[3] = std::uint8_t(v); }
