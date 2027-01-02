@@ -855,7 +855,7 @@ The title uploads its vertex programs again for most draws. Four parts:
 The `[D3D12] draw_arrays` line for each 1000th call is gone.
 
 Proof: [check_rsx_program_packets.py](../scripts/check_rsx_program_packets.py)
-(11 compiled mutants),
+(11 compiled mutants of the function and 5 of the FIFO caller),
 [check_rsx_vp_get_memo.py](../scripts/check_rsx_vp_get_memo.py) and
 [check_rsx_fp_snap_cache.py](../scripts/check_rsx_fp_snap_cache.py).
 

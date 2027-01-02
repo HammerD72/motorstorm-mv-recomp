@@ -404,8 +404,8 @@ read consumes. A row gives the earliest read of the name in its file.
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3127 |  |  |
-| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3224 |  |  |
+| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3134 |  |  |
+| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3231 |  |  |
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c:204 |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3064 |  |  |
 | `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:317 |  |  |
@@ -417,7 +417,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `CAP_BIKE_ARM_FILE` | env | src/diagnostics/bike_capture.h:77 |  | `docs/OPERATIONS.md` |
 | `CAP_BIKE_DIR` | env | src/diagnostics/bike_capture.h:73 |  |  |
 | `CAP_HAVOK_DIR` | env | src/diagnostics/havok_capture.h:43 |  |  |
-| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2746 |  |  |
+| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2753 |  |  |
 | `CELLMARK_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12904 |  |  |
 | `CELLMARK_DUMP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2943 |  |  |
 | `CELLMARK_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9983 |  |  |
@@ -474,38 +474,38 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FS_READ_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:536 |  |  |
 | `FS_STACK` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:308 |  |  |
 | `FS_ZERO_FILE` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:210 |  |  |
-| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1725 |  |  |
-| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1618 |  |  |
+| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1733 |  |  |
+| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1626 |  |  |
 | `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7872 |  |  |
-| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2369 |  |  |
-| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2191 |  |  |
-| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3891 |  |  |
-| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2207 |  |  |
-| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1922 |  |  |
-| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2242 |  |  |
+| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2377 |  |  |
+| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2199 |  |  |
+| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3898 |  |  |
+| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2215 |  |  |
+| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1930 |  |  |
+| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2250 |  |  |
 | `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:456 |  |  |
-| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2338 |  |  |
-| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2876 |  |  |
+| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2346 |  |  |
+| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2883 |  |  |
 | `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:227 |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_GRID` | env | src/main.cpp:243 |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1148 |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:999 |  |  |
-| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2710 |  |  |
+| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2717 |  |  |
 | `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8023 |  |  |
-| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2267 |  |  |
+| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2275 |  |  |
 | `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1026 |  |  |
-| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2143 |  |  |
-| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1820 |  | `docs/VENDOR.md` |
-| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1840 |  |  |
+| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2151 |  |  |
+| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1828 |  | `docs/VENDOR.md` |
+| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1848 |  |  |
 | `GCM_REFPOLL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2263 |  |  |
-| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1876 |  |  |
-| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2220 |  |  |
-| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2472 |  |  |
-| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2268 |  |  |
-| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2266 |  |  |
-| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2269 |  |  |
+| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1884 |  |  |
+| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2228 |  |  |
+| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2480 |  |  |
+| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2276 |  |  |
+| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2274 |  |  |
+| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2277 |  |  |
 | `GCM_SYNC_WAIT` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:350 |  | `docs/NATIVE_GAME.md` |
-| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2270 |  |  |
+| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2278 |  |  |
 | `GUEST_THROTTLE_US` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3982 |  |  |
 | `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:635 |  | `docs/VENDOR.md` |
 | `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11174 |  |  |
@@ -640,9 +640,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:753 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11471 |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3971 |  | `docs/VENDOR.md` |
-| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1533 |  |  |
-| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1453 |  |  |
-| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1510 |  |  |
+| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1541 |  |  |
+| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1461 |  |  |
+| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1518 |  |  |
 | `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:1067 |  |  |
 | `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:730 |  |  |
 | `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:887 |  | `docs/NATIVE_GAME.md` |
@@ -882,7 +882,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9610 |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9609 |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1438 |  | `docs/VENDOR.md` |
-| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2276 |  | `docs/OPERATIONS.md` |
+| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2284 |  | `docs/OPERATIONS.md` |
 | `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5867 |  |  |
 | `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5868 |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7682 |  |  |
@@ -893,7 +893,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1608 |  | `docs/VENDOR.md` |
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1434 |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:1246 |  |  |
-| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2273 |  |  |
+| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2281 |  |  |
 | `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c:367 |  |  |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9087 |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9067 |  |  |
@@ -966,7 +966,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12726 |  |  |
 | `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1561 |  |  |
 | `RSX_WIN_Y` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1562 |  |  |
-| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2675 |  |  |
+| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2682 |  |  |
 | `RTT_PASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8443 |  |  |
 | `RTT_SAVEA` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10122 |  |  |
 | `RTT_SAVERT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9883 |  |  |
@@ -1173,7 +1173,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SYS_RSX_DMACTL_OFF` | env | vendor/ps3recomp/libs/video/sys_rsx.c:294 |  |  |
 | `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:624 |  |  |
 | `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:505 |  |  |
-| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2264 |  |  |
+| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2272 |  |  |
 | `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:622 |  |  |
 | `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12693 |  |  |
 | `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3089 |  |  |
