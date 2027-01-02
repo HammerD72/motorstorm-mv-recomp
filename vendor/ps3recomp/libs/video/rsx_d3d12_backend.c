@@ -7176,7 +7176,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
                                     rsx_fmt & 31u, w, h, gpitch);
                         }
                         if (threads > 1)
-                            fprintf(stderr, "[RTFILL] 0x%08X %ux%u fmt=0x%02X: %.2f ms on %d threads\n",
+                            fprintf(stderr, "[RTFILL] 0x%08X %ux%u fmt=0x%02X: %.2f ms, up to %d threads\n",
                                     off, w, h, rsx_fmt & 31u, (perf_now() - from) * 1e3, threads);
                     } else for (u32 y = 0; y < h; y++) {
                         /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
@@ -7741,11 +7741,14 @@ static int rt_feedback_boxes_on(void)
  * change. A write that does not tell them breaks the chain, and the next
  * snapshot is a whole one. A batch with two sizes of one offset has the last
  * size (off_rt_get): the boxes of a record of the other size are places
- * somewhere else, and can lie outside of the target. */
+ * somewhere else, and can lie outside of the target. The painter knows no
+ * sample grid: on a target with one the GPU writes at other texels. */
 static void off_rt_painted(OffRT* r, const D3D12DrawRecord* dr)
 {
     if (!dr->paint_known || r->paint_writes + 1u != r->replay_writes || rsx_res_scale_on(r->scale)) return;
     if (dr->rt_w != r->w || dr->rt_h != r->h) return;
+    u32 sx, sy;
+    if (!rsx_surface_sample_grid(dr->rt_fmt, &sx, &sy) || sx != 1u || sy != 1u) return;
     for (u32 i = 0; i + 1u < dr->paint_known; i++) rsx_paint_add(r->paint, &r->paint_n, RSX_PAINT_TARGET_BOXES, dr->paint[i]);
     r->paint_writes = r->replay_writes;
 }

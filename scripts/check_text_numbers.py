@@ -47,6 +47,7 @@ BROKEN = (  # file, original, replacement, mode that must fail
     (H, "    if (!space(byte(at))) return false;\n    if (digits)", "    if (digits)", "1"),
     (H, "chunk *= kFill[kDigits - digits]; exponent -= int(kDigits - digits);", "", "1"),
     (H, "if (bits > 31) return false;", "if (bits > 31) bits = 31;", "1"),
+    (H, "        if (value > FLT_MAX) return false;\n", "", "1"),
     (H, "exponent < 0 ? 1.0f / scale : scale;", "exponent < 0 ? static_cast<float>(1.0 / double(scale)) : scale;", None),   # rounds the same
     (H, "value *= exponent < 0 ? 1.0f / scale : scale;", "value = exponent < 0 ? value / scale : value * scale;", "1"),
     (H, "if (negative) value = -value;", "", "1"),
@@ -104,7 +105,7 @@ def cases(rng):
     digits = lambda n: "".join(rng.choice("0123456789") for _ in range(n))
     texts = ["0 ", "-0 ", "0.0 ", "00012 ", "1. ", ".5 ", "-.5 ", "5e3 ", "5E3 ", "5e+3 ", "5e-3 ", "1e0 ", "0e7 ", "0.000000000000000001 ", "999999999 ", "9999999995 ",
              "1234567894 ", "1234567895 ", "12345678955 ", "12345678914 ", "12345678916 ", "123456789666 ", "0.1234567899 ", "0.0001234567899 ", "3.4e22 ", "1\r\n", "1\v", "1\f", "1\t", "1\r",
-             "0" * 39 + "1 ", "16777217 ", "0.3 ", "0.7 ", "-123.456 ", "0.017453293 ", "6.2831853 ", "1.0000001 "]
+             "0" * 39 + "1 ", "16777217 ", "3.4028235e38 ", "-3.4028235e38 ", "1e38 ", "0e39 ", "0.3 ", "0.7 ", "-123.456 ", "0.017453293 ", "6.2831853 ", "1.0000001 "]
     for _ in range(6000):
         whole, part = digits(rng.choice((0, 1, 1, 2, 3, 5, 8, 9, 10, 12))), digits(rng.choice((0, 1, 2, 3, 6, 6, 9, 12)))
         if not whole and not part:
@@ -113,7 +114,7 @@ def cases(rng):
                      + (rng.choice("eE") + rng.choice(("", "+", "-")) + str(rng.randrange(12)) if rng.random() < .2 else "") + rng.choice(SPACE) + digits(2))
     for text in texts:
         yield "f", 1, *library_float(text), text
-    for text in ("", " ", "-", "- 1 ", ".", ". ", "-. ", "abc ", "1.5", "7", "1.5x ", "1.5, ", "1e ", "1e+ ", "1e- ", "1ex ", "1e100 ", "1e45 ", "1e-45 ", "+1.5 ", "--1 ", "nan ", "0x10 ",
+    for text in ("", " ", "-", "- 1 ", ".", ". ", "-. ", "abc ", "1.5", "7", "1.5x ", "1.5, ", "1e ", "1e+ ", "1e- ", "1ex ", "1e100 ", "4e38 ", "1e39 ", "-1e39 ", "3.5e38 ", "1e-50 ", "-1e-50 ", "1e-38 ", "1.1e-38 ", "1e45 ", "1e-45 ", "+1.5 ", "--1 ", "nan ", "0x10 ",
                  "0" * 41 + "1 ", "0." + "1" * 45 + " ", "1..5 ", "1.5.5 ", "1.5e3.5 ", "1.5e3"):
         yield "f", 0, 0x3FC00000, min(len(text), 3), text
     whole = ["0 ", "-0 ", "00 ", "000000001 ", "123456789 ", "-123456789 ", "7\n", "\r\n\t 7\r"]

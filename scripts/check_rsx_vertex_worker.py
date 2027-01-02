@@ -4,7 +4,8 @@
 The production file rsx_vertex_worker.inc and vc_fill_queue of the backend run with the production vertex fetch:
 queued array, quad, list, strip and fan draws must give the bytes of a plain conversion by the rule of the RSX with 1,
 2 and 4 helpers, the number of vertices must be right at once, and after a drain the guest arrays and the RSX state may
-change. Text checks hold the drain points: labels, reference count, GET, reports, 2D methods, submit, growth of the
+change. The copy engine, which has a route of its own, runs with authored memory: the jobs end before its first byte.
+Text checks hold the drain points: labels, reference count, GET, reports, 2D methods, submit, growth of the
 upload ring, joined draws, a new arena and the comparison of the cache. Mutants of both must fail."""
 import os
 from pathlib import Path
@@ -18,6 +19,13 @@ VIDEO = ROOT / 'vendor/ps3recomp/libs/video'
 INCLUDE = ROOT / 'vendor/ps3recomp/include'
 FIXTURE = ROOT / 'scripts/fixtures/rsx_vertex_worker.c'
 WORKER = VIDEO / 'rsx_vertex_worker.inc'
+COPY = ROOT / 'scripts/fixtures/rsx_copy_progress.c'
+COPY_CALL = '      rsx_before_progress(RSX_PROGRESS_GUEST_WRITE);\n      if (!pitched) {'
+COPY_MUTANTS = {
+    'the copy does not wait': (COPY_CALL, '      if (!pitched) {'),
+    'only a straight copy waits': (COPY_CALL, '      if (!pitched) rsx_before_progress(RSX_PROGRESS_GUEST_WRITE);\n      if (!pitched) {'),
+    'the jobs end after the copy': ('    { static int n = 0;\n', '    rsx_before_progress(RSX_PROGRESS_GUEST_WRITE);\n    { static int n = 0;\n'),
+}
 
 # (file, text that must be there once)
 DRAINS = [
@@ -152,6 +160,33 @@ def main():
                     results.append(None)
             return results
 
+        def run_copy(name, text):
+            folder = tmp / f'copy-{name}'.replace(' ', '-')
+            folder.mkdir()
+            (folder / 'copy_engine.inc').write_text(text, encoding='utf-8')
+            exe = folder / 'check.exe'
+            if msvc:
+                command = [compiler, '/nologo', '/std:c17', f'/I{folder}', f'/I{VIDEO}', f'/I{INCLUDE}', str(COPY), f'/Fe{exe}', f'/Fo{folder}{os.sep}']
+            else:
+                command = [compiler, '-std=c11', f'-I{folder}', f'-I{VIDEO}', f'-I{INCLUDE}', str(COPY), '-o', str(exe)]
+            built = subprocess.run(command, env=env, capture_output=True, text=True)
+            if built.returncode:
+                raise AssertionError(f'{name}: build failed\n{built.stdout}{built.stderr}')
+            return subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+
+        system = sources['cellGcmSys.c']
+        state = system.index('static struct {\n    u32 dma_in, dma_out;')
+        engine = system[state:system.index('} s_nv0039;\n', state) + 12] + function(system, 'static int nv0039_copy(void)') + function(system, 'static int gcm_nv0039_method(')
+        result = run_copy('production', engine)
+        assert result.returncode == 0, result.stdout + result.stderr
+        print(result.stdout.strip().splitlines()[-1])
+        for name, (old, new) in COPY_MUTANTS.items():
+            assert engine.count(old) == 1, f'mutant {name}: the text is not in the source once'
+            changed = engine.replace(old, new)
+            if name == 'the jobs end after the copy':
+                changed = changed.replace(COPY_CALL, '      if (!pitched) {')
+            assert run_copy(name, changed).returncode == 1, f'mutant {name} passed'
+
         source = read('rsx_vertex_worker.inc')
         queue = function(sources['rsx_d3d12_backend.c'], 'static int vc_fill_queue(')
         for result in run('production', source, queue, (1, 2, 4)):
@@ -164,7 +199,7 @@ def main():
                 result, = run(name, *((changed, queue) if text is source else (source, changed)))
                 assert result is None or result.returncode, f'mutant {name} passed'
     print(f'PASS vertex helper threads: {len(DRAINS)} drain points, '
-          f'{len(DRAINS) + len(MUTANTS) + len(QUEUE_MUTANTS)} mutants rejected')
+          f'{len(DRAINS) + len(MUTANTS) + len(QUEUE_MUTANTS) + len(COPY_MUTANTS)} mutants rejected')
 
 
 if __name__ == '__main__':

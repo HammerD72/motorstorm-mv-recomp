@@ -60,10 +60,12 @@ MUTANTS = (
     ("disc_shaders.cpp", "if (shader_blob::size(p, place.size) != place.size) return false;", ""),
     ("disc_shaders.cpp", "|| to >= first + count", ""),
     ("disc_shaders.cpp", "if (!known) {", "if (true) {"),
-    ("disc_shaders.cpp", "if (!places.empty()) write_list(list, pack, places);", ""),
+    ("disc_shaders.cpp", "if (!places.empty() && scan.whole()) write_list(list, pack, places);", ""),
+    ("disc_shaders.cpp", "!places.empty() && scan.whole()", "!places.empty()"),
+    ("disc_shaders.cpp", "        if (damaged) damaged_ = true;\n", ""),
     ("disc_shaders.cpp", "if (!mode || std::strcmp(mode, \"1\")) return;", ""),
     ("disc_shaders.cpp", "!= at_.back() || error", "== 0 || error"),
-    ("disc_shaders.cpp", "std::memset(block, 0, kBlock);", "{}"),
+    ("disc_shaders.cpp", "                std::memset(block, 0, kBlock);\n", ""),
     ("disc_shaders.cpp", "if (!std::filesystem::exists(disc / \"cache_ps3.cnk\", error) && std::filesystem::exists(flat / \"cache_ps3.cnk\", error)) return flat;", ""),
     ("disc_shaders.cpp", "SEEK_SET)) return false;\n#else", "SEEK_CUR)) return false;\n#else") if os.name == "nt" else
     ("disc_shaders.cpp", "SEEK_SET)) return false;\n#endif", "SEEK_CUR)) return false;\n#endif"),
@@ -391,6 +393,8 @@ class Test:
         lost = {f"{fnv(program):016x}" for program in self.programs if self.places[program] // BLOCK in (2, 128, 150)}
         if len(lost) != 3 or {h for h, _ in found} != {h for h, _ in wanted} - lost:
             return f"damaged blocks: {len(found)} programs; {log}"
+        if (folder / "cache2").exists():
+            return "damaged blocks: the places are a list for later starts"
         found, calm, log = self.start(target, self.empty, folder / "cache3")
         if found or "0 programs" not in log or (folder / "cache3").exists():
             return f"no program: {len(found)}; {log}"
@@ -413,7 +417,31 @@ class Test:
         return None
 
 
+def check_launcher():
+    """--disc-shaders 1 needs a program with the hook that starts the scan."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import native_game_binding as binding
+    import run
+    if (ROOT / "scripts/run.py").read_text(encoding="utf-8").count("    require_disc_shaders(args.disc_shaders,admitted['build_identity'])\n") != 1:
+        raise SystemExit("scripts/run.py does not look at the program")
+    entry = {"symbol": binding.PROGRAM_READ.symbol, "reference_body_sha256": binding.PROGRAM_READ.body_sha256}
+    complete = {"native_world_binding": {"bindings": [{"symbol": "other"}, entry]}}
+    lacking = [{}, {"native_world_binding": None}, {"native_world_binding": {"bindings": None}}, {"native_world_binding": {"bindings": [{"symbol": "other"}]}},
+               {"native_world_binding": {"bindings": [{**entry, "reference_body_sha256": "0"}]}}]
+    for option, identity, good in (("1", complete, True), *(("0", identity, True) for identity in lacking), *(("1", identity, False) for identity in lacking)):
+        try:
+            run.require_disc_shaders(option, identity)
+            accepted = True
+        except SystemExit as stop:
+            accepted = False
+            if "no process launched" not in str(stop):
+                raise SystemExit(f"the launcher gives another reason: {stop}")
+        if accepted != good:
+            raise SystemExit(f"the launcher is wrong with --disc-shaders {option}, {identity}")
+
+
 def main():
+    check_launcher()
     texts = {file: (SOURCES / file).read_text(encoding="utf-8") for file in FILES}
     if (SOURCES / "native_world.cmake").read_text(encoding="utf-8").count("/disc_shaders.cpp") != 1:
         raise SystemExit("the module is not in the build")

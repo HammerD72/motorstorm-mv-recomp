@@ -36,6 +36,13 @@ MUTANTS = (  # file, original, replacement, the mode that must fail
     (PPU, "if (number % 16384 == 0) report();", "if (number % 16384 == 1) report();", "on"),
     (PPU, "[=] { return *word != 0; }", "[=] { return *word == 0; }", "on"),
     (PPU, "    havok_wait::released(counter, count);\n", "", "on"),
+    (PPU, "if (slept && *word", "if (*word == 0 && *word", "on"),
+    (PPU, "slept && *word != 0 && own", "slept && own", "on"),
+    (PPU, " && own.woken.load() == woken)", ")", "on"),
+    (PPU, "    sleepers_of(counter).woken.fetch_add(1);\n", "", "on"),
+    (SPU, "vm_base + sysmem_spu_alias_fixup(address)", "vm_base + address", "on"),
+    (SPU, "return !turns && ", "return ", "turns"),
+    (SPU, "text && text[0] && text[0] != '0'", "text != nullptr", "on"),
     (PPU, "if (count <= 0 ||", "if (count <= 1 ||", "on"),
     (PPU, "        context->reserve_value = value;\n", "", "on"),
     (PPU, "value, value - 1)", "value, value)", "on"),
@@ -45,7 +52,7 @@ MUTANTS = (  # file, original, replacement, the mode that must fail
     (PPU, "            context->reserve_addr = 0;\n", "", "on"),
     (PPU, "& 0x0FFFFFF0u", "& 0xFFFFFFF0u", "on"),
     (PPU, "< 0 ? 8u : 4u", "< 0 ? 4u : 4u", "on"),
-    (SPU, "havok_wait::enabled() && ctx->gpr[6]", "ctx->gpr[6]", "off"),
+    (SPU, "if (enabled() && ctx->gpr[6]", "if (ctx->gpr[6]", "off"),
     (SPU, "ctx->gpr[6]._u32[0] == 0 && ctx->gpr[7]._u32[0] == 1000", "true", "on"),
     (SPU, "ctx->gpr[80]._u32[0] + 4", "ctx->gpr[80]._u32[0]", "on"),
     (SPU, "ctx->gpr[6]._u32[i] = 999;", "ctx->gpr[6]._u32[i] = 998;", "on"),
@@ -56,7 +63,7 @@ MUTANTS = (  # file, original, replacement, the mode that must fail
 )
 if os.name == "nt":   # win32_compat.c wakes every sleeper of an address
     MUTANTS += ((PPU, "if (count == 1) WakeByAddressSingle(word); else WakeByAddressAll(word);", "WakeByAddressSingle(word);", "on"),)
-MODES = {"off": (None, "0", "10"), "on": ("1", "late")}   # late: main() sets the switch
+MODES = {"off": (None, "0", "10"), "on": ("1", "late"), "turns": ("1",)}   # late: main() sets the switch
 
 
 def compiler():
@@ -99,13 +106,14 @@ def run(command, folder):
 
 def passes(target, mode, value):
     environment = {key: text for key, text in os.environ.items() if key != SWITCH}
+    environment["SPU_LOCKSTEP"] = "1" if mode == "turns" else "0"
     if value == "late":
         environment["SET_LATE"] = "1"
     elif value is not None:
         environment[SWITCH] = value
     done = subprocess.run([str(target), mode], env=environment, capture_output=True, text=True, timeout=120)
     slept = "[havok-wait] sleeps=1 " in done.stderr
-    return done.returncode == 0 and "havok wait: passed" in done.stdout and slept == (mode == "on"), done.stdout + done.stderr
+    return done.returncode == 0 and "havok wait: passed" in done.stdout and slept == (mode != "off"), done.stdout + done.stderr
 
 
 def check_lines():

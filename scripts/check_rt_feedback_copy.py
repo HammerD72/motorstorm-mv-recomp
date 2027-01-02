@@ -12,7 +12,7 @@ HELPERS = 'static int rt_feedback_copy_on(void)\n{'
 TAKE = 'static void off_rt_snapshot_take(int slot)'
 RECORD_END = '} D3D12DrawRecord;'
 TEX_FIELDS = ('u32 raw;', 'int set;')
-FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];', 'u32 rt_w, rt_h;', 'u32 aa_mask;', 'u32 paint_known;',
+FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];', 'u32 rt_w, rt_h;', 'u32 rt_fmt;', 'u32 aa_mask;', 'u32 paint_known;',
           'rsx_paint_box paint[RSX_PAINT_DRAW_BOXES];')
 TRANSITION = 'static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)\n{'
 DETECT = 'int _fb = 0;\n        unsigned _fb_units = 0;'
@@ -39,7 +39,8 @@ typedef uint64_t u64;
 typedef int HRESULT;
 typedef int DXGI_FORMAT;
 typedef unsigned UINT;
-#include "rsx_paint_boxes.h"   /* the production header; the runner copies it next to the unit */
+#include "rsx_paint_boxes.h"   /* the production headers; the runner copies them next to the unit */
+#include "rsx_surface_samples.h"
 /* The part of the D3D12 surface that the feedback code uses. A resource is an
  * opaque pointer; the constants only have to differ from each other. */
 typedef struct ID3D12Resource ID3D12Resource;
@@ -734,12 +735,13 @@ static const char* st_box_loop(void) {
         } else {
             if (kind == 3) { dr.rt_w = dr.rt_h = SIDE * 2u; b = random_box(); }   /* recorded for another size of the map */
             if (kind == 4) dr.paint_known = 0;       /* the painter did not know the draw */
+            if (kind == 5) { static const u32 grids[3] = {3u, 4u, 9u}; dr.rt_fmt = 8u | grids[i % 3] << 12; b = random_box(); }   /* two samples, four, and no known grid */
             replay_draw(&dr, MAP, none, own, own, 1u);
         }
         if (!box_equal()) return "the snapshot is the target at each draw";
         CHECK((copy_calls != before) == untold);     /* a whole copy when it has to be, and only then */
         whole += untold; parts += !untold;
-        untold = kind >= 2 && kind <= 4;
+        untold = kind >= 2 && kind <= 5;
         fill_box(b, value);
         CHECK(s_real[MAP] == D3D12_RESOURCE_STATE_RENDER_TARGET && s_real_snap[MAP] == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
@@ -960,6 +962,9 @@ MUTANTS = (
     ('boxes off by default', 'int value = !(e && e[0] == \'0\');', 'int value = e && e[0] != \'0\';', 'box: marks far apart'),
     ('boxes with a debug switch', '            if (getenv(untold[i])) value = 0;\n', '            (void)untold[i];\n', 'box: with a debug switch'),
     ('boxes of a record of another size', '    if (dr->rt_w != r->w || dr->rt_h != r->h) return;\n', '', 'box: the replay loop'),
+    ('boxes of a target with a sample grid', ' || sx != 1u || sy != 1u) return;', ') return;', 'box: the replay loop'),
+    ('a grid in the lines only', ' || sx != 1u || sy != 1u) return;', ' || sy != 1u) return;', 'box: the replay loop'),
+    ('boxes of an unknown sample grid', '    if (!rsx_surface_sample_grid(dr->rt_fmt, &sx, &sy) || sx != 1u || sy != 1u) return;\n', '    if (rsx_surface_sample_grid(dr->rt_fmt, &sx, &sy) && (sx != 1u || sy != 1u)) return;\n', 'box: the replay loop'),
     ('boxes of a pipeline of last resort', 'if (cur_rt >= 0 && next_pso == dpso) off_rt_painted(', 'if (cur_rt >= 0) off_rt_painted(', 'box: the replay loop'),
     ('a draw is not counted', DRAW_COUNT + DRAW_TELL, DRAW_TELL, 'box: the replay loop'),
     ('the boxes come before the count', DRAW_COUNT + DRAW_TELL, DRAW_TELL + DRAW_COUNT, 'box: the replay loop'),
@@ -1100,7 +1105,8 @@ def main():
             if environment is not None:
                 env['RSX_RT_FEEDBACK_COPY'] = environment
             return subprocess.run([str(exe), state], capture_output=True, text=True, timeout=30, env=env)
-        shutil.copy(VIDEO / 'rsx_paint_boxes.h', out / 'rsx_paint_boxes.h')
+        for name in ('rsx_paint_boxes.h', 'rsx_surface_samples.h'):
+            shutil.copy(VIDEO / name, out / name)
         build('production', texts)
         listed = subprocess.run([str(exe), '--list'], capture_output=True, text=True, timeout=30).stdout.splitlines()
         if listed != list(STATES):

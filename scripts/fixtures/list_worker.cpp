@@ -21,6 +21,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 extern "C" uint8_t* vm_base;
@@ -269,6 +270,23 @@ void fixture_wait(uint32_t thread) {
 /* An object of kind 3 draws another value in each call: mode 1 must report it. */
 uint32_t fixture_count(void) { static uint32_t n = 0; return ++n; }
 
+/* The address space of this process, in GB. */
+unsigned reserved() {
+    unsigned long long bytes = 0;
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION region;
+    for (const char* at = nullptr; VirtualQuery(at, &region, sizeof region); at = static_cast<const char*>(region.BaseAddress) + region.RegionSize)
+        if (region.State != MEM_FREE) bytes += region.RegionSize;
+#else
+    if (std::FILE* file = std::fopen("/proc/self/statm", "r")) {
+        if (std::fscanf(file, "%llu", &bytes) != 1) bytes = ~0ull;
+        std::fclose(file);
+        bytes *= static_cast<unsigned long long>(sysconf(_SC_PAGESIZE));
+    }
+#endif
+    return static_cast<unsigned>(bytes >> 30);
+}
+
 int main() {
 #ifdef _WIN32
     vm_base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x100010000ull, MEM_RESERVE, PAGE_READWRITE));
@@ -443,6 +461,7 @@ int main() {
     fputs(draws.c_str(), stdout);
     fflush(stdout);
     fprintf(stderr, "[fixture] kicks=%u\n", kicks.load());
+    if (getenv("FIXTURE_NO_IO")) fprintf(stderr, "[fixture] %s\n", reserved() < 64u ? "the address space is free again" : "the copies keep their address space");
     fflush(stderr);
     std::_Exit(0); /* the helper threads wait for work */
 }

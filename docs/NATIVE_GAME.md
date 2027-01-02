@@ -1591,6 +1591,11 @@ Limits:
   were such a case. Compare the picture as well.
 - A list that runs again after a stop reads the memory of the end of the frame.
 - The host needs free cores. The helper threads spin for 0.2 ms before they sleep.
+- `BindAutoParams` in native code (`bind_auto.cpp`) sends each of its stores through the same guard: it
+  clears the dirty byte of a parameter before it writes the matrix, and a list must see both or none.
+  `check_list_worker.py` refuses another native wrapper of a guarded function until it has a guard too.
+- A load or store of a copy over the border of two pages has two parts, because one of the pages can be
+  the own one of the copy.
 - The guarded stores belong to the main thread. When another thread reaches one, for example
   to release a resource, it goes on at once: the lists of pages are not touched.
 - A copy has only the body of the game for each function. When another module binds a wrapper to

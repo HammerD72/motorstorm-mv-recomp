@@ -1442,7 +1442,9 @@ operation of the guest.
 It is off by default and has no launcher flag; set it in the environment. Each build with the
 [native frame time](#native-frame-time) has it. It helps a host whose hardware threads are all
 busy. `[havok-wait] sleeps= wakes= late=` in `native.err` shows that it works, at the first sleep and
-at each 16384th; `late` counts the sleeps that nobody ended although the counter was raised, and must stay 0.
+at each 16384th; `late` counts the sleeps that lasted to their end although the counter was raised, and must stay 0.
+With `SPU_LOCKSTEP=1` the SPU side stays that of the guest: one SPU runs at a time there, and a sleeping
+one would keep the turn.
 `python scripts/check_havok_wait.py` checks it.
 
 ### Unpacking of the game files
@@ -2659,7 +2661,10 @@ limit the renderer wait. See [Vertex helper thread](VENDOR.md#vertex-helper-thre
 array draws and the larger fills of the vertex cache on that many helper
 threads. The default is off. `RSX_VERTEX_WORKER_SPIN` sets the number of idle
 polls before the first helper sleeps (default 2000), and the others take an
-eighth of it. It does not limit the renderer wait. See
+eighth of it. It does not limit the renderer wait. The write watch of the cache
+marks an entry for the next draw; it does not stop a job in work. So a title that
+writes its arrays before the RSX has passed the draw can give a helper a part of
+the new bytes, as it can on the console. See
 [Vertex helper thread](VENDOR.md#vertex-helper-thread).
 
 `--rsx-switch RSX_RT_FILL_THREADS=4` fills a new render target of a million texels

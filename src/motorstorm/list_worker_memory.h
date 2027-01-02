@@ -27,7 +27,8 @@ void list_worker_use(ppu_context* ctx, uint32_t ea, size_t size);
 void list_worker_indirect(ppu_context* ctx);
 [[noreturn]] void list_worker_miss(ppu_context* ctx, uint32_t address);
 
-static inline __attribute__((always_inline)) void lw_load(ppu_context* ctx, void* to, uint32_t ea, size_t size) {
+/* A load inside of one page. */
+static inline __attribute__((always_inline)) void lw_load_page(ppu_context* ctx, void* to, uint32_t ea, size_t size) {
     const list_worker_frame* f = reinterpret_cast<const list_worker_frame*>(ctx);
     const uint8_t* state = f->pages + (ea >> 12);
     uint8_t s = __atomic_load_n(state, __ATOMIC_RELAXED);
@@ -41,6 +42,16 @@ static inline __attribute__((always_inline)) void lw_load(ppu_context* ctx, void
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (__builtin_expect(__atomic_load_n(state, __ATOMIC_RELAXED) & 1u, 0)) memcpy(to, f->base[1] + ea, size);
 }
+/* Two pages can have two places, so a load over their border has two parts. */
+static __attribute__((noinline, unused)) void lw_load_parts(ppu_context* ctx, uint8_t* to, uint32_t ea, size_t size) {
+    const size_t left = 4096u - (ea & 4095u);
+    lw_load_page(ctx, to, ea, left);
+    lw_load_page(ctx, to + left, ea + (uint32_t)left, size - left);
+}
+static inline __attribute__((always_inline)) void lw_load(ppu_context* ctx, void* to, uint32_t ea, size_t size) {
+    if (__builtin_expect((ea & 4095u) + size > 4096u, 0)) lw_load_parts(ctx, static_cast<uint8_t*>(to), ea, size);
+    else lw_load_page(ctx, to, ea, size);
+}
 static inline uint8_t* lw_write(ppu_context* ctx, uint32_t ea) {
     list_worker_frame* f = reinterpret_cast<list_worker_frame*>(ctx);
     uint8_t state = f->pages[ea >> 12];
@@ -50,14 +61,18 @@ static inline uint8_t* lw_write(ppu_context* ctx, uint32_t ea) {
     }
     return f->base[state & 1u] + ea;
 }
+static inline void lw_store(ppu_context* ctx, uint32_t ea, const void* from, size_t size) {
+    if (__builtin_expect((ea & 4095u) + size > 4096u, 0)) for (uint32_t i = 0; i < size; i++) *lw_write(ctx, ea + i) = static_cast<const uint8_t*>(from)[i];
+    else memcpy(lw_write(ctx, ea), from, size);
+}
 static inline uint8_t lw_read8(ppu_context* c, uint64_t a) { uint8_t v; lw_load(c, &v, (uint32_t)a, 1); return v; }
 static inline uint16_t lw_read16(ppu_context* c, uint64_t a) { uint16_t v; lw_load(c, &v, (uint32_t)a, 2); return __builtin_bswap16(v); }
 static inline uint32_t lw_read32(ppu_context* c, uint64_t a) { uint32_t v; lw_load(c, &v, (uint32_t)a, 4); return __builtin_bswap32(v); }
 static inline uint64_t lw_read64(ppu_context* c, uint64_t a) { uint64_t v; lw_load(c, &v, (uint32_t)a, 8); return __builtin_bswap64(v); }
 static inline void lw_write8(ppu_context* c, uint64_t a, uint8_t v) { *lw_write(c, (uint32_t)a) = v; }
-static inline void lw_write16(ppu_context* c, uint64_t a, uint16_t v) { v = __builtin_bswap16(v); memcpy(lw_write(c, (uint32_t)a), &v, 2); }
-static inline void lw_write32(ppu_context* c, uint64_t a, uint32_t v) { v = __builtin_bswap32(v); memcpy(lw_write(c, (uint32_t)a), &v, 4); }
-static inline void lw_write64(ppu_context* c, uint64_t a, uint64_t v) { v = __builtin_bswap64(v); memcpy(lw_write(c, (uint32_t)a), &v, 8); }
+static inline void lw_write16(ppu_context* c, uint64_t a, uint16_t v) { v = __builtin_bswap16(v); lw_store(c, (uint32_t)a, &v, 2); }
+static inline void lw_write32(ppu_context* c, uint64_t a, uint32_t v) { v = __builtin_bswap32(v); lw_store(c, (uint32_t)a, &v, 4); }
+static inline void lw_write64(ppu_context* c, uint64_t a, uint64_t v) { v = __builtin_bswap64(v); lw_store(c, (uint32_t)a, &v, 8); }
 
 #ifdef LIST_WORKER_CODE
 #undef vm_read8

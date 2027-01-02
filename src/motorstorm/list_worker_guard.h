@@ -7,14 +7,17 @@
 #include "ppu_recomp.h"
 
 /* 0 while no copy runs, else a number that every start raises, and per page
- * the number at its last list_worker_share: only new copies need another look. */
+ * the number at its last list_worker_share: only new copies need another look.
+ * The main thread writes both. Another thread that comes here may see an old
+ * number: list_worker_share then does nothing on it. */
 extern "C" uint32_t list_worker_active;
 extern "C" uint32_t list_worker_seen[1u << 20];
 void list_worker_share(uint32_t page);
 
 static inline uint32_t list_worker_guard(uint64_t address) {
     const uint32_t ea = (uint32_t)address;
-    if (__builtin_expect(list_worker_active != 0u, 0) && list_worker_seen[ea >> 12] != list_worker_active) list_worker_share(ea >> 12);
+    const uint32_t active = __atomic_load_n(&list_worker_active, __ATOMIC_RELAXED);
+    if (__builtin_expect(active != 0u, 0) && __atomic_load_n(&list_worker_seen[ea >> 12], __ATOMIC_RELAXED) != active) list_worker_share(ea >> 12);
     return ea;
 }
 static inline void lwg_write8(uint64_t a, uint64_t v) { vm_write8(list_worker_guard(a), (uint8_t)v); }

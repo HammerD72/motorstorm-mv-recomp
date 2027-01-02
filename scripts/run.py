@@ -68,6 +68,17 @@ def require_menu_travel(option,environment,identity):
         raise SystemExit('--menu-travel 1 requires a menu boot build with the menu travel bindings; no process launched')
 
 
+def require_disc_shaders(option,identity):
+    """--disc-shaders 1 needs a program with the hook that starts the scan."""
+    if option!='1':return
+    from native_game_binding import PROGRAM_READ
+    manifest=identity.get('native_world_binding')
+    entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+    if not any(isinstance(entry,dict) and entry.get('symbol')==PROGRAM_READ.symbol and
+               entry.get('reference_body_sha256')==PROGRAM_READ.body_sha256 for entry in entries or []):
+        raise SystemExit('--disc-shaders 1 requires a matching --frame-time build with the program binding; no process launched')
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--seconds',type=int,default=600)
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
@@ -378,6 +389,7 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('list_worker') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('--list-worker requires a matching --native-list-worker build; no process launched')
+    require_disc_shaders(args.disc_shaders,admitted['build_identity'])
     if args.replay_ticket is not None:
         from native_game_binding import REPLAY_TICKET
         manifest=admitted['build_identity'].get('native_world_binding')

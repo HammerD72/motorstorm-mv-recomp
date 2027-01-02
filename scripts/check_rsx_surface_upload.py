@@ -144,15 +144,30 @@ THREADS = r'''#ifndef _WIN32
 #include <windows.h>
 static unsigned long me(void) { return GetCurrentThreadId(); }
 static void nap(void) { Sleep(3); }
+static void after(DWORD (WINAPI *what)(void *)) { HANDLE t = CreateThread(NULL, 0, what, NULL, 0, NULL); if (t) CloseHandle(t); }
+#define THREAD static DWORD WINAPI
 #else
 static unsigned long me(void) { return (unsigned long)pthread_self(); }
 static void nap(void) { struct timespec t = {0, 3000000}; nanosleep(&t, NULL); }
+static void after(void *(*what)(void *)) { pthread_t t; if (!pthread_create(&t, NULL, what, NULL)) pthread_detach(t); }
+#define THREAD static void *
 #endif
 /* Each part passes here. The parts of other threads are slow when `slow` is set. */
-static unsigned long caller; static int slow; static volatile long elsewhere;
+static unsigned long caller; static int slow; static long elsewhere;
+/* The gate: a helper that has a part stays in it until the gate opens. */
+enum { NO_GATE, CLOSED, OPEN };
+static int gate = NO_GATE; static long held;
+static long get(long *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+static int gate_is(void) { return __atomic_load_n(&gate, __ATOMIC_SEQ_CST); }
+THREAD open_gate(void *unused) { (void)unused; for (int i = 0; i < 40; i++) nap(); __atomic_store_n(&gate, OPEN, __ATOMIC_SEQ_CST); return 0; }
 static int spy(void *gpu, size_t gpu_bytes, unsigned gpu_pitch, const void *guest, size_t guest_bytes, unsigned guest_pitch,
                unsigned w, unsigned h, unsigned f) {
-    if (me() != caller) { elsewhere = elsewhere + 1; if (slow) nap(); } else if (slow) nap();
+    if (me() != caller) __atomic_fetch_add(&elsewhere, 1, __ATOMIC_SEQ_CST);
+    if (slow) nap();
+    if (gate_is() == CLOSED) {
+        if (me() != caller) { __atomic_fetch_add(&held, 1, __ATOMIC_SEQ_CST); while (gate_is() == CLOSED) nap(); }
+        else for (int i = 0; i < 1000 && !get(&held) && gate_is() == CLOSED; i++) nap();   /* the caller leaves a part to a helper */
+    }
     return rsx_surface_upload_rows(gpu, gpu_bytes, gpu_pitch, guest, guest_bytes, guest_pitch, w, h, f);
 }
 #define rsx_surface_upload_rows spy
@@ -178,10 +193,23 @@ static void one(unsigned f, unsigned w, unsigned h, unsigned pad, int threads) {
     if (rsx_rt_fill_rows(b + guard, hsize, hp, g, gsize, row - 1, w, h, f, threads) != -1) fail("short pitch", f, w, h, threads);
     free(g); free(a); free(b);
 }
+/* A helper is inside of a part, and the gate opens after 120 ms. A caller that waits comes back after that. One that does
+ * not is back before: the process ends here, while the helper still waits at the gate and has touched nothing. */
+static void waits(void) {
+    static unsigned char g[64 * 1000], d[256 * 1000];
+    gate = CLOSED;
+    after(open_gate);
+    const int answer = rsx_rt_fill_rows(d, sizeof d, 256, g, sizeof g, 64, 64, 1000, 9, 4);
+    if (gate_is() == CLOSED) { fail("the caller waits", 9, 64, 1000, 4); fflush(stderr); _Exit(1); }
+    if (answer) fail("accepted", 9, 64, 1000, 4);
+    if (!get(&held)) fail("other threads take parts", 9, 64, 1000, 4);
+    gate = NO_GATE;
+}
 int main(void) {
     static const unsigned formats[] = {5, 8, 9, 11, 13}, heights[] = {1, 63, 64, 65, 200, 1000};
     static const int counts[] = {-1, 0, 1, 2, 4, 8, 20};
     caller = me();
+    waits();
     for (unsigned a = 0; a < sizeof formats / sizeof *formats; a++)
         for (unsigned b = 0; b < sizeof heights / sizeof *heights; b++)
             for (unsigned c = 0; c < sizeof counts / sizeof *counts; c++)
@@ -190,10 +218,10 @@ int main(void) {
         fail("nothing to fill", 9, 1, 0, 4);
     elsewhere = 0;
     for (int i = 0; i < 20; i++) one(9, 64, 1000, 0, 1);
-    if (elsewhere) fail("one thread", 9, 64, 1000, 1);
-    slow = 1;   /* a caller that did not wait would compare a half filled buffer */
+    if (get(&elsewhere)) fail("one thread", 9, 64, 1000, 1);
+    slow = 1;
     for (int i = 0; i < 10; i++) one(9, 64, 1000, 0, 4);
-    if (!elsewhere) fail("other threads take parts", 9, 64, 1000, 4);
+    if (!get(&elsewhere)) fail("other threads take parts", 9, 64, 1000, 4);
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }
@@ -208,7 +236,7 @@ THREAD_MUTANTS = (
     ('a part ignores the end of the buffer', 'f->gpu_bytes-gpu_at', 'f->gpu_bytes', 'short host'),
     ('a refusal is lost', 'return f.failed?-1:0;', 'return 0;', 'short pitch'),
     ('the caller works alone', 'i<threads;i++)', 'i<1;i++)', 'other threads take parts'),
-    ('the caller does not wait', *WAIT, 'same bytes'),
+    ('the caller does not wait', *WAIT, 'the caller waits'),
 )
 UPLOAD = 'static inline int rsx_surface_upload_rows('
 MUTANTS = (
@@ -310,8 +338,7 @@ def main():
             places = 2 if name == 'the caller works alone' else 1
             assert fill.count(old) == places, f'{name}: {fill.count(old)} places'
             r = run_threads(f'threads{i}', fill.replace(old, new))
-            crashed = r.returncode not in (0, 1)   # a caller that does not wait frees the bytes under its helpers
-            if r.returncode == 0 or not (crashed or f'FAIL {state}:' in r.stderr):
+            if r.returncode != 1 or f'FAIL {state}:' not in r.stderr:
                 raise RuntimeError(f'{name} mutant not exposed by "{state}": {r.returncode} {r.stderr}')
     print(f'PASS: guest-format surface fill, 8 formats x 60 layouts, {len(MUTANTS)} mutants exposed; '
           f'the same bytes on several threads, {len(THREAD_MUTANTS)} mutants exposed')
