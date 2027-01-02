@@ -16,8 +16,9 @@ import thunk is rejected. Every read checks the complete key, file lengths,
 DXBC bounds and payload SHA256. Missing, damaged, stale or incompatible entries
 fall back to original compilation. Stores use unique temporary files and a
 same-directory replacement; reader/removal/replacement operations share a lock.
-Directory recreation preserves the reparse-point refusal. There is currently
-no total directory quota; per-entry limits are 1 MiB source and 16 MiB bytecode.
+Directory recreation preserves the reparse-point refusal. Wine shows a mount
+point of the host as a reparse point, /home of a Steam Deck for example, so on
+Wine the path may go through one. There is currently no total directory quota; per-entry limits are 1 MiB source and 16 MiB bytecode.
 
 The renderer coordinator owns disk access, bytecode caches and PSO creation.
 A PSO rejection involving disk-origin bytecode invalidates those entries,

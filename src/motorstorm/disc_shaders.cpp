@@ -105,11 +105,14 @@ public:
         return true;
     }
     std::uint32_t blocks() const { return static_cast<std::uint32_t>(at_.size() - 1); }
-    std::uint64_t identity() const { return identity_; }   // of the disc: the table has the packed size of each block
+    // Of the disc: the table with the packed size of each block. The size of the data file must fit to it. Other data with
+    // the same sizes is not seen here: a program that is not at its place ends the use of a list, a new one is not found.
+    std::uint64_t identity() const { return identity_; }
     const std::filesystem::path& path() const { return path_; }
 
-    // Unpacks `count` blocks to `out`. A damaged block is zeros. False when the file cannot be read.
-    bool unpack(DataFile& file, std::uint32_t first, std::uint32_t count, std::vector<std::uint8_t>& packed, std::vector<std::uint8_t>& out) const {
+    // Unpacks `count` blocks to `out`. A damaged block is zeros, and counts. False when the file cannot be read.
+    bool unpack(DataFile& file, std::uint32_t first, std::uint32_t count, std::vector<std::uint8_t>& packed, std::vector<std::uint8_t>& out,
+                std::uint32_t& damaged) const {
         const std::uint64_t begin = at_[first], size = at_[first + count] - begin;
         packed.resize(static_cast<std::size_t>(size));
         out.assign(std::size_t(count) * kBlock, 0);
@@ -117,7 +120,10 @@ public:
         for (std::uint32_t i = 0; i < count; ++i) {
             const std::uint64_t from = at_[first + i] - begin, to = at_[first + i + 1] - begin;
             std::uint8_t* const block = out.data() + std::size_t(i) * kBlock;
-            if (!evo_pack::unpack(packed.data() + from, static_cast<std::size_t>(to - from), block, kBlock)) std::memset(block, 0, kBlock);
+            if (!evo_pack::unpack(packed.data() + from, static_cast<std::size_t>(to - from), block, kBlock)) {
+                std::memset(block, 0, kBlock);
+                ++damaged;
+            }
         }
         return true;
     }
@@ -132,6 +138,7 @@ private:
 class Scan {
 public:
     explicit Scan(const Pack& pack) : pack_(pack) {}
+    bool whole() const { return !damaged_; }   // each block was read: only then the places are a list for later starts
     std::vector<Place> run() {
         const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
         std::vector<std::thread> others;
@@ -147,11 +154,13 @@ private:
         rsx_shader_prepare_ahead(1);
         DataFile file(pack_.path());
         std::vector<std::uint8_t> packed, out;
+        std::uint32_t damaged = 0;
         for (std::uint32_t first; !failed_ && (first = next_.fetch_add(kRun)) < pack_.blocks();) {
             const std::uint32_t own = std::min(kRun, pack_.blocks() - first), count = std::min(own + 1, pack_.blocks() - first);
-            if (!pack_.unpack(file, first, count, packed, out)) { failed_ = true; break; }
+            if (!pack_.unpack(file, first, count, packed, out, damaged)) { failed_ = true; break; }
             find(out, std::size_t(own) * kBlock, std::uint64_t(first) * kBlock);
         }
+        if (damaged) damaged_ = true;
         rsx_shader_prepare_ahead(0);
     }
     void find(const std::vector<std::uint8_t>& bytes, std::size_t own, std::uint64_t base) {
@@ -175,7 +184,7 @@ private:
 
     const Pack& pack_;
     std::atomic<std::uint32_t> next_{0};
-    std::atomic<bool> failed_{false};
+    std::atomic<bool> failed_{false}, damaged_{false};
     std::mutex mutex_;
     std::unordered_map<std::uint64_t, std::size_t> known_;   // of the bytes of a program: its number in places_
     std::vector<Place> places_;
@@ -223,13 +232,13 @@ void write_list(const std::filesystem::path& path, const Pack& pack, const std::
 bool prepare_list(const Pack& pack, const std::vector<Place>& places) {
     DataFile file(pack.path());
     std::vector<std::uint8_t> packed, out;
-    std::uint32_t first = 0, count = 0;                    // blocks in `out`
+    std::uint32_t first = 0, count = 0, damaged = 0;       // blocks in `out`; zeros have no program, so a damaged one ends this
     for (const Place& place : places) {
         const auto from = static_cast<std::uint32_t>(place.at / kBlock), to = static_cast<std::uint32_t>((place.at + place.size - 1) / kBlock);
         if (!count || from < first || to >= first + count) {
             first = from;
             count = to - from + 1;
-            if (!pack.unpack(file, first, count, packed, out)) return false;
+            if (!pack.unpack(file, first, count, packed, out, damaged)) return false;
         }
         const std::uint8_t* const p = out.data() + (place.at - std::uint64_t(first) * kBlock);
         if (shader_blob::size(p, place.size) != place.size) return false;
@@ -260,8 +269,9 @@ void work(const std::filesystem::path& folder, const std::filesystem::path& list
     const bool known = !places.empty() && prepare_list(pack, places);
     rsx_shader_prepare_ahead(0);
     if (!known) {
-        places = Scan(pack).run();
-        if (!places.empty()) write_list(list, pack, places);
+        Scan scan(pack);
+        places = scan.run();
+        if (!places.empty() && scan.whole()) write_list(list, pack, places);
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     std::fprintf(stderr, "[DISCSHADERS] %zu programs, %s, %.2f s\n", places.size(), known ? "from the list" : "from all blocks of the disc", seconds);

@@ -10,6 +10,7 @@ typedef int SRWLOCK;typedef struct Event {int signaled;} *HANDLE;
 typedef struct LARGE_INTEGER {int64_t QuadPart;} LARGE_INTEGER;
 #define SRWLOCK_INIT 0
 #define WAIT_OBJECT_0 0
+#define WAIT_TIMEOUT 258u
 #define WAIT_FAILED 0xffffffffu
 #define FALSE 0
 #define E_FAIL (-1)
@@ -69,6 +70,10 @@ static void cpu_surface_read(u32 address,u32 bytes){
 }
 static void cpu_surface_write(u32 address,u32 bytes){
     (void)address;(void)bytes;abort();   /* the profile fixture makes no store */
+}
+static struct {u32 draw_count;} s_d3d;
+static void cpu_surface_forget(u32 address,u32 bytes){
+    (void)address;(void)bytes;abort();   /* and it gives no memory away */
 }
 /* PRODUCTION_SERVICE */
 /* PRODUCTION_COMPLETION */

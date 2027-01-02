@@ -1,8 +1,10 @@
 /* Ranges that the CPU surface bind marked for the read sync.
  *
  * vm_read_sync_mark_range sets one mark per 4 KB page, the flag, and (by its
- * hook) the page bytes of the fast memory path of the PPU. The state stays:
- *   - no function clears a mark (ps3emu/guest_read_sync.h);
+ * hook) the page bytes of the fast memory path of the PPU. The state stays
+ * until vm_read_sync_unmark_range:
+ *   - only that function clears a mark (ps3emu/guest_read_sync.h), and its
+ *     caller then forgets every range of the memo (rsx_read_sync_memo_clear);
  *   - ppu_fm_page_or only sets bits, and ppu_fm_window_end keeps the bits of
  *     a page that has PPU_FM_K_SYNC (runtime/ppu/ppu_loader.cpp).
  * So a second mark of a range writes only values that are set, with one
@@ -20,11 +22,12 @@
  * makes the bind mark the range again. Another range can take the slot of a
  * range; then the next bind marks again, as without the memo.
  *
- * One instance belongs to one thread. Nothing clears an instance. */
+ * One instance belongs to one thread. */
 #ifndef PS3RECOMP_RSX_READ_SYNC_MEMO_H
 #define PS3RECOMP_RSX_READ_SYNC_MEMO_H
 
 #include "ps3emu/guest_read_sync.h"
+#include <string.h>
 
 #ifndef RSX_READ_SYNC_MEMO_ENTRIES
 #define RSX_READ_SYNC_MEMO_ENTRIES 1024u   /* a power of two */
@@ -65,6 +68,12 @@ static void rsx_read_sync_memo_record(rsx_read_sync_memo *memo, uint32_t address
         const unsigned char bit = (unsigned char)(1u << (page & 7u));
         if (!(*byte & bit)) *byte = (unsigned char)(*byte | bit);
     }
+}
+
+/* After vm_read_sync_unmark_range: the next bind of each surface marks again. */
+static void rsx_read_sync_memo_clear(rsx_read_sync_memo *memo)
+{
+    memset(memo, 0, sizeof *memo);
 }
 
 /* The result of vm_read_sync_mark_range(address, bytes): that call, or 0 for

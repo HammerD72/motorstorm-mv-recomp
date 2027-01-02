@@ -434,6 +434,16 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
 
+### Start without the launcher
+
+A shortcut can start the program without `scripts/run.py`, for example as a non-Steam game
+on a Steam Deck. The program then sets the switches of the runtime whose default is wrong
+for this title (`title_defaults` in `src/main.cpp`). Today that is one: `SCREEN_AS_TEX=0`.
+With the default of the renderer, `1`, each texture of the size of the display is replaced
+by a copy of the last picture. The game plays its intro and the background of its menus as
+such textures, so they showed the copy with wrong colours instead of the video. A value
+that is set stays. Check: `scripts/check_title_defaults.py`.
+
 ### The AI drives your vehicle (test runs)
 
 `python scripts/run.py --ai-drive 1` (`MS_AI_DRIVE=1`) lets the AI of the game
@@ -453,6 +463,77 @@ wall gives a much lower load than one that drives in the pack.
 - Runs differ more than runs with a standing vehicle, because each race
   develops in its own way. Compare several runs of each arm.
 - The build needs the native frame time, which is on by default.
+
+### Start on a chosen ticket (test runs)
+
+`python scripts/run.py --replay-ticket N` (`MS_REPLAY_TICKET=N`) lets the ticket page of the
+festival start on ticket N and opens this ticket with all its races for this run. It is off by
+default. Use it for a track that the save does not offer yet: a new save has the tickets 1 to 3 with
+the first race of each, and none of these three is on The Mudpool. N is the number that is printed
+on the ticket, `#01/21` to `#21/21`:
+
+| N | Ticket | Tracks of its races |
+| --- | --- | --- |
+| 1 | In At The Deep End | The Grizzly |
+| 2 | Plain Dirty | Coyote Rage, Rain God Mesa, The Mudpool |
+| 3 | Speed Kills | Coyote Rage, Rockhopper, Coyote Rage, Rain God Mesa |
+| 4 | Deliverance | Rain God Mesa, Dust Devil, Rockhopper, The Tenderizer |
+| 5 | Juggernaut | Coyote Rage, The Tenderizer |
+| 6 | GrindStorm | The Grizzly |
+| 7 | Rolling Thunder | Dust Devil, Rockhopper, The Mudpool, The Tenderizer |
+| 8 | Down 'n' Dirty | The Mudpool, Sidewinder Gulch |
+| 9 | The Blender | Dust Devil, Coyote Rage, Rockhopper |
+| 10 | Colossus | Rain God Mesa, The Tenderizer, Sidewinder Gulch, The Grizzly |
+| 11 | Tenderloin | Dust Devil, The Mudpool, Rain God Mesa |
+| 12 | Four-by-Force | Sidewinder Gulch, Rain God Mesa, The Grizzly, The Mudpool |
+| 13 | Rushin' Roulette | Sidewinder Gulch, Rockhopper, Sidewinder Gulch, Dust Devil |
+| 14 | Deep In The Hole | The Mudpool, Dust Devil, The Tenderizer, The Grizzly |
+| 15 | Rattler | Sidewinder Gulch, The Tenderizer, Coyote Rage, Rockhopper |
+| 16 | Cattle Drive | Sidewinder Gulch, Rockhopper, Dust Devil, The Tenderizer |
+| 17 | Breakback Mountain | Rain God Mesa, Rockhopper |
+| 18 | Stampede | The Grizzly, Sidewinder Gulch, Rain God Mesa, Coyote Rage |
+| 19 | Guided Muscle | The Mudpool, The Grizzly |
+| 20 | Mud 'n' Mayhem | The Mudpool, Coyote Rage, Sidewinder Gulch |
+| 21 | Apocalypse | Dust Devil, The Mudpool, The Tenderizer, The Grizzly |
+
+The open ticket shows its races in this order: upper left, upper right, lower left, lower right.
+CROSS opens the ticket with the first race selected. LEFT and RIGHT change the column, UP and DOWN
+the row. `Mucked Up` on The Mudpool is `--replay-ticket 2`, then CROSS, DOWN, CROSS on the ticket
+page. A ride there without a driver:
+
+```powershell
+python scripts/run.py --replay-ticket 2 --ai-drive 1 --menu-replay PRIVATE_PROFILE.json
+```
+
+- When the page stands on the ticket, the log names it:
+  `[replay-ticket] ticket 7 "Rolling Thunder" chosen, open for this run only`. `launch.json` holds
+  `MS_REPLAY_TICKET`. Neither of them names the race that was started: keep a frame for that.
+- Only the first visit of the page in a process starts there. After it the player or the replay
+  moves as always, and the ticket stays open. With a new save the help card is there again after a
+  race, and it leads to ticket 1.
+- Nothing else opens. The other tickets and the vehicles are as the save has them. A new save has
+  two vehicles of each class, so there is one for each race.
+- The save stays as it is. While the festival runs, the game keeps no race result, also not on
+  another ticket, and writes no save file. A finished race writes
+  `[replay-ticket] the result of this race is not kept`. Settings that are changed after PLAY are not
+  saved either. The save at the start of the game, before PLAY, is there as in each run.
+- In the other modes and in the public demo the option does nothing. The save works there as always.
+
+A `--menu-replay` profile for ticket 1 needs few changes. A save without a finished race shows the
+help card first, as always, and the page then goes from the card to ticket N in place of ticket 1.
+
+- The step on the ticket page: the page shows the art and the points of ticket N. Take a reference
+  frame of this ticket, or set the `roi` to the line `TOTAL POINTS`, which is the same on each
+  ticket. With that line, give the step a `min_delay_s`: it is there before the ticket has stopped,
+  and the page takes no press while the ticket moves.
+- One more step for each move to another race on the open ticket.
+- After the ticket, only a race on The Grizzly asks for the class of the vehicle. All others go
+  to the vehicles of their class at once.
+
+The build needs the menu boot, which is the default. The launcher checks its seven bindings of this
+option. `src/motorstorm/replay_ticket.cpp` says what the game does at each of them.
+`scripts/check_replay_ticket.py` plays each ticket in an authored festival, with a new save and with
+some progress, and compares the tickets and the save file with those before PLAY.
 
 ### Steering of the AI by the time of the race
 
@@ -716,11 +797,19 @@ console at each frame rate. The default is off. The mode is experimental (see
 | Value | Result |
 |---|---|
 | `0` or unset | Off. The wrapper does not write the word. With `MS_DYNAMIC_FPS=1` and the value unset, the preset turns mode `8` on. |
-| `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+| `8` | On for a step of T1 from 14 ms to 28 ms. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+| `all` | On for each step of T1 up to the cap of the game (33.389 ms). Use it with `MS_STEP_SMOOTH=1`. |
 
-Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
-launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
-`environment`.
+Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0, 8 or all`. The
+launcher flag is `--vehicle-substeps 8` or `--vehicle-substeps all`.
+`launch.json` records the value in `environment`.
+
+The count sets the share of the forces that a vehicle gets. The part of a half
+step that adds the forces to the body runs `count - 1` times with the time
+`half / count`: the body gets `(count - 1) / count` of the forces of the wheels. That is 7/8 at the console step, 3/4 at 60 FPS and 1/2 at 175 FPS. At
+about 120 FPS the count changes between 2 and 3 from frame to frame, and the
+share between 1/2 and 2/3. With `all` the share is 7/8 at each frame rate. A
+measurement of a parked bike is in `docs/research/VEHICLE_STEP_RATE.md`.
 
 `applyActionPreUpdate` reads the word and computes
 `count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
@@ -729,7 +818,8 @@ on and a step of T1 from 14 ms to 28 ms, the wrapper stores
 `7.5 / (0.5 x T1 step)`: the multiplier that gives the count 8 with that step.
 The count is 8 only when `applyActionPreUpdate` reads the step of T1 and the
 multiplier of the same frame. Outside that window the wrapper stores the
-constant of the ELF (479.2). At a time rate below 1.0 (the death cam slow
+constant of the ELF (479.2). The value `all` has the same multiplier and no
+lower limit. At a time rate below 1.0 (the death cam slow
 motion) the step of T1 is shorter than the frame time of the host.
 
 With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line holds `substep_k=<n>` when the
@@ -781,6 +871,60 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 `dynamic-fps-fixed-60`, `substeps-off` and `substep-uncap-off` of
 `python scripts/check_frame_time.py` check the handling of the two levers. The
 240 Hz grid becomes a default only after the visual check of the owner.
+
+### One physics step per frame of any length
+
+The game makes one Havok step per frame, and the step has the length of the frame
+before. Some code of the game assumes that a frame is 1/30 s, or that two frames
+in a row have the same length. Ten switches correct that code. **`MS_SHORT_STEPS=1`
+turns on eight of them**; a switch with a value of its own keeps that value. The
+other two, `MS_BIKE_FILTER_TIME` and `MS_VEHICLE_GRAVITY_TIME`, and
+`MS_VEHICLE_SUBSTEPS=all` (above) change the forces on a vehicle at each rate but
+30 frames per second, so the set leaves them off. Each switch is off by default (`0` or unset), takes `0` or `1`, and has no
+effect on the physics rate:
+
+| Switch | What it does |
+|---|---|
+| `MS_STEP_SMOOTH=1` | T1 gets an even step: the mean frame time plus 5 % of the distance to the wall clock, at most 15 % of the mean. The game keeps the time of the wall clock. `MS_FIXED_STEP` and `MS_DYNAMIC_FPS=1` have priority. |
+| `MS_RIDER_NEXT_STEP=1` | `Character::ApplyRagdoll` `0x237FC4` gives the rider's body the velocity that reaches the seat in the *next* Havok step, which is the step that applies it. The game uses the step of this frame. It needs a step that is known before the frame: `MS_STEP_SMOOTH=1`, `MS_FIXED_STEP` or `MS_DYNAMIC_FPS=1`. |
+| `MS_RIDER_FALL_TIME=1` | `RagDollController::ShouldRagdollDie` `0x240584` compares the mean velocity of the rider's chest over the last 1/30 s with that of the 1/30 s before. The game compares the velocity commands of two calls and multiplies by the constant 30, which is right only at 30 frames per second. |
+| `MS_RIDER_LEAN_TIME=1` | `Character::UpdateSteerWeights` `0x232BDC` moves the lean of the rider by the time of the frame. The game moves it by 5 % (6.5 %) of the way per frame, so at 175 frames per second riders throw their bodies from side to side almost six times faster, and that jolts them off. |
+| `MS_BIKE_FILTER_TIME=1` | Two filters of a bike keep the speed of the console: the steer (`Steering::setBikeSteering` `0x653AA8`, 0.9 / 0.1 per half step) and the weight shift of the rider (`Weightshift::CalculateNewCMPos` `0x656C00`, 0.8 / 0.2 per half step). The game has no time in them, so at 175 frames per second they run almost six times faster. |
+| `MS_CAMERA_SHAKE_TIME=1` | `CameraShake::Update` `0x1DDF7C` moves its phases, its strength and its decay by the step of T1. The game moves them by a fixed amount per frame. |
+| `MS_VEHICLE_GRAVITY_TIME=1` | The wheels see the vertical speed of the console (`GameVehicleAction::applyActionPhase3` `0x65495C` and `applyActionPhase7` `0x656ACC`). Havok adds the gravity of the whole step after the vehicle code, so inside a step a vehicle at rest seems to move up, and its dampers pull it down: 0.16 m/s at 30 frames per second and almost nothing at 175, where a parked bike stands 4.6 cm higher. Use it with `MS_VEHICLE_SUBSTEPS=all`. Not a part of `MS_SHORT_STEPS=1`, and not for a mode with a fixed number of ticks per frame. |
+| `MS_AI_TICK=1` | The AI drivers think once per 1/30 s of the race, as on the console: `AIRACEMANAGER::PreUpdate` `0x157C8C` and `Update` `0x15CDDC` rest in the frames between. Each vehicle keeps its inputs, and `Time::GetSeconds` `0x67173C` gives the AI the time since its last run. A press of SELECT (the reset to the track, one frame long) waits for the next run. Much of that code has no time in it: at 175 frames per second the drivers steer with a sixth of the damping (`FuzzyDriver_GetAction` `0x72A20`) and dodge six times faster (`DRIVER::GetAvoidanceForces` `0x8265C`). |
+| `MS_CAMERA_FOLLOW_TIME=1` | The race camera follows by the time of the frame. `UpdateFinalChaseCamera` `0x20AD84` moves its two springs by 1/60 s in each call and has no time input, but the vehicle moves by the time of the frame: with uneven frames the distance to it jumps, and at 120 frames per second the springs run four times too fast. The way in and out after a collision of the camera (0.1 m and 1 m per call), the filter of the speed and the camera of a crash (0.2 and 0.1 per call) are corrected too. In a pause, where T1 stands still, the camera moves by real time. The view from a bike or an ATV moves the eye forward by 0.43 x its way per call, 0.43 m at 30 m/s on the console and 0.09 m at 150 frames per second: the offset gets the way per 1/30 s. The wrappers of `UpdateCameraVehicle` `0x216F1C` and `UpdateFixedCamera` `0x20E808` write the numbers for the time of the frame and put the old ones back. A frame longer than 1/30 s gets the numbers of the game: with a longer step the first spring swings up by itself. |
+| `MS_CAMERA_PATH_TIME=1` | A camera on a path (the flight over the track before a race) keeps the speed of the console. `CameraSystem::Update` `0x217168` adds 1 to the place on the path in each call: 30 places per second on the console, 150 at 150 frames per second. The wrapper of `hkCamLocator::GetLocationAndOrientation` `0x202404` puts back the place for the step of this frame, the same even step that moves the vehicles. While the race stands still, the time that has passed counts. The game blends between two places. No step is longer than the 1 of the game. |
+
+`MS_VEHICLE_SUBSTEPS=all` (above) and `MS_VEHICLE_GRAVITY_TIME=1` belong together:
+with both the vehicles get the forces of the console at each frame rate. They are
+for one step per displayed frame, for example without a limit of the frame rate.
+
+In the slow motion of a crash a frame of the console holds less time of the race
+(the time rate of T1). The switches count such frames there, as the console does.
+
+The switches are for frames that are shorter than those of the console. With fewer
+than 30 frames per second they have limits:
+
+- `MS_AI_TICK=1` runs the AI at most once per frame, so it thinks as often as there
+  are frames, as in the game.
+- `MS_CAMERA_FOLLOW_TIME=1` gives the camera at most one frame of the console per
+  call, so it follows as slowly as in the game.
+- `HavokUpdate` cuts a step at 50.8 ms. Below 20 frames per second the race runs
+  slower than the wall clock, at 15 frames per second with 76 % of its speed. The
+  physics of the console needs two steps per frame there (#535).
+
+`MS_RIDER_FALL_LOG=1` prints one `[fall]` line per rider and second, and one per
+fall: `change` is the velocity change per second of the fall test, `most` the
+largest since the line before, `limit` the limit of the game and `away` the
+distance of the pelvis from the seat in metres (the limit is 1.06 m). With
+steps of 1/30 s the filters and the fall test give the bytes of the game.
+`python scripts/check_short_steps.py` checks the switches at five frame rates.
+The code is in `src/motorstorm/short_steps.cpp` and `src/motorstorm/step_smooth.h`.
+The lean, the shake, the camera of the race and the camera on a path are in
+`src/motorstorm/rider_lean.cpp`, `camera_shake.cpp`, `camera_follow.cpp` and
+`camera_path.cpp`. Each of the four files has its own check. The four read the set
+through `race_clock::correction` in `src/motorstorm/race_clock.h`.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
@@ -883,6 +1027,14 @@ full rate before the original, and the step of T1 uses that rate.
 `MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
 `stepmode` is `0`.
 
+The ramp calls `SetTimeRate` inside each frame of its 0.5 s, and
+`updateValues` then writes `rate x 1/60 s` over the step of the wrapper. T1
+stepped by 1/60 s per frame there, whatever the frame held: up to three times
+too fast at 175 frames per second. `src/motorstorm/chosen_step.cpp` runs after
+`updateValues` and writes `rate x` the step that the wrapper chose on a fixed
+grid. The measured step stays.
+`python scripts/check_chosen_step.py` checks it.
+
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of
 `ApplicationProcessing`:
 `[dc] wall_us=<W> t1_us=<S> frames=<N> t1_step_us min=<A> avg=<B> max=<C> rate=<R> stepmode=<M> cam=0x<X> state=<T> state_us=<U>`.
@@ -906,6 +1058,7 @@ switch values. Mutants of each rule must fail.
 `python scripts/run.py --camera-shake-time 1` (`MS_CAMERA_SHAKE_TIME=1`, off by
 default) lets the camera shake at the speed of the console at each frame rate.
 The launcher requires a matching `--frame-time` build with the camera shake binding.
+`MS_SHORT_STEPS=1` turns the shake on too when `MS_CAMERA_SHAKE_TIME` is not set.
 
 `CameraShake::Update` (`0x1DDF7C`) runs once per frame and has no time in it. Each
 call moves four phases by a fixed angle, takes 0.3 of the way from the strength to
@@ -984,6 +1137,34 @@ It is off by default and has no launcher flag; set it in the environment. Each b
 [native frame time](#native-frame-time) has it. See
 [the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).
 
+### Graphics memory with a new owner
+
+The renderer keeps the picture of a render target on the GPU and writes it to guest
+memory when a CPU access needs it there. The game takes all its graphics memory from one
+allocator, `AllocateRegion` (`0xC909E8`). A new block that meets an old one proves that
+the old one was freed. The hook in `src/motorstorm/graphics_memory.cpp` reports the old
+block to the renderer, which drops the targets that begin in it. It does not write their
+pictures, and it ends the marks of the pages that no live target touches. The game gets
+the new block after that. If the renderer knows nothing of the old block, the game does
+not wait. Else it waits until the renderer has read all published commands, but at most
+250 ms, and then until the current batch ends.
+
+Each build with the [native frame time](#native-frame-time) has the hook, and it is on.
+`MS_MEMORY_GIVEN=0` turns it off, for a comparison only. It has no launcher flag; set it in
+the environment. Then an old picture can land over the data of the next track, and each
+access of a page of an old target takes a slow way until the game ends. The second race of
+a session ran at 99 fps before this change and at 150 fps with it. In a local build with
+more changes, `0` brought the low frame rate back, and black triangles on the ground of
+that race too (two runs of each).
+
+Each old block that held a target prints a line, until 64 targets are gone:
+`[CPUSURFACE_GIVEN] block=<address> bytes=<n> targets=<n> pending=<n>`. `pending` counts
+the targets with a picture that was not in guest memory yet. When the renderer ends,
+`[CPUSURFACE_GIVEN] blocks=<n> targets=<n> pending=<n>` gives the sums. There `blocks` also
+counts old blocks that only looked as if they held a target. Game-free coverage:
+`scripts/check_graphics_memory.py` for the hook, `scripts/check_memory_owner.py` for the
+renderer, and `scripts/check_rsx_read_sync_edge.py` for the marks of the pages.
+
 ### Vehicle step log
 
 The game runs one Havok step for each frame. `HavokUpdate` (`0x4F0BF0`) takes
@@ -1042,6 +1223,7 @@ registration, the hook and the lifted bodies.
 default) lets the rider lean at the speed of the console at each frame rate.
 The launcher requires a `--frame-time` build with a verified binding for
 `Character::UpdateSteerWeights`. Otherwise it stops before launch.
+`MS_SHORT_STEPS=1` turns the lean on too when `MS_RIDER_LEAN_TIME` is not set.
 
 `Character::UpdateSteerWeights` (`0x232BDC`) runs once per frame and has no time in
 it. Each call moves the two weights of the lean poses by 0.05 of the way to the
@@ -1098,6 +1280,7 @@ registration, the adapter and the two lifted bodies.
 `python scripts/run.py --camera-follow-time 1` (`MS_CAMERA_FOLLOW_TIME=1`, off by
 default) shortens the camera step above 30 FPS. At 30 FPS or below, the camera
 still takes one console step per picture. It does not catch up after a long frame.
+`MS_SHORT_STEPS=1` turns it on too when `MS_CAMERA_FOLLOW_TIME` is not set.
 
 `CameraSystem::UpdateFinalChaseCamera` (`0x20AD84`) hangs the camera on two springs
 and moves them by 1/60 s in each call. It has no time in it, and the vehicle moves by
@@ -1228,6 +1411,7 @@ present. The lifted part also compiles the adapter with the real header.
 default) adjusts the flight over the track before a race. The launcher requires a
 `--frame-time` build with the verified camera location binding. If you also use
 `--camera-follow-time 1`, the build needs both follow bindings too.
+`MS_SHORT_STEPS=1` turns it on too when `MS_CAMERA_PATH_TIME` is not set.
 Set `MS_FRAME_TIME_LOG=1` to see the first positive partial step that the hook
 reads back from the path. The `[camera-path]` line in `native.err` gives the
 clock (`T1` or `T3`), the original place (`moved`) and the new place (`applied`).
@@ -1961,6 +2145,22 @@ The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
+The draw merge of 535 group F is on by default. A draw whose state is equal
+to that of the previous record (11 rules in order: record kind, triangle
+multiples, layout, contiguous range, program, raster, targets, resources,
+CPU surfaces, feedback, constants) joins that record, and the replay draws
+the two as one draw. `RSX_DRAW_MERGE=0` turns the merge off: the renderer
+then records each draw on its own, as before the port (the control of an
+A/B). With `RSX_DRAWMERGE_LOG=1` (default off) the renderer prints one
+proof line a second next to `[RSXPHASE]`:
+`[DRAWMERGE] ms=<n> merged=<n> copies=<n> refused=<n>:<n>...`
+`merged` is the number of draws that joined a record, `copies` the records
+that wrote their own constant slot, and `refused` the draws that the merge
+refused, by rule (11 counts). Without the log switch, no line prints. See
+[Draw merge (535 group F ported)](VENDOR.md#draw-merge-535-group-f-ported).
+Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
@@ -2328,6 +2528,54 @@ input DMA. It preserves the original next-object DMA, sorting and completion.
 Unsupported geometry retains the interpreter. Set
 `MS_NATIVE_VISIBILITY_OCCLUDERS=0` to retain this stage for a same-executable
 comparison; the inherited selector is recorded with the other native options.
+
+`--native-occluders 1` (`MS_NATIVE_OCCLUDERS`, default `0`) runs two parts of
+each visibility job of a `--native-visibility-batch` build in native code. It is
+for builds that run the lifted jobs. The two leaves above serve the interpreter.
+
+- The occluder stage, `0x4C80` of SPU image 210. The lifted stage gets four
+  tables for each body with DMA commands and computes one value at a time. The
+  native stage reads them from main memory, computes four values at a time and
+  leaves the same bytes in the local store.
+- The test of each chosen occluder behind each other one, `0xF084` to `0xF337`.
+  The job does nothing with its result, so the native form goes past it.
+
+The first entry of the adapter prints one line,
+`[native-occluders] mode=0`, `mode=1` or `mode=shadow`. It prints also with the
+switch off: the line is the proof that the wrapper is bound. At a normal exit
+of the process the adapter prints one line with the totals,
+`[native-occluders] exit completed=N fallbacks=N tests_skipped=N`, then
+` shadow_compared=N` in shadow mode only, then one line
+`[native-occluders] exit fallbacks=N reason=<reason>` for each reason with a
+count. `completed` counts the runs of the native stage. `tests_skipped` counts
+the lifted tests that mode 1 does not run. A ride that the guard of `run.py`
+ends (`--seconds`, a stop marker) terminates the process and prints no exit
+line.
+
+The first native run and each 65536th print
+`[native-occluders] completed=N fallbacks=N`. A run that the native stage does
+not take prints `[native-occluders] ORIGINAL fallback=N reason=<reason>` (the
+first 8 of each reason, then each 4096) and runs lifted. Each reason is one
+line. The adapter refuses with `local-store ownership`, `interrupt state`,
+`run state`, `pending event`, `local-store watch`, `caller`, `stack`,
+`allocator` and `code`. The native stage refuses with `float mode` (no FMA3
+or no held SPU float mode), `body list` (no body, more than 144 bodies, or
+another plane table), `buffer address` (the allocator gives no buffer inside
+the local store), `body counts` (a body without a face, an edge or a corner,
+or with more than 45 corners), `face or edge index` (a face names an edge, or
+an edge a corner, that is not there) and `memory page` (a table of main memory
+is unknown to the DMA code so far). `--native-occluders shadow` runs the lifted
+parts, compares the whole local store with the native result and stops the
+process at a difference (`NATIVE_OCCLUDERS_SHADOW_MISMATCH`). A lifted stage
+that does not return to its caller (an interrupt handler or a stop inside it)
+counts as a fallback with the reason `lifted stage did not return`.
+
+`scripts/check_native_occluders.py` checks both parts with authored bodies and
+the guard of `run.py`. It exits with code 3 on a host without FMA3: the stage
+fixture did not run there. `scripts/run.py` refuses `--native-occluders 1` or
+`shadow` on a build without `--native-visibility-batch` with the line
+`[native-occluders] this build has no native visibility batch; the lever does
+nothing` and exit code 2.
 
 A profile may use a `kind: luminance_occupancy` secondary check for an animated
 preview, with explicit `luma_below`, `min_fraction` and `max_fraction` bounds.

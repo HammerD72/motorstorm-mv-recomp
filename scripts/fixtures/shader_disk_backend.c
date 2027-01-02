@@ -30,6 +30,8 @@ int main(int argc,char** argv)
   }else if(!strcmp(argv[2],"blocked")){
    CHECK(s_shader_disk_requested && !s_shader_disk.enabled && s_shader_disk_notice==1 && !shader_disk_stores);
    CHECK(s_shader_disk_error==ERROR_DIRECTORY || s_shader_disk_error==ERROR_ALREADY_EXISTS);
+  }else if(!strcmp(argv[2],"linked")){
+   CHECK(!s_shader_disk.enabled && s_shader_disk_notice==1 && !shader_disk_stores && s_shader_disk_error==ERROR_ACCESS_DENIED);
   }else if(!strcmp(argv[2],"store-blocked")){
    CHECK(s_shader_disk.enabled && s_shader_disk_notice==1 && !shader_disk_stores);
    CHECK(DeleteFileW(s_shader_disk.directory));
