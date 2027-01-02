@@ -11,7 +11,7 @@
 #include <vector>
 
 void motorstorm_visible_set(ppu_context*);
-extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; std::uint8_t* vm_base = nullptr; }
+extern "C" { thread_local void (*g_trampoline_fn)(void*) = nullptr; thread_local ppu_context* g_active_ctx = nullptr; std::uint8_t* vm_base = nullptr; }
 
 namespace {
 // The list of objects, its table of entries, and an entry and a view for each of three views: picture, shadow map, mirror.
