@@ -74,7 +74,9 @@ int main(void)
     CHECK(allocate(0x20000,cid,SYS_MEMORY_PAGE_SIZE_64K,0x1004)==CELL_OK);
     CHECK(g_sys_mem_allocs[0].size==0x20000 && g_sys_mem_allocs[0].page_size==0x10000);
     CHECK(release(output(0x1004))==CELL_OK);
-    CHECK(allocate(0x100000,cid,0,0x1004)==CELL_OK && g_sys_mem_allocs[0].page_size==0x100000);
+    /* The freed block keeps its place in the list, for the next one of its kind. */
+    CHECK(allocate(0x100000,cid,0,0x1004)==CELL_OK && g_sys_mem_allocs[1].page_size==0x100000);
+    CHECK(!g_sys_mem_allocs[0].active && g_sys_mem_allocs[0].page_size==0x10000);
     CHECK(release(output(0x1004))==CELL_OK);
     unchanged_error(cid,0,0,0x1004,RC(CELL_EALIGN));
     unchanged_error(cid,1,SYS_MEMORY_PAGE_SIZE_1M,0x1004,RC(CELL_EALIGN));
